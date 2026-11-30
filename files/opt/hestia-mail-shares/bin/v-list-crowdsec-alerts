@@ -1,0 +1,320 @@
+#!/bin/bash
+# info: list recent CrowdSec alerts
+# options: [USER] [FORMAT]
+#
+# example: v-list-crowdsec-alerts
+# example: v-list-crowdsec-alerts '' json
+# example: v-list-crowdsec-alerts alice json
+#
+# This function lists the CrowdSec alerts of the last 7 days raised on this server, newest
+# first and at most 300, with the web domain they came from (taken from the log file the
+# events were read from) and whether the IP is banned now. The community blocklist updates
+# (CAPI and lists) are left out. With USER only the alerts on one of that user's web
+# domains are listed.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Argument definition (by count: Hestia's includes may set $user themselves)
+cs_user=''
+format='shell'
+if [ "$#" -ge 2 ]; then
+	cs_user=$1
+	format=$2
+elif [ "$#" -eq 1 ]; then
+	case "$1" in
+		json | plain | shell)
+			if [ -d "$HESTIA/data/users/$1" ]; then
+				cs_user=$1
+			else
+				format=$1
+			fi
+			;;
+		*) cs_user=$1 ;;
+	esac
+fi
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def known_domains():
+	# User mode: the user's domains (HCP_DOMAINS); admin mode: every user's web domains and aliases
+	if os.environ.get('HCP_USER_MODE') == '1':
+		return set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
+	found = set()
+	users = os.environ.get('HCP_USERS_DIR', '')
+	try:
+		names = sorted(os.listdir(users)) if users else []
+	except OSError:
+		names = []
+	for name in names:
+		try:
+			with open(os.path.join(users, name, 'web.conf'), encoding='utf-8', errors='replace') as f:
+				conf = f.read()
+		except OSError:
+			continue
+		for m in re.finditer(r"(?:^|\s)(DOMAIN|ALIAS)='([^']*)'", conf, re.M):
+			for d in m.group(2).split(','):
+				if d.strip():
+					found.add(d.strip().lower())
+	return found
+
+
+KNOWN = known_domains()
+
+
+def log_domain(path):
+	# Both readings of the log name (<domain>.log, <domain>.error.log): the one that is a known
+	# domain wins; an unknown one is kept (as <name>.log) for the admin only
+	if '/domains/' not in path:
+		return ''
+	base = path.rsplit('/', 1)[-1].lower()
+	candidates = []
+	if base.endswith('.log') and len(base) > len('.log'):
+		candidates.append(base[:-len('.log')])
+	if base.endswith('.error.log') and len(base) > len('.error.log'):
+		candidates.append(base[:-len('.error.log')])
+	for c in candidates:
+		if c in KNOWN:
+			return c
+	if candidates and os.environ.get('HCP_USER_MODE') != '1':
+		return candidates[0]
+	return ''
+
+
+def metas(alert):
+	for m in alert.get('meta') or []:
+		yield m
+	for event in alert.get('events') or []:
+		if isinstance(event, dict):
+			for m in event.get('meta') or []:
+				yield m
+
+
+def alert_domains(alert):
+	found = []
+	for m in metas(alert):
+		if isinstance(m, dict) and m.get('key') == 'datasource_path':
+			domain = log_domain(text(m.get('value')))
+			if domain and domain not in found:
+				found.append(domain)
+	return found
+
+
+def meta_value(alert, key):
+	for m in metas(alert):
+		if isinstance(m, dict) and m.get('key') == key and text(m.get('value')):
+			return text(m.get('value'))
+	return ''
+
+
+def is_local(origin):
+	return text(origin).lower() not in ('capi', 'lists')
+
+
+def number(value):
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return 0
+
+
+def network(value):
+	try:
+		return ipaddress.ip_network(text(value).strip(), strict=False)
+	except ValueError:
+		return None
+
+
+def emit(rows, cols, fmt):
+	if fmt == 'json':
+		print(json.dumps(rows, indent=4))
+		return
+	lines = []
+	if fmt == 'shell':
+		lines.append('\t'.join(cols))
+		lines.append('\t'.join('-' * len(c) for c in cols))
+	for row in rows:
+		values = []
+		for c in cols:
+			v = row.get(c, '')
+			if isinstance(v, list):
+				v = ','.join(v)
+			v = re.sub(r'[\t\r\n]+', ' ', text(v))
+			if fmt == 'shell' and v == '':
+				v = '-'
+			values.append(v)
+		lines.append('\t'.join(values))
+	if lines:
+		print('\n'.join(lines))
+
+
+user_mode = os.environ.get('HCP_USER_MODE') == '1'
+mine = set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
+
+alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '3000' if user_mode else '600', '--since', '168h']) or []
+if not isinstance(alerts, list):
+	alerts = []
+
+# What is banned now (local decisions)
+banned = []
+for alert in cscli(['decisions', 'list', '-o', 'json', '--limit', '0']) or []:
+	if not isinstance(alert, dict):
+		continue
+	for d in alert.get('decisions') or []:
+		if isinstance(d, dict) and is_local(d.get('origin')) and text(d.get('type')).lower() == 'ban':
+			net = network(d.get('value'))
+			if net is not None:
+				banned.append(net)
+
+
+def is_banned(value):
+	net = network(value)
+	if net is None:
+		return False
+	for b in banned:
+		if b.version == net.version and net.subnet_of(b):
+			return True
+	return False
+
+
+rows = []
+for alert in alerts:
+	if not isinstance(alert, dict):
+		continue
+	source = alert.get('source') or {}
+	if text(source.get('scope')).lower() not in ('ip', 'range'):
+		continue
+	if any(isinstance(d, dict) and not is_local(d.get('origin')) for d in alert.get('decisions') or []):
+		continue
+	domains = alert_domains(alert)
+	if user_mode:
+		domains = [d for d in domains if d in mine]
+		if not domains:
+			continue
+	ip = text(source.get('ip') or source.get('value') or source.get('range'))
+	service = meta_value(alert, 'service')
+	if not service and domains:
+		service = 'http'
+	rows.append({
+		'ID': text(alert.get('id')),
+		'TIME': text(alert.get('created_at')),
+		'IP': ip,
+		'COUNTRY': text(source.get('cn')),
+		'AS': text(source.get('as_name')),
+		'SCENARIO': text(alert.get('scenario')),
+		'SERVICE': service,
+		'DOMAIN': domains[0] if domains else '',
+		'EVENTS': text(alert.get('events_count')),
+		'BANNED': 'yes' if is_banned(ip) else 'no',
+	})
+
+rows.sort(key=lambda r: (r['TIME'], number(r['ID'])), reverse=True)
+emit(rows[:300], ['ID', 'TIME', 'IP', 'COUNTRY', 'AS', 'SCENARIO', 'SERVICE', 'DOMAIN', 'EVENTS', 'BANNED'], os.environ['HCP_FORMAT'])
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
+	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
+fi
+user_mode=0
+domains=''
+if [ -n "$cs_user" ]; then
+	user=$cs_user
+	is_format_valid 'user'
+	is_object_valid 'user' 'USER' "$user"
+	user_mode=1
+fi
+crowdsec_find
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+if [ "$user_mode" = 1 ]; then
+	domains=$("$BIN/v-list-web-domains" "$user" plain | awk -F '\t' '{ print $1; n = split($8, a, ","); for (i = 1; i <= n; i++) print a[i] }')
+fi
+
+out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" HCP_USER_MODE="$user_mode" HCP_DOMAINS="$domains" HCP_USERS_DIR="$HESTIA/data/users" python3 -I -c "$PY")
+rc=$?
+check_result "$rc" "$out"
+
+if [ "$format" = 'shell' ]; then
+	printf '%s\n' "$out" | column -t -s $'\t'
+elif [ -n "$out" ]; then
+	printf '%s\n' "$out"
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

@@ -3,7 +3,8 @@
 
 An update of the hestia package puts its own files back: the two panel files of the mail
 account's page, and v-delete-mail-account. This puts the additions back into them, restores the
-v-* commands of this feature when they are missing or changed, and applies the shares again for
+v-* commands of this feature and its own panel pages (CrowdSec, the web firewall) when they are
+missing or changed, puts SECURITY back into the panel's menu, and applies the shares again for
 a mail domain whose accounts changed (so that an account deleted with an unpatched
 v-delete-mail-account doesn't leave its shares to a new account of the same name).
 
@@ -12,10 +13,11 @@ It is run after every package installation (apt hook), every few minutes (timer)
     /opt/hestia-mail-shares/reapply.py            put back what is missing; quiet when all is well
     /opt/hestia-mail-shares/reapply.py --status   say how things stand, change nothing
 
-It never leaves a file half changed: the panel's files are changed in a copy, checked with PHP,
-and only then put in place. When a new Hestia has changed them so that the additions no longer
-fit, they are left as Hestia has them (the panel works, without the sharing sections; the v-*
-commands and MailCraft's Share Folder still work), and that is said in the log, once per version.
+It never leaves a file half changed: each step of the panel's additions (panel/*.py) is made on
+its own, in a copy of the files it edits, checked with PHP, and only then put in place. When a
+new Hestia has changed a file so that a step no longer fits, that step's files are left as Hestia
+has them (the panel works, without that addition; the other steps, the v-* commands and
+MailCraft's Share Folder still work), and that is said in the log, naming the step, once per version.
 """
 import contextlib
 import filecmp
@@ -35,18 +37,30 @@ STATE = '/var/lib/hestia-mail-shares'
 LOG = '/var/log/hestia-mail-shares.log'
 STATUS = '--status' in sys.argv
 
-PANEL = ['web/edit/mail/index.php', 'web/templates/pages/edit_mail_acc.php',
-         'web/add/mail/index.php', 'web/templates/pages/add_mail_acc.php',
-         'web/edit/server/index.php', 'web/templates/pages/edit_server.php',
-         'web/edit/user/index.php', 'web/templates/pages/edit_user.php', 'web/templates/pages/edit_mail.php']
-# Each step of the panel's additions: the script that makes it, and text that is there once it is made
+MAIL_ACC = ['web/edit/mail/index.php', 'web/templates/pages/edit_mail_acc.php']
+MAIL_ADD = ['web/add/mail/index.php', 'web/templates/pages/add_mail_acc.php']
+# Each step of the panel's additions: the script that makes it, the file and text that is there
+# once it is made, the files the script edits, what it puts back (for the log), and the step it
+# is made on top of (it is not tried when that one could not be made). Each step is its own
+# change: one that no longer fits this Hestia leaves the others in place.
 STEPS = [
-    ('01-shared-with.py', 'web/edit/mail/index.php', 'v-list-mail-account-shares '),
-    ('02-shared-folders.py', 'web/edit/mail/index.php', 'v-list-mail-account-folder-shares '),
-    ('03-new-folder.py', 'web/edit/mail/index.php', 'v-add-mail-account-folder '),
-    ('04-names.py', 'web/add/mail/index.php', 'v-change-mail-account-name '),
-    ('05-from-name.py', 'web/edit/mail/index.php', 'v_from_name'),
-    ('06-personal-accounts.py', 'web/edit/user/index.php', 'v-change-mailcraft-accounts '),
+    ('01-shared-with.py', 'web/edit/mail/index.php', 'v-list-mail-account-shares ', MAIL_ACC,
+     'the "Shared with" section of the mail account page', None),
+    ('02-shared-folders.py', 'web/edit/mail/index.php', 'v-list-mail-account-folder-shares ', MAIL_ACC,
+     'the shared folders section of the mail account page', '01-shared-with.py'),
+    ('03-new-folder.py', 'web/edit/mail/index.php', 'v-add-mail-account-folder ', MAIL_ACC,
+     'the new folder field of the mail account page', '02-shared-folders.py'),
+    ('04-names.py', 'web/add/mail/index.php', 'v-change-mail-account-name ', MAIL_ACC + MAIL_ADD,
+     'the name field of the mail account pages', '03-new-folder.py'),
+    ('05-from-name.py', 'web/edit/mail/index.php', 'v_from_name', MAIL_ACC + MAIL_ADD,
+     'the From name field of the mail account pages', '04-names.py'),
+    ('06-personal-accounts.py', 'web/edit/user/index.php', 'v-change-mailcraft-accounts ',
+     ['web/edit/server/index.php', 'web/templates/pages/edit_server.php',
+      'web/edit/user/index.php', 'web/templates/pages/edit_user.php',
+      'web/edit/mail/index.php', 'web/templates/pages/edit_mail.php', 'web/templates/pages/edit_mail_acc.php'],
+     'the MailCraft personal accounts setting (server, user, mail domain and mailbox pages)', None),
+    ('07-crowdsec-menu.py', 'web/templates/includes/panel.php', '/list/crowdsec/', ['web/templates/includes/panel.php'],
+     'the SECURITY menu', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -101,6 +115,30 @@ def commands():
         say(f'restored {target}')
 
 
+def webfiles():
+    """The panel's pages of this feature (web/ here mirrors Hestia's web/), when missing or changed."""
+    root = os.path.join(HERE, 'web')
+    for folder, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            source = os.path.join(folder, name)
+            target = os.path.join(HESTIA, 'web', os.path.relpath(source, root))
+            if os.path.exists(target) and filecmp.cmp(source, target, shallow=False):
+                continue
+            if STATUS:
+                say(f'MISSING  {target}')
+                continue
+            where = os.path.dirname(target)
+            if not os.path.isdir(where):
+                os.makedirs(where, mode=0o755)
+                os.chown(where, 0, 0)
+            shutil.copyfile(source, target + '.new')
+            os.chmod(target + '.new', 0o644)
+            os.chown(target + '.new', 0, 0)
+            os.replace(target + '.new', target)
+            say(f'restored {target}')
+
+
 def delete_hook():
     path = os.path.join(HESTIA, 'bin', 'v-delete-mail-account')
     try:
@@ -124,48 +162,82 @@ def delete_hook():
     say(f'put the shares hook back into {path}')
 
 
-def panel():
-    need = [script for script, where, marker in STEPS if marker not in read(os.path.join(HESTIA, where))]
-    if not need:
-        return
-    if STATUS:
-        say('MISSING  the sharing sections of the mail account page (' + ', '.join(need) + ')')
-        return
-    before = ''.join(hashlib.sha256(read(os.path.join(HESTIA, p)).encode()).hexdigest() for p in PANEL)
+def panel_step(script, files, what):
+    """One step of the panel's additions, on its own: the script is run on a copy of the files it
+    edits (as they are now, with the steps before it in place), the files it changed are checked
+    with PHP and only then put in place. True when it was made."""
+    before = script + ''.join(hashlib.sha256(read(os.path.join(HESTIA, p)).encode()).hexdigest() for p in files)
+
+    def failed(which, why):
+        names = ', '.join(p[len('web/'):] if p.endswith('/index.php') else os.path.basename(p) for p in which)
+        once(before, f'{script}: {names} {"has" if len(which) == 1 else "have"} changed in this Hestia, '
+             f'{what} was not put back. {why}'[:600])
+        return False
+
     work = tempfile.mkdtemp(prefix='hestia-mail-shares-')
     try:
-        for p in PANEL:
+        for p in files:
             os.makedirs(os.path.dirname(os.path.join(work, p)), exist_ok=True)
             shutil.copyfile(os.path.join(HESTIA, p), os.path.join(work, p))
         argv = sys.argv
         try:
             with open(os.devnull, 'w') as quiet, contextlib.redirect_stdout(quiet):
-                for script in need:
-                    sys.argv = [script, os.path.join(work, 'web')]
-                    runpy.run_path(os.path.join(HERE, 'panel', script), run_name='__main__')
-        except (AssertionError, OSError, SystemExit) as e:
-            once('panel' + before, 'the mail account page has changed in this Hestia: the sharing sections were not put back '
-                 f'(the v-* commands and MailCraft still work). {type(e).__name__}: {str(e)[:200]}')
-            return
+                sys.argv = [script, os.path.join(work, 'web')]
+                runpy.run_path(os.path.join(HERE, 'panel', script), run_name='__main__')
+        except (Exception, SystemExit) as e:  # an anchor that is no longer there is an AssertionError
+            if not (isinstance(e, SystemExit) and e.code in (None, 0)):
+                named = [p for p in files if p in str(e)]  # the file whose anchor is gone
+                return failed(named or files, f'{type(e).__name__}: {str(e).replace(work + os.sep, "")[:200]}')
         finally:
             sys.argv = argv
+        changed = [p for p in files if not filecmp.cmp(os.path.join(work, p), os.path.join(HESTIA, p), shallow=False)]
+        if not changed:
+            return failed(files, 'The step changed nothing.')
         php = os.path.join(HESTIA, 'php/bin/php')
-        for p in PANEL:
-            if os.path.exists(php):
+        if os.path.exists(php):
+            for p in changed:
                 check = subprocess.run([php, '-l', os.path.join(work, p)], capture_output=True, text=True)
                 if check.returncode != 0:
-                    once('panel' + before, f'the sharing sections were not put back: {p} would not be valid PHP')
-                    return
-        for p in PANEL:
+                    return failed([p], 'It would not be valid PHP: ' + (check.stdout + check.stderr).replace(work, '').strip()[:200])
+        for p in changed:
             target = os.path.join(HESTIA, p)
             stat = os.stat(target)
             shutil.copyfile(os.path.join(work, p), target + '.new')
             os.chmod(target + '.new', stat.st_mode)
             os.chown(target + '.new', stat.st_uid, stat.st_gid)
             os.replace(target + '.new', target)
-        say('put the sharing sections back into the mail account page')
+        say(f'{script}: put {what} back')
+        return True
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def panel():
+    missing = set()  # the steps that are not in place (still missing, or could not be made now)
+    for script, where, marker, files, what, after in STEPS:
+        try:
+            if marker in read(os.path.join(HESTIA, where)):
+                continue
+        except OSError as e:
+            missing.add(script)
+            once(script + 'missing' + where, f'{script}: {where} is not in this Hestia, {what} was not put back ({e.strerror})')
+            continue
+        if STATUS:
+            say(f'MISSING  {what} ({script})')
+            missing.add(script)
+            continue
+        try:
+            if after in missing:
+                made = False
+                once(script + 'after' + ''.join(hashlib.sha256(read(os.path.join(HESTIA, p)).encode()).hexdigest() for p in files),
+                     f'{script}: {what} was not put back, as {after} (which it is made on top of) could not be')
+            else:
+                made = panel_step(script, files, what)
+        except Exception as e:  # one step failing doesn't stop the others
+            made = False
+            once(script + type(e).__name__ + str(e), f'{script}: {what} was not put back. {type(e).__name__}: {str(e)[:300]}')
+        if not made:
+            missing.add(script)
 
 
 def shares():
@@ -252,6 +324,18 @@ def directory():
         once('directory' + done.stdout + done.stderr, 'the contact lists could not be written: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+def firewall():
+    """The web firewall of the users' domains in nginx (v-rebuild-web-firewall: its geo file and
+    the domains' includes, which a rebuild of a domain's configuration may take out; it writes
+    nothing and reloads nothing when nothing changed)."""
+    rebuild = os.path.join(HESTIA, 'bin', 'v-rebuild-web-firewall')
+    if STATUS or not os.path.exists(rebuild):
+        return
+    done = subprocess.run([rebuild], capture_output=True, text=True)
+    if done.returncode != 0:
+        once('firewall' + done.stdout + done.stderr, 'the web firewall could not be written: ' + (done.stdout + done.stderr).strip()[:200])
+
+
 def exim():
     """Exim's rules that mark internal mail (exim-internal.py), once they were added: an update
     of Hestia that writes its own Exim configuration takes them out."""
@@ -278,7 +362,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, panel, webmail, exim, policy, shares, directory):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -1,0 +1,164 @@
+#!/bin/bash
+# info: remove an IP or range from the CrowdSec allowlist of the panel
+# options: VALUE
+#
+# example: v-delete-crowdsec-allowlist 203.0.113.7
+#
+# This function removes an IP address or CIDR range from the CrowdSec allowlist "hestia".
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+value=$1
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+ALLOWLIST = 'hestia'
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def parse_value(value):
+	value = value.strip()
+	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	try:
+		net = ipaddress.ip_network(value, strict=False)
+	except ValueError:
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
+		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
+	if net.prefixlen == net.max_prefixlen:
+		return net, 'ip', str(net.network_address)
+	return net, 'range', str(net)
+
+
+def network(value):
+	try:
+		return ipaddress.ip_network(text(value).strip(), strict=False)
+	except ValueError:
+		return None
+
+
+def as_list(data, *keys):
+	if isinstance(data, list):
+		return data
+	if isinstance(data, dict):
+		for k in keys:
+			if isinstance(data.get(k), list):
+				return data[k]
+	return []
+
+
+def allowlist_items():
+	names = [text(a.get('name')) for a in as_list(cscli(['allowlists', 'list', '-o', 'json']), 'allowlists', 'items')
+		if isinstance(a, dict)]
+	if ALLOWLIST not in names:
+		return None
+	data = cscli(['allowlists', 'inspect', ALLOWLIST, '-o', 'json'])
+	if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and 'items' in data[0]:
+		data = data[0]
+	return [i for i in as_list(data, 'items', 'Items') if isinstance(i, dict)]
+
+
+net, scope, shown = parse_value(sys.argv[1])
+
+stored = [text(i.get('value')) for i in allowlist_items() or [] if network(i.get('value')) == net]
+stored = [s for s in stored if s and not s.startswith('-')]
+if not stored:
+	fail(E_NOTEXIST, '%s is not in the allowlist' % shown)
+
+cscli(['allowlists', 'remove', ALLOWLIST] + stored, parse=False, timeout=60)
+print(shown)
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'VALUE'
+crowdsec_find
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+out=$(HCP_CSCLI="$CSCLI" python3 -I -c "$PY" "$value")
+check_result $? "$out"
+removed=$(printf '%s\n' "$out" | tail -n 1)
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec: removed $removed from the allowlist."
+log_event "$OK" "$ARGUMENTS"
+
+exit

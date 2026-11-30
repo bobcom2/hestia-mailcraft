@@ -161,7 +161,7 @@ if [ ! -d "$backup" ]; then
 	mkdir -p "$backup"
 	for f in web/edit/mail/index.php web/templates/pages/edit_mail_acc.php web/add/mail/index.php web/templates/pages/add_mail_acc.php \
 		web/edit/server/index.php web/templates/pages/edit_server.php web/edit/user/index.php web/templates/pages/edit_user.php \
-		web/templates/pages/edit_mail.php bin/v-delete-mail-account; do
+		web/templates/pages/edit_mail.php web/templates/includes/panel.php bin/v-delete-mail-account; do
 		mkdir -p "$backup/$(dirname "$f")"
 		cp -p "$HESTIA/$f" "$backup/$f"
 	done
@@ -204,4 +204,7 @@ echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that d
 echo "  - Mail > edit a mail account: Name, Shared with, Shared folders."
 echo "  - Personal accounts in MailCraft (mailboxes at other providers) are off: Server settings > Mail,"
 echo "    or v-change-mailcraft-accounts yes [USER] [DOMAIN] [ACCOUNT]."
+if command -v cscli > /dev/null; then
+	echo "  - CrowdSec: the SECURITY menu has its bans, alerts and allowlist, and each user's per-domain web firewall."
+fi
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"

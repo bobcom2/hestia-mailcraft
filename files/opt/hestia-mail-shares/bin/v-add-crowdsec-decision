@@ -1,0 +1,182 @@
+#!/bin/bash
+# info: ban an IP or range with CrowdSec
+# options: IP_OR_RANGE DURATION [REASON]
+#
+# example: v-add-crowdsec-decision 203.0.113.7 24h
+# example: v-add-crowdsec-decision 198.51.100.0/24 7d 'scraping'
+#
+# This function adds a local CrowdSec ban decision for an IP address or a CIDR range, for
+# DURATION (a number followed by m, h or d, at most 365d). It refuses private, loopback,
+# link-local and reserved addresses, too wide ranges, the server's own IPs (NAT public IPs
+# included) and ranges overlapping a Cloudflare proxy range (from the set_real_ip_from lines
+# of /etc/nginx/conf.d/cloudflare.inc).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+value=$1
+duration=$2
+reason=$3
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT, E_FORBIDEN = 2, 3, 4, 12, 15, 10
+
+SPECIAL = {
+	4: ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
+		'192.0.0.0/24', '192.168.0.0/16', '198.18.0.0/15', '224.0.0.0/3'],
+	6: ['::/127', '::ffff:0:0/96', '64:ff9b:1::/48', '100::/64', 'fc00::/7', 'fe80::/10', 'ff00::/8'],
+}
+WIDEST = {4: 8, 6: 24}
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def parse_value(value, ban):
+	value = value.strip()
+	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	try:
+		net = ipaddress.ip_network(value, strict=False)
+	except ValueError:
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
+		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
+	if net.prefixlen == net.max_prefixlen:
+		scope, shown = 'ip', str(net.network_address)
+	else:
+		scope, shown = 'range', str(net)
+	if ban:
+		if net.prefixlen < WIDEST[net.version]:
+			fail(E_INVALID, 'range too wide :: %s (at most /%d)' % (shown, WIDEST[net.version]))
+		if net.is_private or net.is_loopback or net.is_link_local or net.is_multicast \
+				or net.is_unspecified or net.is_reserved \
+				or any(net.overlaps(ipaddress.ip_network(s)) for s in SPECIAL[net.version]):
+			fail(E_FORBIDEN, 'refusing to ban a private, loopback, link-local or reserved address :: %s' % shown)
+		for own in os.environ.get('HCP_SERVER_IPS', '').split():
+			try:
+				ip = ipaddress.ip_address(own.split('%')[0])
+			except ValueError:
+				continue
+			if ip.version == 6 and ip.ipv4_mapped:
+				ip = ip.ipv4_mapped
+			if ip.version == net.version and ip in net:
+				fail(E_FORBIDEN, "refusing to ban this server's own IP :: %s" % ip)
+		for cf in os.environ.get('HCP_CF_RANGES', '').split():
+			try:
+				cf_net = ipaddress.ip_network(cf, strict=False)
+			except ValueError:
+				continue
+			if cf_net.version == net.version and cf_net.overlaps(net):
+				fail(E_FORBIDEN, 'refusing to ban a Cloudflare proxy range :: %s (%s)' % (shown, cf_net))
+	return net, scope, shown
+
+
+net, scope, shown = parse_value(sys.argv[1], True)
+args = [os.environ['HCP_CSCLI'], 'decisions', 'add', '-i' if scope == 'ip' else '-r', shown,
+	'-d', sys.argv[2], '-R', sys.argv[3], '-t', 'ban']
+try:
+	r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+except (OSError, subprocess.SubprocessError) as e:
+	fail(E_CONNECT, 'cscli could not be run: %s' % e)
+if r.returncode != 0:
+	lines = r.stdout.decode('utf-8', 'replace').strip().splitlines()
+	fail(E_CONNECT, "cscli couldn't add the decision: %s" % (lines[-1] if lines else 'exit code %d' % r.returncode))
+print(shown)
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'IP_OR_RANGE DURATION [REASON]'
+crowdsec_find
+
+if ! [[ "$duration" =~ ^([0-9]+)(m|h|d)$ ]] || [ "${#BASH_REMATCH[1]}" -gt 6 ]; then
+	check_result "$E_INVALID" "invalid duration format :: $duration (a number followed by m, h or d)"
+fi
+amount=$((10#${BASH_REMATCH[1]}))
+unit=${BASH_REMATCH[2]}
+case "$unit" in
+	m)
+		minutes=$amount
+		cs_duration="${amount}m"
+		;;
+	h)
+		minutes=$((amount * 60))
+		cs_duration="${amount}h"
+		;;
+	d)
+		minutes=$((amount * 1440))
+		cs_duration="$((amount * 24))h"
+		;;
+esac
+if [ "$minutes" -lt 1 ] || [ "$minutes" -gt 525600 ]; then
+	check_result "$E_INVALID" "invalid duration :: $duration (from 1m up to 365d)"
+fi
+
+if [ "$#" -lt 3 ] || [ -z "$reason" ]; then
+	reason='Banned in the Hestia panel'
+fi
+if [ "${#reason}" -gt 100 ] || [[ "$reason" =~ [[:cntrl:]] ]] || [[ "$reason" == -* ]]; then
+	check_result "$E_INVALID" "invalid reason format :: at most 100 characters, no control characters"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+nat_ips=$(cat "$HESTIA"/data/ips/* 2> /dev/null | grep -o "NAT='[^']*'" | cut -d "'" -f 2 | tr '\n' ' ')
+server_ips="$(hostname -I 2> /dev/null) $(ls "$HESTIA/data/ips/" 2> /dev/null | tr '\n' ' ') $nat_ips"
+cf_ranges=''
+if [ -f /etc/nginx/conf.d/cloudflare.inc ]; then
+	cf_ranges=$(sed -n 's/^[[:space:]]*set_real_ip_from[[:space:]]\+\([0-9A-Fa-f:./]\+\)[[:space:]]*;.*/\1/p' /etc/nginx/conf.d/cloudflare.inc | tr '\n' ' ')
+fi
+out=$(HCP_CSCLI="$CSCLI" HCP_SERVER_IPS="$server_ips" HCP_CF_RANGES="$cf_ranges" python3 -I -c "$PY" "$value" "$cs_duration" "$reason")
+check_result $? "$out"
+banned=$(printf '%s\n' "$out" | tail -n 1)
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Warning" "Firewall" "CrowdSec: banned $banned for $duration."
+log_event "$OK" "$ARGUMENTS"
+
+exit

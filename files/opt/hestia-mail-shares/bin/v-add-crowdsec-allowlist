@@ -1,0 +1,178 @@
+#!/bin/bash
+# info: add an IP or range to the CrowdSec allowlist of the panel
+# options: VALUE [DESCRIPTION]
+#
+# example: v-add-crowdsec-allowlist 203.0.113.7 'office'
+# example: v-add-crowdsec-allowlist 2001:db8::/48
+#
+# This function adds an IP address or CIDR range to the CrowdSec allowlist "hestia" (made on
+# first use): CrowdSec then never bans it. Bans it has now are not lifted by this.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+value=$1
+description=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+ALLOWLIST = 'hestia'
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def parse_value(value):
+	value = value.strip()
+	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	try:
+		net = ipaddress.ip_network(value, strict=False)
+	except ValueError:
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
+		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
+	if net.prefixlen == net.max_prefixlen:
+		return net, 'ip', str(net.network_address)
+	return net, 'range', str(net)
+
+
+def network(value):
+	try:
+		return ipaddress.ip_network(text(value).strip(), strict=False)
+	except ValueError:
+		return None
+
+
+def as_list(data, *keys):
+	if isinstance(data, list):
+		return data
+	if isinstance(data, dict):
+		for k in keys:
+			if isinstance(data.get(k), list):
+				return data[k]
+	return []
+
+
+def allowlist_items():
+	names = [text(a.get('name')) for a in as_list(cscli(['allowlists', 'list', '-o', 'json']), 'allowlists', 'items')
+		if isinstance(a, dict)]
+	if ALLOWLIST not in names:
+		return None
+	data = cscli(['allowlists', 'inspect', ALLOWLIST, '-o', 'json'])
+	if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and 'items' in data[0]:
+		data = data[0]
+	return [i for i in as_list(data, 'items', 'Items') if isinstance(i, dict)]
+
+
+net, scope, shown = parse_value(sys.argv[1])
+description = sys.argv[2]
+
+items = allowlist_items()
+if items is None:
+	cscli(['allowlists', 'create', ALLOWLIST, '-d', 'Allowed in the Hestia panel'], parse=False, timeout=60)
+	items = []
+for item in items:
+	if network(item.get('value')) == net:
+		fail(E_EXISTS, '%s is already in the allowlist' % shown)
+
+cscli(['allowlists', 'add', ALLOWLIST, shown, '-d', description], parse=False, timeout=60)
+print(shown)
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'VALUE [DESCRIPTION]'
+crowdsec_find
+
+if [ "$#" -lt 2 ] || [ -z "$description" ]; then
+	description='Added in the Hestia panel'
+fi
+if [ "${#description}" -gt 100 ] || [[ "$description" =~ [[:cntrl:]] ]] || [[ "$description" == -* ]]; then
+	check_result "$E_INVALID" "invalid description format :: at most 100 characters, no control characters"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+out=$(HCP_CSCLI="$CSCLI" python3 -I -c "$PY" "$value" "$description")
+check_result $? "$out"
+added=$(printf '%s\n' "$out" | tail -n 1)
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec: added $added to the allowlist."
+log_event "$OK" "$ARGUMENTS"
+
+exit

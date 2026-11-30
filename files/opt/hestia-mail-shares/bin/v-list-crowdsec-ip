@@ -1,0 +1,201 @@
+#!/bin/bash
+# info: list the active CrowdSec decisions on one IP
+# options: IP [FORMAT]
+#
+# example: v-list-crowdsec-ip 203.0.113.7
+# example: v-list-crowdsec-ip 203.0.113.7 json
+#
+# This function lists the active CrowdSec decisions made for exactly this IP address (not
+# for ranges containing it). The community blocklists (CAPI and lists) are left out. It is
+# a cheap lookup, used to tell a panel visitor whether their own IP is blocked.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+value=$1
+format=${2-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def parse_ip(value):
+	value = value.strip()
+	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:.]+', value):
+		fail(E_INVALID, 'invalid IP format :: %s' % value)
+	try:
+		ip = ipaddress.ip_address(value)
+	except ValueError:
+		fail(E_INVALID, 'invalid IP format :: %s' % value)
+	if ip.version == 6 and ip.ipv4_mapped:
+		ip = ip.ipv4_mapped
+	return ip
+
+
+def network(value):
+	try:
+		return ipaddress.ip_network(text(value).strip(), strict=False)
+	except ValueError:
+		return None
+
+
+def is_local(origin):
+	return text(origin).lower() not in ('capi', 'lists')
+
+
+def duration(value):
+	return re.sub(r'\.[0-9]+s$', 's', text(value))
+
+
+def number(value):
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return 0
+
+
+def emit(rows, cols, fmt):
+	if fmt == 'json':
+		print(json.dumps(rows, indent=4))
+		return
+	lines = []
+	if fmt == 'shell':
+		lines.append('\t'.join(cols))
+		lines.append('\t'.join('-' * len(c) for c in cols))
+	for row in rows:
+		values = []
+		for c in cols:
+			v = re.sub(r'[\t\r\n]+', ' ', text(row.get(c, '')))
+			if fmt == 'shell' and v == '':
+				v = '-'
+			values.append(v)
+		lines.append('\t'.join(values))
+	if lines:
+		print('\n'.join(lines))
+
+
+ip = parse_ip(sys.argv[1])
+net = ipaddress.ip_network(ip)
+
+alerts = cscli(['decisions', 'list', '-i', str(ip), '-o', 'json', '--limit', '0']) or []
+rows = []
+seen = set()
+for alert in alerts if isinstance(alerts, list) else []:
+	if not isinstance(alert, dict):
+		continue
+	for d in alert.get('decisions') or []:
+		if not isinstance(d, dict) or not is_local(d.get('origin')):
+			continue
+		if text(d.get('scope')).lower() not in ('ip', 'range') or network(d.get('value')) != net:
+			continue
+		key = text(d.get('id'))
+		if key in seen:
+			continue
+		seen.add(key)
+		rows.append({
+			'ID': key,
+			'IP': str(ip),
+			'TYPE': text(d.get('type')),
+			'REASON': text(d.get('scenario')),
+			'ORIGIN': text(d.get('origin')),
+			'DURATION': duration(d.get('duration')),
+		})
+
+rows.sort(key=lambda r: number(r['ID']), reverse=True)
+emit(rows, ['ID', 'IP', 'TYPE', 'REASON', 'ORIGIN', 'DURATION'], os.environ['HCP_FORMAT'])
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'IP [FORMAT]'
+if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
+	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
+fi
+crowdsec_find
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" python3 -I -c "$PY" "$value")
+rc=$?
+check_result "$rc" "$out"
+
+if [ "$format" = 'shell' ]; then
+	printf '%s\n' "$out" | column -t -s $'\t'
+elif [ -n "$out" ]; then
+	printf '%s\n' "$out"
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

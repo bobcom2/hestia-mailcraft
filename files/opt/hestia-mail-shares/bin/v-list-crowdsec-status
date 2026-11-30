@@ -1,0 +1,303 @@
+#!/bin/bash
+# info: list CrowdSec status
+# options: [FORMAT]
+#
+# example: v-list-crowdsec-status json
+#
+# This function shows whether CrowdSec and its bouncers run, the bouncers known to it,
+# whether this server is enrolled in the CrowdSec console, the installed collections and,
+# per web domain, how many alerts were raised on it in the last 7 days.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+format=${1-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def run(args, timeout=30):
+	try:
+		r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+	except (OSError, subprocess.SubprocessError):
+		return 1, ''
+	return r.returncode, r.stdout.decode('utf-8', 'replace')
+
+
+def service_state(name):
+	code, out = run(['systemctl', 'is-active', name])
+	return 'active' if out.strip() == 'active' else 'inactive'
+
+
+def known_domains():
+	# User mode: the user's domains (HCP_DOMAINS); admin mode: every user's web domains and aliases
+	if os.environ.get('HCP_USER_MODE') == '1':
+		return set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
+	found = set()
+	users = os.environ.get('HCP_USERS_DIR', '')
+	try:
+		names = sorted(os.listdir(users)) if users else []
+	except OSError:
+		names = []
+	for name in names:
+		try:
+			with open(os.path.join(users, name, 'web.conf'), encoding='utf-8', errors='replace') as f:
+				conf = f.read()
+		except OSError:
+			continue
+		for m in re.finditer(r"(?:^|\s)(DOMAIN|ALIAS)='([^']*)'", conf, re.M):
+			for d in m.group(2).split(','):
+				if d.strip():
+					found.add(d.strip().lower())
+	return found
+
+
+KNOWN = known_domains()
+
+
+def log_domain(path):
+	# Both readings of the log name (<domain>.log, <domain>.error.log): the one that is a known
+	# domain wins; an unknown one is kept (as <name>.log) for the admin only
+	if '/domains/' not in path:
+		return ''
+	base = path.rsplit('/', 1)[-1].lower()
+	candidates = []
+	if base.endswith('.log') and len(base) > len('.log'):
+		candidates.append(base[:-len('.log')])
+	if base.endswith('.error.log') and len(base) > len('.error.log'):
+		candidates.append(base[:-len('.error.log')])
+	for c in candidates:
+		if c in KNOWN:
+			return c
+	if candidates and os.environ.get('HCP_USER_MODE') != '1':
+		return candidates[0]
+	return ''
+
+
+def metas(alert):
+	for m in alert.get('meta') or []:
+		yield m
+	for event in alert.get('events') or []:
+		if isinstance(event, dict):
+			for m in event.get('meta') or []:
+				yield m
+
+
+def alert_domains(alert):
+	found = []
+	for m in metas(alert):
+		if isinstance(m, dict) and m.get('key') == 'datasource_path':
+			domain = log_domain(text(m.get('value')))
+			if domain and domain not in found:
+				found.append(domain)
+	return found
+
+
+def is_local(origin):
+	return text(origin).lower() not in ('capi', 'lists')
+
+
+def no_date(value):
+	value = text(value)
+	return '' if value.startswith('0001-01-01') else value
+
+
+status = {'CROWDSEC': service_state('crowdsec')}
+
+# Bouncers
+bouncers = []
+data = cscli(['bouncers', 'list', '-o', 'json'], strict=False) or []
+if isinstance(data, dict):
+	data = data.get('bouncers') or []
+for b in data if isinstance(data, list) else []:
+	if not isinstance(b, dict):
+		continue
+	name = text(b.get('name'))
+	row = {'NAME': name}
+	lower = name.lower()
+	if 'firewall' in lower:
+		row['SERVICE_ACTIVE'] = service_state('crowdsec-firewall-bouncer')
+	elif 'custom' in lower:
+		row['SERVICE_ACTIVE'] = service_state('crowdsec-custom-bouncer')
+	elif 'nginx' in lower:
+		row['SERVICE_ACTIVE'] = service_state('nginx')
+	row['LAST_PULL'] = no_date(b.get('last_pull'))
+	row['VERSION'] = text(b.get('version'))
+	bouncers.append(row)
+status['BOUNCERS'] = bouncers
+
+# Console enrolment (cscli capi status says it in words)
+enrolled = 'no'
+code, out = run([os.environ['HCP_CSCLI'], 'capi', 'status'], timeout=30)
+words = out.lower()
+if 'not enrolled' in words or 'is not enrolled' in words:
+	enrolled = 'no'
+elif 'enrolled' in words:
+	enrolled = 'yes'
+status['ENROLLED'] = enrolled
+
+# Collections
+collections = []
+data = cscli(['collections', 'list', '-o', 'json'], strict=False) or {}
+if isinstance(data, dict):
+	data = data.get('collections') or []
+for c in data if isinstance(data, list) else []:
+	if not isinstance(c, dict):
+		continue
+	collections.append({
+		'NAME': text(c.get('name')),
+		'VERSION': text(c.get('local_version') or c.get('version')),
+		'STATUS': text(c.get('status')),
+	})
+status['COLLECTIONS'] = collections
+
+# Alerts per domain in the last 7 days
+counts = {}
+alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '5000', '--since', '168h'], strict=False) or []
+for alert in alerts if isinstance(alerts, list) else []:
+	if not isinstance(alert, dict):
+		continue
+	source = alert.get('source') or {}
+	if text(source.get('scope')).lower() not in ('ip', 'range'):
+		continue
+	if any(isinstance(d, dict) and not is_local(d.get('origin')) for d in alert.get('decisions') or []):
+		continue
+	for domain in alert_domains(alert):
+		counts[domain] = counts.get(domain, 0) + 1
+status['DOMAINS'] = dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+fmt = os.environ['HCP_FORMAT']
+if fmt == 'json':
+	print(json.dumps(status, indent=4))
+	sys.exit(0)
+
+
+def clean(value):
+	value = re.sub(r'[\t\r\n]+', ' ', text(value))
+	return value if value or fmt != 'shell' else '-'
+
+
+lines = []
+if fmt == 'plain':
+	lines.append('CROWDSEC\t%s' % status['CROWDSEC'])
+	lines.append('ENROLLED\t%s' % status['ENROLLED'])
+	for b in bouncers:
+		lines.append('BOUNCER\t%s\t%s\t%s\t%s' % (clean(b['NAME']), clean(b.get('SERVICE_ACTIVE', '')), clean(b['LAST_PULL']), clean(b['VERSION'])))
+	for c in collections:
+		lines.append('COLLECTION\t%s\t%s\t%s' % (clean(c['NAME']), clean(c['VERSION']), clean(c['STATUS'])))
+	for domain, n in status['DOMAINS'].items():
+		lines.append('DOMAIN\t%s\t%d' % (clean(domain), n))
+else:
+	lines.append('CrowdSec: %s' % status['CROWDSEC'])
+	lines.append('Console enrolled: %s' % status['ENROLLED'])
+	lines.append('')
+	lines.append('BOUNCER\tSERVICE\tLAST_PULL\tVERSION')
+	lines.append('-------\t-------\t---------\t-------')
+	for b in bouncers:
+		lines.append('%s\t%s\t%s\t%s' % (clean(b['NAME']), clean(b.get('SERVICE_ACTIVE', '')), clean(b['LAST_PULL']), clean(b['VERSION'])))
+	lines.append('')
+	lines.append('COLLECTION\tVERSION\tSTATUS')
+	lines.append('----------\t-------\t------')
+	for c in collections:
+		lines.append('%s\t%s\t%s' % (clean(c['NAME']), clean(c['VERSION']), clean(c['STATUS'])))
+	lines.append('')
+	lines.append('DOMAIN\tALERTS_7D')
+	lines.append('------\t---------')
+	for domain, n in status['DOMAINS'].items():
+		lines.append('%s\t%d' % (clean(domain), n))
+print('\n'.join(lines))
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
+	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
+fi
+crowdsec_find
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" HCP_USERS_DIR="$HESTIA/data/users" python3 -I -c "$PY")
+rc=$?
+check_result "$rc" "$out"
+
+if [ "$format" = 'shell' ]; then
+	printf '%s\n' "$out" | column -t -s $'\t'
+else
+	printf '%s\n' "$out"
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

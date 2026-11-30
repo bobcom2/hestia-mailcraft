@@ -1,0 +1,221 @@
+#!/bin/bash
+# info: add a rule to the web firewall of a web domain
+# options: USER DOMAIN ACTION IP [COMMENT]
+#
+# example: v-add-web-firewall-rule admin acme.com block 203.0.113.0/24 scrapers
+# example: v-add-web-firewall-rule admin acme.com allow 203.0.113.7
+# example: v-add-web-firewall-rule admin acme.com block 2001:db8::/32
+#
+# This function adds an IPv4 or IPv6 address or CIDR range to the block list (ACTION block)
+# or to the allow list (ACTION allow) of one web domain of the user. Visitors from a blocked
+# address get 403 from nginx on that domain only; an allowed address is an exception inside
+# the blocked ranges of that domain (the most specific wins). Allowing never lifts a server-wide
+# ban by CrowdSec. An address can be in only one of the lists, once, and a domain has at most
+# 200 rules. The comment is kept to 100 characters, without quotes or control characters.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+rule_action=$3
+rule_ip=$4
+rule_comment=$5
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+# Checks the new rule and appends it with the next ID. Rules of domains the user no longer
+# has (see WEB_CONF) are dropped first, so they neither come back nor count toward the limit.
+# Exit 0: added (prints ID and IP); 2: invalid IP; 4: already there; 8: limit reached.
+# argv: DATA_FILE DOMAIN ACTION IP COMMENT TIME DATE WEB_CONF
+add_py='
+import ipaddress, os, re, sys, tempfile, unicodedata
+
+path, domain, action, value, comment, time, date, web_conf = sys.argv[1:9]
+KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
+IP_RE = re.compile(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$")
+MAX_RULES = 200
+
+
+def norm(value):
+	if not IP_RE.match(value):
+		return None
+	try:
+		net = ipaddress.ip_network(value, strict=False)
+	except ValueError:
+		return None
+	if net.version == 6 and net.prefixlen >= 96 and net.network_address.ipv4_mapped is not None:
+		net = ipaddress.ip_network("%s/%d" % (net.network_address.ipv4_mapped, net.prefixlen - 96))
+	if net.prefixlen == net.max_prefixlen:
+		return str(net.network_address)
+	return str(net)
+
+
+ip = norm(value.strip())
+if ip is None:
+	print("invalid IP format :: %s (an IPv4 or IPv6 address or CIDR range)" % value[:100])
+	sys.exit(2)
+
+# Comment: no quotes, backslashes or control characters, single spaces, 100 characters at most
+clean = []
+for ch in comment:
+	cat = unicodedata.category(ch)
+	if ch in "\x27\"`\\":
+		continue
+	clean.append(" " if cat[0] in "CZ" else ch)
+comment = " ".join("".join(clean).split())[:100].strip()
+
+try:
+	with open(path, encoding="utf-8", errors="replace") as f:
+		text = f.read()
+except FileNotFoundError:
+	text = ""
+
+# The web domains of the user; when web.conf cannot be read nothing is dropped
+try:
+	with open(web_conf, encoding="utf-8", errors="replace") as f:
+		domains = set(dict(KV.findall(l)).get("DOMAIN") for l in f.read().splitlines())
+	domains.discard(None)
+	domains.add(domain)
+except OSError:
+	domains = None
+
+last = 0
+count = 0
+kept = []
+for line in text.splitlines():
+	if not line.strip():
+		continue
+	r = dict(KV.findall(line))
+	if r.get("ID", "").isdigit():
+		last = max(last, int(r["ID"]))
+	if domains is not None and r and r.get("DOMAIN") not in domains:
+		continue
+	kept.append(line)
+	if r.get("DOMAIN") != domain:
+		continue
+	count += 1
+	if norm(r.get("IP", "")) == ip:
+		which = "block" if r.get("ACTION") == "block" else "allow"
+		print("%s is already in the %s list of %s" % (ip, which, domain))
+		sys.exit(4)
+if count >= MAX_RULES:
+	print("%s already has %d web firewall rules" % (domain, MAX_RULES))
+	sys.exit(8)
+
+rule = last + 1
+text = "".join(l + "\n" for l in kept)
+text +="ID=\x27%d\x27 DOMAIN=\x27%s\x27 ACTION=\x27%s\x27 IP=\x27%s\x27 COMMENT=\x27%s\x27 TIME=\x27%s\x27 DATE=\x27%s\x27\n" % (
+	rule, domain, action, ip, comment, time, date)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".web-firewall.")
+try:
+	with os.fdopen(fd, "w", encoding="utf-8") as f:
+		f.write(text)
+		os.fchmod(f.fileno(), 0o660)
+	os.replace(tmp, path)
+except BaseException:
+	if os.path.lexists(tmp):
+		os.unlink(tmp)
+	raise
+print("%d\t%s" % (rule, ip))
+'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '4' "$#" 'USER DOMAIN ACTION IP [COMMENT]'
+is_format_valid 'user' 'domain'
+if [ "$rule_action" != 'block' ] && [ "$rule_action" != 'allow' ]; then
+	check_result "$E_INVALID" "invalid action format :: $rule_action (block or allow)"
+fi
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+if [ "$PROXY_SYSTEM" != 'nginx' ] && [ "$WEB_SYSTEM" != 'nginx' ]; then
+	check_result "$E_DISABLED" "the web firewall needs nginx"
+fi
+if ! command -v python3 > /dev/null 2>&1; then
+	check_result "$E_NOTEXIST" "python3 is not installed"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+# Generating timestamp
+time_n_date=$(date +'%T %F')
+time=$(echo "$time_n_date" | cut -f 1 -d \ )
+date=$(echo "$time_n_date" | cut -f 2 -d \ )
+
+conf="$HESTIA/data/users/$user/web-firewall.conf"
+
+# One change to the rules at a time
+exec 9> /run/hestia-web-firewall-data.lock
+check_result $? "unable to create the web firewall lock file"
+flock -w 60 9
+check_result $? "unable to get the web firewall lock (timeout after 60s)"
+
+# Kept to put back when nginx doesn't take the rule
+backup=$(mktemp)
+had_conf='no'
+if [ -f "$conf" ]; then
+	cat "$conf" > "$backup"
+	had_conf='yes'
+fi
+
+out=$(python3 -I -c "$add_py" "$conf" "$domain" "$rule_action" "$rule_ip" "$rule_comment" "$time" "$date" "$HESTIA/data/users/$user/web.conf")
+rc=$?
+if [ "$rc" -ne 0 ]; then
+	rm -f "$backup"
+	case $rc in
+		2) check_result "$E_INVALID" "$out" ;;
+		4) check_result "$E_EXISTS" "$out" ;;
+		8) check_result "$E_LIMIT" "$out" ;;
+		*) check_result "$E_DISK" "the rule couldn't be written $out" ;;
+	esac
+fi
+rule_id=$(echo "$out" | cut -f 1)
+rule_ip=$(echo "$out" | cut -f 2)
+
+# The data lock is passed on (fd 9): the rebuild takes it through the same open file
+$BIN/v-rebuild-web-firewall
+rc=$?
+if [ "$rc" -ne 0 ]; then
+	if [ "$had_conf" = 'yes' ]; then
+		cat "$backup" > "$conf"
+	else
+		rm -f "$conf"
+	fi
+	rm -f "$backup"
+	check_result "$rc" "the web firewall couldn't be applied, the rule was not added" > /dev/null
+fi
+rm -f "$backup"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "$user" "Info" "Web" "Web firewall rule added (Domain: $domain, Action: $rule_action, IP: $rule_ip, ID: $rule_id)."
+log_event "$OK" "$ARGUMENTS"
+
+exit

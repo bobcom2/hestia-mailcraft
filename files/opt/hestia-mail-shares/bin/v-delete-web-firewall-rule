@@ -1,0 +1,131 @@
+#!/bin/bash
+# info: delete a rule from the web firewall of a web domain
+# options: USER ID
+#
+# example: v-delete-web-firewall-rule admin 3
+#
+# This function deletes one rule of the user's web firewall (see v-add-web-firewall-rule)
+# and applies the rest.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+id=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Takes the rule out. Exit 0: deleted (prints DOMAIN, ACTION and IP); 3: no such rule.
+# argv: DATA_FILE ID
+delete_py='
+import os, re, sys, tempfile
+
+path, rule = sys.argv[1:3]
+KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
+
+try:
+	with open(path, encoding="utf-8", errors="replace") as f:
+		lines = f.read().splitlines()
+except FileNotFoundError:
+	lines = []
+
+kept = []
+gone = None
+for line in lines:
+	r = dict(KV.findall(line))
+	if gone is None and r.get("ID") == rule:
+		gone = r
+		continue
+	if line.strip():
+		kept.append(line)
+if gone is None:
+	print("web firewall rule %s doesn\x27t exist" % rule)
+	sys.exit(3)
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".web-firewall.")
+try:
+	with os.fdopen(fd, "w", encoding="utf-8") as f:
+		f.write("".join(l + "\n" for l in kept))
+		os.fchmod(f.fileno(), 0o660)
+	os.replace(tmp, path)
+except BaseException:
+	if os.path.lexists(tmp):
+		os.unlink(tmp)
+	raise
+print("%s\t%s\t%s" % (gone.get("DOMAIN", ""), gone.get("ACTION", ""), gone.get("IP", "")))
+'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER ID'
+is_format_valid 'user' 'id'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+if ! command -v python3 > /dev/null 2>&1; then
+	check_result "$E_NOTEXIST" "python3 is not installed"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+conf="$HESTIA/data/users/$user/web-firewall.conf"
+if [ ! -f "$conf" ]; then
+	check_result "$E_NOTEXIST" "web firewall rule $id doesn't exist"
+fi
+
+# One change to the rules at a time
+exec 9> /run/hestia-web-firewall-data.lock
+check_result $? "unable to create the web firewall lock file"
+flock -w 60 9
+check_result $? "unable to get the web firewall lock (timeout after 60s)"
+
+# Kept to put back when nginx doesn't take the change
+backup=$(mktemp)
+cat "$conf" > "$backup"
+
+out=$(python3 -I -c "$delete_py" "$conf" "$id")
+rc=$?
+if [ "$rc" -ne 0 ]; then
+	rm -f "$backup"
+	case $rc in
+		3) check_result "$E_NOTEXIST" "$out" ;;
+		*) check_result "$E_DISK" "the rule couldn't be deleted $out" ;;
+	esac
+fi
+rule_domain=$(echo "$out" | cut -f 1)
+rule_action=$(echo "$out" | cut -f 2)
+rule_ip=$(echo "$out" | cut -f 3)
+
+# The data lock is passed on (fd 9): the rebuild takes it through the same open file
+$BIN/v-rebuild-web-firewall
+rc=$?
+if [ "$rc" -ne 0 ]; then
+	cat "$backup" > "$conf"
+	rm -f "$backup"
+	check_result "$rc" "the web firewall couldn't be applied, the rule was not deleted" > /dev/null
+fi
+rm -f "$backup"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "$user" "Info" "Web" "Web firewall rule deleted (Domain: $rule_domain, Action: $rule_action, IP: $rule_ip, ID: $id)."
+log_event "$OK" "$ARGUMENTS"
+
+exit

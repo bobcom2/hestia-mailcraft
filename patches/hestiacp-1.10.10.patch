@@ -1,3 +1,375 @@
+diff --git a/bin/v-add-crowdsec-allowlist b/bin/v-add-crowdsec-allowlist
+new file mode 100755
+index 0000000..35eecf2
+--- /dev/null
++++ b/bin/v-add-crowdsec-allowlist
+@@ -0,0 +1,178 @@
++#!/bin/bash
++# info: add an IP or range to the CrowdSec allowlist of the panel
++# options: VALUE [DESCRIPTION]
++#
++# example: v-add-crowdsec-allowlist 203.0.113.7 'office'
++# example: v-add-crowdsec-allowlist 2001:db8::/48
++#
++# This function adds an IP address or CIDR range to the CrowdSec allowlist "hestia" (made on
++# first use): CrowdSec then never bans it. Bans it has now are not lifted by this.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++value=$1
++description=$2
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++ALLOWLIST = 'hestia'
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def parse_value(value):
++	value = value.strip()
++	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	try:
++		net = ipaddress.ip_network(value, strict=False)
++	except ValueError:
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
++		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
++	if net.prefixlen == net.max_prefixlen:
++		return net, 'ip', str(net.network_address)
++	return net, 'range', str(net)
++
++
++def network(value):
++	try:
++		return ipaddress.ip_network(text(value).strip(), strict=False)
++	except ValueError:
++		return None
++
++
++def as_list(data, *keys):
++	if isinstance(data, list):
++		return data
++	if isinstance(data, dict):
++		for k in keys:
++			if isinstance(data.get(k), list):
++				return data[k]
++	return []
++
++
++def allowlist_items():
++	names = [text(a.get('name')) for a in as_list(cscli(['allowlists', 'list', '-o', 'json']), 'allowlists', 'items')
++		if isinstance(a, dict)]
++	if ALLOWLIST not in names:
++		return None
++	data = cscli(['allowlists', 'inspect', ALLOWLIST, '-o', 'json'])
++	if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and 'items' in data[0]:
++		data = data[0]
++	return [i for i in as_list(data, 'items', 'Items') if isinstance(i, dict)]
++
++
++net, scope, shown = parse_value(sys.argv[1])
++description = sys.argv[2]
++
++items = allowlist_items()
++if items is None:
++	cscli(['allowlists', 'create', ALLOWLIST, '-d', 'Allowed in the Hestia panel'], parse=False, timeout=60)
++	items = []
++for item in items:
++	if network(item.get('value')) == net:
++		fail(E_EXISTS, '%s is already in the allowlist' % shown)
++
++cscli(['allowlists', 'add', ALLOWLIST, shown, '-d', description], parse=False, timeout=60)
++print(shown)
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '1' "$#" 'VALUE [DESCRIPTION]'
++crowdsec_find
++
++if [ "$#" -lt 2 ] || [ -z "$description" ]; then
++	description='Added in the Hestia panel'
++fi
++if [ "${#description}" -gt 100 ] || [[ "$description" =~ [[:cntrl:]] ]] || [[ "$description" == -* ]]; then
++	check_result "$E_INVALID" "invalid description format :: at most 100 characters, no control characters"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++out=$(HCP_CSCLI="$CSCLI" python3 -I -c "$PY" "$value" "$description")
++check_result $? "$out"
++added=$(printf '%s\n' "$out" | tail -n 1)
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec: added $added to the allowlist."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-add-crowdsec-decision b/bin/v-add-crowdsec-decision
+new file mode 100755
+index 0000000..5ca1d8b
+--- /dev/null
++++ b/bin/v-add-crowdsec-decision
+@@ -0,0 +1,182 @@
++#!/bin/bash
++# info: ban an IP or range with CrowdSec
++# options: IP_OR_RANGE DURATION [REASON]
++#
++# example: v-add-crowdsec-decision 203.0.113.7 24h
++# example: v-add-crowdsec-decision 198.51.100.0/24 7d 'scraping'
++#
++# This function adds a local CrowdSec ban decision for an IP address or a CIDR range, for
++# DURATION (a number followed by m, h or d, at most 365d). It refuses private, loopback,
++# link-local and reserved addresses, too wide ranges, the server's own IPs (NAT public IPs
++# included) and ranges overlapping a Cloudflare proxy range (from the set_real_ip_from lines
++# of /etc/nginx/conf.d/cloudflare.inc).
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++value=$1
++duration=$2
++reason=$3
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT, E_FORBIDEN = 2, 3, 4, 12, 15, 10
++
++SPECIAL = {
++	4: ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
++		'192.0.0.0/24', '192.168.0.0/16', '198.18.0.0/15', '224.0.0.0/3'],
++	6: ['::/127', '::ffff:0:0/96', '64:ff9b:1::/48', '100::/64', 'fc00::/7', 'fe80::/10', 'ff00::/8'],
++}
++WIDEST = {4: 8, 6: 24}
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def parse_value(value, ban):
++	value = value.strip()
++	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	try:
++		net = ipaddress.ip_network(value, strict=False)
++	except ValueError:
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
++		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
++	if net.prefixlen == net.max_prefixlen:
++		scope, shown = 'ip', str(net.network_address)
++	else:
++		scope, shown = 'range', str(net)
++	if ban:
++		if net.prefixlen < WIDEST[net.version]:
++			fail(E_INVALID, 'range too wide :: %s (at most /%d)' % (shown, WIDEST[net.version]))
++		if net.is_private or net.is_loopback or net.is_link_local or net.is_multicast \
++				or net.is_unspecified or net.is_reserved \
++				or any(net.overlaps(ipaddress.ip_network(s)) for s in SPECIAL[net.version]):
++			fail(E_FORBIDEN, 'refusing to ban a private, loopback, link-local or reserved address :: %s' % shown)
++		for own in os.environ.get('HCP_SERVER_IPS', '').split():
++			try:
++				ip = ipaddress.ip_address(own.split('%')[0])
++			except ValueError:
++				continue
++			if ip.version == 6 and ip.ipv4_mapped:
++				ip = ip.ipv4_mapped
++			if ip.version == net.version and ip in net:
++				fail(E_FORBIDEN, "refusing to ban this server's own IP :: %s" % ip)
++		for cf in os.environ.get('HCP_CF_RANGES', '').split():
++			try:
++				cf_net = ipaddress.ip_network(cf, strict=False)
++			except ValueError:
++				continue
++			if cf_net.version == net.version and cf_net.overlaps(net):
++				fail(E_FORBIDEN, 'refusing to ban a Cloudflare proxy range :: %s (%s)' % (shown, cf_net))
++	return net, scope, shown
++
++
++net, scope, shown = parse_value(sys.argv[1], True)
++args = [os.environ['HCP_CSCLI'], 'decisions', 'add', '-i' if scope == 'ip' else '-r', shown,
++	'-d', sys.argv[2], '-R', sys.argv[3], '-t', 'ban']
++try:
++	r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
++except (OSError, subprocess.SubprocessError) as e:
++	fail(E_CONNECT, 'cscli could not be run: %s' % e)
++if r.returncode != 0:
++	lines = r.stdout.decode('utf-8', 'replace').strip().splitlines()
++	fail(E_CONNECT, "cscli couldn't add the decision: %s" % (lines[-1] if lines else 'exit code %d' % r.returncode))
++print(shown)
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '2' "$#" 'IP_OR_RANGE DURATION [REASON]'
++crowdsec_find
++
++if ! [[ "$duration" =~ ^([0-9]+)(m|h|d)$ ]] || [ "${#BASH_REMATCH[1]}" -gt 6 ]; then
++	check_result "$E_INVALID" "invalid duration format :: $duration (a number followed by m, h or d)"
++fi
++amount=$((10#${BASH_REMATCH[1]}))
++unit=${BASH_REMATCH[2]}
++case "$unit" in
++	m)
++		minutes=$amount
++		cs_duration="${amount}m"
++		;;
++	h)
++		minutes=$((amount * 60))
++		cs_duration="${amount}h"
++		;;
++	d)
++		minutes=$((amount * 1440))
++		cs_duration="$((amount * 24))h"
++		;;
++esac
++if [ "$minutes" -lt 1 ] || [ "$minutes" -gt 525600 ]; then
++	check_result "$E_INVALID" "invalid duration :: $duration (from 1m up to 365d)"
++fi
++
++if [ "$#" -lt 3 ] || [ -z "$reason" ]; then
++	reason='Banned in the Hestia panel'
++fi
++if [ "${#reason}" -gt 100 ] || [[ "$reason" =~ [[:cntrl:]] ]] || [[ "$reason" == -* ]]; then
++	check_result "$E_INVALID" "invalid reason format :: at most 100 characters, no control characters"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++nat_ips=$(cat "$HESTIA"/data/ips/* 2> /dev/null | grep -o "NAT='[^']*'" | cut -d "'" -f 2 | tr '\n' ' ')
++server_ips="$(hostname -I 2> /dev/null) $(ls "$HESTIA/data/ips/" 2> /dev/null | tr '\n' ' ') $nat_ips"
++cf_ranges=''
++if [ -f /etc/nginx/conf.d/cloudflare.inc ]; then
++	cf_ranges=$(sed -n 's/^[[:space:]]*set_real_ip_from[[:space:]]\+\([0-9A-Fa-f:./]\+\)[[:space:]]*;.*/\1/p' /etc/nginx/conf.d/cloudflare.inc | tr '\n' ' ')
++fi
++out=$(HCP_CSCLI="$CSCLI" HCP_SERVER_IPS="$server_ips" HCP_CF_RANGES="$cf_ranges" python3 -I -c "$PY" "$value" "$cs_duration" "$reason")
++check_result $? "$out"
++banned=$(printf '%s\n' "$out" | tail -n 1)
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Warning" "Firewall" "CrowdSec: banned $banned for $duration."
++log_event "$OK" "$ARGUMENTS"
++
++exit
 diff --git a/bin/v-add-mail-account-folder b/bin/v-add-mail-account-folder
 new file mode 100755
 index 0000000..962b6cf
@@ -609,6 +981,233 @@ index 0000000..3f0281e
 +	echo "Tachyon $version installed. Admin credentials saved in ~/.tachyon"
 +fi
 +log_event "$OK" "$ARGUMENTS"
+diff --git a/bin/v-add-web-firewall-rule b/bin/v-add-web-firewall-rule
+new file mode 100755
+index 0000000..a383cce
+--- /dev/null
++++ b/bin/v-add-web-firewall-rule
+@@ -0,0 +1,221 @@
++#!/bin/bash
++# info: add a rule to the web firewall of a web domain
++# options: USER DOMAIN ACTION IP [COMMENT]
++#
++# example: v-add-web-firewall-rule admin acme.com block 203.0.113.0/24 scrapers
++# example: v-add-web-firewall-rule admin acme.com allow 203.0.113.7
++# example: v-add-web-firewall-rule admin acme.com block 2001:db8::/32
++#
++# This function adds an IPv4 or IPv6 address or CIDR range to the block list (ACTION block)
++# or to the allow list (ACTION allow) of one web domain of the user. Visitors from a blocked
++# address get 403 from nginx on that domain only; an allowed address is an exception inside
++# the blocked ranges of that domain (the most specific wins). Allowing never lifts a server-wide
++# ban by CrowdSec. An address can be in only one of the lists, once, and a domain has at most
++# 200 rules. The comment is kept to 100 characters, without quotes or control characters.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++rule_action=$3
++rule_ip=$4
++rule_comment=$5
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++# Checks the new rule and appends it with the next ID. Rules of domains the user no longer
++# has (see WEB_CONF) are dropped first, so they neither come back nor count toward the limit.
++# Exit 0: added (prints ID and IP); 2: invalid IP; 4: already there; 8: limit reached.
++# argv: DATA_FILE DOMAIN ACTION IP COMMENT TIME DATE WEB_CONF
++add_py='
++import ipaddress, os, re, sys, tempfile, unicodedata
++
++path, domain, action, value, comment, time, date, web_conf = sys.argv[1:9]
++KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
++IP_RE = re.compile(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$")
++MAX_RULES = 200
++
++
++def norm(value):
++	if not IP_RE.match(value):
++		return None
++	try:
++		net = ipaddress.ip_network(value, strict=False)
++	except ValueError:
++		return None
++	if net.version == 6 and net.prefixlen >= 96 and net.network_address.ipv4_mapped is not None:
++		net = ipaddress.ip_network("%s/%d" % (net.network_address.ipv4_mapped, net.prefixlen - 96))
++	if net.prefixlen == net.max_prefixlen:
++		return str(net.network_address)
++	return str(net)
++
++
++ip = norm(value.strip())
++if ip is None:
++	print("invalid IP format :: %s (an IPv4 or IPv6 address or CIDR range)" % value[:100])
++	sys.exit(2)
++
++# Comment: no quotes, backslashes or control characters, single spaces, 100 characters at most
++clean = []
++for ch in comment:
++	cat = unicodedata.category(ch)
++	if ch in "\x27\"`\\":
++		continue
++	clean.append(" " if cat[0] in "CZ" else ch)
++comment = " ".join("".join(clean).split())[:100].strip()
++
++try:
++	with open(path, encoding="utf-8", errors="replace") as f:
++		text = f.read()
++except FileNotFoundError:
++	text = ""
++
++# The web domains of the user; when web.conf cannot be read nothing is dropped
++try:
++	with open(web_conf, encoding="utf-8", errors="replace") as f:
++		domains = set(dict(KV.findall(l)).get("DOMAIN") for l in f.read().splitlines())
++	domains.discard(None)
++	domains.add(domain)
++except OSError:
++	domains = None
++
++last = 0
++count = 0
++kept = []
++for line in text.splitlines():
++	if not line.strip():
++		continue
++	r = dict(KV.findall(line))
++	if r.get("ID", "").isdigit():
++		last = max(last, int(r["ID"]))
++	if domains is not None and r and r.get("DOMAIN") not in domains:
++		continue
++	kept.append(line)
++	if r.get("DOMAIN") != domain:
++		continue
++	count += 1
++	if norm(r.get("IP", "")) == ip:
++		which = "block" if r.get("ACTION") == "block" else "allow"
++		print("%s is already in the %s list of %s" % (ip, which, domain))
++		sys.exit(4)
++if count >= MAX_RULES:
++	print("%s already has %d web firewall rules" % (domain, MAX_RULES))
++	sys.exit(8)
++
++rule = last + 1
++text = "".join(l + "\n" for l in kept)
++text +="ID=\x27%d\x27 DOMAIN=\x27%s\x27 ACTION=\x27%s\x27 IP=\x27%s\x27 COMMENT=\x27%s\x27 TIME=\x27%s\x27 DATE=\x27%s\x27\n" % (
++	rule, domain, action, ip, comment, time, date)
++fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".web-firewall.")
++try:
++	with os.fdopen(fd, "w", encoding="utf-8") as f:
++		f.write(text)
++		os.fchmod(f.fileno(), 0o660)
++	os.replace(tmp, path)
++except BaseException:
++	if os.path.lexists(tmp):
++		os.unlink(tmp)
++	raise
++print("%d\t%s" % (rule, ip))
++'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '4' "$#" 'USER DOMAIN ACTION IP [COMMENT]'
++is_format_valid 'user' 'domain'
++if [ "$rule_action" != 'block' ] && [ "$rule_action" != 'allow' ]; then
++	check_result "$E_INVALID" "invalid action format :: $rule_action (block or allow)"
++fi
++is_object_valid 'user' 'USER' "$user"
++is_object_unsuspended 'user' 'USER' "$user"
++is_object_valid 'web' 'DOMAIN' "$domain"
++if [ "$PROXY_SYSTEM" != 'nginx' ] && [ "$WEB_SYSTEM" != 'nginx' ]; then
++	check_result "$E_DISABLED" "the web firewall needs nginx"
++fi
++if ! command -v python3 > /dev/null 2>&1; then
++	check_result "$E_NOTEXIST" "python3 is not installed"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++# Generating timestamp
++time_n_date=$(date +'%T %F')
++time=$(echo "$time_n_date" | cut -f 1 -d \ )
++date=$(echo "$time_n_date" | cut -f 2 -d \ )
++
++conf="$HESTIA/data/users/$user/web-firewall.conf"
++
++# One change to the rules at a time
++exec 9> /run/hestia-web-firewall-data.lock
++check_result $? "unable to create the web firewall lock file"
++flock -w 60 9
++check_result $? "unable to get the web firewall lock (timeout after 60s)"
++
++# Kept to put back when nginx doesn't take the rule
++backup=$(mktemp)
++had_conf='no'
++if [ -f "$conf" ]; then
++	cat "$conf" > "$backup"
++	had_conf='yes'
++fi
++
++out=$(python3 -I -c "$add_py" "$conf" "$domain" "$rule_action" "$rule_ip" "$rule_comment" "$time" "$date" "$HESTIA/data/users/$user/web.conf")
++rc=$?
++if [ "$rc" -ne 0 ]; then
++	rm -f "$backup"
++	case $rc in
++		2) check_result "$E_INVALID" "$out" ;;
++		4) check_result "$E_EXISTS" "$out" ;;
++		8) check_result "$E_LIMIT" "$out" ;;
++		*) check_result "$E_DISK" "the rule couldn't be written $out" ;;
++	esac
++fi
++rule_id=$(echo "$out" | cut -f 1)
++rule_ip=$(echo "$out" | cut -f 2)
++
++# The data lock is passed on (fd 9): the rebuild takes it through the same open file
++$BIN/v-rebuild-web-firewall
++rc=$?
++if [ "$rc" -ne 0 ]; then
++	if [ "$had_conf" = 'yes' ]; then
++		cat "$backup" > "$conf"
++	else
++		rm -f "$conf"
++	fi
++	rm -f "$backup"
++	check_result "$rc" "the web firewall couldn't be applied, the rule was not added" > /dev/null
++fi
++rm -f "$backup"
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Web" "Web firewall rule added (Domain: $domain, Action: $rule_action, IP: $rule_ip, ID: $rule_id)."
++log_event "$OK" "$ARGUMENTS"
++
++exit
 diff --git a/bin/v-change-mail-account-name b/bin/v-change-mail-account-name
 new file mode 100755
 index 0000000..fef63a5
@@ -853,6 +1452,352 @@ index b4bb43a..d4e146f 100755
  
  	if [ -f "$HESTIA/data/firewall/rules.conf" ]; then
  		sed -i "/COMMENT='HESTIA'/c\RULE='2' ACTION='ACCEPT' PROTOCOL='TCP' PORT='$PORT' IP='0.0.0.0/0' COMMENT='HESTIA' SUSPENDED='no' TIME='07:40:16' DATE='2014-05-25'" "$HESTIA/data/firewall/rules.conf"
+diff --git a/bin/v-delete-crowdsec-allowlist b/bin/v-delete-crowdsec-allowlist
+new file mode 100755
+index 0000000..4251f91
+--- /dev/null
++++ b/bin/v-delete-crowdsec-allowlist
+@@ -0,0 +1,164 @@
++#!/bin/bash
++# info: remove an IP or range from the CrowdSec allowlist of the panel
++# options: VALUE
++#
++# example: v-delete-crowdsec-allowlist 203.0.113.7
++#
++# This function removes an IP address or CIDR range from the CrowdSec allowlist "hestia".
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++value=$1
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++ALLOWLIST = 'hestia'
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def parse_value(value):
++	value = value.strip()
++	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	try:
++		net = ipaddress.ip_network(value, strict=False)
++	except ValueError:
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
++		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
++	if net.prefixlen == net.max_prefixlen:
++		return net, 'ip', str(net.network_address)
++	return net, 'range', str(net)
++
++
++def network(value):
++	try:
++		return ipaddress.ip_network(text(value).strip(), strict=False)
++	except ValueError:
++		return None
++
++
++def as_list(data, *keys):
++	if isinstance(data, list):
++		return data
++	if isinstance(data, dict):
++		for k in keys:
++			if isinstance(data.get(k), list):
++				return data[k]
++	return []
++
++
++def allowlist_items():
++	names = [text(a.get('name')) for a in as_list(cscli(['allowlists', 'list', '-o', 'json']), 'allowlists', 'items')
++		if isinstance(a, dict)]
++	if ALLOWLIST not in names:
++		return None
++	data = cscli(['allowlists', 'inspect', ALLOWLIST, '-o', 'json'])
++	if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and 'items' in data[0]:
++		data = data[0]
++	return [i for i in as_list(data, 'items', 'Items') if isinstance(i, dict)]
++
++
++net, scope, shown = parse_value(sys.argv[1])
++
++stored = [text(i.get('value')) for i in allowlist_items() or [] if network(i.get('value')) == net]
++stored = [s for s in stored if s and not s.startswith('-')]
++if not stored:
++	fail(E_NOTEXIST, '%s is not in the allowlist' % shown)
++
++cscli(['allowlists', 'remove', ALLOWLIST] + stored, parse=False, timeout=60)
++print(shown)
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '1' "$#" 'VALUE'
++crowdsec_find
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++out=$(HCP_CSCLI="$CSCLI" python3 -I -c "$PY" "$value")
++check_result $? "$out"
++removed=$(printf '%s\n' "$out" | tail -n 1)
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec: removed $removed from the allowlist."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-delete-crowdsec-decision b/bin/v-delete-crowdsec-decision
+new file mode 100755
+index 0000000..e9c684e
+--- /dev/null
++++ b/bin/v-delete-crowdsec-decision
+@@ -0,0 +1,170 @@
++#!/bin/bash
++# info: delete CrowdSec decisions for an IP or range
++# options: IP_OR_RANGE [MODE]
++#
++# example: v-delete-crowdsec-decision 203.0.113.7
++# example: v-delete-crowdsec-decision 198.51.100.0/24
++# example: v-delete-crowdsec-decision 203.0.113.7 self
++#
++# This function deletes the active CrowdSec decisions made for exactly this IP address or
++# CIDR range (whatever their origin). Decisions for wider ranges that contain it are kept.
++# With MODE 'self' (a user unblocking their own IP) only the decisions raised by a CrowdSec
++# scenario (origin crowdsec) are deleted, never those added with cscli, from the console or
++# from the community blocklists (CAPI and lists); it fails when there are none.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++value=$1
++mode=$2
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def parse_value(value):
++	value = value.strip()
++	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	try:
++		net = ipaddress.ip_network(value, strict=False)
++	except ValueError:
++		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
++	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
++		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
++	if net.prefixlen == net.max_prefixlen:
++		return net, 'ip', str(net.network_address)
++	return net, 'range', str(net)
++
++
++def network(value):
++	try:
++		return ipaddress.ip_network(text(value).strip(), strict=False)
++	except ValueError:
++		return None
++
++
++net, scope, shown = parse_value(sys.argv[1])
++self_mode = os.environ.get('HCP_MODE') == 'self'
++
++# Every active decision on exactly this value: any origin for the admin, only those raised
++# by a scenario (origin crowdsec) for self mode
++args = ['decisions', 'list', '-o', 'json', '--limit', '0', '-i' if scope == 'ip' else '-r', shown]
++if not self_mode:
++	args.insert(4, '-a')
++alerts = cscli(args) or []
++ids = []
++for alert in alerts if isinstance(alerts, list) else []:
++	if not isinstance(alert, dict):
++		continue
++	for d in alert.get('decisions') or []:
++		if not isinstance(d, dict) or text(d.get('scope')).lower() not in ('ip', 'range'):
++			continue
++		if self_mode and text(d.get('origin')).lower() != 'crowdsec':
++			continue
++		key = text(d.get('id'))
++		if key.isdigit() and network(d.get('value')) == net and key not in ids:
++			ids.append(key)
++if not ids:
++	fail(E_NOTEXIST, 'no CrowdSec decision for %s' % shown)
++
++for key in ids:
++	cscli(['decisions', 'delete', '--id', key], parse=False, timeout=60)
++print(shown)
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '1' "$#" 'IP_OR_RANGE [MODE]'
++if [ -n "$mode" ] && [ "$mode" != 'self' ]; then
++	check_result "$E_INVALID" "invalid mode :: $mode (self or empty)"
++fi
++crowdsec_find
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++out=$(HCP_CSCLI="$CSCLI" HCP_MODE="$mode" python3 -I -c "$PY" "$value")
++check_result $? "$out"
++deleted=$(printf '%s\n' "$out" | tail -n 1)
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec: removed the decisions for $deleted."
++log_event "$OK" "$ARGUMENTS"
++
++exit
 diff --git a/bin/v-delete-mail-account b/bin/v-delete-mail-account
 index c45e990..bdeaf54 100755
 --- a/bin/v-delete-mail-account
@@ -1194,6 +2139,1461 @@ index 0000000..9f6ffbb
 +
 +$BIN/v-log-action "system" "Info" "Plugins" "Tachyon removed (Version: $version)."
 +log_event "$OK" "$ARGUMENTS"
+diff --git a/bin/v-delete-web-firewall-rule b/bin/v-delete-web-firewall-rule
+new file mode 100755
+index 0000000..e483dd7
+--- /dev/null
++++ b/bin/v-delete-web-firewall-rule
+@@ -0,0 +1,131 @@
++#!/bin/bash
++# info: delete a rule from the web firewall of a web domain
++# options: USER ID
++#
++# example: v-delete-web-firewall-rule admin 3
++#
++# This function deletes one rule of the user's web firewall (see v-add-web-firewall-rule)
++# and applies the rest.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++id=$2
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Takes the rule out. Exit 0: deleted (prints DOMAIN, ACTION and IP); 3: no such rule.
++# argv: DATA_FILE ID
++delete_py='
++import os, re, sys, tempfile
++
++path, rule = sys.argv[1:3]
++KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
++
++try:
++	with open(path, encoding="utf-8", errors="replace") as f:
++		lines = f.read().splitlines()
++except FileNotFoundError:
++	lines = []
++
++kept = []
++gone = None
++for line in lines:
++	r = dict(KV.findall(line))
++	if gone is None and r.get("ID") == rule:
++		gone = r
++		continue
++	if line.strip():
++		kept.append(line)
++if gone is None:
++	print("web firewall rule %s doesn\x27t exist" % rule)
++	sys.exit(3)
++
++fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".web-firewall.")
++try:
++	with os.fdopen(fd, "w", encoding="utf-8") as f:
++		f.write("".join(l + "\n" for l in kept))
++		os.fchmod(f.fileno(), 0o660)
++	os.replace(tmp, path)
++except BaseException:
++	if os.path.lexists(tmp):
++		os.unlink(tmp)
++	raise
++print("%s\t%s\t%s" % (gone.get("DOMAIN", ""), gone.get("ACTION", ""), gone.get("IP", "")))
++'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '2' "$#" 'USER ID'
++is_format_valid 'user' 'id'
++is_object_valid 'user' 'USER' "$user"
++is_object_unsuspended 'user' 'USER' "$user"
++if ! command -v python3 > /dev/null 2>&1; then
++	check_result "$E_NOTEXIST" "python3 is not installed"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++conf="$HESTIA/data/users/$user/web-firewall.conf"
++if [ ! -f "$conf" ]; then
++	check_result "$E_NOTEXIST" "web firewall rule $id doesn't exist"
++fi
++
++# One change to the rules at a time
++exec 9> /run/hestia-web-firewall-data.lock
++check_result $? "unable to create the web firewall lock file"
++flock -w 60 9
++check_result $? "unable to get the web firewall lock (timeout after 60s)"
++
++# Kept to put back when nginx doesn't take the change
++backup=$(mktemp)
++cat "$conf" > "$backup"
++
++out=$(python3 -I -c "$delete_py" "$conf" "$id")
++rc=$?
++if [ "$rc" -ne 0 ]; then
++	rm -f "$backup"
++	case $rc in
++		3) check_result "$E_NOTEXIST" "$out" ;;
++		*) check_result "$E_DISK" "the rule couldn't be deleted $out" ;;
++	esac
++fi
++rule_domain=$(echo "$out" | cut -f 1)
++rule_action=$(echo "$out" | cut -f 2)
++rule_ip=$(echo "$out" | cut -f 3)
++
++# The data lock is passed on (fd 9): the rebuild takes it through the same open file
++$BIN/v-rebuild-web-firewall
++rc=$?
++if [ "$rc" -ne 0 ]; then
++	cat "$backup" > "$conf"
++	rm -f "$backup"
++	check_result "$rc" "the web firewall couldn't be applied, the rule was not deleted" > /dev/null
++fi
++rm -f "$backup"
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Web" "Web firewall rule deleted (Domain: $rule_domain, Action: $rule_action, IP: $rule_ip, ID: $id)."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-list-crowdsec-alerts b/bin/v-list-crowdsec-alerts
+new file mode 100755
+index 0000000..a430f14
+--- /dev/null
++++ b/bin/v-list-crowdsec-alerts
+@@ -0,0 +1,320 @@
++#!/bin/bash
++# info: list recent CrowdSec alerts
++# options: [USER] [FORMAT]
++#
++# example: v-list-crowdsec-alerts
++# example: v-list-crowdsec-alerts '' json
++# example: v-list-crowdsec-alerts alice json
++#
++# This function lists the CrowdSec alerts of the last 7 days raised on this server, newest
++# first and at most 300, with the web domain they came from (taken from the log file the
++# events were read from) and whether the IP is banned now. The community blocklist updates
++# (CAPI and lists) are left out. With USER only the alerts on one of that user's web
++# domains are listed.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Argument definition (by count: Hestia's includes may set $user themselves)
++cs_user=''
++format='shell'
++if [ "$#" -ge 2 ]; then
++	cs_user=$1
++	format=$2
++elif [ "$#" -eq 1 ]; then
++	case "$1" in
++		json | plain | shell)
++			if [ -d "$HESTIA/data/users/$1" ]; then
++				cs_user=$1
++			else
++				format=$1
++			fi
++			;;
++		*) cs_user=$1 ;;
++	esac
++fi
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def known_domains():
++	# User mode: the user's domains (HCP_DOMAINS); admin mode: every user's web domains and aliases
++	if os.environ.get('HCP_USER_MODE') == '1':
++		return set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
++	found = set()
++	users = os.environ.get('HCP_USERS_DIR', '')
++	try:
++		names = sorted(os.listdir(users)) if users else []
++	except OSError:
++		names = []
++	for name in names:
++		try:
++			with open(os.path.join(users, name, 'web.conf'), encoding='utf-8', errors='replace') as f:
++				conf = f.read()
++		except OSError:
++			continue
++		for m in re.finditer(r"(?:^|\s)(DOMAIN|ALIAS)='([^']*)'", conf, re.M):
++			for d in m.group(2).split(','):
++				if d.strip():
++					found.add(d.strip().lower())
++	return found
++
++
++KNOWN = known_domains()
++
++
++def log_domain(path):
++	# Both readings of the log name (<domain>.log, <domain>.error.log): the one that is a known
++	# domain wins; an unknown one is kept (as <name>.log) for the admin only
++	if '/domains/' not in path:
++		return ''
++	base = path.rsplit('/', 1)[-1].lower()
++	candidates = []
++	if base.endswith('.log') and len(base) > len('.log'):
++		candidates.append(base[:-len('.log')])
++	if base.endswith('.error.log') and len(base) > len('.error.log'):
++		candidates.append(base[:-len('.error.log')])
++	for c in candidates:
++		if c in KNOWN:
++			return c
++	if candidates and os.environ.get('HCP_USER_MODE') != '1':
++		return candidates[0]
++	return ''
++
++
++def metas(alert):
++	for m in alert.get('meta') or []:
++		yield m
++	for event in alert.get('events') or []:
++		if isinstance(event, dict):
++			for m in event.get('meta') or []:
++				yield m
++
++
++def alert_domains(alert):
++	found = []
++	for m in metas(alert):
++		if isinstance(m, dict) and m.get('key') == 'datasource_path':
++			domain = log_domain(text(m.get('value')))
++			if domain and domain not in found:
++				found.append(domain)
++	return found
++
++
++def meta_value(alert, key):
++	for m in metas(alert):
++		if isinstance(m, dict) and m.get('key') == key and text(m.get('value')):
++			return text(m.get('value'))
++	return ''
++
++
++def is_local(origin):
++	return text(origin).lower() not in ('capi', 'lists')
++
++
++def number(value):
++	try:
++		return int(value)
++	except (TypeError, ValueError):
++		return 0
++
++
++def network(value):
++	try:
++		return ipaddress.ip_network(text(value).strip(), strict=False)
++	except ValueError:
++		return None
++
++
++def emit(rows, cols, fmt):
++	if fmt == 'json':
++		print(json.dumps(rows, indent=4))
++		return
++	lines = []
++	if fmt == 'shell':
++		lines.append('\t'.join(cols))
++		lines.append('\t'.join('-' * len(c) for c in cols))
++	for row in rows:
++		values = []
++		for c in cols:
++			v = row.get(c, '')
++			if isinstance(v, list):
++				v = ','.join(v)
++			v = re.sub(r'[\t\r\n]+', ' ', text(v))
++			if fmt == 'shell' and v == '':
++				v = '-'
++			values.append(v)
++		lines.append('\t'.join(values))
++	if lines:
++		print('\n'.join(lines))
++
++
++user_mode = os.environ.get('HCP_USER_MODE') == '1'
++mine = set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
++
++alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '3000' if user_mode else '600', '--since', '168h']) or []
++if not isinstance(alerts, list):
++	alerts = []
++
++# What is banned now (local decisions)
++banned = []
++for alert in cscli(['decisions', 'list', '-o', 'json', '--limit', '0']) or []:
++	if not isinstance(alert, dict):
++		continue
++	for d in alert.get('decisions') or []:
++		if isinstance(d, dict) and is_local(d.get('origin')) and text(d.get('type')).lower() == 'ban':
++			net = network(d.get('value'))
++			if net is not None:
++				banned.append(net)
++
++
++def is_banned(value):
++	net = network(value)
++	if net is None:
++		return False
++	for b in banned:
++		if b.version == net.version and net.subnet_of(b):
++			return True
++	return False
++
++
++rows = []
++for alert in alerts:
++	if not isinstance(alert, dict):
++		continue
++	source = alert.get('source') or {}
++	if text(source.get('scope')).lower() not in ('ip', 'range'):
++		continue
++	if any(isinstance(d, dict) and not is_local(d.get('origin')) for d in alert.get('decisions') or []):
++		continue
++	domains = alert_domains(alert)
++	if user_mode:
++		domains = [d for d in domains if d in mine]
++		if not domains:
++			continue
++	ip = text(source.get('ip') or source.get('value') or source.get('range'))
++	service = meta_value(alert, 'service')
++	if not service and domains:
++		service = 'http'
++	rows.append({
++		'ID': text(alert.get('id')),
++		'TIME': text(alert.get('created_at')),
++		'IP': ip,
++		'COUNTRY': text(source.get('cn')),
++		'AS': text(source.get('as_name')),
++		'SCENARIO': text(alert.get('scenario')),
++		'SERVICE': service,
++		'DOMAIN': domains[0] if domains else '',
++		'EVENTS': text(alert.get('events_count')),
++		'BANNED': 'yes' if is_banned(ip) else 'no',
++	})
++
++rows.sort(key=lambda r: (r['TIME'], number(r['ID'])), reverse=True)
++emit(rows[:300], ['ID', 'TIME', 'IP', 'COUNTRY', 'AS', 'SCENARIO', 'SERVICE', 'DOMAIN', 'EVENTS', 'BANNED'], os.environ['HCP_FORMAT'])
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
++	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
++fi
++user_mode=0
++domains=''
++if [ -n "$cs_user" ]; then
++	user=$cs_user
++	is_format_valid 'user'
++	is_object_valid 'user' 'USER' "$user"
++	user_mode=1
++fi
++crowdsec_find
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++if [ "$user_mode" = 1 ]; then
++	domains=$("$BIN/v-list-web-domains" "$user" plain | awk -F '\t' '{ print $1; n = split($8, a, ","); for (i = 1; i <= n; i++) print a[i] }')
++fi
++
++out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" HCP_USER_MODE="$user_mode" HCP_DOMAINS="$domains" HCP_USERS_DIR="$HESTIA/data/users" python3 -I -c "$PY")
++rc=$?
++check_result "$rc" "$out"
++
++if [ "$format" = 'shell' ]; then
++	printf '%s\n' "$out" | column -t -s $'\t'
++elif [ -n "$out" ]; then
++	printf '%s\n' "$out"
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-list-crowdsec-allowlist b/bin/v-list-crowdsec-allowlist
+new file mode 100755
+index 0000000..e99d1eb
+--- /dev/null
++++ b/bin/v-list-crowdsec-allowlist
+@@ -0,0 +1,168 @@
++#!/bin/bash
++# info: list the CrowdSec allowlist of the panel
++# options: [FORMAT]
++#
++# example: v-list-crowdsec-allowlist json
++#
++# This function lists the IPs and ranges in the CrowdSec allowlist "hestia": CrowdSec never
++# bans them. The list is empty until something is added to it.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++format=${1-shell}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++ALLOWLIST = 'hestia'
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def as_list(data, *keys):
++	if isinstance(data, list):
++		return data
++	if isinstance(data, dict):
++		for k in keys:
++			if isinstance(data.get(k), list):
++				return data[k]
++	return []
++
++
++def no_date(value):
++	value = text(value)
++	return '' if value.startswith('0001-01-01') else value
++
++
++def allowlist_items():
++	names = [text(a.get('name')) for a in as_list(cscli(['allowlists', 'list', '-o', 'json']), 'allowlists', 'items')
++		if isinstance(a, dict)]
++	if ALLOWLIST not in names:
++		return None
++	data = cscli(['allowlists', 'inspect', ALLOWLIST, '-o', 'json'])
++	if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict) and 'items' in data[0]:
++		data = data[0]
++	return [i for i in as_list(data, 'items', 'Items') if isinstance(i, dict)]
++
++
++def emit(rows, cols, fmt):
++	if fmt == 'json':
++		print(json.dumps(rows, indent=4))
++		return
++	lines = []
++	if fmt == 'shell':
++		lines.append('\t'.join(cols))
++		lines.append('\t'.join('-' * len(c) for c in cols))
++	for row in rows:
++		values = []
++		for c in cols:
++			v = re.sub(r'[\t\r\n]+', ' ', text(row.get(c, '')))
++			if fmt == 'shell' and v == '':
++				v = '-'
++			values.append(v)
++		lines.append('\t'.join(values))
++	if lines:
++		print('\n'.join(lines))
++
++
++rows = []
++for item in allowlist_items() or []:
++	rows.append({
++		'VALUE': text(item.get('value')),
++		'DESCRIPTION': text(item.get('description')),
++		'CREATED': no_date(item.get('created_at')),
++		'EXPIRATION': no_date(item.get('expiration')),
++	})
++emit(rows, ['VALUE', 'DESCRIPTION', 'CREATED', 'EXPIRATION'], os.environ['HCP_FORMAT'])
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
++	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
++fi
++crowdsec_find
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" python3 -I -c "$PY")
++rc=$?
++check_result "$rc" "$out"
++
++if [ "$format" = 'shell' ]; then
++	printf '%s\n' "$out" | column -t -s $'\t'
++elif [ -n "$out" ]; then
++	printf '%s\n' "$out"
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-list-crowdsec-decisions b/bin/v-list-crowdsec-decisions
+new file mode 100755
+index 0000000..1492551
+--- /dev/null
++++ b/bin/v-list-crowdsec-decisions
+@@ -0,0 +1,296 @@
++#!/bin/bash
++# info: list active local CrowdSec decisions
++# options: [USER] [FORMAT]
++#
++# example: v-list-crowdsec-decisions
++# example: v-list-crowdsec-decisions '' json
++# example: v-list-crowdsec-decisions alice json
++#
++# This function lists the active CrowdSec decisions (bans) made on this server: the
++# community blocklists (CAPI and lists) are left out. With USER only the decisions whose
++# alert came from requests to one of that user's web domains are listed, and only that
++# user's domains are named.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Argument definition (by count: Hestia's includes may set $user themselves)
++cs_user=''
++format='shell'
++if [ "$#" -ge 2 ]; then
++	cs_user=$1
++	format=$2
++elif [ "$#" -eq 1 ]; then
++	case "$1" in
++		json | plain | shell)
++			if [ -d "$HESTIA/data/users/$1" ]; then
++				cs_user=$1
++			else
++				format=$1
++			fi
++			;;
++		*) cs_user=$1 ;;
++	esac
++fi
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def known_domains():
++	# User mode: the user's domains (HCP_DOMAINS); admin mode: every user's web domains and aliases
++	if os.environ.get('HCP_USER_MODE') == '1':
++		return set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
++	found = set()
++	users = os.environ.get('HCP_USERS_DIR', '')
++	try:
++		names = sorted(os.listdir(users)) if users else []
++	except OSError:
++		names = []
++	for name in names:
++		try:
++			with open(os.path.join(users, name, 'web.conf'), encoding='utf-8', errors='replace') as f:
++				conf = f.read()
++		except OSError:
++			continue
++		for m in re.finditer(r"(?:^|\s)(DOMAIN|ALIAS)='([^']*)'", conf, re.M):
++			for d in m.group(2).split(','):
++				if d.strip():
++					found.add(d.strip().lower())
++	return found
++
++
++KNOWN = known_domains()
++
++
++def log_domain(path):
++	# Both readings of the log name (<domain>.log, <domain>.error.log): the one that is a known
++	# domain wins; an unknown one is kept (as <name>.log) for the admin only
++	if '/domains/' not in path:
++		return ''
++	base = path.rsplit('/', 1)[-1].lower()
++	candidates = []
++	if base.endswith('.log') and len(base) > len('.log'):
++		candidates.append(base[:-len('.log')])
++	if base.endswith('.error.log') and len(base) > len('.error.log'):
++		candidates.append(base[:-len('.error.log')])
++	for c in candidates:
++		if c in KNOWN:
++			return c
++	if candidates and os.environ.get('HCP_USER_MODE') != '1':
++		return candidates[0]
++	return ''
++
++
++def metas(alert):
++	for m in alert.get('meta') or []:
++		yield m
++	for event in alert.get('events') or []:
++		if isinstance(event, dict):
++			for m in event.get('meta') or []:
++				yield m
++
++
++def alert_domains(alert):
++	found = []
++	for m in metas(alert):
++		if isinstance(m, dict) and m.get('key') == 'datasource_path':
++			domain = log_domain(text(m.get('value')))
++			if domain and domain not in found:
++				found.append(domain)
++	return found
++
++
++def is_local(origin):
++	return text(origin).lower() not in ('capi', 'lists')
++
++
++def duration(value):
++	return re.sub(r'\.[0-9]+s$', 's', text(value))
++
++
++def number(value):
++	try:
++		return int(value)
++	except (TypeError, ValueError):
++		return 0
++
++
++def emit(rows, cols, fmt):
++	if fmt == 'json':
++		print(json.dumps(rows, indent=4))
++		return
++	lines = []
++	if fmt == 'shell':
++		lines.append('\t'.join(cols))
++		lines.append('\t'.join('-' * len(c) for c in cols))
++	for row in rows:
++		values = []
++		for c in cols:
++			v = row.get(c, '')
++			if isinstance(v, list):
++				v = ','.join(v)
++			v = re.sub(r'[\t\r\n]+', ' ', text(v))
++			if fmt == 'shell' and v == '':
++				v = '-'
++			values.append(v)
++		lines.append('\t'.join(values))
++	if lines:
++		print('\n'.join(lines))
++
++
++user_mode = os.environ.get('HCP_USER_MODE') == '1'
++mine = set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
++
++alerts = cscli(['decisions', 'list', '-o', 'json', '--limit', '0']) or []
++if not isinstance(alerts, list):
++	alerts = []
++
++rows = []
++seen = set()
++inspected = 0
++for alert in alerts:
++	if not isinstance(alert, dict):
++		continue
++	decisions = [d for d in alert.get('decisions') or [] if isinstance(d, dict) and is_local(d.get('origin'))]
++	if not decisions:
++		continue
++	domains = alert_domains(alert)
++	# Alerts listed with their decisions may come without events: look them up (a few)
++	if not domains and not alert.get('events') and alert.get('id') is not None and inspected < 50 \
++			and any(text(d.get('origin')).lower() == 'crowdsec' for d in decisions):
++		inspected += 1
++		full = cscli(['alerts', 'inspect', text(alert.get('id')), '-o', 'json'], timeout=30, strict=False)
++		if isinstance(full, dict):
++			domains = alert_domains(full)
++	if user_mode:
++		domains = [d for d in domains if d in mine]
++		if not domains:
++			continue
++	source = alert.get('source') or {}
++	for d in decisions:
++		key = text(d.get('id'))
++		if key in seen:
++			continue
++		seen.add(key)
++		rows.append({
++			'ID': key,
++			'IP': text(d.get('value')),
++			'SCOPE': text(d.get('scope')),
++			'TYPE': text(d.get('type')),
++			'REASON': text(d.get('scenario')),
++			'ORIGIN': text(d.get('origin')),
++			'COUNTRY': text(source.get('cn')),
++			'AS': text(source.get('as_name')),
++			'DURATION': duration(d.get('duration')),
++			'DOMAINS': domains,
++		})
++
++rows.sort(key=lambda r: number(r['ID']), reverse=True)
++emit(rows, ['ID', 'IP', 'SCOPE', 'TYPE', 'REASON', 'ORIGIN', 'COUNTRY', 'AS', 'DURATION', 'DOMAINS'], os.environ['HCP_FORMAT'])
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
++	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
++fi
++user_mode=0
++domains=''
++if [ -n "$cs_user" ]; then
++	user=$cs_user
++	is_format_valid 'user'
++	is_object_valid 'user' 'USER' "$user"
++	user_mode=1
++fi
++crowdsec_find
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++if [ "$user_mode" = 1 ]; then
++	domains=$("$BIN/v-list-web-domains" "$user" plain | awk -F '\t' '{ print $1; n = split($8, a, ","); for (i = 1; i <= n; i++) print a[i] }')
++fi
++
++out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" HCP_USER_MODE="$user_mode" HCP_DOMAINS="$domains" HCP_USERS_DIR="$HESTIA/data/users" python3 -I -c "$PY")
++rc=$?
++check_result "$rc" "$out"
++
++if [ "$format" = 'shell' ]; then
++	printf '%s\n' "$out" | column -t -s $'\t'
++elif [ -n "$out" ]; then
++	printf '%s\n' "$out"
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-list-crowdsec-ip b/bin/v-list-crowdsec-ip
+new file mode 100755
+index 0000000..f0f7746
+--- /dev/null
++++ b/bin/v-list-crowdsec-ip
+@@ -0,0 +1,201 @@
++#!/bin/bash
++# info: list the active CrowdSec decisions on one IP
++# options: IP [FORMAT]
++#
++# example: v-list-crowdsec-ip 203.0.113.7
++# example: v-list-crowdsec-ip 203.0.113.7 json
++#
++# This function lists the active CrowdSec decisions made for exactly this IP address (not
++# for ranges containing it). The community blocklists (CAPI and lists) are left out. It is
++# a cheap lookup, used to tell a panel visitor whether their own IP is blocked.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++value=$1
++format=${2-shell}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import ipaddress
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def parse_ip(value):
++	value = value.strip()
++	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:.]+', value):
++		fail(E_INVALID, 'invalid IP format :: %s' % value)
++	try:
++		ip = ipaddress.ip_address(value)
++	except ValueError:
++		fail(E_INVALID, 'invalid IP format :: %s' % value)
++	if ip.version == 6 and ip.ipv4_mapped:
++		ip = ip.ipv4_mapped
++	return ip
++
++
++def network(value):
++	try:
++		return ipaddress.ip_network(text(value).strip(), strict=False)
++	except ValueError:
++		return None
++
++
++def is_local(origin):
++	return text(origin).lower() not in ('capi', 'lists')
++
++
++def duration(value):
++	return re.sub(r'\.[0-9]+s$', 's', text(value))
++
++
++def number(value):
++	try:
++		return int(value)
++	except (TypeError, ValueError):
++		return 0
++
++
++def emit(rows, cols, fmt):
++	if fmt == 'json':
++		print(json.dumps(rows, indent=4))
++		return
++	lines = []
++	if fmt == 'shell':
++		lines.append('\t'.join(cols))
++		lines.append('\t'.join('-' * len(c) for c in cols))
++	for row in rows:
++		values = []
++		for c in cols:
++			v = re.sub(r'[\t\r\n]+', ' ', text(row.get(c, '')))
++			if fmt == 'shell' and v == '':
++				v = '-'
++			values.append(v)
++		lines.append('\t'.join(values))
++	if lines:
++		print('\n'.join(lines))
++
++
++ip = parse_ip(sys.argv[1])
++net = ipaddress.ip_network(ip)
++
++alerts = cscli(['decisions', 'list', '-i', str(ip), '-o', 'json', '--limit', '0']) or []
++rows = []
++seen = set()
++for alert in alerts if isinstance(alerts, list) else []:
++	if not isinstance(alert, dict):
++		continue
++	for d in alert.get('decisions') or []:
++		if not isinstance(d, dict) or not is_local(d.get('origin')):
++			continue
++		if text(d.get('scope')).lower() not in ('ip', 'range') or network(d.get('value')) != net:
++			continue
++		key = text(d.get('id'))
++		if key in seen:
++			continue
++		seen.add(key)
++		rows.append({
++			'ID': key,
++			'IP': str(ip),
++			'TYPE': text(d.get('type')),
++			'REASON': text(d.get('scenario')),
++			'ORIGIN': text(d.get('origin')),
++			'DURATION': duration(d.get('duration')),
++		})
++
++rows.sort(key=lambda r: number(r['ID']), reverse=True)
++emit(rows, ['ID', 'IP', 'TYPE', 'REASON', 'ORIGIN', 'DURATION'], os.environ['HCP_FORMAT'])
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '1' "$#" 'IP [FORMAT]'
++if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
++	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
++fi
++crowdsec_find
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" python3 -I -c "$PY" "$value")
++rc=$?
++check_result "$rc" "$out"
++
++if [ "$format" = 'shell' ]; then
++	printf '%s\n' "$out" | column -t -s $'\t'
++elif [ -n "$out" ]; then
++	printf '%s\n' "$out"
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-list-crowdsec-status b/bin/v-list-crowdsec-status
+new file mode 100755
+index 0000000..e5e6d22
+--- /dev/null
++++ b/bin/v-list-crowdsec-status
+@@ -0,0 +1,303 @@
++#!/bin/bash
++# info: list CrowdSec status
++# options: [FORMAT]
++#
++# example: v-list-crowdsec-status json
++#
++# This function shows whether CrowdSec and its bouncers run, the bouncers known to it,
++# whether this server is enrolled in the CrowdSec console, the installed collections and,
++# per web domain, how many alerts were raised on it in the last 7 days.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++format=${1-shell}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Finding cscli and python3
++crowdsec_find() {
++	CSCLI=$(command -v cscli 2> /dev/null)
++	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
++		CSCLI='/usr/bin/cscli'
++	fi
++	if [ -z "$CSCLI" ]; then
++		check_result "$E_NOTEXIST" "CrowdSec is not installed"
++	fi
++	if ! command -v python3 > /dev/null 2>&1; then
++		check_result "$E_NOTEXIST" "python3 is not installed"
++	fi
++}
++
++IFS= read -r -d '' PY << 'PYEOF' || true
++import json
++import os
++import re
++import subprocess
++import sys
++
++E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
++
++
++def fail(code, message):
++	print(message)
++	sys.exit(code)
++
++
++def text(value):
++	return '' if value is None else str(value)
++
++
++def cscli(args, parse=True, timeout=120, strict=True):
++	try:
++		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
++	except (OSError, subprocess.SubprocessError) as e:
++		if not strict:
++			return None
++		fail(E_CONNECT, 'cscli could not be run: %s' % e)
++	if r.returncode != 0:
++		if not strict:
++			return None
++		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
++		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
++	out = r.stdout.decode('utf-8', 'replace').strip()
++	if not parse:
++		return out
++	if out in ('', 'null'):
++		return None
++	try:
++		return json.loads(out)
++	except ValueError:
++		if not strict:
++			return None
++		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
++
++
++def run(args, timeout=30):
++	try:
++		r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
++	except (OSError, subprocess.SubprocessError):
++		return 1, ''
++	return r.returncode, r.stdout.decode('utf-8', 'replace')
++
++
++def service_state(name):
++	code, out = run(['systemctl', 'is-active', name])
++	return 'active' if out.strip() == 'active' else 'inactive'
++
++
++def known_domains():
++	# User mode: the user's domains (HCP_DOMAINS); admin mode: every user's web domains and aliases
++	if os.environ.get('HCP_USER_MODE') == '1':
++		return set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
++	found = set()
++	users = os.environ.get('HCP_USERS_DIR', '')
++	try:
++		names = sorted(os.listdir(users)) if users else []
++	except OSError:
++		names = []
++	for name in names:
++		try:
++			with open(os.path.join(users, name, 'web.conf'), encoding='utf-8', errors='replace') as f:
++				conf = f.read()
++		except OSError:
++			continue
++		for m in re.finditer(r"(?:^|\s)(DOMAIN|ALIAS)='([^']*)'", conf, re.M):
++			for d in m.group(2).split(','):
++				if d.strip():
++					found.add(d.strip().lower())
++	return found
++
++
++KNOWN = known_domains()
++
++
++def log_domain(path):
++	# Both readings of the log name (<domain>.log, <domain>.error.log): the one that is a known
++	# domain wins; an unknown one is kept (as <name>.log) for the admin only
++	if '/domains/' not in path:
++		return ''
++	base = path.rsplit('/', 1)[-1].lower()
++	candidates = []
++	if base.endswith('.log') and len(base) > len('.log'):
++		candidates.append(base[:-len('.log')])
++	if base.endswith('.error.log') and len(base) > len('.error.log'):
++		candidates.append(base[:-len('.error.log')])
++	for c in candidates:
++		if c in KNOWN:
++			return c
++	if candidates and os.environ.get('HCP_USER_MODE') != '1':
++		return candidates[0]
++	return ''
++
++
++def metas(alert):
++	for m in alert.get('meta') or []:
++		yield m
++	for event in alert.get('events') or []:
++		if isinstance(event, dict):
++			for m in event.get('meta') or []:
++				yield m
++
++
++def alert_domains(alert):
++	found = []
++	for m in metas(alert):
++		if isinstance(m, dict) and m.get('key') == 'datasource_path':
++			domain = log_domain(text(m.get('value')))
++			if domain and domain not in found:
++				found.append(domain)
++	return found
++
++
++def is_local(origin):
++	return text(origin).lower() not in ('capi', 'lists')
++
++
++def no_date(value):
++	value = text(value)
++	return '' if value.startswith('0001-01-01') else value
++
++
++status = {'CROWDSEC': service_state('crowdsec')}
++
++# Bouncers
++bouncers = []
++data = cscli(['bouncers', 'list', '-o', 'json'], strict=False) or []
++if isinstance(data, dict):
++	data = data.get('bouncers') or []
++for b in data if isinstance(data, list) else []:
++	if not isinstance(b, dict):
++		continue
++	name = text(b.get('name'))
++	row = {'NAME': name}
++	lower = name.lower()
++	if 'firewall' in lower:
++		row['SERVICE_ACTIVE'] = service_state('crowdsec-firewall-bouncer')
++	elif 'custom' in lower:
++		row['SERVICE_ACTIVE'] = service_state('crowdsec-custom-bouncer')
++	elif 'nginx' in lower:
++		row['SERVICE_ACTIVE'] = service_state('nginx')
++	row['LAST_PULL'] = no_date(b.get('last_pull'))
++	row['VERSION'] = text(b.get('version'))
++	bouncers.append(row)
++status['BOUNCERS'] = bouncers
++
++# Console enrolment (cscli capi status says it in words)
++enrolled = 'no'
++code, out = run([os.environ['HCP_CSCLI'], 'capi', 'status'], timeout=30)
++words = out.lower()
++if 'not enrolled' in words or 'is not enrolled' in words:
++	enrolled = 'no'
++elif 'enrolled' in words:
++	enrolled = 'yes'
++status['ENROLLED'] = enrolled
++
++# Collections
++collections = []
++data = cscli(['collections', 'list', '-o', 'json'], strict=False) or {}
++if isinstance(data, dict):
++	data = data.get('collections') or []
++for c in data if isinstance(data, list) else []:
++	if not isinstance(c, dict):
++		continue
++	collections.append({
++		'NAME': text(c.get('name')),
++		'VERSION': text(c.get('local_version') or c.get('version')),
++		'STATUS': text(c.get('status')),
++	})
++status['COLLECTIONS'] = collections
++
++# Alerts per domain in the last 7 days
++counts = {}
++alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '5000', '--since', '168h'], strict=False) or []
++for alert in alerts if isinstance(alerts, list) else []:
++	if not isinstance(alert, dict):
++		continue
++	source = alert.get('source') or {}
++	if text(source.get('scope')).lower() not in ('ip', 'range'):
++		continue
++	if any(isinstance(d, dict) and not is_local(d.get('origin')) for d in alert.get('decisions') or []):
++		continue
++	for domain in alert_domains(alert):
++		counts[domain] = counts.get(domain, 0) + 1
++status['DOMAINS'] = dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
++
++fmt = os.environ['HCP_FORMAT']
++if fmt == 'json':
++	print(json.dumps(status, indent=4))
++	sys.exit(0)
++
++
++def clean(value):
++	value = re.sub(r'[\t\r\n]+', ' ', text(value))
++	return value if value or fmt != 'shell' else '-'
++
++
++lines = []
++if fmt == 'plain':
++	lines.append('CROWDSEC\t%s' % status['CROWDSEC'])
++	lines.append('ENROLLED\t%s' % status['ENROLLED'])
++	for b in bouncers:
++		lines.append('BOUNCER\t%s\t%s\t%s\t%s' % (clean(b['NAME']), clean(b.get('SERVICE_ACTIVE', '')), clean(b['LAST_PULL']), clean(b['VERSION'])))
++	for c in collections:
++		lines.append('COLLECTION\t%s\t%s\t%s' % (clean(c['NAME']), clean(c['VERSION']), clean(c['STATUS'])))
++	for domain, n in status['DOMAINS'].items():
++		lines.append('DOMAIN\t%s\t%d' % (clean(domain), n))
++else:
++	lines.append('CrowdSec: %s' % status['CROWDSEC'])
++	lines.append('Console enrolled: %s' % status['ENROLLED'])
++	lines.append('')
++	lines.append('BOUNCER\tSERVICE\tLAST_PULL\tVERSION')
++	lines.append('-------\t-------\t---------\t-------')
++	for b in bouncers:
++		lines.append('%s\t%s\t%s\t%s' % (clean(b['NAME']), clean(b.get('SERVICE_ACTIVE', '')), clean(b['LAST_PULL']), clean(b['VERSION'])))
++	lines.append('')
++	lines.append('COLLECTION\tVERSION\tSTATUS')
++	lines.append('----------\t-------\t------')
++	for c in collections:
++		lines.append('%s\t%s\t%s' % (clean(c['NAME']), clean(c['VERSION']), clean(c['STATUS'])))
++	lines.append('')
++	lines.append('DOMAIN\tALERTS_7D')
++	lines.append('------\t---------')
++	for domain, n in status['DOMAINS'].items():
++		lines.append('%s\t%d' % (clean(domain), n))
++print('\n'.join(lines))
++PYEOF
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
++	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
++fi
++crowdsec_find
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" HCP_USERS_DIR="$HESTIA/data/users" python3 -I -c "$PY")
++rc=$?
++check_result "$rc" "$out"
++
++if [ "$format" = 'shell' ]; then
++	printf '%s\n' "$out" | column -t -s $'\t'
++else
++	printf '%s\n' "$out"
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
 diff --git a/bin/v-list-mail-account-folder-shares b/bin/v-list-mail-account-folder-shares
 new file mode 100755
 index 0000000..9881eaa
@@ -1631,6 +4031,147 @@ index 0000000..2005eed
 +#----------------------------------------------------------#
 +
 +exit
+diff --git a/bin/v-list-web-firewall b/bin/v-list-web-firewall
+new file mode 100755
+index 0000000..e12d6fa
+--- /dev/null
++++ b/bin/v-list-web-firewall
+@@ -0,0 +1,135 @@
++#!/bin/bash
++# info: list the web firewall rules of a user
++# options: USER [DOMAIN] [FORMAT]
++#
++# example: v-list-web-firewall admin
++# example: v-list-web-firewall admin acme.com json
++# example: v-list-web-firewall admin '' json
++#
++# This function lists the per-domain web firewall rules of a user (see
++# v-add-web-firewall-rule), of all their web domains or of one. Rules of domains the user no
++# longer has are left out.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=''
++format='shell'
++
++# (How many arguments there are says which ones were given: Hestia's own scripts set some
++# variables themselves)
++if [ "$#" -ge 3 ]; then
++	domain=$2
++	format=$3
++elif [ "$#" -eq 2 ]; then
++	case "$2" in
++		json | plain | shell | csv) format=$2 ;;
++		*) domain=$2 ;;
++	esac
++fi
++domain_idn=$domain
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Prints the rules in FORMAT, ordered by ID.
++# argv: DATA_FILE WEB_CONF DOMAIN FORMAT
++list_py='
++import json, re, sys
++
++path, webconf, only, fmt = sys.argv[1:5]
++KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
++KEYS = ("DOMAIN", "ACTION", "IP", "COMMENT", "TIME", "DATE")
++
++
++def rows(p):
++	out = []
++	try:
++		with open(p, encoding="utf-8", errors="replace") as f:
++			for line in f:
++				d = dict(KV.findall(line))
++				if d:
++					out.append(d)
++	except OSError:
++		pass
++	return out
++
++
++domains = set(r.get("DOMAIN") for r in rows(webconf))
++rules = []
++seen = set()
++for r in rows(path):
++	rid = r.get("ID", "")
++	if not rid.isdigit() or rid in seen or r.get("DOMAIN") not in domains:
++		continue
++	if only and r.get("DOMAIN") != only:
++		continue
++	seen.add(rid)
++	rules.append(r)
++rules.sort(key=lambda r: int(r["ID"]))
++
++if fmt == "json":
++	data = {}
++	for r in rules:
++		data[r["ID"]] = dict((k, r.get(k, "")) for k in KEYS)
++	if data:
++		print(json.dumps(data, indent=4))
++	else:
++		print("{}")
++elif fmt == "plain":
++	for r in rules:
++		print("\t".join([r["ID"]] + [r.get(k, "") for k in KEYS]))
++elif fmt == "csv":
++	print("ID,DOMAIN,ACTION,IP,COMMENT,TIME,DATE")
++	for r in rules:
++		comment = r.get("COMMENT", "").replace("\"", "\"\"")
++		print("%s,%s,%s,%s,\"%s\",%s,%s" % (r["ID"], r.get("DOMAIN", ""), r.get("ACTION", ""), r.get("IP", ""), comment, r.get("TIME", ""), r.get("DATE", "")))
++else:
++	print("ID^DOMAIN^ACTION^IP^DATE^COMMENT")
++	print("--^------^------^--^----^-------")
++	for r in rules:
++		print("^".join([r["ID"], r.get("DOMAIN", ""), r.get("ACTION", ""), r.get("IP", ""), r.get("DATE", ""), r.get("COMMENT", "").replace("^", " ") or "-"]))
++'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '1' "$#" 'USER [DOMAIN] [FORMAT]'
++is_format_valid 'user' 'format'
++is_object_valid 'user' 'USER' "$user"
++if [ -n "$domain" ]; then
++	format_domain
++	format_domain_idn
++	is_format_valid 'domain'
++	is_object_valid 'web' 'DOMAIN' "$domain"
++fi
++if ! command -v python3 > /dev/null 2>&1; then
++	check_result "$E_NOTEXIST" "python3 is not installed"
++fi
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++# Listing data
++case $format in
++	json | plain | csv) python3 -I -c "$list_py" "$HESTIA/data/users/$user/web-firewall.conf" "$HESTIA/data/users/$user/web.conf" "$domain" "$format" ;;
++	shell) python3 -I -c "$list_py" "$HESTIA/data/users/$user/web-firewall.conf" "$HESTIA/data/users/$user/web.conf" "$domain" shell | column -t -s '^' ;;
++esac
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
 diff --git a/bin/v-rebuild-mail-account-shares b/bin/v-rebuild-mail-account-shares
 new file mode 100755
 index 0000000..0f9e80c
@@ -2038,6 +4579,489 @@ index 0000000..b1cfd6e
 +#----------------------------------------------------------#
 +
 +exit
+diff --git a/bin/v-rebuild-web-firewall b/bin/v-rebuild-web-firewall
+new file mode 100755
+index 0000000..15fe6f7
+--- /dev/null
++++ b/bin/v-rebuild-web-firewall
+@@ -0,0 +1,390 @@
++#!/bin/bash
++# info: rebuild the per-domain web firewall in nginx
++# options: NONE
++#
++# example: v-rebuild-web-firewall
++#
++# This function writes the nginx side of the per-domain web firewall from every user's
++# web-firewall.conf (see v-add-web-firewall-rule): /etc/nginx/conf.d/hestia-web-firewall.conf
++# holds a geo map for each web domain that has rules (blocked IPs and ranges give 1, allowed
++# ones 0, the most specific wins) and an empty one (default 0) for every other web domain, so
++# a stray include never references an undefined variable. Each domain with rules gets
++# nginx.conf_hcpfirewall.conf (and the nginx.ssl.conf_hcpfirewall.conf link to it) answering
++# 403 when its map gives 1. Rules of domains a user no longer has are deleted from their
++# web-firewall.conf, and the files of domains without rules (and the old-named
++# nginx.conf_hcpfirewall / nginx.ssl.conf_hcpfirewall) are removed.
++# The result is checked with nginx -t: when that fails every file is put back as it was.
++# Nothing is written and nginx is not reloaded when nothing changed, unless an earlier run
++# wrote files without getting to reload nginx (/run/hestia-web-firewall.reload-pending).
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++GEO_FILE='/etc/nginx/conf.d/hestia-web-firewall.conf'
++DATA_LOCK='/run/hestia-web-firewall-data.lock'
++RELOAD_MARKER='/run/hestia-web-firewall.reload-pending'
++
++# Drops the rules of domains their user no longer has, works out what the files should hold,
++# touches the reload-pending marker, writes what differs, runs nginx -t and puts everything
++# back when that fails. Exit 0: written; 3: nothing changed; 4: nginx -t failed (rolled
++# back); 5: could not write (rolled back).
++# argv: HESTIA HOMEDIR GEO_FILE NGINX_BINARY RELOAD_MARKER
++rebuild_py='
++import hashlib, ipaddress, os, re, stat, subprocess, sys, tempfile
++
++hestia, homedir, geo_path, nginx, marker = sys.argv[1:6]
++KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
++IP_RE = re.compile(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$")
++USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
++MAX_RULES = 200
++
++
++def rows(path):
++	out = []
++	try:
++		with open(path, encoding="utf-8", errors="replace") as f:
++			for line in f:
++				d = dict(KV.findall(line))
++				if d:
++					out.append(d)
++	except OSError:
++		pass
++	return out
++
++
++def norm(value):
++	if not IP_RE.match(value):
++		return None
++	try:
++		net = ipaddress.ip_network(value, strict=False)
++	except ValueError:
++		return None
++	if net.version == 6 and net.prefixlen >= 96 and net.network_address.ipv4_mapped is not None:
++		net = ipaddress.ip_network("%s/%d" % (net.network_address.ipv4_mapped, net.prefixlen - 96))
++	if net.prefixlen == net.max_prefixlen:
++		return str(net.network_address)
++	return str(net)
++
++
++def domain_ok(d):
++	return bool(d) and "/" not in d and not d.startswith(".") and not any(c.isspace() or ord(c) < 32 for c in d)
++
++
++def web_domains(path):
++	"""The DOMAIN values of a web.conf, or None when it cannot be read."""
++	try:
++		with open(path, encoding="utf-8", errors="replace") as f:
++			text = f.read()
++	except OSError:
++		return None
++	out = set()
++	for line in text.splitlines():
++		d = dict(KV.findall(line)).get("DOMAIN", "")
++		if domain_ok(d):
++			out.add(d)
++	return out
++
++
++def prune(path, domains):
++	"""Drops the rules of domains the user no longer has (the caller holds the data lock)."""
++	try:
++		with open(path, encoding="utf-8", errors="replace") as f:
++			lines = [l for l in f.read().splitlines() if l.strip()]
++	except FileNotFoundError:
++		return
++	kept = [l for l in lines if not KV.findall(l) or dict(KV.findall(l)).get("DOMAIN") in domains]
++	if len(kept) == len(lines):
++		return
++	fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".web-firewall.")
++	try:
++		with os.fdopen(fd, "w", encoding="utf-8") as f:
++			f.write("".join(l + "\n" for l in kept))
++			os.fchmod(f.fileno(), 0o660)
++		os.replace(tmp, path)
++	except BaseException:
++		if os.path.lexists(tmp):
++			os.unlink(tmp)
++		raise
++
++
++INCLUDE = "nginx.conf_hcpfirewall.conf"
++INCLUDE_SSL = "nginx.ssl.conf_hcpfirewall.conf"
++OLD_NAMES = ("nginx.conf_hcpfirewall", "nginx.ssl.conf_hcpfirewall")
++
++users_dir = os.path.join(hestia, "data", "users")
++try:
++	users = sorted(u for u in os.listdir(users_dir) if USER_RE.match(u) and os.path.isdir(os.path.join(users_dir, u)))
++except OSError:
++	users = []
++
++with_rules = {}  # domain -> (user, rules)
++without_rules = {}  # domain -> user
++want = {}  # path -> ("file", bytes) | ("link", target) | ("absent",)
++for user in users:
++	domains = web_domains(os.path.join(users_dir, user, "web.conf"))
++	if domains is None:
++		domains = set()
++	else:
++		try:
++			prune(os.path.join(users_dir, user, "web-firewall.conf"), domains)
++		except OSError as e:
++			print("could not prune the web firewall rules of %s: %s" % (user, e), file=sys.stderr)
++	rules = {}
++	for r in sorted(rows(os.path.join(users_dir, user, "web-firewall.conf")), key=lambda r: int(r["ID"]) if r.get("ID", "").isdigit() else 0):
++		if not r.get("ID", "").isdigit() or r.get("ACTION") not in ("block", "allow") or r.get("DOMAIN") not in domains:
++			continue
++		ip = norm(r.get("IP", ""))
++		if ip is None:
++			continue
++		lst = rules.setdefault(r["DOMAIN"], [])
++		if len(lst) >= MAX_RULES or any(ip == x[1] for x in lst):
++			continue
++		lst.append((r["ACTION"], ip))
++	web = os.path.join(homedir, user, "conf", "web")
++	for domain in sorted(domains):
++		if domain in rules and domain not in with_rules:
++			with_rules[domain] = (user, rules[domain])
++		elif domain not in rules:
++			without_rules.setdefault(domain, user)
++	for domain in sorted(rules):
++		var = "hcp_wf_" + hashlib.sha1(domain.encode("utf-8")).hexdigest()[:12]
++		confdir = os.path.join(web, domain)
++		if with_rules[domain][0] == user and os.path.isdir(confdir) and not os.path.islink(confdir):
++			conf = os.path.join(confdir, INCLUDE)
++			want[conf] = ("file", ("if ($%s) { return 403; }\n" % var).encode("utf-8"))
++			want[os.path.join(confdir, INCLUDE_SSL)] = ("link", conf)
++	# Files of the domains of this user that have no rules (any more), and the old-named ones
++	try:
++		dirs = sorted(os.listdir(web))
++	except OSError:
++		dirs = []
++	for d in dirs:
++		confdir = os.path.join(web, d)
++		if os.path.islink(confdir) or not os.path.isdir(confdir):
++			continue
++		for name in (INCLUDE, INCLUDE_SSL) + OLD_NAMES:
++			p = os.path.join(confdir, name)
++			if p not in want:
++				want[p] = ("absent",)
++
++# Every web domain gets its variable, so that a stray include (from a backup, say) never
++# references an undefined one: default 0 lets everything through.
++geo = []
++seen = set()
++for domain in sorted(set(with_rules) | set(without_rules)):
++	var = "hcp_wf_" + hashlib.sha1(domain.encode("utf-8")).hexdigest()[:12]
++	if var in seen:
++		continue
++	seen.add(var)
++	if domain in with_rules:
++		user, lst = with_rules[domain]
++		geo.append("# %s (%s)" % (domain, user))
++		geo.append("geo $%s {" % var)
++		geo.append("\tdefault 0;")
++		for action, ip in lst:
++			if action == "block":
++				geo.append("\t%s 1;" % ip)
++		for action, ip in lst:
++			if action == "allow":
++				geo.append("\t%s 0;" % ip)
++		geo.append("}")
++		geo.append("")
++	else:
++		geo.append("# %s (%s)" % (domain, without_rules[domain]))
++		geo.append("geo $%s { default 0; }" % var)
++		geo.append("")
++
++want[geo_path] = ("file", ("\n".join(geo).rstrip("\n") + "\n" if geo else "").encode("utf-8"))
++
++
++def current(path):
++	try:
++		st = os.lstat(path)
++	except FileNotFoundError:
++		return ("absent",)
++	if stat.S_ISLNK(st.st_mode):
++		return ("link", os.readlink(path))
++	if stat.S_ISREG(st.st_mode):
++		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
++		with os.fdopen(fd, "rb") as f:
++			return ("file", f.read(), stat.S_IMODE(st.st_mode))
++	return ("other",)
++
++
++def same(cur, w):
++	if w[0] == "absent":
++		return cur[0] == "absent"
++	if w[0] == "file":
++		return cur[0] == "file" and cur[1] == w[1]
++	return cur == w
++
++
++def put(path, state, mode=0o644):
++	d = os.path.dirname(path)
++	if state[0] == "absent":
++		if os.path.lexists(path):
++			os.unlink(path)
++	elif state[0] == "file":
++		fd, tmp = tempfile.mkstemp(dir=d, prefix=".hcpfw.")
++		try:
++			with os.fdopen(fd, "wb") as f:
++				f.write(state[1])
++				os.fchmod(f.fileno(), mode)
++			os.replace(tmp, path)
++		except BaseException:
++			if os.path.lexists(tmp):
++				os.unlink(tmp)
++			raise
++	elif state[0] == "link":
++		tmp = os.path.join(d, ".hcpfw.%d.link" % os.getpid())
++		if os.path.lexists(tmp):
++			os.unlink(tmp)
++		os.symlink(state[1], tmp)
++		os.replace(tmp, path)
++
++
++changes = []
++for path in sorted(want):
++	cur = current(path)
++	if cur[0] == "other":
++		print("skipped %s: not a file" % path, file=sys.stderr)
++		continue
++	if not same(cur, want[path]):
++		changes.append((path, cur))
++if not changes:
++	sys.exit(3)
++
++
++had_marker = os.path.lexists(marker)
++
++
++def rollback(done):
++	if not had_marker:
++		try:
++			os.unlink(marker)
++		except OSError:
++			pass
++	for path, old in reversed(done):
++		try:
++			if old[0] == "file":
++				put(path, ("file", old[1]), old[2])
++			else:
++				put(path, old)
++		except OSError as e:
++			print("could not put back %s: %s" % (path, e), file=sys.stderr)
++
++
++done = []
++try:
++	# Cleared by the caller only once nginx has been reloaded
++	if not had_marker:
++		with open(marker, "w"):
++			pass
++	for path, cur in changes:
++		done.append((path, cur))
++		put(path, want[path])
++except OSError as e:
++	rollback(done)
++	print("could not write %s: %s" % (done[-1][0] if done else marker, e))
++	sys.exit(5)
++
++try:
++	test = subprocess.run([nginx, "-t"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
++	ok = test.returncode == 0
++	msg = test.stdout.decode("utf-8", "replace")
++except OSError as e:
++	ok = False
++	msg = str(e)
++if not ok:
++	rollback(done)
++	lines = [l for l in msg.splitlines() if "emerg" in l or "error" in l] or msg.splitlines()[-1:]
++	print(" ".join(lines)[:500])
++	sys.exit(4)
++sys.exit(0)
++'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "$PROXY_SYSTEM" != 'nginx' ] && [ "$WEB_SYSTEM" != 'nginx' ]; then
++	# Without nginx there is nothing to apply the rules with
++	if cat "$HESTIA"/data/users/*/web-firewall.conf 2> /dev/null | grep -q "ID="; then
++		check_result "$E_DISABLED" "the web firewall needs nginx"
++	fi
++	exit 0
++fi
++if [ ! -d "$(dirname "$GEO_FILE")" ]; then
++	check_result "$E_NOTEXIST" "$(dirname "$GEO_FILE") doesn't exist"
++fi
++if ! command -v python3 > /dev/null 2>&1; then
++	check_result "$E_NOTEXIST" "python3 is not installed"
++fi
++nginx_bin=$(command -v nginx 2> /dev/null)
++[ -z "$nginx_bin" ] && nginx_bin='/usr/sbin/nginx'
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++# The rules are pruned under the data lock. v-add-web-firewall-rule and
++# v-delete-web-firewall-rule hold it already and pass it on as fd 9: taking it again
++# through the same open file returns at once.
++if [ "$(readlink /proc/$$/fd/9 2> /dev/null)" != "$DATA_LOCK" ]; then
++	exec 9> "$DATA_LOCK"
++	check_result $? "unable to create the web firewall data lock file"
++fi
++flock -w 60 9
++check_result $? "unable to get the web firewall data lock (timeout after 60s)"
++
++# One rebuild at a time
++exec 8> /run/hestia-web-firewall.lock
++check_result $? "unable to create the web firewall lock file"
++flock -w 120 8
++check_result $? "unable to get the web firewall lock (timeout after 120s)"
++
++out=$(python3 -I -c "$rebuild_py" "$HESTIA" "$HOMEDIR" "$GEO_FILE" "$nginx_bin" "$RELOAD_MARKER")
++rc=$?
++case $rc in
++	0) ;;
++	3)
++		# Nothing to write, but an earlier run wrote files and didn't get to reload nginx
++		if [ ! -e "$RELOAD_MARKER" ]; then
++			exit 0
++		fi
++		;;
++	4) check_result "$E_RESTART" "nginx -t failed, nothing was changed: $out" ;;
++	*) check_result "$E_DISK" "the web firewall couldn't be written: $out" ;;
++esac
++
++# Reloading nginx (the marker stays when that fails, so the next run reloads)
++if [ "$PROXY_SYSTEM" = 'nginx' ]; then
++	$BIN/v-restart-proxy 8>&- 9>&-
++	check_result $? "Proxy restart failed" > /dev/null
++else
++	$BIN/v-restart-web 8>&- 9>&-
++	check_result $? "Web restart failed" > /dev/null
++fi
++rm -f "$RELOAD_MARKER"
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Web" "Web firewall rebuilt."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/web/add/crowdsec/index.php b/web/add/crowdsec/index.php
+new file mode 100644
+index 0000000..87d56c8
+--- /dev/null
++++ b/web/add/crowdsec/index.php
+@@ -0,0 +1,81 @@
++<?php
++use function Hestiacp\quoteshellarg\quoteshellarg;
++
++ob_start();
++
++// Main include
++include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
++
++// Administrators only
++if ($_SESSION["userContext"] !== "admin") {
++	header("Location: /list/crowdsec/");
++	exit();
++}
++
++// POST only
++if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST") {
++	header("Location: /list/crowdsec/");
++	exit();
++}
++
++// Check token
++verify_csrf($_POST);
++
++$action = $_POST["action"] ?? "";
++$section = "bans";
++
++if ($action === "ban") {
++	$durations = ["1h", "4h", "24h", "7d", "30d"];
++	$v_ip = trim((string) ($_POST["v_ip"] ?? ""));
++	$v_duration = (string) ($_POST["v_duration"] ?? "");
++	$v_reason = trim((string) ($_POST["v_reason"] ?? ""));
++	if ($v_ip === "") {
++		$_SESSION["error_msg"] = sprintf(_('Field "%s" can not be blank.'), _("IP Address"));
++	} elseif (!in_array($v_duration, $durations, true)) {
++		$_SESSION["error_msg"] = _("Invalid duration.");
++	} else {
++		exec(
++			HESTIA_CMD .
++				"v-add-crowdsec-decision " .
++				quoteshellarg($v_ip) .
++				" " .
++				quoteshellarg($v_duration) .
++				" " .
++				quoteshellarg($v_reason),
++			$output,
++			$return_var,
++		);
++		check_return_code($return_var, $output);
++		unset($output);
++		if (empty($_SESSION["error_msg"])) {
++			$_SESSION["ok_msg"] = sprintf(_("%s has been banned."), $v_ip);
++		}
++	}
++} elseif ($action === "allowlist") {
++	$section = "allowlist";
++	$v_value = trim((string) ($_POST["v_value"] ?? ""));
++	$v_description = trim((string) ($_POST["v_description"] ?? ""));
++	if ($v_value === "") {
++		$_SESSION["error_msg"] = sprintf(_('Field "%s" can not be blank.'), _("IP Address"));
++	} else {
++		exec(
++			HESTIA_CMD .
++				"v-add-crowdsec-allowlist " .
++				quoteshellarg($v_value) .
++				" " .
++				quoteshellarg($v_description),
++			$output,
++			$return_var,
++		);
++		check_return_code($return_var, $output);
++		unset($output);
++		if (empty($_SESSION["error_msg"])) {
++			$_SESSION["ok_msg"] = sprintf(_("%s has been added to the allowlist."), $v_value);
++		}
++	}
++} else {
++	$_SESSION["error_msg"] = _("Unknown action.");
++}
++
++header("Location: /list/crowdsec/?" . http_build_query(["section" => $section]));
++exit();
 diff --git a/web/add/mail/index.php b/web/add/mail/index.php
 index 9bf1077..837f88d 100644
 --- a/web/add/mail/index.php
@@ -2071,6 +5095,180 @@ index 9bf1077..837f88d 100644
  		if (file_exists($v_password)) {
  			unlink($v_password);
  		}
+diff --git a/web/add/web-firewall/index.php b/web/add/web-firewall/index.php
+new file mode 100644
+index 0000000..a6e9817
+--- /dev/null
++++ b/web/add/web-firewall/index.php
+@@ -0,0 +1,63 @@
++<?php
++use function Hestiacp\quoteshellarg\quoteshellarg;
++
++ob_start();
++
++// Main include
++include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
++
++$back = "/list/crowdsec/?" . http_build_query(["section" => "firewall"]);
++
++// POST only
++if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST") {
++	header("Location: " . $back);
++	exit();
++}
++
++// Check token
++verify_csrf($_POST);
++
++$v_domain = trim((string) ($_POST["v_domain"] ?? ""));
++$v_action = (string) ($_POST["v_action"] ?? "");
++$v_ip = trim((string) ($_POST["v_ip"] ?? ""));
++$v_comment = trim((string) ($_POST["v_comment"] ?? ""));
++
++// Domain must be one of the user's web domains (the command checks this again)
++exec(HESTIA_CMD . "v-list-web-domains " . $user . " json", $output, $return_var);
++$domains = json_decode(implode("", $output), true);
++unset($output);
++if (!is_array($domains)) {
++	$domains = [];
++}
++
++if ($v_domain === "" || !array_key_exists($v_domain, $domains)) {
++	$_SESSION["error_msg"] = _("Unknown domain.");
++} elseif (!in_array($v_action, ["block", "allow"], true)) {
++	$_SESSION["error_msg"] = _("Invalid action.");
++} elseif ($v_ip === "") {
++	$_SESSION["error_msg"] = sprintf(_('Field "%s" can not be blank.'), _("IP Address"));
++} else {
++	exec(
++		HESTIA_CMD .
++			"v-add-web-firewall-rule " .
++			$user .
++			" " .
++			quoteshellarg($v_domain) .
++			" " .
++			quoteshellarg($v_action) .
++			" " .
++			quoteshellarg($v_ip) .
++			" " .
++			quoteshellarg($v_comment),
++		$output,
++		$return_var,
++	);
++	check_return_code($return_var, $output);
++	unset($output);
++	if (empty($_SESSION["error_msg"])) {
++		$_SESSION["ok_msg"] = _("Rule has been created successfully.");
++	}
++}
++
++header("Location: " . $back);
++exit();
+diff --git a/web/delete/crowdsec/index.php b/web/delete/crowdsec/index.php
+new file mode 100644
+index 0000000..2d6995f
+--- /dev/null
++++ b/web/delete/crowdsec/index.php
+@@ -0,0 +1,68 @@
++<?php
++use function Hestiacp\quoteshellarg\quoteshellarg;
++
++ob_start();
++
++// Main include
++include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
++
++// One-click links use GET, the "Unblock my IP" button uses POST
++$request = ($_SERVER["REQUEST_METHOD"] ?? "") === "POST" ? $_POST : $_GET;
++
++// Check token
++verify_csrf($request);
++
++$is_admin = $_SESSION["userContext"] === "admin";
++$section = "";
++
++if (!empty($request["self"])) {
++	// Any user: lift the decisions for exactly the visitor's own IP (never taken from the request)
++	$my_ip = get_real_user_ip();
++	$allowed_sections = ["bans", "alerts", "allowlist", "status", "firewall"];
++	if (isset($request["section"]) && in_array($request["section"], $allowed_sections, true)) {
++		$section = $request["section"];
++	}
++	if (empty($my_ip) || !filter_var($my_ip, FILTER_VALIDATE_IP)) {
++		$_SESSION["error_msg"] = _("Could not determine your IP address.");
++	} else {
++		exec(HESTIA_CMD . "v-delete-crowdsec-decision " . quoteshellarg($my_ip) . " self", $output, $return_var);
++		check_return_code($return_var, $output);
++		unset($output);
++		if (empty($_SESSION["error_msg"])) {
++			$_SESSION["ok_msg"] = sprintf(_("Your IP address %s has been unblocked."), $my_ip);
++		}
++	}
++} elseif (isset($request["ip"]) && is_string($request["ip"]) && $request["ip"] !== "") {
++	// Administrators: unban an IP or range
++	$section = "bans";
++	if (!$is_admin) {
++		$_SESSION["error_msg"] = _("Only administrators can do this.");
++	} else {
++		exec(HESTIA_CMD . "v-delete-crowdsec-decision " . quoteshellarg($request["ip"]), $output, $return_var);
++		check_return_code($return_var, $output);
++		unset($output);
++		if (empty($_SESSION["error_msg"])) {
++			$_SESSION["ok_msg"] = sprintf(_("%s has been unbanned."), $request["ip"]);
++		}
++	}
++} elseif (isset($request["allow"]) && is_string($request["allow"]) && $request["allow"] !== "") {
++	// Administrators: remove an allowlist entry
++	$section = "allowlist";
++	if (!$is_admin) {
++		$_SESSION["error_msg"] = _("Only administrators can do this.");
++	} else {
++		exec(HESTIA_CMD . "v-delete-crowdsec-allowlist " . quoteshellarg($request["allow"]), $output, $return_var);
++		check_return_code($return_var, $output);
++		unset($output);
++		if (empty($_SESSION["error_msg"])) {
++			$_SESSION["ok_msg"] = sprintf(_("%s has been removed from the allowlist."), $request["allow"]);
++		}
++	}
++}
++
++if ($section === "") {
++	header("Location: /list/crowdsec/");
++} else {
++	header("Location: /list/crowdsec/?" . http_build_query(["section" => $section]));
++}
++exit();
+diff --git a/web/delete/web-firewall/index.php b/web/delete/web-firewall/index.php
+new file mode 100644
+index 0000000..de1d66a
+--- /dev/null
++++ b/web/delete/web-firewall/index.php
+@@ -0,0 +1,25 @@
++<?php
++use function Hestiacp\quoteshellarg\quoteshellarg;
++
++ob_start();
++
++// Main include
++include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
++
++// Check token
++verify_csrf($_GET);
++
++$id = $_GET["id"] ?? "";
++if (!is_string($id) || !preg_match('/^[0-9]+$/', $id)) {
++	$_SESSION["error_msg"] = _("Invalid rule.");
++} else {
++	exec(HESTIA_CMD . "v-delete-web-firewall-rule " . $user . " " . quoteshellarg($id), $output, $return_var);
++	check_return_code($return_var, $output);
++	unset($output);
++	if (empty($_SESSION["error_msg"])) {
++		$_SESSION["ok_msg"] = _("Rule has been deleted.");
++	}
++}
++
++header("Location: /list/crowdsec/?" . http_build_query(["section" => "firewall"]));
++exit();
 diff --git a/web/edit/mail/index.php b/web/edit/mail/index.php
 index f2c7b9f..956d1ba 100644
 --- a/web/edit/mail/index.php
@@ -2454,6 +5652,262 @@ index f1f3455..d48f8c2 100644
  	// A non-ROOT_USER admin must never modify the ROOT_USER account
  	if (
  		$_SESSION["userContext"] === "admin" &&
+diff --git a/web/list/crowdsec/index.php b/web/list/crowdsec/index.php
+new file mode 100644
+index 0000000..f37c47e
+--- /dev/null
++++ b/web/list/crowdsec/index.php
+@@ -0,0 +1,223 @@
++<?php
++use function Hestiacp\quoteshellarg\quoteshellarg;
++
++$TAB = "CROWDSEC";
++
++// Main include
++include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
++
++// Run a Hestia command and decode its json output (null on failure)
++function cs_exec_json($cmd, &$return_var = null) {
++	$output = [];
++	exec(HESTIA_CMD . $cmd, $output, $return_var);
++	if ($return_var != 0) {
++		return null;
++	}
++	$data = json_decode(implode("", $output), true);
++	return is_array($data) ? $data : null;
++}
++
++// Is an address inside an IPv4/IPv6 CIDR range?
++function cs_ip_in_range($ip, $range) {
++	if (strpos($range, "/") === false) {
++		return false;
++	}
++	[$net, $bits] = explode("/", $range, 2);
++	$ip_bin = @inet_pton($ip);
++	$net_bin = @inet_pton($net);
++	if ($ip_bin === false || $net_bin === false || strlen($ip_bin) !== strlen($net_bin)) {
++		return false;
++	}
++	if (!ctype_digit($bits)) {
++		return false;
++	}
++	$bits = (int) $bits;
++	if ($bits > strlen($ip_bin) * 8) {
++		return false;
++	}
++	$bytes = intdiv($bits, 8);
++	if (substr($ip_bin, 0, $bytes) !== substr($net_bin, 0, $bytes)) {
++		return false;
++	}
++	$rest = $bits % 8;
++	if ($rest === 0) {
++		return true;
++	}
++	$mask = (0xff << (8 - $rest)) & 0xff;
++	return (ord($ip_bin[$bytes]) & $mask) === (ord($net_bin[$bytes]) & $mask);
++}
++
++// View: server-wide (administrator, not impersonating) or the user's own domains
++$cs_admin_view = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
++$cs_installed = file_exists("/usr/bin/cscli");
++
++if ($cs_admin_view) {
++	$cs_sections = [
++		"bans" => _("Bans"),
++		"alerts" => _("Alerts"),
++		"allowlist" => _("Allowlist"),
++		"status" => _("Status"),
++		"firewall" => _("Web Firewall"),
++	];
++	$cs_default_section = "bans";
++} else {
++	$cs_sections = [
++		"alerts" => _("Alerts"),
++		"bans" => _("Bans"),
++		"firewall" => _("Web Firewall"),
++	];
++	$cs_default_section = "alerts";
++}
++$cs_section = $_GET["section"] ?? "";
++if (!is_string($cs_section) || !array_key_exists($cs_section, $cs_sections)) {
++	$cs_section = $cs_default_section;
++}
++
++$decisions = [];
++$alerts = [];
++$allowlist = [];
++$status = [];
++$wf_rules = [];
++$wf_domains = [];
++$cs_error = "";
++
++// Visitor's own IP, computed server-side only
++$cs_my_ip = get_real_user_ip();
++// Exact-IP ban by CrowdSec itself (the visitor may lift it)
++$cs_my_ip_banned = false;
++// Exact-IP ban set by an administrator (cscli/console): only the administrator can lift it
++$cs_my_ip_admin_ban = false;
++$cs_my_ip_range = "";
++
++if ($cs_installed) {
++	// Cheap per-IP lookup on every page load (never the full decisions list)
++	if (!empty($cs_my_ip) && filter_var($cs_my_ip, FILTER_VALIDATE_IP)) {
++		$my_decisions = cs_exec_json("v-list-crowdsec-ip " . quoteshellarg($cs_my_ip) . " json", $rv);
++		if ($my_decisions === null) {
++			$my_decisions = [];
++		}
++		foreach ($my_decisions as $d) {
++			if (!is_array($d) || ($d["TYPE"] ?? "ban") !== "ban") {
++				continue;
++			}
++			$value = (string) ($d["IP"] ?? "");
++			$origin = (string) ($d["ORIGIN"] ?? "");
++			if ($value === $cs_my_ip || $value === "") {
++				if ($origin === "crowdsec") {
++					$cs_my_ip_banned = true;
++				} else {
++					$cs_my_ip_admin_ban = true;
++				}
++			} elseif ($cs_my_ip_range === "" && cs_ip_in_range($cs_my_ip, $value)) {
++				$cs_my_ip_range = $value;
++			}
++		}
++	}
++
++	if ($cs_section === "bans") {
++		if ($cs_admin_view) {
++			$decisions = cs_exec_json("v-list-crowdsec-decisions '' json", $rv);
++		} else {
++			$decisions = cs_exec_json("v-list-crowdsec-decisions " . $user . " json", $rv);
++		}
++		if ($decisions === null) {
++			$decisions = [];
++			$cs_error = _("Could not read CrowdSec decisions.");
++		}
++	}
++
++	if ($cs_section === "alerts") {
++		if ($cs_admin_view) {
++			$alerts = cs_exec_json("v-list-crowdsec-alerts '' json", $rv);
++		} else {
++			$alerts = cs_exec_json("v-list-crowdsec-alerts " . $user . " json", $rv);
++		}
++		if ($alerts === null) {
++			$alerts = [];
++			$cs_error = _("Could not read CrowdSec alerts.");
++		}
++	}
++
++	if ($cs_section === "allowlist" && $cs_admin_view) {
++		$allowlist = cs_exec_json("v-list-crowdsec-allowlist json", $rv);
++		if ($allowlist === null) {
++			$allowlist = [];
++			$cs_error = _("Could not read the CrowdSec allowlist.");
++		}
++		// Normalise: accept a list of objects or a map keyed by value
++		$normalised = [];
++		foreach ($allowlist as $k => $item) {
++			if (is_array($item)) {
++				$value = $item["VALUE"] ?? ($item["IP"] ?? (is_string($k) ? $k : ""));
++				$normalised[] = [
++					"VALUE" => (string) $value,
++					"DESCRIPTION" => (string) ($item["DESCRIPTION"] ?? ($item["COMMENT"] ?? "")),
++					"CREATED" => (string) ($item["CREATED"] ?? ($item["CREATED_AT"] ?? "")),
++					"EXPIRATION" => (string) ($item["EXPIRATION"] ?? ($item["EXPIRES"] ?? "")),
++				];
++			} elseif (is_string($item)) {
++				$normalised[] = ["VALUE" => $item, "DESCRIPTION" => "", "CREATED" => "", "EXPIRATION" => ""];
++			}
++		}
++		$allowlist = array_values(array_filter($normalised, fn($i) => $i["VALUE"] !== ""));
++	}
++
++	if ($cs_section === "status" && $cs_admin_view) {
++		$status = cs_exec_json("v-list-crowdsec-status json", $rv);
++		if ($status === null) {
++			$status = [];
++			$cs_error = _("Could not read the CrowdSec status.");
++		}
++	}
++}
++
++// Web firewall works without CrowdSec (plain nginx rules)
++if ($cs_section === "firewall") {
++	$domains_data = cs_exec_json("v-list-web-domains " . $user . " json", $rv);
++	if (is_array($domains_data)) {
++		$wf_domains = array_keys($domains_data);
++		sort($wf_domains);
++	}
++	$wf_rules = cs_exec_json("v-list-web-firewall " . $user . " '' json", $rv);
++	if ($wf_rules === null) {
++		$wf_rules = cs_exec_json("v-list-web-firewall " . $user . " json", $rv);
++	}
++	if ($wf_rules === null) {
++		$wf_rules = [];
++		$cs_error = _("Could not read the web firewall rules.");
++	}
++}
++
++// Web firewall rules grouped by domain (block list first)
++$wf_by_domain = [];
++foreach ($wf_rules as $id => $rule) {
++	if (!is_array($rule) || empty($rule["DOMAIN"])) {
++		continue;
++	}
++	$rule["ID"] = (string) $id;
++	$wf_by_domain[$rule["DOMAIN"]][] = $rule;
++}
++ksort($wf_by_domain);
++foreach ($wf_by_domain as $d => $rules) {
++	usort($rules, function ($a, $b) {
++		$order = ["block" => 0, "allow" => 1];
++		$x = $order[$a["ACTION"] ?? ""] ?? 2;
++		$y = $order[$b["ACTION"] ?? ""] ?? 2;
++		return $x === $y ? (int) $a["ID"] <=> (int) $b["ID"] : $x <=> $y;
++	});
++	$wf_by_domain[$d] = $rules;
++}
++
++$cs_durations = [
++	"1h" => _("1 hour"),
++	"4h" => _("4 hours"),
++	"24h" => _("24 hours"),
++	"7d" => _("7 days"),
++	"30d" => _("30 days"),
++];
++
++// Render page
++render_page($user, $TAB, "list_crowdsec");
++
++// Back uri
++$_SESSION["back"] = $_SERVER["REQUEST_URI"];
+diff --git a/web/templates/includes/panel.php b/web/templates/includes/panel.php
+index cd21ce5..95c6924 100644
+--- a/web/templates/includes/panel.php
++++ b/web/templates/includes/panel.php
+@@ -464,6 +464,22 @@
+ 					<?php } ?>
+ 				<?php } ?>
+ 
++				<!-- Security tab (CrowdSec) -->
++				<?php if (file_exists("/usr/bin/cscli")) { ?>
++					<li class="main-menu-item">
++						<a class="main-menu-item-link <?php if ($TAB == "CROWDSEC") {
++							echo "active";
++						} ?>" href="/list/crowdsec/" title="<?= _("Firewall") ?>">
++							<p class="main-menu-item-label"><?= _("SECURITY") ?><i class="fas fa-shield-halved"></i></p>
++							<ul class="main-menu-stats">
++								<li>
++									<?= _("Firewall") ?>
++								</li>
++							</ul>
++						</a>
++					</li>
++				<?php } ?>
++
+ 			</ul>
+ 		</div>
+ 	</nav>
 diff --git a/web/templates/pages/add_mail_acc.php b/web/templates/pages/add_mail_acc.php
 index de03425..05c9e43 100644
 --- a/web/templates/pages/add_mail_acc.php
@@ -2690,3 +6144,561 @@ index a2315bd..10bc0fe 100644
  			<div class="u-mb10">
  				<label for="v_name" class="form-label"><?= tohtml( _("Contact Name")) ?></label>
  				<input type="text" class="form-control" name="v_name" id="v_name" value="<?= tohtml(trim($v_name, "'")) ?>" <?php if (($_SESSION['userContext'] !=='admin' ) && ($_SESSION['POLICY_USER_EDIT_DETAILS'] !=='yes' )) { echo 'disabled' ; }?> required>
+diff --git a/web/templates/pages/list_crowdsec.php b/web/templates/pages/list_crowdsec.php
+new file mode 100644
+index 0000000..d0758fb
+--- /dev/null
++++ b/web/templates/pages/list_crowdsec.php
+@@ -0,0 +1,552 @@
++<!-- Begin toolbar -->
++<div class="toolbar">
++	<div class="toolbar-inner">
++		<div class="toolbar-buttons">
++			<?php if ($cs_admin_view) { ?>
++				<a class="button button-secondary button-back js-button-back" href="/list/server/">
++					<i class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
++				</a>
++			<?php } else { ?>
++				<a class="button button-secondary button-back js-button-back" href="/list/web/">
++					<i class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
++				</a>
++			<?php } ?>
++		</div>
++		<div class="toolbar-right">
++			<?php foreach ($cs_sections as $cs_key => $cs_label) { ?>
++				<a class="toolbar-link<?= $cs_section === $cs_key ? " selected" : "" ?>" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => $cs_key])) ?>"><?= tohtml($cs_label) ?></a>
++			<?php } ?>
++		</div>
++	</div>
++</div>
++<!-- End toolbar -->
++
++<div class="container">
++
++	<h1 class="u-text-center u-hide-desktop u-mt20 u-pr30 u-mb20 u-pl30"><?= tohtml(_("Security")) ?></h1>
++
++	<?php if (!empty($_SESSION["ok_msg"])) { ?>
++		<div class="form-container form-container-wide u-mt20">
++			<p class="inline-alert inline-alert-success"><?= tohtml($_SESSION["ok_msg"]) ?></p>
++		</div>
++	<?php } ?>
++
++	<?php if (!$cs_installed && $cs_section !== "firewall") { ?>
++		<div class="form-container form-container-wide u-mt20">
++			<p class="inline-alert inline-alert-warning"><?= tohtml(_("CrowdSec is not installed on this server.")) ?></p>
++		</div>
++	<?php } ?>
++
++	<?php if ($cs_error !== "") { ?>
++		<div class="form-container form-container-wide u-mt20">
++			<p class="inline-alert inline-alert-danger"><?= tohtml($cs_error) ?></p>
++		</div>
++	<?php } ?>
++
++	<?php if ($cs_my_ip_banned) { ?>
++		<div class="form-container form-container-wide u-mt20">
++			<p class="inline-alert inline-alert-warning u-mb10">
++				<?= tohtml(sprintf(_("Your current IP address %s is banned by CrowdSec. Websites on this server may be unreachable from it."), $cs_my_ip)) ?>
++			</p>
++			<form method="post" action="/delete/crowdsec/">
++				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
++				<input type="hidden" name="self" value="1">
++				<input type="hidden" name="section" value="<?= tohtml($cs_section) ?>">
++				<button type="submit" class="button">
++					<i class="fas fa-unlock icon-green"></i><?= tohtml(_("Unblock my IP")) ?>
++				</button>
++			</form>
++			<?php if ($cs_my_ip_admin_ban || $cs_my_ip_range !== "") { ?>
++				<p class="inline-alert inline-alert-info u-mt10">
++					<?= tohtml(_("This address is also covered by a ban set by an administrator. Please contact the administrator to lift that ban.")) ?>
++				</p>
++			<?php } ?>
++		</div>
++	<?php } elseif ($cs_my_ip_admin_ban) { ?>
++		<div class="form-container form-container-wide u-mt20">
++			<p class="inline-alert inline-alert-warning">
++				<?= tohtml(sprintf(_("Your current IP address %s has been banned by an administrator. Please contact the administrator."), $cs_my_ip)) ?>
++			</p>
++		</div>
++	<?php } elseif ($cs_my_ip_range !== "") { ?>
++		<div class="form-container form-container-wide u-mt20">
++			<p class="inline-alert inline-alert-warning">
++				<?= tohtml(sprintf(_("Your current IP address %s is inside the banned range %s. Please contact the administrator."), $cs_my_ip, $cs_my_ip_range)) ?>
++			</p>
++		</div>
++	<?php } ?>
++
++	<?php if ($cs_section === "bans" && $cs_installed) { ?>
++		<!-- Begin bans -->
++		<?php if ($cs_admin_view) { ?>
++			<div class="form-container form-container-wide u-mt20">
++				<h2 class="u-mb20"><?= tohtml(_("Ban IP Address or Range")) ?></h2>
++				<form method="post" action="/add/crowdsec/">
++					<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
++					<input type="hidden" name="action" value="ban">
++					<div class="u-mb10">
++						<label for="v_ban_ip" class="form-label">
++							<?= tohtml(_("IP Address")) ?> <span class="optional">(<?= tohtml(_("Support CIDR format")) ?>)</span>
++						</label>
++						<input type="text" class="form-control" name="v_ip" id="v_ban_ip" maxlength="64" required placeholder="203.0.113.5 / 203.0.113.0/24">
++					</div>
++					<div class="u-mb10">
++						<label for="v_ban_duration" class="form-label"><?= tohtml(_("Duration")) ?></label>
++						<select class="form-select" name="v_duration" id="v_ban_duration">
++							<?php foreach ($cs_durations as $cs_dkey => $cs_dlabel) { ?>
++								<option value="<?= tohtml($cs_dkey) ?>"<?= $cs_dkey === "24h" ? " selected" : "" ?>><?= tohtml($cs_dlabel) ?></option>
++							<?php } ?>
++						</select>
++					</div>
++					<div class="u-mb20">
++						<label for="v_ban_reason" class="form-label">
++							<?= tohtml(_("Reason")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span>
++						</label>
++						<input type="text" class="form-control" name="v_reason" id="v_ban_reason" maxlength="100">
++					</div>
++					<button type="submit" class="button">
++						<i class="fas fa-ban icon-red"></i><?= tohtml(_("Ban")) ?>
++					</button>
++				</form>
++			</div>
++		<?php } ?>
++
++		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml($cs_admin_view ? _("Active Bans") : _("Active Bans on Your Domains")) ?></h2>
++		<div class="units-table">
++			<div class="units-table-header">
++				<div class="units-table-cell"><?= tohtml(_("IP Address")) ?></div>
++				<div class="units-table-cell"></div>
++				<div class="units-table-cell"><?= tohtml(_("Reason")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Origin")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Country")) ?></div>
++				<div class="units-table-cell"><?= tohtml(_("AS")) ?></div>
++				<?php if (!$cs_admin_view) { ?>
++					<div class="units-table-cell"><?= tohtml(_("Domains")) ?></div>
++				<?php } ?>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Time Left")) ?></div>
++			</div>
++			<?php $cs_count = 0; foreach ($decisions as $d) { if (!is_array($d)) { continue; } ++$cs_count; ?>
++				<div class="units-table-row">
++					<div class="units-table-cell units-table-heading-cell u-text-bold">
++						<span class="u-hide-desktop"><?= tohtml(_("IP Address")) ?>:</span>
++						<?= tohtml($d["IP"] ?? "") ?>
++					</div>
++					<div class="units-table-cell">
++						<?php if ($cs_admin_view && !empty($d["IP"])) { ?>
++							<ul class="units-table-row-actions">
++								<li class="units-table-row-action shortcut-delete" data-key-action="js">
++									<a
++										class="units-table-row-action-link data-controls js-confirm-action"
++										href="/delete/crowdsec/?<?= tohtml(http_build_query(["ip" => $d["IP"], "token" => $_SESSION["token"]])) ?>"
++										title="<?= tohtml(_("Unban")) ?>"
++										data-confirm-title="<?= tohtml(_("Unban")) ?>"
++										data-confirm-message="<?= tohtml(sprintf(_("Are you sure you want to unban %s?"), $d["IP"])) ?>"
++									>
++										<i class="fas fa-unlock icon-green"></i>
++										<span class="u-hide-desktop"><?= tohtml(_("Unban")) ?></span>
++									</a>
++								</li>
++							</ul>
++						<?php } ?>
++					</div>
++					<div class="units-table-cell">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Reason")) ?>:</span>
++						<?= tohtml($d["REASON"] ?? "") ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Origin")) ?>:</span>
++						<?= tohtml($d["ORIGIN"] ?? "") ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Country")) ?>:</span>
++						<?= tohtml($d["COUNTRY"] ?? "") ?>
++					</div>
++					<div class="units-table-cell">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("AS")) ?>:</span>
++						<?= tohtml($d["AS"] ?? "") ?>
++					</div>
++					<?php if (!$cs_admin_view) { ?>
++						<div class="units-table-cell">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Domains")) ?>:</span>
++							<?= tohtml(implode(", ", array_map("strval", (array) ($d["DOMAINS"] ?? [])))) ?>
++						</div>
++					<?php } ?>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time Left")) ?>:</span>
++						<?= tohtml($d["DURATION"] ?? "") ?>
++					</div>
++				</div>
++			<?php } ?>
++		</div>
++		<div class="units-table-footer">
++			<p><?php printf(ngettext("%d ban", "%d bans", $cs_count), $cs_count); ?></p>
++		</div>
++		<!-- End bans -->
++	<?php } ?>
++
++	<?php if ($cs_section === "alerts" && $cs_installed) { ?>
++		<!-- Begin alerts -->
++		<div x-data="{ q: '' }">
++			<div class="form-container form-container-wide u-mt20">
++				<h2 class="u-mb10"><?= tohtml($cs_admin_view ? _("Recent Alerts (last 7 days)") : _("Alerts on Your Domains (last 7 days)")) ?></h2>
++				<label for="cs_alert_filter" class="form-label"><?= tohtml(_("Filter")) ?></label>
++				<input type="search" class="form-control" id="cs_alert_filter" x-model="q" placeholder="<?= tohtml(_("IP, country, scenario, domain...")) ?>">
++			</div>
++			<div class="units-table">
++				<div class="units-table-header">
++					<div class="units-table-cell"><?= tohtml(_("Time")) ?></div>
++					<div class="units-table-cell"><?= tohtml(_("IP Address")) ?></div>
++					<div class="units-table-cell u-text-center"><?= tohtml(_("Country")) ?></div>
++					<div class="units-table-cell"><?= tohtml(_("Scenario")) ?></div>
++					<div class="units-table-cell u-text-center"><?= tohtml(_("Service")) ?></div>
++					<div class="units-table-cell"><?= tohtml(_("Domain")) ?></div>
++					<div class="units-table-cell u-text-center"><?= tohtml(_("Events")) ?></div>
++					<div class="units-table-cell u-text-center"><?= tohtml(_("Banned")) ?></div>
++				</div>
++				<?php $cs_count = 0; foreach ($alerts as $a) {
++					if (!is_array($a)) { continue; }
++					++$cs_count;
++					$cs_banned = $a["BANNED"] ?? false;
++					$cs_banned = $cs_banned === true || $cs_banned === "yes" || $cs_banned === "true" || $cs_banned === 1 || $cs_banned === "1";
++					$cs_filter = strtolower(implode(" ", array_map("strval", [
++						$a["TIME"] ?? "", $a["IP"] ?? "", $a["COUNTRY"] ?? "", $a["AS"] ?? "",
++						$a["SCENARIO"] ?? "", $a["SERVICE"] ?? "", $a["DOMAIN"] ?? "",
++					])));
++				?>
++					<div class="units-table-row" data-filter="<?= tohtml($cs_filter) ?>" x-show="q === '' || $el.dataset.filter.includes(q.toLowerCase().trim())">
++						<div class="units-table-cell">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time")) ?>:</span>
++							<?= tohtml($a["TIME"] ?? "") ?>
++						</div>
++						<div class="units-table-cell units-table-heading-cell u-text-bold">
++							<span class="u-hide-desktop"><?= tohtml(_("IP Address")) ?>:</span>
++							<span title="<?= tohtml($a["AS"] ?? "") ?>"><?= tohtml($a["IP"] ?? "") ?></span>
++						</div>
++						<div class="units-table-cell u-text-center-desktop">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Country")) ?>:</span>
++							<?= tohtml($a["COUNTRY"] ?? "") ?>
++						</div>
++						<div class="units-table-cell">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Scenario")) ?>:</span>
++							<?= tohtml($a["SCENARIO"] ?? "") ?>
++						</div>
++						<div class="units-table-cell u-text-center-desktop">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Service")) ?>:</span>
++							<?= tohtml($a["SERVICE"] ?? "") ?>
++						</div>
++						<div class="units-table-cell">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Domain")) ?>:</span>
++							<?= tohtml($a["DOMAIN"] ?? "") ?>
++						</div>
++						<div class="units-table-cell u-text-center-desktop">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Events")) ?>:</span>
++							<span class="units-table-badge"><?= tohtml($a["EVENTS"] ?? "") ?></span>
++						</div>
++						<div class="units-table-cell u-text-center-desktop">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Banned")) ?>:</span>
++							<?php if ($cs_banned) { ?>
++								<i class="fas fa-ban icon-red" title="<?= tohtml(_("Banned")) ?>"></i>
++							<?php } else { ?>
++								<i class="fas fa-minus icon-dim" title="<?= tohtml(_("No")) ?>"></i>
++							<?php } ?>
++						</div>
++					</div>
++				<?php } ?>
++			</div>
++			<div class="units-table-footer">
++				<p><?php printf(ngettext("%d alert", "%d alerts", $cs_count), $cs_count); ?></p>
++			</div>
++		</div>
++		<!-- End alerts -->
++	<?php } ?>
++
++	<?php if ($cs_section === "allowlist" && $cs_admin_view && $cs_installed) { ?>
++		<!-- Begin allowlist -->
++		<div class="form-container form-container-wide u-mt20">
++			<h2 class="u-mb20"><?= tohtml(_("Add to Server Allowlist")) ?></h2>
++			<form method="post" action="/add/crowdsec/">
++				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
++				<input type="hidden" name="action" value="allowlist">
++				<div class="u-mb10">
++					<label for="v_allow_value" class="form-label">
++						<?= tohtml(_("IP Address")) ?> <span class="optional">(<?= tohtml(_("Support CIDR format")) ?>)</span>
++					</label>
++					<input type="text" class="form-control" name="v_value" id="v_allow_value" maxlength="64" required>
++				</div>
++				<div class="u-mb20">
++					<label for="v_allow_description" class="form-label">
++						<?= tohtml(_("Description")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span>
++					</label>
++					<input type="text" class="form-control" name="v_description" id="v_allow_description" maxlength="100">
++				</div>
++				<button type="submit" class="button">
++					<i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add")) ?>
++				</button>
++			</form>
++		</div>
++
++		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Server Allowlist")) ?></h2>
++		<div class="units-table">
++			<div class="units-table-header">
++				<div class="units-table-cell"><?= tohtml(_("IP Address")) ?></div>
++				<div class="units-table-cell"></div>
++				<div class="units-table-cell"><?= tohtml(_("Description")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Created")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Expires")) ?></div>
++			</div>
++			<?php $cs_count = 0; foreach ($allowlist as $al) { ++$cs_count; ?>
++				<div class="units-table-row">
++					<div class="units-table-cell units-table-heading-cell u-text-bold">
++						<span class="u-hide-desktop"><?= tohtml(_("IP Address")) ?>:</span>
++						<?= tohtml($al["VALUE"]) ?>
++					</div>
++					<div class="units-table-cell">
++						<ul class="units-table-row-actions">
++							<li class="units-table-row-action shortcut-delete" data-key-action="js">
++								<a
++									class="units-table-row-action-link data-controls js-confirm-action"
++									href="/delete/crowdsec/?<?= tohtml(http_build_query(["allow" => $al["VALUE"], "token" => $_SESSION["token"]])) ?>"
++									title="<?= tohtml(_("Delete")) ?>"
++									data-confirm-title="<?= tohtml(_("Delete")) ?>"
++									data-confirm-message="<?= tohtml(sprintf(_("Are you sure you want to remove %s from the allowlist?"), $al["VALUE"])) ?>"
++								>
++									<i class="fas fa-trash icon-red"></i>
++									<span class="u-hide-desktop"><?= tohtml(_("Delete")) ?></span>
++								</a>
++							</li>
++						</ul>
++					</div>
++					<div class="units-table-cell">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Description")) ?>:</span>
++						<?= tohtml($al["DESCRIPTION"]) ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Created")) ?>:</span>
++						<?= tohtml($al["CREATED"]) ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Expires")) ?>:</span>
++						<?= tohtml($al["EXPIRATION"] !== "" ? $al["EXPIRATION"] : _("Never")) ?>
++					</div>
++				</div>
++			<?php } ?>
++		</div>
++		<div class="units-table-footer">
++			<p><?php printf(ngettext("%d entry", "%d entries", $cs_count), $cs_count); ?></p>
++		</div>
++		<!-- End allowlist -->
++	<?php } ?>
++
++	<?php if ($cs_section === "status" && $cs_admin_view && $cs_installed) { ?>
++		<!-- Begin status -->
++		<?php
++			$cs_active = ($status["CROWDSEC"] ?? "") === "active";
++			$cs_enrolled = ($status["ENROLLED"] ?? "") === "yes";
++		?>
++		<div class="form-container form-container-wide u-mt20">
++			<h2 class="u-mb20"><?= tohtml(_("CrowdSec Status")) ?></h2>
++			<p class="u-mb10">
++				<i class="fas <?= $cs_active ? "fa-circle-check icon-green" : "fa-circle-xmark icon-red" ?> u-mr5"></i>
++				<span class="u-text-bold"><?= tohtml(_("CrowdSec service")) ?>:</span>
++				<?= tohtml($status["CROWDSEC"] ?? _("unknown")) ?>
++			</p>
++			<p class="u-mb10">
++				<i class="fas <?= $cs_enrolled ? "fa-circle-check icon-green" : "fa-circle-minus icon-dim" ?> u-mr5"></i>
++				<span class="u-text-bold"><?= tohtml(_("Console enrolled")) ?>:</span>
++				<?= tohtml($cs_enrolled ? _("yes") : _("no")) ?>
++			</p>
++		</div>
++
++		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Bouncers")) ?></h2>
++		<div class="units-table">
++			<div class="units-table-header">
++				<div class="units-table-cell"><?= tohtml(_("Name")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Service")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Last Pull")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Version")) ?></div>
++			</div>
++			<?php foreach ((array) ($status["BOUNCERS"] ?? []) as $b) { if (!is_array($b)) { continue; } ?>
++				<div class="units-table-row">
++					<div class="units-table-cell units-table-heading-cell u-text-bold">
++						<span class="u-hide-desktop"><?= tohtml(_("Name")) ?>:</span>
++						<?= tohtml($b["NAME"] ?? "") ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Service")) ?>:</span>
++						<?php if (isset($b["SERVICE_ACTIVE"]) && $b["SERVICE_ACTIVE"] !== "") { ?>
++							<?php $cs_b_active = in_array($b["SERVICE_ACTIVE"], ["active", "yes", true], true); ?>
++							<i class="fas <?= $cs_b_active ? "fa-circle-check icon-green" : "fa-circle-xmark icon-red" ?> u-mr5"></i><?= tohtml(is_bool($b["SERVICE_ACTIVE"]) ? ($b["SERVICE_ACTIVE"] ? "active" : "inactive") : $b["SERVICE_ACTIVE"]) ?>
++						<?php } ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Last Pull")) ?>:</span>
++						<?= tohtml($b["LAST_PULL"] ?? "") ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Version")) ?>:</span>
++						<?= tohtml($b["VERSION"] ?? "") ?>
++					</div>
++				</div>
++			<?php } ?>
++		</div>
++
++		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Alerts per Domain (last 7 days)")) ?></h2>
++		<div class="units-table">
++			<div class="units-table-header">
++				<div class="units-table-cell"><?= tohtml(_("Domain")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Alerts")) ?></div>
++			</div>
++			<?php
++				$cs_domain_counts = (array) ($status["DOMAINS"] ?? []);
++				arsort($cs_domain_counts);
++				foreach ($cs_domain_counts as $cs_dom => $cs_n) {
++			?>
++				<div class="units-table-row">
++					<div class="units-table-cell units-table-heading-cell u-text-bold">
++						<span class="u-hide-desktop"><?= tohtml(_("Domain")) ?>:</span>
++						<?= tohtml($cs_dom) ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Alerts")) ?>:</span>
++						<span class="units-table-badge"><?= tohtml(is_scalar($cs_n) ? $cs_n : "") ?></span>
++					</div>
++				</div>
++			<?php } ?>
++		</div>
++
++		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Collections")) ?></h2>
++		<div class="units-table">
++			<div class="units-table-header">
++				<div class="units-table-cell"><?= tohtml(_("Name")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Version")) ?></div>
++				<div class="units-table-cell u-text-center"><?= tohtml(_("Status")) ?></div>
++			</div>
++			<?php foreach ((array) ($status["COLLECTIONS"] ?? []) as $c) { if (!is_array($c)) { continue; } ?>
++				<div class="units-table-row">
++					<div class="units-table-cell units-table-heading-cell u-text-bold">
++						<span class="u-hide-desktop"><?= tohtml(_("Name")) ?>:</span>
++						<?= tohtml($c["NAME"] ?? "") ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Version")) ?>:</span>
++						<?= tohtml($c["VERSION"] ?? "") ?>
++					</div>
++					<div class="units-table-cell u-text-center-desktop">
++						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Status")) ?>:</span>
++						<?= tohtml($c["STATUS"] ?? "") ?>
++					</div>
++				</div>
++			<?php } ?>
++		</div>
++		<!-- End status -->
++	<?php } ?>
++
++	<?php if ($cs_section === "firewall") { ?>
++		<!-- Begin web firewall -->
++		<div class="form-container form-container-wide u-mt20">
++			<h2 class="u-mb10"><?= tohtml(_("Web Firewall")) ?></h2>
++			<p class="u-mb20 u-text-small">
++				<?= tohtml(_("Block or allow IP addresses and ranges for one of your websites. Allow entries are exceptions inside your own block ranges; they do not lift server-wide CrowdSec bans.")) ?>
++			</p>
++			<?php if (empty($wf_domains)) { ?>
++				<p class="inline-alert inline-alert-warning"><?= tohtml(_("You have no web domains.")) ?></p>
++			<?php } else { ?>
++				<form method="post" action="/add/web-firewall/">
++					<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
++					<div class="u-mb10">
++						<label for="v_wf_domain" class="form-label"><?= tohtml(_("Domain")) ?></label>
++						<select class="form-select" name="v_domain" id="v_wf_domain">
++							<?php foreach ($wf_domains as $wf_d) { ?>
++								<option value="<?= tohtml($wf_d) ?>"><?= tohtml($wf_d) ?></option>
++							<?php } ?>
++						</select>
++					</div>
++					<div class="u-mb10">
++						<label for="v_wf_action" class="form-label"><?= tohtml(_("Action")) ?></label>
++						<select class="form-select" name="v_action" id="v_wf_action">
++							<option value="block"><?= tohtml(_("Block")) ?></option>
++							<option value="allow"><?= tohtml(_("Allow")) ?></option>
++						</select>
++					</div>
++					<div class="u-mb10">
++						<label for="v_wf_ip" class="form-label">
++							<?= tohtml(_("IP Address")) ?> <span class="optional">(<?= tohtml(_("Support CIDR format")) ?>)</span>
++						</label>
++						<input type="text" class="form-control" name="v_ip" id="v_wf_ip" maxlength="64" required>
++					</div>
++					<div class="u-mb20">
++						<label for="v_wf_comment" class="form-label">
++							<?= tohtml(_("Comment")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span>
++						</label>
++						<input type="text" class="form-control" name="v_comment" id="v_wf_comment" maxlength="100">
++					</div>
++					<button type="submit" class="button">
++						<i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add Rule")) ?>
++					</button>
++				</form>
++			<?php } ?>
++		</div>
++
++		<?php if (empty($wf_by_domain)) { ?>
++			<div class="units-table-footer">
++				<p><?= tohtml(_("No web firewall rules.")) ?></p>
++			</div>
++		<?php } ?>
++
++		<?php foreach ($wf_by_domain as $wf_d => $wf_list) { ?>
++			<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml($wf_d) ?></h2>
++			<div class="units-table">
++				<div class="units-table-header">
++					<div class="units-table-cell"><?= tohtml(_("Action")) ?></div>
++					<div class="units-table-cell"></div>
++					<div class="units-table-cell"><?= tohtml(_("IP Address")) ?></div>
++					<div class="units-table-cell"><?= tohtml(_("Comment")) ?></div>
++					<div class="units-table-cell u-text-center"><?= tohtml(_("Date")) ?></div>
++				</div>
++				<?php foreach ($wf_list as $wf_r) {
++					$wf_block = ($wf_r["ACTION"] ?? "") === "block";
++				?>
++					<div class="units-table-row">
++						<div class="units-table-cell units-table-heading-cell u-text-bold">
++							<span class="u-hide-desktop"><?= tohtml(_("Action")) ?>:</span>
++							<i class="fas <?= $wf_block ? "fa-circle-minus icon-red" : "fa-circle-check icon-green" ?> u-mr5"></i><?= tohtml($wf_block ? _("Block") : _("Allow")) ?>
++						</div>
++						<div class="units-table-cell">
++							<ul class="units-table-row-actions">
++								<li class="units-table-row-action shortcut-delete" data-key-action="js">
++									<a
++										class="units-table-row-action-link data-controls js-confirm-action"
++										href="/delete/web-firewall/?<?= tohtml(http_build_query(["id" => $wf_r["ID"], "token" => $_SESSION["token"]])) ?>"
++										title="<?= tohtml(_("Delete")) ?>"
++										data-confirm-title="<?= tohtml(_("Delete")) ?>"
++										data-confirm-message="<?= tohtml(sprintf(_("Are you sure you want to delete the rule for %s?"), $wf_r["IP"] ?? "")) ?>"
++									>
++										<i class="fas fa-trash icon-red"></i>
++										<span class="u-hide-desktop"><?= tohtml(_("Delete")) ?></span>
++									</a>
++								</li>
++							</ul>
++						</div>
++						<div class="units-table-cell u-text-bold">
++							<span class="u-hide-desktop"><?= tohtml(_("IP Address")) ?>:</span>
++							<?= tohtml($wf_r["IP"] ?? "") ?>
++						</div>
++						<div class="units-table-cell">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Comment")) ?>:</span>
++							<?= tohtml($wf_r["COMMENT"] ?? "") ?>
++						</div>
++						<div class="units-table-cell u-text-center-desktop">
++							<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Date")) ?>:</span>
++							<?= tohtml(trim(($wf_r["DATE"] ?? "") . " " . ($wf_r["TIME"] ?? ""))) ?>
++						</div>
++					</div>
++				<?php } ?>
++			</div>
++			<div class="units-table-footer">
++				<p><?php printf(ngettext("%d rule", "%d rules", count($wf_list)), count($wf_list)); ?></p>
++			</div>
++		<?php } ?>
++		<!-- End web firewall -->
++	<?php } ?>
++
++</div>

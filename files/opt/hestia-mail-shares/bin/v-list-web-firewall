@@ -1,0 +1,135 @@
+#!/bin/bash
+# info: list the web firewall rules of a user
+# options: USER [DOMAIN] [FORMAT]
+#
+# example: v-list-web-firewall admin
+# example: v-list-web-firewall admin acme.com json
+# example: v-list-web-firewall admin '' json
+#
+# This function lists the per-domain web firewall rules of a user (see
+# v-add-web-firewall-rule), of all their web domains or of one. Rules of domains the user no
+# longer has are left out.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=''
+format='shell'
+
+# (How many arguments there are says which ones were given: Hestia's own scripts set some
+# variables themselves)
+if [ "$#" -ge 3 ]; then
+	domain=$2
+	format=$3
+elif [ "$#" -eq 2 ]; then
+	case "$2" in
+		json | plain | shell | csv) format=$2 ;;
+		*) domain=$2 ;;
+	esac
+fi
+domain_idn=$domain
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Prints the rules in FORMAT, ordered by ID.
+# argv: DATA_FILE WEB_CONF DOMAIN FORMAT
+list_py='
+import json, re, sys
+
+path, webconf, only, fmt = sys.argv[1:5]
+KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
+KEYS = ("DOMAIN", "ACTION", "IP", "COMMENT", "TIME", "DATE")
+
+
+def rows(p):
+	out = []
+	try:
+		with open(p, encoding="utf-8", errors="replace") as f:
+			for line in f:
+				d = dict(KV.findall(line))
+				if d:
+					out.append(d)
+	except OSError:
+		pass
+	return out
+
+
+domains = set(r.get("DOMAIN") for r in rows(webconf))
+rules = []
+seen = set()
+for r in rows(path):
+	rid = r.get("ID", "")
+	if not rid.isdigit() or rid in seen or r.get("DOMAIN") not in domains:
+		continue
+	if only and r.get("DOMAIN") != only:
+		continue
+	seen.add(rid)
+	rules.append(r)
+rules.sort(key=lambda r: int(r["ID"]))
+
+if fmt == "json":
+	data = {}
+	for r in rules:
+		data[r["ID"]] = dict((k, r.get(k, "")) for k in KEYS)
+	if data:
+		print(json.dumps(data, indent=4))
+	else:
+		print("{}")
+elif fmt == "plain":
+	for r in rules:
+		print("\t".join([r["ID"]] + [r.get(k, "") for k in KEYS]))
+elif fmt == "csv":
+	print("ID,DOMAIN,ACTION,IP,COMMENT,TIME,DATE")
+	for r in rules:
+		comment = r.get("COMMENT", "").replace("\"", "\"\"")
+		print("%s,%s,%s,%s,\"%s\",%s,%s" % (r["ID"], r.get("DOMAIN", ""), r.get("ACTION", ""), r.get("IP", ""), comment, r.get("TIME", ""), r.get("DATE", "")))
+else:
+	print("ID^DOMAIN^ACTION^IP^DATE^COMMENT")
+	print("--^------^------^--^----^-------")
+	for r in rules:
+		print("^".join([r["ID"], r.get("DOMAIN", ""), r.get("ACTION", ""), r.get("IP", ""), r.get("DATE", ""), r.get("COMMENT", "").replace("^", " ") or "-"]))
+'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'USER [DOMAIN] [FORMAT]'
+is_format_valid 'user' 'format'
+is_object_valid 'user' 'USER' "$user"
+if [ -n "$domain" ]; then
+	format_domain
+	format_domain_idn
+	is_format_valid 'domain'
+	is_object_valid 'web' 'DOMAIN' "$domain"
+fi
+if ! command -v python3 > /dev/null 2>&1; then
+	check_result "$E_NOTEXIST" "python3 is not installed"
+fi
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+# Listing data
+case $format in
+	json | plain | csv) python3 -I -c "$list_py" "$HESTIA/data/users/$user/web-firewall.conf" "$HESTIA/data/users/$user/web.conf" "$domain" "$format" ;;
+	shell) python3 -I -c "$list_py" "$HESTIA/data/users/$user/web-firewall.conf" "$HESTIA/data/users/$user/web.conf" "$domain" shell | column -t -s '^' ;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

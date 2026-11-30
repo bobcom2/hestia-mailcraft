@@ -1,0 +1,170 @@
+#!/bin/bash
+# info: delete CrowdSec decisions for an IP or range
+# options: IP_OR_RANGE [MODE]
+#
+# example: v-delete-crowdsec-decision 203.0.113.7
+# example: v-delete-crowdsec-decision 198.51.100.0/24
+# example: v-delete-crowdsec-decision 203.0.113.7 self
+#
+# This function deletes the active CrowdSec decisions made for exactly this IP address or
+# CIDR range (whatever their origin). Decisions for wider ranges that contain it are kept.
+# With MODE 'self' (a user unblocking their own IP) only the decisions raised by a CrowdSec
+# scenario (origin crowdsec) are deleted, never those added with cscli, from the console or
+# from the community blocklists (CAPI and lists); it fails when there are none.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+value=$1
+mode=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def parse_value(value):
+	value = value.strip()
+	if not value or len(value) > 64 or not re.fullmatch(r'[0-9A-Fa-f:./]+', value):
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	try:
+		net = ipaddress.ip_network(value, strict=False)
+	except ValueError:
+		fail(E_INVALID, 'invalid IP or range format :: %s' % value)
+	if net.version == 6 and net.prefixlen == 128 and net.network_address.ipv4_mapped:
+		net = ipaddress.ip_network(net.network_address.ipv4_mapped)
+	if net.prefixlen == net.max_prefixlen:
+		return net, 'ip', str(net.network_address)
+	return net, 'range', str(net)
+
+
+def network(value):
+	try:
+		return ipaddress.ip_network(text(value).strip(), strict=False)
+	except ValueError:
+		return None
+
+
+net, scope, shown = parse_value(sys.argv[1])
+self_mode = os.environ.get('HCP_MODE') == 'self'
+
+# Every active decision on exactly this value: any origin for the admin, only those raised
+# by a scenario (origin crowdsec) for self mode
+args = ['decisions', 'list', '-o', 'json', '--limit', '0', '-i' if scope == 'ip' else '-r', shown]
+if not self_mode:
+	args.insert(4, '-a')
+alerts = cscli(args) or []
+ids = []
+for alert in alerts if isinstance(alerts, list) else []:
+	if not isinstance(alert, dict):
+		continue
+	for d in alert.get('decisions') or []:
+		if not isinstance(d, dict) or text(d.get('scope')).lower() not in ('ip', 'range'):
+			continue
+		if self_mode and text(d.get('origin')).lower() != 'crowdsec':
+			continue
+		key = text(d.get('id'))
+		if key.isdigit() and network(d.get('value')) == net and key not in ids:
+			ids.append(key)
+if not ids:
+	fail(E_NOTEXIST, 'no CrowdSec decision for %s' % shown)
+
+for key in ids:
+	cscli(['decisions', 'delete', '--id', key], parse=False, timeout=60)
+print(shown)
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'IP_OR_RANGE [MODE]'
+if [ -n "$mode" ] && [ "$mode" != 'self' ]; then
+	check_result "$E_INVALID" "invalid mode :: $mode (self or empty)"
+fi
+crowdsec_find
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+out=$(HCP_CSCLI="$CSCLI" HCP_MODE="$mode" python3 -I -c "$PY" "$value")
+check_result $? "$out"
+deleted=$(printf '%s\n' "$out" | tail -n 1)
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec: removed the decisions for $deleted."
+log_event "$OK" "$ARGUMENTS"
+
+exit

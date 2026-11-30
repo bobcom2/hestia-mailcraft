@@ -1,0 +1,390 @@
+#!/bin/bash
+# info: rebuild the per-domain web firewall in nginx
+# options: NONE
+#
+# example: v-rebuild-web-firewall
+#
+# This function writes the nginx side of the per-domain web firewall from every user's
+# web-firewall.conf (see v-add-web-firewall-rule): /etc/nginx/conf.d/hestia-web-firewall.conf
+# holds a geo map for each web domain that has rules (blocked IPs and ranges give 1, allowed
+# ones 0, the most specific wins) and an empty one (default 0) for every other web domain, so
+# a stray include never references an undefined variable. Each domain with rules gets
+# nginx.conf_hcpfirewall.conf (and the nginx.ssl.conf_hcpfirewall.conf link to it) answering
+# 403 when its map gives 1. Rules of domains a user no longer has are deleted from their
+# web-firewall.conf, and the files of domains without rules (and the old-named
+# nginx.conf_hcpfirewall / nginx.ssl.conf_hcpfirewall) are removed.
+# The result is checked with nginx -t: when that fails every file is put back as it was.
+# Nothing is written and nginx is not reloaded when nothing changed, unless an earlier run
+# wrote files without getting to reload nginx (/run/hestia-web-firewall.reload-pending).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+GEO_FILE='/etc/nginx/conf.d/hestia-web-firewall.conf'
+DATA_LOCK='/run/hestia-web-firewall-data.lock'
+RELOAD_MARKER='/run/hestia-web-firewall.reload-pending'
+
+# Drops the rules of domains their user no longer has, works out what the files should hold,
+# touches the reload-pending marker, writes what differs, runs nginx -t and puts everything
+# back when that fails. Exit 0: written; 3: nothing changed; 4: nginx -t failed (rolled
+# back); 5: could not write (rolled back).
+# argv: HESTIA HOMEDIR GEO_FILE NGINX_BINARY RELOAD_MARKER
+rebuild_py='
+import hashlib, ipaddress, os, re, stat, subprocess, sys, tempfile
+
+hestia, homedir, geo_path, nginx, marker = sys.argv[1:6]
+KV = re.compile(r"(?:^|\s)([A-Za-z0-9_]+)=\x27([^\x27]*)\x27")
+IP_RE = re.compile(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$")
+USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+MAX_RULES = 200
+
+
+def rows(path):
+	out = []
+	try:
+		with open(path, encoding="utf-8", errors="replace") as f:
+			for line in f:
+				d = dict(KV.findall(line))
+				if d:
+					out.append(d)
+	except OSError:
+		pass
+	return out
+
+
+def norm(value):
+	if not IP_RE.match(value):
+		return None
+	try:
+		net = ipaddress.ip_network(value, strict=False)
+	except ValueError:
+		return None
+	if net.version == 6 and net.prefixlen >= 96 and net.network_address.ipv4_mapped is not None:
+		net = ipaddress.ip_network("%s/%d" % (net.network_address.ipv4_mapped, net.prefixlen - 96))
+	if net.prefixlen == net.max_prefixlen:
+		return str(net.network_address)
+	return str(net)
+
+
+def domain_ok(d):
+	return bool(d) and "/" not in d and not d.startswith(".") and not any(c.isspace() or ord(c) < 32 for c in d)
+
+
+def web_domains(path):
+	"""The DOMAIN values of a web.conf, or None when it cannot be read."""
+	try:
+		with open(path, encoding="utf-8", errors="replace") as f:
+			text = f.read()
+	except OSError:
+		return None
+	out = set()
+	for line in text.splitlines():
+		d = dict(KV.findall(line)).get("DOMAIN", "")
+		if domain_ok(d):
+			out.add(d)
+	return out
+
+
+def prune(path, domains):
+	"""Drops the rules of domains the user no longer has (the caller holds the data lock)."""
+	try:
+		with open(path, encoding="utf-8", errors="replace") as f:
+			lines = [l for l in f.read().splitlines() if l.strip()]
+	except FileNotFoundError:
+		return
+	kept = [l for l in lines if not KV.findall(l) or dict(KV.findall(l)).get("DOMAIN") in domains]
+	if len(kept) == len(lines):
+		return
+	fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".web-firewall.")
+	try:
+		with os.fdopen(fd, "w", encoding="utf-8") as f:
+			f.write("".join(l + "\n" for l in kept))
+			os.fchmod(f.fileno(), 0o660)
+		os.replace(tmp, path)
+	except BaseException:
+		if os.path.lexists(tmp):
+			os.unlink(tmp)
+		raise
+
+
+INCLUDE = "nginx.conf_hcpfirewall.conf"
+INCLUDE_SSL = "nginx.ssl.conf_hcpfirewall.conf"
+OLD_NAMES = ("nginx.conf_hcpfirewall", "nginx.ssl.conf_hcpfirewall")
+
+users_dir = os.path.join(hestia, "data", "users")
+try:
+	users = sorted(u for u in os.listdir(users_dir) if USER_RE.match(u) and os.path.isdir(os.path.join(users_dir, u)))
+except OSError:
+	users = []
+
+with_rules = {}  # domain -> (user, rules)
+without_rules = {}  # domain -> user
+want = {}  # path -> ("file", bytes) | ("link", target) | ("absent",)
+for user in users:
+	domains = web_domains(os.path.join(users_dir, user, "web.conf"))
+	if domains is None:
+		domains = set()
+	else:
+		try:
+			prune(os.path.join(users_dir, user, "web-firewall.conf"), domains)
+		except OSError as e:
+			print("could not prune the web firewall rules of %s: %s" % (user, e), file=sys.stderr)
+	rules = {}
+	for r in sorted(rows(os.path.join(users_dir, user, "web-firewall.conf")), key=lambda r: int(r["ID"]) if r.get("ID", "").isdigit() else 0):
+		if not r.get("ID", "").isdigit() or r.get("ACTION") not in ("block", "allow") or r.get("DOMAIN") not in domains:
+			continue
+		ip = norm(r.get("IP", ""))
+		if ip is None:
+			continue
+		lst = rules.setdefault(r["DOMAIN"], [])
+		if len(lst) >= MAX_RULES or any(ip == x[1] for x in lst):
+			continue
+		lst.append((r["ACTION"], ip))
+	web = os.path.join(homedir, user, "conf", "web")
+	for domain in sorted(domains):
+		if domain in rules and domain not in with_rules:
+			with_rules[domain] = (user, rules[domain])
+		elif domain not in rules:
+			without_rules.setdefault(domain, user)
+	for domain in sorted(rules):
+		var = "hcp_wf_" + hashlib.sha1(domain.encode("utf-8")).hexdigest()[:12]
+		confdir = os.path.join(web, domain)
+		if with_rules[domain][0] == user and os.path.isdir(confdir) and not os.path.islink(confdir):
+			conf = os.path.join(confdir, INCLUDE)
+			want[conf] = ("file", ("if ($%s) { return 403; }\n" % var).encode("utf-8"))
+			want[os.path.join(confdir, INCLUDE_SSL)] = ("link", conf)
+	# Files of the domains of this user that have no rules (any more), and the old-named ones
+	try:
+		dirs = sorted(os.listdir(web))
+	except OSError:
+		dirs = []
+	for d in dirs:
+		confdir = os.path.join(web, d)
+		if os.path.islink(confdir) or not os.path.isdir(confdir):
+			continue
+		for name in (INCLUDE, INCLUDE_SSL) + OLD_NAMES:
+			p = os.path.join(confdir, name)
+			if p not in want:
+				want[p] = ("absent",)
+
+# Every web domain gets its variable, so that a stray include (from a backup, say) never
+# references an undefined one: default 0 lets everything through.
+geo = []
+seen = set()
+for domain in sorted(set(with_rules) | set(without_rules)):
+	var = "hcp_wf_" + hashlib.sha1(domain.encode("utf-8")).hexdigest()[:12]
+	if var in seen:
+		continue
+	seen.add(var)
+	if domain in with_rules:
+		user, lst = with_rules[domain]
+		geo.append("# %s (%s)" % (domain, user))
+		geo.append("geo $%s {" % var)
+		geo.append("\tdefault 0;")
+		for action, ip in lst:
+			if action == "block":
+				geo.append("\t%s 1;" % ip)
+		for action, ip in lst:
+			if action == "allow":
+				geo.append("\t%s 0;" % ip)
+		geo.append("}")
+		geo.append("")
+	else:
+		geo.append("# %s (%s)" % (domain, without_rules[domain]))
+		geo.append("geo $%s { default 0; }" % var)
+		geo.append("")
+
+want[geo_path] = ("file", ("\n".join(geo).rstrip("\n") + "\n" if geo else "").encode("utf-8"))
+
+
+def current(path):
+	try:
+		st = os.lstat(path)
+	except FileNotFoundError:
+		return ("absent",)
+	if stat.S_ISLNK(st.st_mode):
+		return ("link", os.readlink(path))
+	if stat.S_ISREG(st.st_mode):
+		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+		with os.fdopen(fd, "rb") as f:
+			return ("file", f.read(), stat.S_IMODE(st.st_mode))
+	return ("other",)
+
+
+def same(cur, w):
+	if w[0] == "absent":
+		return cur[0] == "absent"
+	if w[0] == "file":
+		return cur[0] == "file" and cur[1] == w[1]
+	return cur == w
+
+
+def put(path, state, mode=0o644):
+	d = os.path.dirname(path)
+	if state[0] == "absent":
+		if os.path.lexists(path):
+			os.unlink(path)
+	elif state[0] == "file":
+		fd, tmp = tempfile.mkstemp(dir=d, prefix=".hcpfw.")
+		try:
+			with os.fdopen(fd, "wb") as f:
+				f.write(state[1])
+				os.fchmod(f.fileno(), mode)
+			os.replace(tmp, path)
+		except BaseException:
+			if os.path.lexists(tmp):
+				os.unlink(tmp)
+			raise
+	elif state[0] == "link":
+		tmp = os.path.join(d, ".hcpfw.%d.link" % os.getpid())
+		if os.path.lexists(tmp):
+			os.unlink(tmp)
+		os.symlink(state[1], tmp)
+		os.replace(tmp, path)
+
+
+changes = []
+for path in sorted(want):
+	cur = current(path)
+	if cur[0] == "other":
+		print("skipped %s: not a file" % path, file=sys.stderr)
+		continue
+	if not same(cur, want[path]):
+		changes.append((path, cur))
+if not changes:
+	sys.exit(3)
+
+
+had_marker = os.path.lexists(marker)
+
+
+def rollback(done):
+	if not had_marker:
+		try:
+			os.unlink(marker)
+		except OSError:
+			pass
+	for path, old in reversed(done):
+		try:
+			if old[0] == "file":
+				put(path, ("file", old[1]), old[2])
+			else:
+				put(path, old)
+		except OSError as e:
+			print("could not put back %s: %s" % (path, e), file=sys.stderr)
+
+
+done = []
+try:
+	# Cleared by the caller only once nginx has been reloaded
+	if not had_marker:
+		with open(marker, "w"):
+			pass
+	for path, cur in changes:
+		done.append((path, cur))
+		put(path, want[path])
+except OSError as e:
+	rollback(done)
+	print("could not write %s: %s" % (done[-1][0] if done else marker, e))
+	sys.exit(5)
+
+try:
+	test = subprocess.run([nginx, "-t"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+	ok = test.returncode == 0
+	msg = test.stdout.decode("utf-8", "replace")
+except OSError as e:
+	ok = False
+	msg = str(e)
+if not ok:
+	rollback(done)
+	lines = [l for l in msg.splitlines() if "emerg" in l or "error" in l] or msg.splitlines()[-1:]
+	print(" ".join(lines)[:500])
+	sys.exit(4)
+sys.exit(0)
+'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "$PROXY_SYSTEM" != 'nginx' ] && [ "$WEB_SYSTEM" != 'nginx' ]; then
+	# Without nginx there is nothing to apply the rules with
+	if cat "$HESTIA"/data/users/*/web-firewall.conf 2> /dev/null | grep -q "ID="; then
+		check_result "$E_DISABLED" "the web firewall needs nginx"
+	fi
+	exit 0
+fi
+if [ ! -d "$(dirname "$GEO_FILE")" ]; then
+	check_result "$E_NOTEXIST" "$(dirname "$GEO_FILE") doesn't exist"
+fi
+if ! command -v python3 > /dev/null 2>&1; then
+	check_result "$E_NOTEXIST" "python3 is not installed"
+fi
+nginx_bin=$(command -v nginx 2> /dev/null)
+[ -z "$nginx_bin" ] && nginx_bin='/usr/sbin/nginx'
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+# The rules are pruned under the data lock. v-add-web-firewall-rule and
+# v-delete-web-firewall-rule hold it already and pass it on as fd 9: taking it again
+# through the same open file returns at once.
+if [ "$(readlink /proc/$$/fd/9 2> /dev/null)" != "$DATA_LOCK" ]; then
+	exec 9> "$DATA_LOCK"
+	check_result $? "unable to create the web firewall data lock file"
+fi
+flock -w 60 9
+check_result $? "unable to get the web firewall data lock (timeout after 60s)"
+
+# One rebuild at a time
+exec 8> /run/hestia-web-firewall.lock
+check_result $? "unable to create the web firewall lock file"
+flock -w 120 8
+check_result $? "unable to get the web firewall lock (timeout after 120s)"
+
+out=$(python3 -I -c "$rebuild_py" "$HESTIA" "$HOMEDIR" "$GEO_FILE" "$nginx_bin" "$RELOAD_MARKER")
+rc=$?
+case $rc in
+	0) ;;
+	3)
+		# Nothing to write, but an earlier run wrote files and didn't get to reload nginx
+		if [ ! -e "$RELOAD_MARKER" ]; then
+			exit 0
+		fi
+		;;
+	4) check_result "$E_RESTART" "nginx -t failed, nothing was changed: $out" ;;
+	*) check_result "$E_DISK" "the web firewall couldn't be written: $out" ;;
+esac
+
+# Reloading nginx (the marker stays when that fails, so the next run reloads)
+if [ "$PROXY_SYSTEM" = 'nginx' ]; then
+	$BIN/v-restart-proxy 8>&- 9>&-
+	check_result $? "Proxy restart failed" > /dev/null
+else
+	$BIN/v-restart-web 8>&- 9>&-
+	check_result $? "Web restart failed" > /dev/null
+fi
+rm -f "$RELOAD_MARKER"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Web" "Web firewall rebuilt."
+log_event "$OK" "$ARGUMENTS"
+
+exit
