@@ -23,8 +23,18 @@
 	// stuck until a reload. Catch such events first: drop the fake key presses, and hand the input
 	// on as ordinary typing, so the picked text still arrives. (The sign-in form is left alone.)
 	function outsideApp(t) {
-		return !(t instanceof Element) || !!t.closest("#mc_login");
+		return !(t instanceof Element) || !!t.closest("#mc_login, #mc_dialog");
 	}
+	// A form of the page shown while MailCraft runs (#mc_dialog): what is typed, pasted or
+	// clicked in it never reaches MailCraft, which listens for all of it on the whole page.
+	["keydown", "keyup", "keypress", "input", "beforeinput", "paste", "copy", "cut", "compositionstart", "compositionupdate",
+		"compositionend", "pointerdown", "pointerup", "pointermove", "mousedown", "mouseup", "mousemove", "click", "dblclick",
+		"contextmenu", "wheel", "touchstart", "touchmove", "touchend", "focusin", "focusout"].forEach(function (type) {
+		// (Registered before MailCraft starts, so ahead of its own listeners on the document.)
+		document.addEventListener(type, function (e) {
+			if (e.target instanceof Element && e.target.closest("#mc_dialog")) e.stopImmediatePropagation();
+		}, false);
+	});
 	["keydown", "keyup", "keypress"].forEach(function (type) {
 		window.addEventListener(type, function (e) {
 			if (typeof e.key === "string" || outsideApp(e.target)) return;
@@ -50,8 +60,14 @@
 	// A browser without IndexedDB keeps localStorage as it was.
 	var stored = (function () {
 		var mem = null, db = null, timer = null, leaving = false, DB = "mailcraft-hestia", STORE = "kept";
+		// Whose copy it is: each account signed in to on this browser has its own
+		var owner = null;
+		function slot(address) { return MAILBOX_KEY + "|" + String(address).trim().toLowerCase(); }
 		var proto = window.Storage && Storage.prototype;
-		if (!window.indexedDB || !proto) return Promise.resolve();
+		var none = Promise.resolve();
+		none.use = function () { return Promise.resolve(); };
+		none.forget = function () { drop(MAILBOX_KEY); return Promise.resolve(); };
+		if (!window.indexedDB || !proto) return none;
 		var realGet = proto.getItem, realSet = proto.setItem, realRemove = proto.removeItem;
 		function mine(storage, key) {
 			try { return key === MAILBOX_KEY && storage === window.localStorage; } catch (e) { return false; }
@@ -60,8 +76,9 @@
 			timer = null;
 			if (!db) return;
 			try {
+				if (owner === null) return;
 				var store = db.transaction(STORE, "readwrite").objectStore(STORE);
-				if (mem === null) store.delete(MAILBOX_KEY); else store.put(mem, MAILBOX_KEY);
+				if (mem === null) store.delete(slot(owner)); else store.put(mem, slot(owner));
 			} catch (e) {}
 		}
 		function changed() {
@@ -69,17 +86,14 @@
 			if (leaving) { if (timer !== null) { clearTimeout(timer); } save(); return; }
 			if (timer === null) timer = setTimeout(save, 400);
 		}
-		return new Promise(function (resolve) {
+		var ready = new Promise(function (resolve) {
 			var open;
 			try { open = indexedDB.open(DB, 1); } catch (e) { resolve(); return; }
 			open.onupgradeneeded = function () { open.result.createObjectStore(STORE); };
 			open.onerror = open.onblocked = function () { resolve(); };
 			open.onsuccess = function () {
 				db = open.result;
-				var read;
-				try { read = db.transaction(STORE, "readonly").objectStore(STORE).get(MAILBOX_KEY); } catch (e) { db = null; resolve(); return; }
-				read.onerror = function () { db = null; resolve(); };
-				read.onsuccess = function () {
+				(function () {
 					// From here on the entry lives in memory and IndexedDB
 					proto.getItem = function (key) { return mine(this, key) ? mem : realGet.apply(this, arguments); };
 					proto.setItem = function (key, value) {
@@ -92,11 +106,6 @@
 						mem = null;
 						changed();
 					};
-					var was = null;
-					try { was = realGet.call(localStorage, MAILBOX_KEY); } catch (e) {}
-					if (typeof read.result === "string") mem = read.result;
-					else if (was !== null) { mem = was; changed(); } // the copy an earlier version kept
-					if (was !== null) { try { realRemove.call(localStorage, MAILBOX_KEY); } catch (e) {} }
 					function left() { leaving = true; if (timer !== null) { clearTimeout(timer); save(); } }
 					window.addEventListener("beforeunload", left);
 					window.addEventListener("pagehide", left);
@@ -107,9 +116,58 @@
 					// (Asked once: a browser short of space then removes this site's data last.)
 					try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {}); } catch (e) {}
 					resolve();
-				};
+				})();
 			};
 		});
+		function entry(key) {
+			return new Promise(function (resolve) {
+				if (!db) { resolve(undefined); return; }
+				try {
+					var read = db.transaction(STORE, "readonly").objectStore(STORE).get(key);
+					read.onsuccess = function () { resolve(read.result); };
+					read.onerror = function () { resolve(undefined); };
+				} catch (e) { resolve(undefined); }
+			});
+		}
+		function remove(key) {
+			try { if (db) db.transaction(STORE, "readwrite").objectStore(STORE).delete(key); } catch (e) {}
+		}
+		// MailCraft is about to start as `address`: its copy is the one read and written from now on.
+		// (The one copy an earlier version of this page kept is its last account's.)
+		ready.use = function (address) {
+			return ready.then(function () {
+				if (timer !== null) { clearTimeout(timer); save(); }
+				owner = String(address).trim().toLowerCase();
+				mem = null;
+				return entry(slot(owner));
+			}).then(function (kept) {
+				if (!db) {
+					// (No IndexedDB after all: the one copy in localStorage, which is the last account's.)
+					var before = String(get(EMAIL_KEY) || "").toLowerCase();
+					if (before && before !== owner) drop(MAILBOX_KEY);
+					return;
+				}
+				if (typeof kept === "string") { mem = kept; return; }
+				var last = String(get(EMAIL_KEY) || "").toLowerCase(), was = null;
+				try { was = realGet.call(localStorage, MAILBOX_KEY); } catch (e) {}
+				return entry(MAILBOX_KEY).then(function (old) {
+					if (last === owner && typeof old === "string") { mem = old; changed(); }
+					else if (last === owner && was !== null) { mem = was; changed(); }
+					if (last === owner || !last) {
+						remove(MAILBOX_KEY);
+						try { realRemove.call(localStorage, MAILBOX_KEY); } catch (e) {}
+					}
+				});
+			});
+		};
+		// The copy of `address` is removed from this browser (signing out, without keeping the mail).
+		ready.forget = function (address) {
+			return ready.then(function () {
+				remove(slot(address));
+				if (owner === String(address).trim().toLowerCase()) { mem = null; }
+			});
+		};
+		return ready;
 	})();
 
 	// Animations (sign-in card, wrong-password shake, fades, sign-out) follow MailCraft's own option,
@@ -196,18 +254,47 @@
 	var SIGNOUT_KEY = "mailcraft_jmap_signout";
 	var KEEP_KEY = "mailcraft_jmap_keep"; // "0": remove the copy when signing out
 	function keeps() { return get(KEEP_KEY) !== "0"; }
-	stored.then(function () {
-		try {
-			if (sessionStorage.getItem(SIGNOUT_KEY)) {
-				sessionStorage.removeItem(SIGNOUT_KEY);
-				drop(MAILBOX_KEY);
-			}
-		} catch (e) {}
-	});
+	(function () {
+		var whose = null;
+		try { whose = sessionStorage.getItem(SIGNOUT_KEY); sessionStorage.removeItem(SIGNOUT_KEY); } catch (e) {}
+		if (whose) stored.forget(whose);
+	})();
 
-	function signOut(email) {
-		// (No question: the mail stays on the server, and signing in again brings it back.)
-		if (!keeps()) { try { sessionStorage.setItem(SIGNOUT_KEY, "1"); } catch (e) { drop(MAILBOX_KEY); } }
+	// Who is signed in on this tab: each account with the token the server gave for it in its
+	// password's place (/jmap/login), and which one is in view. Kept for as long as the tab is
+	// open (sessionStorage): a reload comes back signed in, a closed tab is signed out. A token
+	// is good for that one mailbox, until it is signed out of or half a day without use.
+	var SESSIONS_KEY = "mailcraft_jmap_sessions", ACTIVE_KEY = "mailcraft_jmap_active";
+	function sessions() {
+		try {
+			var list = JSON.parse(sessionStorage.getItem(SESSIONS_KEY) || "[]");
+			return Array.isArray(list) ? list.filter(function (x) { return x && ok.test(x.email) && typeof x.token === "string"; }) : [];
+		} catch (e) { return []; }
+	}
+	function keepSessions(list, active) {
+		try {
+			sessionStorage.setItem(SESSIONS_KEY, JSON.stringify(list));
+			if (active) sessionStorage.setItem(ACTIVE_KEY, active); else sessionStorage.removeItem(ACTIVE_KEY);
+		} catch (e) {}
+	}
+	function activeSession() {
+		var list = sessions(), active = "";
+		try { active = String(sessionStorage.getItem(ACTIVE_KEY) || "").toLowerCase(); } catch (e) {}
+		return list.filter(function (x) { return x.email.toLowerCase() === active; })[0] || list[0] || null;
+	}
+	function withoutSession(address) {
+		return sessions().filter(function (x) { return x.email.toLowerCase() !== String(address).toLowerCase(); });
+	}
+	// The token for a mailbox just signed in to with its password; none from a server without them.
+	function token(email, password) {
+		return fetch(location.origin + "/jmap/login", {
+			method: "POST", headers: { Authorization: basic(email, password), "Content-Type": "application/json" }, body: "{}",
+			credentials: "omit", cache: "no-store", redirect: "error",
+		}).then(function (r) { return r.ok ? r.json() : {}; }).then(function (a) {
+			return a && typeof a.token === "string" && a.token ? a.token : null;
+		}, function () { return null; });
+	}
+	function leave() {
 		if (!motionPlays()) { location.reload(); return; }
 		// Fade the window out to the page colour, then reload.
 		var cover = document.createElement("div");
@@ -215,6 +302,25 @@
 		document.body.appendChild(cover);
 		requestAnimationFrame(function () { cover.style.opacity = "1"; });
 		setTimeout(function () { location.reload(); }, 220);
+	}
+
+	// Signing out of the account in view: its token is given back, its copy of the mail removed
+	// unless it is kept, and the page comes back as the next account signed in, or to sign in.
+	function signOut(email) {
+		// (No question: the mail stays on the server, and signing in again brings it back.)
+		var mine = sessions().filter(function (x) { return x.email.toLowerCase() === email.toLowerCase(); })[0];
+		if (mine) {
+			try {
+				fetch(location.origin + "/jmap/logout", {
+					method: "POST", headers: { Authorization: basic(mine.email, mine.token), "Content-Type": "application/json" }, body: "{}",
+					credentials: "omit", keepalive: true,
+				}).catch(function () {});
+			} catch (e) {}
+		}
+		var rest = withoutSession(email);
+		keepSessions(rest, rest.length ? rest[0].email : "");
+		if (!keeps()) { try { sessionStorage.setItem(SIGNOUT_KEY, email); } catch (e) { stored.forget(email); } }
+		leave();
 	}
 
 	function signOutButton(email) {
@@ -684,14 +790,14 @@
 
 	function signedIn(email, password, mailboxes) {
 		// (Once MailCraft's stored copy is read: it is looked at here, and MailCraft starts with it.)
-		stored.then(function () { signedInNow(email, password, mailboxes); });
+		stored.use(email).then(function () { signedInNow(email, password, mailboxes); });
 	}
 
 	function signedInNow(email, password, mailboxes) {
-		// Another person signing in on this browser must not see the last one's stored mail.
-		var last = get(EMAIL_KEY);
-		if (last && last.toLowerCase() !== email.toLowerCase()) drop(MAILBOX_KEY);
+		// (`password` is what the server takes for this account: its token, where it gave one.)
+		// Each account has its own stored copy (see `stored`), so one never sees another's.
 		set(EMAIL_KEY, email);
+		var SHARED_OF = SHARED_KEY + "|" + email.toLowerCase();
 		// A shared mailbox is opened at its own address with one's own password; the server knows
 		// whose password it is from the address of the session.
 		// (displayName: the name mail from the account goes out under, where the server gives one.)
@@ -717,23 +823,18 @@
 		// MailCraft only adds the accounts it is told of. When the shared mailboxes are no longer
 		// the ones its copy was made with, the copy is made again, so that one taken away is gone.
 		var now = mailboxes.map(function (m) { return m.address.toLowerCase() + " " + m.access + " " + !!m.send + " " + folders(m); }).sort().join(",");
-		if ((get(SHARED_KEY) || "") !== now) {
-			if (get(SHARED_KEY) !== null || now) drop(MAILBOX_KEY);
-			set(SHARED_KEY, now);
+		if ((get(SHARED_OF) || "") !== now) {
+			if (get(SHARED_OF) !== null || now) drop(MAILBOX_KEY);
+			set(SHARED_OF, now);
 		}
 		window.mailcraftJmap = {
 			accounts: accounts,
-			// (One's own password, but for a mailbox opened since with another: see below.)
-			secret: function (address, session) {
-				var key = keyOf(address, session);
-				return Object.prototype.hasOwnProperty.call(opened, key) ? opened[key] : password;
-			},
+			secret: function () { return password; },
 		};
 		// The account panel (MailCraft's, under the picture at the top right): signing out;
-		// opening a mailbox that was shared with one, by its address; and signing in to another
-		// mailbox of this server with its own password. That password is kept here in memory, as
-		// the first one is, and handed to MailCraft for that mailbox alone.
-		var opened = {};
+		// opening a mailbox that was shared with one, by its address; signing in to a different
+		// account; and switching to one signed in to before. The last two reload the page as
+		// that account, which is then the only one shown.
 		function keyOf(address, session) { return String(address).trim().toLowerCase() + "\n" + String(session || "").trim(); }
 		function said(where) {
 			return function (status, message, more) {
@@ -747,6 +848,14 @@
 				accounts.push(account);
 		}
 		window.mailcraftSignOut = function () { signOut(email); };
+		// The other accounts signed in on this tab, for the panel to list
+		window.mailcraftSessions = JSON.stringify({ list: withoutSession(email).map(function (x) { return { email: x.email, name: x.email }; }) });
+		window.mailcraftSwitch = function (address) {
+			var to = sessions().filter(function (x) { return x.email.toLowerCase() === String(address).trim().toLowerCase(); })[0];
+			if (!to) return;
+			keepSessions(sessions(), to.email);
+			leave();
+		};
 
 		// Open another mailbox: one that was shared with who is signed in (Hestia: "Shared with",
 		// "Shared folders"; or its owner's Share Folder). Asked of the server again, so one shared
@@ -776,7 +885,8 @@
 		};
 		mailboxState("idle");
 
-		// Sign in with a different account: another mailbox of this server, with its own password
+		// Sign in with a different account: another mailbox of this server, with its own password.
+		// The page then comes back as that account; this one stays signed in, a click away.
 		var signInState = said("mailcraftSignInState");
 		window.mailcraftSignInAnother = function (text) {
 			var asked = null;
@@ -799,15 +909,92 @@
 			}).then(function (s) {
 				if (!s || !s.primaryAccounts || !s.primaryAccounts["urn:ietf:params:jmap:mail"])
 					throw new Error("This account has no mailbox on this server.");
-				opened[keyOf(address, SESSION)] = secret;
-				var account = { email: address, session: SESSION, name: address };
-				named(account);
-				signInState("ok", "", account);
+				return token(address, secret);
+			}).then(function (given) {
+				if (!given) throw new Error("This mail server can't keep two accounts signed in. Sign out, then sign in as " + address + ".");
+				var list = withoutSession(address);
+				list.push({ email: address, token: given });
+				keepSessions(list, address);
+				signInState("closed");
+				leave();
 			}).catch(function (e) {
 				signInState("error", e.message);
 			});
 		};
 		signInState("idle");
+
+		// The same, as a form of this page in place of MailCraft's dialog: a browser's password
+		// manager fills in (and offers to save) a form of the page, never fields MailCraft draws.
+		// It is made to look like MailCraft's dialogs, in the colours MailCraft is shown in.
+		window.mailcraftSignInForm = function () {
+			if (document.getElementById("mc_dialog")) return;
+			var look = uiState().theme;
+			var dark = look === "dark" || (look !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+			var c = dark ? { scrim: "rgba(0,0,0,.45)", panel: "#2b2b2e", edge: "#4a4a4f", text: "#f2f2f2", dim: "#a9a9ae", field: "#1f1f21", bad: "#ff6b61" }
+				: { scrim: "rgba(0,0,0,.25)", panel: "#ffffff", edge: "#c8c8cc", text: "#1d1d1f", dim: "#5f5f65", field: "#ffffff", bad: "#c4302b" };
+			var box = document.createElement("div");
+			box.id = "mc_dialog";
+			box.style.cssText = "position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;padding:16px;" +
+				"background:" + c.scrim + ";font:14px system-ui,-apple-system,'Segoe UI',sans-serif;color:" + c.text;
+			box.innerHTML =
+				'<form novalidate autocomplete="on" style="box-sizing:border-box;width:100%;max-width:420px;margin-top:-80px;border:1px solid ' + c.edge +
+				';border-radius:8px;background:' + c.panel + ';box-shadow:0 8px 28px rgba(0,0,0,.35);padding:0 12px 12px">' +
+				'<div style="position:relative;text-align:center;font-weight:600;padding:10px 28px">Sign In with a Different Account' +
+				'<button type="button" data-close aria-label="Close" style="position:absolute;right:-4px;top:6px;width:26px;height:26px;border:0;' +
+				'background:transparent;color:' + c.text + ';font:18px/1 system-ui;cursor:pointer">\u00d7</button></div>' +
+				'<div style="border-top:1px solid ' + c.edge + ';margin:0 -12px 10px"></div>' +
+				'<p style="margin:0 0 10px;color:' + c.dim + '">Another mailbox on this mail server. MailCraft switches to it; this one stays signed in, a click away.</p>' +
+				'<input name="username" type="email" autocomplete="username" placeholder="Email address" required ' +
+				'style="display:block;box-sizing:border-box;width:100%;margin:0 0 8px;padding:6px 8px;font:inherit;color:inherit;background:' + c.field +
+				';border:1px solid ' + c.edge + ';border-radius:5px">' +
+				'<input name="password" type="password" autocomplete="current-password" placeholder="Password" required ' +
+				'style="display:block;box-sizing:border-box;width:100%;margin:0 0 8px;padding:6px 8px;font:inherit;color:inherit;background:' + c.field +
+				';border:1px solid ' + c.edge + ';border-radius:5px">' +
+				'<p class="err" role="alert" style="margin:0 0 8px;min-height:0;color:' + c.bad + '"></p>' +
+				'<div style="display:flex;justify-content:flex-end;gap:8px">' +
+				'<button type="submit" style="min-width:76px;padding:5px 14px;font:inherit;font-weight:600;color:#fff;background:#2f6fdf;border:0;border-radius:5px;cursor:pointer">Sign in</button>' +
+				'<button type="button" data-close style="min-width:76px;padding:5px 14px;font:inherit;color:inherit;background:transparent;border:1px solid ' + c.edge +
+				';border-radius:5px;cursor:pointer">Cancel</button></div></form>';
+			document.body.appendChild(box);
+			var f = box.querySelector("form"), err = f.querySelector(".err"), go = f.querySelector("button[type=submit]"), watch = null;
+			function shut(status) {
+				if (watch !== null) clearInterval(watch);
+				document.removeEventListener("keydown", keys, true);
+				box.remove();
+				if (status) signInState(status);
+			}
+			function keys(e) {
+				if (e.key === "Escape") { e.preventDefault(); shut("closed"); }
+			}
+			document.addEventListener("keydown", keys, true);
+			Array.prototype.forEach.call(box.querySelectorAll("[data-close]"), function (b) {
+				b.addEventListener("click", function () { shut("closed"); });
+			});
+			box.addEventListener("mousedown", function (e) { if (e.target === box) e.preventDefault(); });
+			f.addEventListener("submit", function (e) {
+				e.preventDefault();
+				if (watch !== null) return;
+				err.textContent = "";
+				go.disabled = true;
+				go.textContent = "Signing in\u2026";
+				window.mailcraftSignInAnother(JSON.stringify({ email: f.username.value, password: f.password.value }));
+				// (What came of it is said where MailCraft reads it too.)
+				watch = setInterval(function () {
+					var state = {};
+					try { state = JSON.parse(window.mailcraftSignInState); } catch (e2) {}
+					if (state.status === "busy") return;
+					clearInterval(watch);
+					watch = null;
+					if (state.status === "ok" || state.status === "closed") { shut(null); return; }
+					go.disabled = false;
+					go.textContent = "Sign in";
+					err.textContent = state.message || "The mailbox couldn't be opened.";
+					f.password.select();
+				}, 120);
+			});
+			signInState("idle");
+			f.username.focus();
+		};
 		// Folders are made in one's own mailbox and in those shared to manage (the whole mailbox)
 		syncFolders(accounts.filter(function (a, i) { return i === 0 || mailboxes[i - 1].access === "manage"; }), password);
 		shareFolders(email, password);
@@ -920,8 +1107,17 @@
 			button.disabled = true;
 			button.innerHTML = '<span class="spin" aria-hidden="true"></span>Signing in…';
 			check(email, password).then(function (mailboxes) {
+				return token(email, password).then(function (given) {
+					if (given) {
+						var list = withoutSession(email);
+						list.push({ email: email, token: given });
+						keepSessions(list, email);
+					}
+					return { mailboxes: mailboxes, secret: given || password };
+				});
+			}).then(function (signed) {
 				if (loading) loading.style.visibility = "";
-				signedIn(email, password, mailboxes);
+				signedIn(email, signed.secret, signed.mailboxes);
 				// MailCraft starts underneath while the sign-in card fades away.
 				function gone() { box.remove(); style.remove(); }
 				if (!motionPlays()) { gone(); return; }
@@ -936,6 +1132,24 @@
 		});
 	}
 
-	if (document.body) form();
-	else document.addEventListener("DOMContentLoaded", form);
+	// The account this tab was last in view as is come back to without asking again, while the
+	// server still takes its token; else its sign-in is forgotten and the page asks.
+	function begin() {
+		var back = activeSession();
+		if (!back) { form(); return; }
+		check(back.email, back.token).then(function (mailboxes) {
+			keepSessions(sessions(), back.email);
+			signedIn(back.email, back.token, mailboxes);
+		}, function (e) {
+			if (/Wrong email address or password/.test(e.message)) {
+				var rest = withoutSession(back.email);
+				keepSessions(rest, rest.length ? rest[0].email : "");
+				if (rest.length) { begin(); return; }
+			}
+			form();
+		});
+	}
+
+	if (document.body) begin();
+	else document.addEventListener("DOMContentLoaded", begin);
 })();

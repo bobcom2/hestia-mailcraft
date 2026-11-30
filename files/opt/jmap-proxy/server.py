@@ -14,7 +14,9 @@ from starlette.routing import Route
 
 from jmap.api import api, CAPABILITIES, JSONResponse
 from jmap.account.imap.imap_utf7 import imap_utf7_decode
-from user import BasicAuthBackend
+import binascii
+
+from user import BasicAuthBackend, tokens
 import pictures
 
 BASEURL = os.getenv('BASEURL', 'http://127.0.0.1:8888')
@@ -285,8 +287,34 @@ async def directory(request):
     return JSONResponse({'domain': domain, 'version': version, 'people': people})
 
 
+async def login(request):
+    """A token to use in the password's place from now on (see user.Tokens). For one's own
+    mailbox, signed in to with its password or with a token that is still good."""
+    if not request.user.is_authenticated:
+        return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
+    if '*' in request.user.username or request.scope.get('shared_by'):
+        return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
+    return JSONResponse({'token': tokens.issue(request.user.username, request.user.secret)},
+                        headers={'Cache-Control': 'no-store'})
+
+
+async def logout(request):
+    """Signing out: the token sent with the request is good for nothing any more."""
+    if not request.user.is_authenticated:
+        return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
+    try:
+        scheme, credentials = request.headers.get('Authorization', '').split()
+        sent = binascii.a2b_base64(credentials).decode('ascii').partition(':')[2]
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        sent = ''
+    tokens.revoke(request.user.username.rpartition('*')[2], sent)
+    return JSONResponse({'ok': True})
+
+
 routes = [
     Route('/shares', shares),
+    Route('/login', login, methods=["POST"]),
+    Route('/logout', logout, methods=["POST"]),
     Route('/directory', directory),
     Route('/picture', picture),
     Route('/folder-shares', folder_shares, methods=["GET", "POST"]),

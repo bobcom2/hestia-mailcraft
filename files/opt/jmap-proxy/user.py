@@ -56,6 +56,46 @@ def shares_of(address):
     return {owner: tuple(share) for owner, share in found.items()}
 
 
+class Tokens:
+    """Who is signed in with a token in place of their password: token -> [address, password,
+    last used]. A token unused for IDLE seconds is gone; the oldest go when there are too many."""
+    PREFIX = 'mct_'
+    IDLE = 12 * 3600
+    MOST = 2000
+
+    def __init__(self):
+        self.held = {}
+
+    def issue(self, address, password):
+        now = time.monotonic()
+        for token in [t for t, (_, _, used) in self.held.items() if now - used > self.IDLE]:
+            del self.held[token]
+        while len(self.held) >= self.MOST:
+            del self.held[min(self.held, key=lambda t: self.held[t][2])]
+        token = self.PREFIX + binascii.hexlify(os.urandom(32)).decode()
+        self.held[token] = [address.lower(), password, now]
+        return token
+
+    def password(self, address, token):
+        """The password `token` stands for, when it is `address`'s and still good."""
+        held = self.held.get(token)
+        if not held or held[0] != address.lower():
+            return None
+        if time.monotonic() - held[2] > self.IDLE:
+            del self.held[token]
+            return None
+        held[2] = time.monotonic()
+        return held[1]
+
+    def revoke(self, address, token):
+        held = self.held.get(token)
+        if held and held[0] == address.lower():
+            del self.held[token]
+
+
+tokens = Tokens()
+
+
 class User(BaseUser):
     """
     User is person with credentials.
@@ -132,6 +172,14 @@ class BasicAuthBackend(AuthenticationBackend):
         if shared_by and '*' not in decoded.partition(":")[0]:
             # /shared/<own address>/: the user name is the shared mailbox's address
             decoded = decoded.partition(":")[0] + '*' + shared_by + ':' + decoded.partition(":")[2]
+        # A token in the password's place (see Tokens). One that is no longer good is no wrong
+        # password: it isn't counted against the address it came from (fail2ban).
+        name, _, secret = decoded.partition(":")
+        if secret.startswith(Tokens.PREFIX):
+            secret = tokens.password(name.rpartition('*')[2], secret)
+            if secret is None:
+                raise AuthenticationError('Sign in again')
+            decoded = name + ':' + secret
         key = hashlib.sha256(decoded.encode()).hexdigest()
         cached = self.users.get(key)
         # (A change to the shares takes effect at once, not when the sign-in is next checked)
@@ -144,6 +192,7 @@ class BasicAuthBackend(AuthenticationBackend):
         if not username or not password:
             raise AuthenticationError('Invalid basic auth credentials')
         user = User(username, password)
+        user.secret = password  # (what /login makes a token for)
         try:
             await user.ainit()
         except LoginFailed:
