@@ -1,0 +1,80 @@
+#!/bin/bash
+# info: rebuild the JMAP proxy's copy of who may have personal accounts in MailCraft
+# options: NONE
+#
+# example: v-rebuild-mailcraft-accounts
+#
+# This function writes /etc/jmap-proxy/relay-policy from what v-change-mailcraft-accounts
+# was told: the server's choice, a line for each mail domain that has one of its own or of its
+# user's, and a line for each mailbox that has one. What was said of a user, a mail domain or
+# a mailbox that is no longer there is dropped.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+POLICY='/var/lib/hestia-mail-shares/accounts-policy'
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+[ -d /etc/jmap-proxy ] || exit 0
+mkdir -p /var/lib/hestia-mail-shares
+touch "$POLICY"
+
+# What is still there
+kept=$(mktemp)
+while read -r kind name value rest; do
+	case "$kind" in
+		server) echo "server $name" ;;
+		user) [ -d "$HESTIA/data/users/$name" ] && echo "user $name $value" ;;
+		domain) ls -d "$HOMEDIR"/*/conf/mail/"$name" > /dev/null 2>&1 && echo "domain $name $value" ;;
+		mailbox)
+			grep -qs "^${name%@*}:" "$HOMEDIR"/*/conf/mail/"${name#*@}"/passwd && echo "mailbox $name $value"
+			;;
+	esac
+done < "$POLICY" > "$kept"
+if ! cmp -s "$kept" "$POLICY"; then
+	cat "$kept" > "$POLICY"
+fi
+chmod 600 "$POLICY"
+rm -f "$kept"
+
+tmp=$(mktemp /etc/jmap-proxy/relay-policy.XXXXXX)
+{
+	grep '^server ' "$POLICY"
+	# A user's choice, for each of their mail domains that has none of its own
+	grep '^user ' "$POLICY" | while read -r kind name value; do
+		for conf in "$HOMEDIR/$name"/conf/mail/*/; do
+			[ -d "$conf" ] || continue
+			domain=$(basename "$conf")
+			grep -q "^domain $domain " "$POLICY" || echo "domain $domain $value"
+		done
+	done
+	grep -E '^(domain|mailbox) ' "$POLICY"
+} | LC_ALL=C sort > "$tmp"
+
+if getent group jmapproxy > /dev/null; then
+	chgrp jmapproxy "$tmp"
+fi
+chmod 640 "$tmp"
+if cmp -s "$tmp" /etc/jmap-proxy/relay-policy; then
+	rm -f "$tmp"
+else
+	mv -f "$tmp" /etc/jmap-proxy/relay-policy
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

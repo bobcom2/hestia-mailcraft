@@ -17,6 +17,7 @@ from jmap.account.imap.imap_utf7 import imap_utf7_decode
 import binascii
 
 from user import BasicAuthBackend, tokens
+import relay
 import pictures
 
 BASEURL = os.getenv('BASEURL', 'http://127.0.0.1:8888')
@@ -33,6 +34,10 @@ class SharedBy:
             match = re.match(r'/shared/([^/*:\s]+@[^/*:\s]+)(/.*)$', scope['path'])
             if match:
                 scope = dict(scope, path=match.group(2), raw_path=match.group(2).encode(), shared_by=match.group(1))
+            # /relay/<own address>/...: a personal account of <own address> (relay.py), the same way
+            match = re.match(r'/relay/([^/*:\s]+@[^/*:\s]+)(/.*)$', scope['path'])
+            if match:
+                scope = dict(scope, path=match.group(2), raw_path=match.group(2).encode(), relay_by=match.group(1))
         await self.app(scope, receive, send)
 
 
@@ -117,6 +122,8 @@ async def well_known_jmap(request):
     base = public_base(request)
     if request.scope.get('shared_by'):
         base += '/shared/' + quote(request.scope['shared_by'], safe='@')
+    if request.scope.get('relay_by'):
+        base += '/relay/' + quote(request.scope['relay_by'], safe='@')
     res = {
         # Vacation responses are not backed by anything on this server: don't advertise them
         "capabilities": {name: module.capability
@@ -287,6 +294,50 @@ async def directory(request):
     return JSONResponse({'domain': domain, 'version': version, 'people': people})
 
 
+async def relay_accounts(request):
+    """The personal accounts of who is signed in (relay.py): whether they may have any and which
+    they have (GET), one added or changed (POST, the account as relay.clean takes it) or removed
+    (POST {"remove": its address}). Never a password in an answer."""
+    if not request.user.is_authenticated:
+        return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
+    if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by'):
+        return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
+    owner, password = request.user.username.lower(), request.user.secret
+    may = relay.allowed(owner)
+
+    def answer(accounts, status=200, error=None):
+        out = {'allowed': may, 'accounts': [relay.public(a) for a in accounts] if may else []}
+        if error:
+            out['error'] = error
+        return JSONResponse(out, status_code=status, headers={'Cache-Control': 'no-store'})
+
+    accounts = await asyncio.to_thread(relay.load, owner, password) if may else []
+    if request.method != 'POST':
+        return answer(accounts)
+    if not may:
+        return answer([], 403, "Personal accounts are turned off for this mailbox by its administrator")
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return answer(accounts, 400, 'not understood')
+    if isinstance(body.get('remove'), str):
+        accounts = [a for a in accounts if a['email'] != body['remove'].strip().lower()]
+    else:
+        try:
+            conf = relay.clean(body)
+            if conf['email'] not in [a['email'] for a in accounts] and len(accounts) >= relay.MOST_ACCOUNTS:
+                raise relay.Refused(f'No more than {relay.MOST_ACCOUNTS} personal accounts')
+            relay.count_try(owner)
+            await relay.check(conf)
+        except relay.Refused as e:
+            return answer(accounts, 422, str(e))
+        accounts = [a for a in accounts if a['email'] != conf['email']] + [conf]
+    await asyncio.to_thread(relay.save, owner, password, accounts)
+    return answer(accounts)
+
+
 async def login(request):
     """A token to use in the password's place from now on (see user.Tokens). For one's own
     mailbox, signed in to with its password or with a token that is still good."""
@@ -314,6 +365,7 @@ async def logout(request):
 routes = [
     Route('/shares', shares),
     Route('/login', login, methods=["POST"]),
+    Route('/relay', relay_accounts, methods=["GET", "POST"]),
     Route('/logout', logout, methods=["POST"]),
     Route('/directory', directory),
     Route('/picture', picture),
@@ -330,7 +382,8 @@ middleware = [
     Middleware(SharedBy),
     Middleware(CORSMiddleware, allow_origins=[o for o in os.getenv('CORS_ORIGINS', '').split(',') if o], allow_headers=['authorization', 'content-type', 'accept'], allow_methods=['GET', 'POST', 'OPTIONS'], expose_headers=['Retry-After']),
     Middleware(AuthenticationMiddleware, backend=BasicAuthBackend(),
-               on_error=lambda conn, exc: Response(str(exc), 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})),
+               on_error=lambda conn, exc: Response(str(exc), getattr(exc, 'status', 401),
+                                                   headers={'WWW-Authenticate': 'Basic realm="JMAP"'} if getattr(exc, 'status', 401) == 401 else {})),
 ]
 
 app = Starlette(

@@ -159,7 +159,9 @@ put etc/systemd/system/hestia-mail-shares.timer /etc/systemd/system/hestia-mail-
 backup=/root/hestia-mailcraft-backup
 if [ ! -d "$backup" ]; then
 	mkdir -p "$backup"
-	for f in web/edit/mail/index.php web/templates/pages/edit_mail_acc.php web/add/mail/index.php web/templates/pages/add_mail_acc.php bin/v-delete-mail-account; do
+	for f in web/edit/mail/index.php web/templates/pages/edit_mail_acc.php web/add/mail/index.php web/templates/pages/add_mail_acc.php \
+		web/edit/server/index.php web/templates/pages/edit_server.php web/edit/user/index.php web/templates/pages/edit_user.php \
+		web/templates/pages/edit_mail.php bin/v-delete-mail-account; do
 		mkdir -p "$backup/$(dirname "$f")"
 		cp -p "$HESTIA/$f" "$backup/$f"
 	done
@@ -200,4 +202,6 @@ echo
 echo "Done. What is left to do in the HestiaCP panel:"
 echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that domain> then opens it."
 echo "  - Mail > edit a mail account: Name, Shared with, Shared folders."
+echo "  - Personal accounts in MailCraft (mailboxes at other providers) are off: Server settings > Mail,"
+echo "    or v-change-mailcraft-accounts yes [USER] [DOMAIN] [ACCOUNT]."
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"

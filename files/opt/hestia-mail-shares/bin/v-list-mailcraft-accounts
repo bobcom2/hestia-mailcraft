@@ -1,0 +1,80 @@
+#!/bin/bash
+# info: list whether personal mail accounts are allowed in MailCraft
+# options: [USER] [DOMAIN] [ACCOUNT]
+#
+# example: v-list-mailcraft-accounts
+# example: v-list-mailcraft-accounts admin acme.com alice
+#
+# This function prints two words for the server, a user, a mail domain or a mailbox (see
+# v-change-mailcraft-accounts): what is said at that level (yes, no or default), and what
+# that comes to there with the levels above it (yes or no).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+
+# (How many arguments there are says the level: Hestia's own scripts set $user themselves)
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+POLICY='/var/lib/hestia-mail-shares/accounts-policy'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "$#" -ge 1 ]; then
+	is_format_valid 'user'
+	is_object_valid 'user' 'USER' "$user"
+fi
+if [ "$#" -ge 2 ]; then
+	format_domain
+	format_domain_idn
+	is_format_valid 'domain'
+	is_object_valid 'mail' 'DOMAIN' "$domain"
+fi
+if [ "$#" -ge 3 ]; then
+	is_format_valid 'account'
+	is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+fi
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+said() {
+	awk -v key="$1" '{ line = $0; sub(/ [^ ]+$/, "", line); if (line == key && ($NF == "yes" || $NF == "no")) { print $NF; exit } }' "$POLICY" 2> /dev/null
+}
+
+levels=('server')
+[ "$#" -ge 1 ] && levels+=("user $user")
+[ "$#" -ge 2 ] && levels+=("domain $domain")
+[ "$#" -ge 3 ] && levels+=("mailbox $account@$domain")
+
+setting=$(said "${levels[-1]}")
+effective='no'
+for level in "${levels[@]}"; do
+	at=$(said "$level")
+	[ -n "$at" ] && effective=$at
+done
+echo "${setting:-default} $effective"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

@@ -36,7 +36,9 @@ LOG = '/var/log/hestia-mail-shares.log'
 STATUS = '--status' in sys.argv
 
 PANEL = ['web/edit/mail/index.php', 'web/templates/pages/edit_mail_acc.php',
-         'web/add/mail/index.php', 'web/templates/pages/add_mail_acc.php']
+         'web/add/mail/index.php', 'web/templates/pages/add_mail_acc.php',
+         'web/edit/server/index.php', 'web/templates/pages/edit_server.php',
+         'web/edit/user/index.php', 'web/templates/pages/edit_user.php', 'web/templates/pages/edit_mail.php']
 # Each step of the panel's additions: the script that makes it, and text that is there once it is made
 STEPS = [
     ('01-shared-with.py', 'web/edit/mail/index.php', 'v-list-mail-account-shares '),
@@ -44,6 +46,7 @@ STEPS = [
     ('03-new-folder.py', 'web/edit/mail/index.php', 'v-add-mail-account-folder '),
     ('04-names.py', 'web/add/mail/index.php', 'v-change-mail-account-name '),
     ('05-from-name.py', 'web/edit/mail/index.php', 'v_from_name'),
+    ('06-personal-accounts.py', 'web/edit/user/index.php', 'v-change-mailcraft-accounts '),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -226,6 +229,18 @@ def webmail():
         'MailCraft could not be put back among the webmail clients: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+def policy():
+    """Who may have personal accounts in MailCraft, as the users, mail domains and mailboxes are
+    now (v-rebuild-mailcraft-accounts; it writes nothing when nothing changed)."""
+    rebuild = os.path.join(HESTIA, 'bin', 'v-rebuild-mailcraft-accounts')
+    if STATUS or not os.path.exists(rebuild):
+        return
+    done = subprocess.run([rebuild], capture_output=True, text=True)
+    if done.returncode != 0:
+        once('policy' + done.stdout + done.stderr, 'who may have personal accounts could not be written: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+
 def directory():
     """The organisations' contact lists, as the accounts and their names are now (it writes
     nothing when nothing changed)."""
@@ -263,7 +278,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, panel, webmail, exim, shares, directory):
+    for step in (commands, delete_hook, panel, webmail, exim, policy, shares, directory):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

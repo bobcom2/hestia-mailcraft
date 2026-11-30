@@ -61,9 +61,20 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-rebuild-mail-account-shares` | Apply the shares again |
 | `v-change-mail-account-name`, `v-list-mail-account-name`, `v-rebuild-mail-directory` | Owner's name, contact list, From name |
 | `v-add-sys-mailcraft`, `v-delete-sys-mailcraft` | MailCraft among the webmail clients |
+| `v-change-mailcraft-accounts`, `v-list-mailcraft-accounts`, `v-rebuild-mailcraft-accounts` | Personal accounts in MailCraft: allowed or not, for the server, a user, a mail domain or a mailbox |
+
+Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
+whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
+mail domain and a mailbox to the command to say it for those alone, with `no` or `default`.
 
 ## Limits to know
 
+- Personal accounts are mailboxes at other providers that this server signs in to for their
+  owner (IMAP and SMTP, always encrypted, to public addresses only). They are off until an
+  administrator allows them. Each account's password is kept on the server, sealed with a key
+  made from its owner's own mailbox password: after that password changes the account is added
+  again. They were tested against a Dovecot and Exim server only, not against Gmail or other
+  large providers; Microsoft's accounts take no password sign-in and are refused by Microsoft.
 - Sharing works between accounts of the same mail domain. The Inbox is not shared by itself
   (share the whole mailbox).
 - Send-as is enforced by the mail proxy, not by Exim: another mail program signed in to the same

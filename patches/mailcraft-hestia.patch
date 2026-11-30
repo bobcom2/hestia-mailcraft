@@ -450,10 +450,10 @@ index f891554..f68f977 100644
      "Auto-Submitted",
 diff --git a/crates/ui-egui/src/account_panel.rs b/crates/ui-egui/src/account_panel.rs
 new file mode 100644
-index 0000000..72af9d9
+index 0000000..32cf90e
 --- /dev/null
 +++ b/crates/ui-egui/src/account_panel.rs
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,474 @@
 +// SPDX-FileCopyrightText: MailCraft contributors
 +// SPDX-License-Identifier: MIT OR Apache-2.0
 +//! The account panel (Hestia build): what a click on the account's picture in the title bar
@@ -857,6 +857,29 @@ index 0000000..72af9d9
 +    let _ = app.run("ui.sync", json!({}));
 +}
 +
++/// Whether the hosting page says accounts of other mail servers are not to be added here: its
++/// administrator's choice (`window.mailcraftPolicy`, a JSON text `{"personalAccounts": false}`).
++/// The mailboxes of the page's own server are not Add Account's to add, and are never meant.
++pub(crate) fn personal_accounts_off() -> bool {
++    host::state("mailcraftPolicy").get("personalAccounts").and_then(Value::as_bool) == Some(false)
++}
++
++/// Add Account as the hosting page does it, where it does (`window.mailcraftAddAccount()`: a
++/// form of the page, for an account its server relays). `false` where the page has none.
++pub(crate) fn add_account_on_page() -> bool {
++    host::has("mailcraftAddAccount") && host::call("mailcraftAddAccount", "").is_ok()
++}
++
++/// Whether `account` is one the hosting page's server relays, which the page takes out again.
++pub(crate) fn relayed(account: &Account) -> bool {
++    host::has("mailcraftRemoveAccount") && account.jmap.as_ref().is_some_and(|jmap| jmap.session.contains("/jmap/relay/"))
++}
++
++/// Ask the hosting page to take a relayed account out (it comes back without it).
++pub(crate) fn remove_on_page(address: &str) {
++    let _ = host::call("mailcraftRemoveAccount", address);
++}
++
 +/// The hosting page's side of the panel.
 +#[cfg(target_arch = "wasm32")]
 +mod host {
@@ -905,6 +928,38 @@ index 0000000..72af9d9
 +        json!({"status": "idle"})
 +    }
 +}
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 5ed3524..4365bdf 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -273,6 +273,17 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
+             {
+                 let _ = app.run("account.removeSharedMailbox", json!({"id": a.id}));
+             }
++        } else if crate::account_panel::relayed(a) {
++            if on_card(ui, remove_at, remove_w, egui::Button::new(tl!("Remove")).truncate())
++                .on_hover_text(tip(
++                    tl!("Remove"),
++                    remove_cut,
++                    tl!("Remove this account from your webmail. Its mail stays with its own provider."),
++                ))
++                .clicked()
++            {
++                crate::account_panel::remove_on_page(&a.email);
++            }
+         } else if removable
+             && on_card(ui, remove_at, remove_w, egui::Button::new(tl!("Remove")).truncate())
+                 .on_hover_text(tip(tl!("Remove"), remove_cut, tl!("Remove this account and the mail kept for it here")))
+@@ -384,7 +395,8 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
+             ui.add_space(4.0);
+         }
+     }
+-    if tile(
++    if !crate::account_panel::personal_accounts_off()
++        && tile(
+         ui,
+         "account",
+         tl!("Add Account"),
 diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
 index d9d9cb0..07729b0 100644
 --- a/crates/ui-egui/src/chrome.rs
@@ -991,8 +1046,21 @@ index 379bd07..1ab2e4f 100644
          let account = self.ews_credential_account(account);
          if let Some(typed) = self.passwords.get(&account) {
              return Some(typed.clone());
+diff --git a/crates/ui-egui/src/forms.rs b/crates/ui-egui/src/forms.rs
+index 8bb4933..a29f525 100644
+--- a/crates/ui-egui/src/forms.rs
++++ b/crates/ui-egui/src/forms.rs
+@@ -46,6 +46,8 @@ impl Form {
+             "editContact" => Form::Contact(Box::new(contact::ContactForm::edit(s, params)?)),
+             "task" => Form::Task(Box::new(task::TaskForm::new(s, params))),
+             "editTask" => Form::Task(Box::new(task::TaskForm::edit(s, params)?)),
++            // Add Account, where the page's administrator turned it off: there is no such dialog
++            "account" if params.get("id").is_none() && crate::account_panel::personal_accounts_off() => return None,
+             "account" => Form::Account(Box::new(account::AccountForm::open(app, params)?)),
+             "categories" => Form::Categories(Box::new(categories::CategoriesForm::new(s, params)?)),
+             "rules" => Form::Rules(Box::new(rules::RulesForm::new(s, params))),
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 377b8a7..9445b1f 100644
+index 377b8a7..5206afa 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -202,6 +202,8 @@ pub mod motion;
@@ -1058,6 +1126,21 @@ index 377b8a7..9445b1f 100644
              "ui.tab" => {
                  let Some(tab) = s("tab") else { return Some(Err("missing `tab`".into())) };
                  if tab == "File" {
+@@ -3063,6 +3098,14 @@ impl MailApp {
+                 {
+                     return Some(Err(e.to_string()));
+                 }
++                // Add Account, where the hosting page adds accounts itself: its form, no dialog here
++                if name == "account"
++                    && p.get("id").is_none()
++                    && !account_panel::personal_accounts_off()
++                    && account_panel::add_account_on_page()
++                {
++                    return Some(Ok(json!({"dialog": name, "page": true})));
++                }
+                 match dialogs::open_dialog(self, name, p) {
+                     Some(d) => {
+                         self.set_dialog(Some(d));
 diff --git a/crates/ui-egui/src/nav.rs b/crates/ui-egui/src/nav.rs
 index 867e892..251e3e7 100644
 --- a/crates/ui-egui/src/nav.rs
@@ -1155,7 +1238,7 @@ index 527de88..23ebef2 100644
  /// says its checks failed, its name hides another address, or it names a brand whose domains
  /// the sender's isn't one of). Worked out for the rows on screen, without reading bodies.
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 4bf08ed..1ef2ae7 100644
+index 4bf08ed..3b4dd1a 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
 @@ -927,6 +927,7 @@ pub(crate) const FONT_SIZES: [u8; 12] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 2
@@ -1185,7 +1268,26 @@ index 4bf08ed..1ef2ae7 100644
          ]),
          g(
              "Format",
-@@ -1202,6 +1206,8 @@ fn folder(app: &MailApp) -> Tab {
+@@ -1177,10 +1181,14 @@ fn send_receive(app: &MailApp) -> Tab {
+             ),
+             g(
+                 "Accounts",
+-                vec![
+-                    Item::big("account", "Add\nAccount", "ui.dialog", json!({"name": "account"})).key("account.add").at(1, 2),
+-                    Item::big("info", "Account\nSettings", "ui.backstage", json!({"value": true, "page": "info"})).key("account.settings").at(1, 2),
+-                ],
++                [
++                    (!crate::account_panel::personal_accounts_off())
++                        .then(|| Item::big("account", "Add\nAccount", "ui.dialog", json!({"name": "account"})).key("account.add").at(1, 2)),
++                    Some(Item::big("info", "Account\nSettings", "ui.backstage", json!({"value": true, "page": "info"})).key("account.settings").at(1, 2)),
++                ]
++                .into_iter()
++                .flatten()
++                .collect(),
+             ),
+             g("Preferences", vec![Item::big("device", "Work\nOffline", "sync.offline", no()).checked(app.offline()).at(2, 2)]),
+         ],
+@@ -1202,6 +1210,8 @@ fn folder(app: &MailApp) -> Tab {
                  Item::big("delete", "Delete\nFolder", "folder.delete", no()).at(1, 2),
              ],
          ),

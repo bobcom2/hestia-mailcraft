@@ -246,6 +246,27 @@
 
 	function folders(m) { return Array.isArray(m.folders) ? m.folders.length : 0; }
 
+	// Personal accounts: mailboxes on other mail servers (Gmail, another provider) that the
+	// server relays for who is signed in, where its administrator allows it (Hestia:
+	// v-change-mailcraft-accounts). {allowed, accounts: [{email, name}]}; nothing where it
+	// can't be asked.
+	var RELAY = location.origin + "/jmap/relay";
+	function personal(email, password) {
+		return fetch(RELAY, {
+			headers: { Authorization: basic(email, password) },
+			credentials: "omit", cache: "no-store", redirect: "error",
+		}).then(function (r) {
+			return r.ok ? r.json() : {};
+		}).then(function (answer) {
+			return {
+				allowed: answer.allowed === true,
+				accounts: (Array.isArray(answer.accounts) ? answer.accounts : []).filter(function (a) { return a && ok.test(a.email); }),
+			};
+		}, function () {
+			return { allowed: false, accounts: [] };
+		});
+	}
+
 	// Signing out reloads the page, which forgets the password (it is only held in memory). The
 	// copy of the mail MailCraft keeps in this browser stays, so that signing in again finds it and
 	// only what is new is read from the server; unless "Keep my mail on this device" was unticked on
@@ -790,10 +811,12 @@
 
 	function signedIn(email, password, mailboxes) {
 		// (Once MailCraft's stored copy is read: it is looked at here, and MailCraft starts with it.)
-		stored.use(email).then(function () { signedInNow(email, password, mailboxes); });
+		Promise.all([stored.use(email), personal(email, password)]).then(function (got) {
+			signedInNow(email, password, mailboxes, got[1]);
+		});
 	}
 
-	function signedInNow(email, password, mailboxes) {
+	function signedInNow(email, password, mailboxes, relayed) {
 		// (`password` is what the server takes for this account: its token, where it gave one.)
 		// Each account has its own stored copy (see `stored`), so one never sees another's.
 		set(EMAIL_KEY, email);
@@ -820,9 +843,20 @@
 			};
 		}
 		mailboxes.forEach(function (m) { accounts.push(sharedAccount(m)); });
+		// Personal accounts, each at its own address with one's own password here: the server
+		// keeps what signs in to the account's own server
+		window.mailcraftPolicy = JSON.stringify({ personalAccounts: relayed.allowed });
+		relayed.accounts.forEach(function (r) {
+			accounts.push({
+				email: r.email, name: r.email,
+				displayName: typeof r.name === "string" && r.name.trim() ? r.name.trim() : undefined,
+				session: RELAY + "/" + encodeURIComponent(email).replace(/%40/g, "@") + "/session",
+			});
+		});
 		// MailCraft only adds the accounts it is told of. When the shared mailboxes are no longer
 		// the ones its copy was made with, the copy is made again, so that one taken away is gone.
 		var now = mailboxes.map(function (m) { return m.address.toLowerCase() + " " + m.access + " " + !!m.send + " " + folders(m); }).sort().join(",");
+		if (relayed.accounts.length) now += "|" + relayed.accounts.map(function (r) { return r.email.toLowerCase(); }).sort().join(",");
 		if ((get(SHARED_OF) || "") !== now) {
 			if (get(SHARED_OF) !== null || now) drop(MAILBOX_KEY);
 			set(SHARED_OF, now);
@@ -996,7 +1030,8 @@
 			f.username.focus();
 		};
 		// Folders are made in one's own mailbox and in those shared to manage (the whole mailbox)
-		syncFolders(accounts.filter(function (a, i) { return i === 0 || mailboxes[i - 1].access === "manage"; }), password);
+		// (and in one's personal accounts, which come after the shared ones)
+		syncFolders(accounts.filter(function (a, i) { return i === 0 || i > mailboxes.length || mailboxes[i - 1].access === "manage"; }), password);
 		shareFolders(email, password);
 		directory(email, password);
 		// Pictures on the web: a page can't read another site's pictures, so the server fetches
@@ -1014,6 +1049,146 @@
 			}, function () {
 				throw "the mail server couldn't be reached";
 			});
+		};
+		// Add Account, where personal accounts are allowed: a form of this page, in MailCraft's
+		// look. The server signs in to the account's own servers before it keeps it; the page
+		// then comes back with the account in it. (MailCraft in a browser reaches no mail server.)
+		var PROVIDERS = [
+			[/^(gmail|googlemail)\.com$/, "imap.gmail.com", 993, "smtp.gmail.com", 465,
+				"Google takes an app password here, not your usual one: Google Account \u203a Security \u203a 2-Step Verification \u203a App passwords."],
+			[/^(yahoo|ymail|rocketmail)\.[a-z.]+$/, "imap.mail.yahoo.com", 993, "smtp.mail.yahoo.com", 465,
+				"Yahoo takes an app password here: Account security \u203a Generate app password."],
+			[/^(icloud|me|mac)\.com$/, "imap.mail.me.com", 993, "smtp.mail.me.com", 587,
+				"Apple takes an app-specific password here: account.apple.com \u203a Sign-In and Security."],
+			[/^aol\.com$/, "imap.aol.com", 993, "smtp.aol.com", 465, "AOL takes an app password here: Account security \u203a Generate app password."],
+			[/^(outlook|hotmail|live|msn)\.[a-z.]+$/, "outlook.office365.com", 993, "smtp-mail.outlook.com", 587,
+				"Microsoft no longer lets a password sign in to these accounts from other programs, so adding one will most likely be refused."],
+			[/^(fastmail\.(com|fm)|sent\.com)$/, "imap.fastmail.com", 993, "smtp.fastmail.com", 465, "Fastmail takes an app password here: Settings \u203a Privacy & Security."],
+			[/^zoho(mail)?\.com$/, "imap.zoho.com", 993, "smtp.zoho.com", 465, ""],
+			[/^gmx\.(com|us)$/, "imap.gmx.com", 993, "mail.gmx.com", 587, ""],
+			[/^(gmx\.(net|de|at|ch)|web\.de)$/, "imap.gmx.net", 993, "mail.gmx.net", 587, ""],
+		];
+		function relayCall(body) {
+			return fetch(RELAY, {
+				method: "POST",
+				headers: { Authorization: basic(email, password), "Content-Type": "application/json" },
+				body: JSON.stringify(body), credentials: "omit", cache: "no-store", redirect: "error",
+			}).then(function (r) {
+				return r.json().then(function (a) { return a; }, function () { return {}; }).then(function (a) {
+					if (!r.ok) throw new Error(a.error || (r.status === 401 ? "Sign in again." : "The mail server didn't answer (" + r.status + ")."));
+					return a;
+				});
+			}, function () {
+				throw new Error("Couldn't reach the mail server. Check your connection.");
+			});
+		}
+		window.mailcraftAddAccount = function () {
+			if (document.getElementById("mc_dialog")) return;
+			var look = uiState().theme;
+			var dark = look === "dark" || (look !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+			var c = dark ? { scrim: "rgba(0,0,0,.45)", panel: "#2b2b2e", edge: "#4a4a4f", text: "#f2f2f2", dim: "#a9a9ae", field: "#1f1f21", bad: "#ff6b61" }
+				: { scrim: "rgba(0,0,0,.25)", panel: "#ffffff", edge: "#c8c8cc", text: "#1d1d1f", dim: "#5f5f65", field: "#ffffff", bad: "#c4302b" };
+			var field = "display:block;box-sizing:border-box;width:100%;margin:0 0 8px;padding:6px 8px;font:inherit;color:inherit;background:" + c.field +
+				";border:1px solid " + c.edge + ";border-radius:5px";
+			var label = "display:block;margin:0 0 3px;font-size:12px;color:" + c.dim;
+			function server(id, title, ports) {
+				return '<label style="' + label + '">' + title + '</label><div style="display:flex;gap:8px">' +
+					'<input name="' + id + '_host" autocomplete="off" spellcheck="false" autocapitalize="off" required style="' + field + ';flex:1">' +
+					'<select name="' + id + '_port" style="' + field + ';width:auto">' +
+					ports.map(function (p) { return "<option>" + p + "</option>"; }).join("") + "</select></div>";
+			}
+			var box = document.createElement("div");
+			box.id = "mc_dialog";
+			box.style.cssText = "position:fixed;inset:0;z-index:30;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto;" +
+				"background:" + c.scrim + ";font:14px system-ui,-apple-system,'Segoe UI',sans-serif;color:" + c.text;
+			box.innerHTML =
+				'<form novalidate autocomplete="off" style="box-sizing:border-box;width:100%;max-width:440px;margin:auto;border:1px solid ' + c.edge +
+				';border-radius:8px;background:' + c.panel + ';box-shadow:0 8px 28px rgba(0,0,0,.35);padding:0 12px 12px">' +
+				'<div style="position:relative;text-align:center;font-weight:600;padding:10px 28px">Add Account' +
+				'<button type="button" data-close aria-label="Close" style="position:absolute;right:-4px;top:6px;width:26px;height:26px;border:0;' +
+				'background:transparent;color:' + c.text + ';font:18px/1 system-ui;cursor:pointer">\u00d7</button></div>' +
+				'<div style="border-top:1px solid ' + c.edge + ';margin:0 -12px 10px"></div>' +
+				'<p style="margin:0 0 10px;color:' + c.dim + '">A mailbox you have with another mail provider. This server signs in to it for you and keeps its password locked with your own.</p>' +
+				'<label style="' + label + '">Email address</label>' +
+				'<input name="address" type="email" autocomplete="off" spellcheck="false" autocapitalize="off" required style="' + field + '">' +
+				'<label style="' + label + '">Password</label>' +
+				'<input name="secret" type="password" autocomplete="new-password" required style="' + field + '">' +
+				'<p class="hint" style="margin:-2px 0 8px;font-size:12px;color:' + c.dim + '"></p>' +
+				'<label style="' + label + '">Your name (the one people you write to see)</label>' +
+				'<input name="shown" autocomplete="off" style="' + field + '">' +
+				server("imap", "Incoming mail server (IMAP)", [993, 143]) +
+				server("smtp", "Outgoing mail server (SMTP)", [465, 587]) +
+				'<label style="' + label + '">User name, if it isn\u2019t the email address</label>' +
+				'<input name="user" autocomplete="off" spellcheck="false" autocapitalize="off" style="' + field + '">' +
+				'<p class="err" role="alert" style="margin:0 0 8px;min-height:0;color:' + c.bad + '"></p>' +
+				'<div style="display:flex;justify-content:flex-end;gap:8px">' +
+				'<button type="submit" style="min-width:76px;padding:5px 14px;font:inherit;font-weight:600;color:#fff;background:#2f6fdf;border:0;border-radius:5px;cursor:pointer">Add</button>' +
+				'<button type="button" data-close style="min-width:76px;padding:5px 14px;font:inherit;color:inherit;background:transparent;border:1px solid ' + c.edge +
+				';border-radius:5px;cursor:pointer">Cancel</button></div></form>';
+			document.body.appendChild(box);
+			var f = box.querySelector("form"), err = f.querySelector(".err"), hint = f.querySelector(".hint"), go = f.querySelector("button[type=submit]");
+			var busy = false, typed = false;
+			function shut() {
+				document.removeEventListener("keydown", keys, true);
+				box.remove();
+			}
+			function keys(e) {
+				if (e.key === "Escape" && !busy) { e.preventDefault(); shut(); }
+			}
+			document.addEventListener("keydown", keys, true);
+			Array.prototype.forEach.call(box.querySelectorAll("[data-close]"), function (b) {
+				b.addEventListener("click", function () { if (!busy) shut(); });
+			});
+			// The servers of the address, as far as they are known: until the owner types their own
+			["imap_host", "smtp_host"].forEach(function (name) {
+				f[name].addEventListener("input", function () { typed = true; });
+			});
+			f.address.addEventListener("input", function () {
+				var domain = (f.address.value.split("@")[1] || "").trim().toLowerCase();
+				var known = PROVIDERS.filter(function (p) { return p[0].test(domain); })[0];
+				hint.textContent = known ? known[5] : "";
+				if (typed) return;
+				if (known) {
+					f.imap_host.value = known[1]; f.imap_port.value = known[2]; f.smtp_host.value = known[3]; f.smtp_port.value = known[4];
+				} else if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) {
+					f.imap_host.value = "imap." + domain; f.imap_port.value = 993; f.smtp_host.value = "smtp." + domain; f.smtp_port.value = 465;
+					hint.textContent = "The servers below are a guess from the address: check them with your provider.";
+				} else {
+					f.imap_host.value = f.smtp_host.value = "";
+				}
+			});
+			f.addEventListener("submit", function (e) {
+				e.preventDefault();
+				if (busy) return;
+				err.textContent = "";
+				if (!ok.test(f.address.value.trim())) { err.textContent = "Type the email address of the account."; f.address.focus(); return; }
+				if (!f.secret.value) { err.textContent = "Type the password of the account."; f.secret.focus(); return; }
+				if (!f.imap_host.value.trim() || !f.smtp_host.value.trim()) { err.textContent = "Name the account's mail servers."; return; }
+				busy = true;
+				go.disabled = true;
+				go.textContent = "Signing in\u2026";
+				relayCall({
+					email: f.address.value.trim(), password: f.secret.value, name: f.shown.value.trim(), user: f.user.value.trim(),
+					imap: { host: f.imap_host.value.trim(), port: Number(f.imap_port.value) },
+					smtp: { host: f.smtp_host.value.trim(), port: Number(f.smtp_port.value) },
+				}).then(function () {
+					f.secret.value = "";
+					leave(); // the page comes back with the account in it
+				}, function (e2) {
+					busy = false;
+					go.disabled = false;
+					go.textContent = "Add";
+					err.textContent = e2.message;
+				});
+			});
+			f.address.focus();
+		};
+		// Taking a personal account out again (MailCraft's Remove, on File \u203a Info): the server
+		// forgets it and its password, and the page comes back without it.
+		window.mailcraftRemoveAccount = function (address) {
+			address = String(address || "").trim().toLowerCase();
+			if (!relayed.accounts.some(function (r) { return r.email.toLowerCase() === address; })) return;
+			relayCall({ remove: address }).then(function () { leave(); }, function (e) { note(e.message, true); });
 		};
 		signOutButton(email);
 		start();

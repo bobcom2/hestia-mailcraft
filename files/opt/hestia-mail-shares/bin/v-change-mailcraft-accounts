@@ -1,0 +1,103 @@
+#!/bin/bash
+# info: allow or forbid personal mail accounts in MailCraft
+# options: ALLOW [USER] [DOMAIN] [ACCOUNT]
+#
+# example: v-change-mailcraft-accounts yes
+# example: v-change-mailcraft-accounts yes admin
+# example: v-change-mailcraft-accounts no admin acme.com
+# example: v-change-mailcraft-accounts default admin acme.com alice
+#
+# This function says whether those who use MailCraft as their webmail may add personal
+# accounts to it: mailboxes they have on other mail servers (a Gmail or Yahoo address, a
+# mailbox at another provider), which this server then relays for them. It is said for the
+# whole server (no further argument), for all the mail domains of a user (USER), for one mail
+# domain (USER DOMAIN) or for one mailbox (USER DOMAIN ACCOUNT), with "yes" or "no"; "default"
+# takes back what was said at that level. What is said for a mailbox comes before what is said
+# for its mail domain, that before what is said for its user, and that before what is said
+# for the server. Where nothing is said at all, personal accounts are off.
+#
+# With them off for a mailbox, MailCraft offers it no Add Account, and the personal accounts
+# it added before are no longer relayed (they are kept, and are back when it is allowed again).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+allow=$1
+user=$2
+domain=$3
+domain_idn=$3
+account=$4
+
+# (How many arguments there are says the level: Hestia's own scripts set $user themselves)
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+STATE='/var/lib/hestia-mail-shares'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'ALLOW [USER] [DOMAIN] [ACCOUNT]'
+if [ "$allow" != 'yes' ] && [ "$allow" != 'no' ] && [ "$allow" != 'default' ]; then
+	check_result "$E_INVALID" "invalid allow format :: $allow (yes, no or default)"
+fi
+key='server'
+if [ "$#" -ge 2 ]; then
+	is_format_valid 'user'
+	is_object_valid 'user' 'USER' "$user"
+	key="user $user"
+fi
+if [ "$#" -ge 3 ]; then
+	format_domain
+	format_domain_idn
+	is_format_valid 'domain'
+	is_object_valid 'mail' 'DOMAIN' "$domain"
+	key="domain $domain"
+fi
+if [ "$#" -ge 4 ]; then
+	is_format_valid 'account'
+	is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+	key="mailbox $account@$domain"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+mkdir -p "$STATE"
+touch "$STATE/accounts-policy"
+new=$(mktemp)
+awk -v key="$key" '{ line = $0; sub(/ [^ ]+$/, "", line); if (line != key) print }' "$STATE/accounts-policy" > "$new"
+if [ "$allow" != 'default' ]; then
+	echo "$key $allow" >> "$new"
+fi
+LC_ALL=C sort -o "$new" "$new"
+chmod 600 "$new"
+mv -f "$new" "$STATE/accounts-policy"
+
+$BIN/v-rebuild-mailcraft-accounts
+check_result $? "the proxy's copy couldn't be written" > /dev/null
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Mail" "Personal accounts in MailCraft: $allow for $key."
+log_event "$OK" "$ARGUMENTS"
+
+exit

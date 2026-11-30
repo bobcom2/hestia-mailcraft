@@ -716,6 +716,115 @@ index 0000000..fef63a5
 +log_event "$OK" "$ARGUMENTS"
 +
 +exit
+diff --git a/bin/v-change-mailcraft-accounts b/bin/v-change-mailcraft-accounts
+new file mode 100755
+index 0000000..5ac99ff
+--- /dev/null
++++ b/bin/v-change-mailcraft-accounts
+@@ -0,0 +1,103 @@
++#!/bin/bash
++# info: allow or forbid personal mail accounts in MailCraft
++# options: ALLOW [USER] [DOMAIN] [ACCOUNT]
++#
++# example: v-change-mailcraft-accounts yes
++# example: v-change-mailcraft-accounts yes admin
++# example: v-change-mailcraft-accounts no admin acme.com
++# example: v-change-mailcraft-accounts default admin acme.com alice
++#
++# This function says whether those who use MailCraft as their webmail may add personal
++# accounts to it: mailboxes they have on other mail servers (a Gmail or Yahoo address, a
++# mailbox at another provider), which this server then relays for them. It is said for the
++# whole server (no further argument), for all the mail domains of a user (USER), for one mail
++# domain (USER DOMAIN) or for one mailbox (USER DOMAIN ACCOUNT), with "yes" or "no"; "default"
++# takes back what was said at that level. What is said for a mailbox comes before what is said
++# for its mail domain, that before what is said for its user, and that before what is said
++# for the server. Where nothing is said at all, personal accounts are off.
++#
++# With them off for a mailbox, MailCraft offers it no Add Account, and the personal accounts
++# it added before are no longer relayed (they are kept, and are back when it is allowed again).
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++allow=$1
++user=$2
++domain=$3
++domain_idn=$3
++account=$4
++
++# (How many arguments there are says the level: Hestia's own scripts set $user themselves)
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++STATE='/var/lib/hestia-mail-shares'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '1' "$#" 'ALLOW [USER] [DOMAIN] [ACCOUNT]'
++if [ "$allow" != 'yes' ] && [ "$allow" != 'no' ] && [ "$allow" != 'default' ]; then
++	check_result "$E_INVALID" "invalid allow format :: $allow (yes, no or default)"
++fi
++key='server'
++if [ "$#" -ge 2 ]; then
++	is_format_valid 'user'
++	is_object_valid 'user' 'USER' "$user"
++	key="user $user"
++fi
++if [ "$#" -ge 3 ]; then
++	format_domain
++	format_domain_idn
++	is_format_valid 'domain'
++	is_object_valid 'mail' 'DOMAIN' "$domain"
++	key="domain $domain"
++fi
++if [ "$#" -ge 4 ]; then
++	is_format_valid 'account'
++	is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++	key="mailbox $account@$domain"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++mkdir -p "$STATE"
++touch "$STATE/accounts-policy"
++new=$(mktemp)
++awk -v key="$key" '{ line = $0; sub(/ [^ ]+$/, "", line); if (line != key) print }' "$STATE/accounts-policy" > "$new"
++if [ "$allow" != 'default' ]; then
++	echo "$key $allow" >> "$new"
++fi
++LC_ALL=C sort -o "$new" "$new"
++chmod 600 "$new"
++mv -f "$new" "$STATE/accounts-policy"
++
++$BIN/v-rebuild-mailcraft-accounts
++check_result $? "the proxy's copy couldn't be written" > /dev/null
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Mail" "Personal accounts in MailCraft: $allow for $key."
++log_event "$OK" "$ARGUMENTS"
++
++exit
 diff --git a/bin/v-change-sys-hostname b/bin/v-change-sys-hostname
 index cd75149..0b3f905 100755
 --- a/bin/v-change-sys-hostname
@@ -1436,6 +1545,92 @@ index 0000000..1c321cf
 +#----------------------------------------------------------#
 +
 +exit
+diff --git a/bin/v-list-mailcraft-accounts b/bin/v-list-mailcraft-accounts
+new file mode 100755
+index 0000000..2005eed
+--- /dev/null
++++ b/bin/v-list-mailcraft-accounts
+@@ -0,0 +1,80 @@
++#!/bin/bash
++# info: list whether personal mail accounts are allowed in MailCraft
++# options: [USER] [DOMAIN] [ACCOUNT]
++#
++# example: v-list-mailcraft-accounts
++# example: v-list-mailcraft-accounts admin acme.com alice
++#
++# This function prints two words for the server, a user, a mail domain or a mailbox (see
++# v-change-mailcraft-accounts): what is said at that level (yes, no or default), and what
++# that comes to there with the levels above it (yes or no).
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++
++# (How many arguments there are says the level: Hestia's own scripts set $user themselves)
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++POLICY='/var/lib/hestia-mail-shares/accounts-policy'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "$#" -ge 1 ]; then
++	is_format_valid 'user'
++	is_object_valid 'user' 'USER' "$user"
++fi
++if [ "$#" -ge 2 ]; then
++	format_domain
++	format_domain_idn
++	is_format_valid 'domain'
++	is_object_valid 'mail' 'DOMAIN' "$domain"
++fi
++if [ "$#" -ge 3 ]; then
++	is_format_valid 'account'
++	is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++fi
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++said() {
++	awk -v key="$1" '{ line = $0; sub(/ [^ ]+$/, "", line); if (line == key && ($NF == "yes" || $NF == "no")) { print $NF; exit } }' "$POLICY" 2> /dev/null
++}
++
++levels=('server')
++[ "$#" -ge 1 ] && levels+=("user $user")
++[ "$#" -ge 2 ] && levels+=("domain $domain")
++[ "$#" -ge 3 ] && levels+=("mailbox $account@$domain")
++
++setting=$(said "${levels[-1]}")
++effective='no'
++for level in "${levels[@]}"; do
++	at=$(said "$level")
++	[ -n "$at" ] && effective=$at
++done
++echo "${setting:-default} $effective"
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
 diff --git a/bin/v-rebuild-mail-account-shares b/bin/v-rebuild-mail-account-shares
 new file mode 100755
 index 0000000..0f9e80c
@@ -1757,6 +1952,92 @@ index 0000000..66901aa
 +#----------------------------------------------------------#
 +
 +exit
+diff --git a/bin/v-rebuild-mailcraft-accounts b/bin/v-rebuild-mailcraft-accounts
+new file mode 100755
+index 0000000..b1cfd6e
+--- /dev/null
++++ b/bin/v-rebuild-mailcraft-accounts
+@@ -0,0 +1,80 @@
++#!/bin/bash
++# info: rebuild the JMAP proxy's copy of who may have personal accounts in MailCraft
++# options: NONE
++#
++# example: v-rebuild-mailcraft-accounts
++#
++# This function writes /etc/jmap-proxy/relay-policy from what v-change-mailcraft-accounts
++# was told: the server's choice, a line for each mail domain that has one of its own or of its
++# user's, and a line for each mailbox that has one. What was said of a user, a mail domain or
++# a mailbox that is no longer there is dropped.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++POLICY='/var/lib/hestia-mail-shares/accounts-policy'
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++[ -d /etc/jmap-proxy ] || exit 0
++mkdir -p /var/lib/hestia-mail-shares
++touch "$POLICY"
++
++# What is still there
++kept=$(mktemp)
++while read -r kind name value rest; do
++	case "$kind" in
++		server) echo "server $name" ;;
++		user) [ -d "$HESTIA/data/users/$name" ] && echo "user $name $value" ;;
++		domain) ls -d "$HOMEDIR"/*/conf/mail/"$name" > /dev/null 2>&1 && echo "domain $name $value" ;;
++		mailbox)
++			grep -qs "^${name%@*}:" "$HOMEDIR"/*/conf/mail/"${name#*@}"/passwd && echo "mailbox $name $value"
++			;;
++	esac
++done < "$POLICY" > "$kept"
++if ! cmp -s "$kept" "$POLICY"; then
++	cat "$kept" > "$POLICY"
++fi
++chmod 600 "$POLICY"
++rm -f "$kept"
++
++tmp=$(mktemp /etc/jmap-proxy/relay-policy.XXXXXX)
++{
++	grep '^server ' "$POLICY"
++	# A user's choice, for each of their mail domains that has none of its own
++	grep '^user ' "$POLICY" | while read -r kind name value; do
++		for conf in "$HOMEDIR/$name"/conf/mail/*/; do
++			[ -d "$conf" ] || continue
++			domain=$(basename "$conf")
++			grep -q "^domain $domain " "$POLICY" || echo "domain $domain $value"
++		done
++	done
++	grep -E '^(domain|mailbox) ' "$POLICY"
++} | LC_ALL=C sort > "$tmp"
++
++if getent group jmapproxy > /dev/null; then
++	chgrp jmapproxy "$tmp"
++fi
++chmod 640 "$tmp"
++if cmp -s "$tmp" /etc/jmap-proxy/relay-policy; then
++	rm -f "$tmp"
++else
++	mv -f "$tmp" /etc/jmap-proxy/relay-policy
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
 diff --git a/web/add/mail/index.php b/web/add/mail/index.php
 index 9bf1077..837f88d 100644
 --- a/web/add/mail/index.php
@@ -1791,7 +2072,7 @@ index 9bf1077..837f88d 100644
  			unlink($v_password);
  		}
 diff --git a/web/edit/mail/index.php b/web/edit/mail/index.php
-index f2c7b9f..653cf4f 100644
+index f2c7b9f..956d1ba 100644
 --- a/web/edit/mail/index.php
 +++ b/web/edit/mail/index.php
 @@ -176,6 +176,94 @@ if (!empty($_GET["domain"]) && !empty($_GET["account"])) {
@@ -1889,7 +2170,59 @@ index f2c7b9f..653cf4f 100644
  }
  
  // Check POST request for mail domain
-@@ -1225,6 +1313,173 @@ if (
+@@ -188,6 +276,25 @@ if (
+ 	// Check token
+ 	verify_csrf($_POST);
+ 
++	// Personal accounts in MailCraft, for the mail domain
++	if (
++		$_SESSION["userContext"] === "admin" &&
++		in_array($_POST["v_mailcraft_accounts"] ?? "", ["default", "yes", "no"], true)
++	) {
++		exec(HESTIA_CMD . "v-list-mailcraft-accounts " . $user . " " . quoteshellarg($v_domain), $output, $return_var);
++		$mailcraft_accounts = explode(" ", trim($output[0] ?? ""))[0];
++		unset($output);
++		if ($return_var == 0 && $mailcraft_accounts !== $_POST["v_mailcraft_accounts"]) {
++			exec(
++				HESTIA_CMD . "v-change-mailcraft-accounts " . quoteshellarg($_POST["v_mailcraft_accounts"]) . " " . $user . " " . quoteshellarg($v_domain),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++		}
++	}
++
+ 	$v_ssl_key_algo_post = "ecdsa-256";
+ 	if (!empty($_POST["v_ssl_key_algo"])) {
+ 		$v_ssl_key_algo_candidate = strtolower(trim($_POST["v_ssl_key_algo"]));
+@@ -896,6 +1003,25 @@ if (
+ 	// Check token
+ 	verify_csrf($_POST);
+ 
++	// Personal accounts in MailCraft, for the mailbox
++	if (
++		$_SESSION["userContext"] === "admin" &&
++		in_array($_POST["v_mailcraft_accounts"] ?? "", ["default", "yes", "no"], true)
++	) {
++		exec(HESTIA_CMD . "v-list-mailcraft-accounts " . $user . " " . quoteshellarg($v_domain) . " " . quoteshellarg($v_account), $output, $return_var);
++		$mailcraft_accounts = explode(" ", trim($output[0] ?? ""))[0];
++		unset($output);
++		if ($return_var == 0 && $mailcraft_accounts !== $_POST["v_mailcraft_accounts"]) {
++			exec(
++				HESTIA_CMD . "v-change-mailcraft-accounts " . quoteshellarg($_POST["v_mailcraft_accounts"]) . " " . $user . " " . quoteshellarg($v_domain) . " " . quoteshellarg($v_account),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++		}
++	}
++
+ 	// Validate email
+ 	if (!empty($_POST["v_send_email"]) && empty($_SESSION["error_msg"])) {
+ 		if (!filter_var($_POST["v_send_email"], FILTER_VALIDATE_EMAIL)) {
+@@ -1225,6 +1351,173 @@ if (
  		}
  	}
  
@@ -2063,6 +2396,64 @@ index f2c7b9f..653cf4f 100644
  	$hostname = get_hostname();
  	$webmail = "http://" . $hostname . "/" . $v_webmail_alias . "/";
  	if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
+diff --git a/web/edit/server/index.php b/web/edit/server/index.php
+index 198b0c6..a69fa46 100644
+--- a/web/edit/server/index.php
++++ b/web/edit/server/index.php
+@@ -714,6 +714,23 @@ if (!empty($_POST["save"])) {
+ 			$v_db_adv = "yes";
+ 		}
+ 	}
++	// Personal accounts in MailCraft, for the whole server
++	if (empty($_SESSION["error_msg"]) && isset($_POST["v_mailcraft_accounts_shown"])) {
++		exec(HESTIA_CMD . "v-list-mailcraft-accounts", $output, $return_var);
++		$mailcraft_accounts = explode(" ", trim($output[0] ?? ""))[0] == "yes" ? "yes" : "no";
++		unset($output);
++		$new_mailcraft_accounts = empty($_POST["v_mailcraft_accounts"]) ? "no" : "yes";
++		if ($new_mailcraft_accounts !== $mailcraft_accounts) {
++			exec(
++				HESTIA_CMD . "v-change-mailcraft-accounts " . quoteshellarg($new_mailcraft_accounts),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++			$v_mail_adv = "yes";
++		}
++	}
+ 	if (!empty($_SESSION["MAIL_SYSTEM"])) {
+ 		// Update webmail url
+ 		if (empty($_SESSION["error_msg"])) {
+diff --git a/web/edit/user/index.php b/web/edit/user/index.php
+index f1f3455..d48f8c2 100644
+--- a/web/edit/user/index.php
++++ b/web/edit/user/index.php
+@@ -150,6 +150,25 @@ if (!empty($_POST["save"]) && $read_only !== true) {
+ 	// Check token
+ 	verify_csrf($_POST);
+ 
++	// Personal accounts in MailCraft, for the user's mail domains
++	if (
++		$_SESSION["userContext"] === "admin" &&
++		in_array($_POST["v_mailcraft_accounts"] ?? "", ["default", "yes", "no"], true)
++	) {
++		exec(HESTIA_CMD . "v-list-mailcraft-accounts " . quoteshellarg(trim($v_username, "'")), $output, $return_var);
++		$mailcraft_accounts = explode(" ", trim($output[0] ?? ""))[0];
++		unset($output);
++		if ($return_var == 0 && $mailcraft_accounts !== $_POST["v_mailcraft_accounts"]) {
++			exec(
++				HESTIA_CMD . "v-change-mailcraft-accounts " . quoteshellarg($_POST["v_mailcraft_accounts"]) . " " . quoteshellarg(trim($v_username, "'")),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++		}
++	}
++
+ 	// A non-ROOT_USER admin must never modify the ROOT_USER account
+ 	if (
+ 		$_SESSION["userContext"] === "admin" &&
 diff --git a/web/templates/pages/add_mail_acc.php b/web/templates/pages/add_mail_acc.php
 index de03425..05c9e43 100644
 --- a/web/templates/pages/add_mail_acc.php
@@ -2084,8 +2475,35 @@ index de03425..05c9e43 100644
  					<div class="u-mb10">
  						<label for="v_password" class="form-label">
  							<?= tohtml( _("Password")) ?>
+diff --git a/web/templates/pages/edit_mail.php b/web/templates/pages/edit_mail.php
+index 3d4b768..59ed61f 100644
+--- a/web/templates/pages/edit_mail.php
++++ b/web/templates/pages/edit_mail.php
+@@ -56,6 +56,22 @@
+ 					</select>
+ 				</div>
+ 			<?php } ?>
++			<?php if ($_SESSION["userContext"] === "admin" && in_array("mailcraft", explode(",", $_SESSION["WEBMAIL_SYSTEM"] ?? ""))) { ?>
++				<?php
++					exec(HESTIA_CMD . "v-list-mailcraft-accounts " . $user . " " . \Hestiacp\quoteshellarg\quoteshellarg($v_domain), $mailcraft_here, $mailcraft_code);
++					exec(HESTIA_CMD . "v-list-mailcraft-accounts " . $user, $mailcraft_above, $mailcraft_code);
++					$v_mailcraft_accounts = explode(" ", trim($mailcraft_here[0] ?? "default"))[0];
++					$v_mailcraft_above = (explode(" ", trim($mailcraft_above[0] ?? "default no"))[1] ?? "no") == "yes";
++				?>
++				<div class="u-mb10">
++					<label for="v_mailcraft_accounts" class="form-label"><?= tohtml( _("Personal accounts in MailCraft (this mail domain's mailboxes)")) ?></label>
++					<select class="form-select" name="v_mailcraft_accounts" id="v_mailcraft_accounts">
++						<option value="default" <?= $v_mailcraft_accounts == "default" ? "selected" : "" ?>><?= tohtml($v_mailcraft_above ? _("Default (allowed)") : _("Default (not allowed)")) ?></option>
++						<option value="yes" <?= $v_mailcraft_accounts == "yes" ? "selected" : "" ?>><?= tohtml( _("Allowed")) ?></option>
++						<option value="no" <?= $v_mailcraft_accounts == "no" ? "selected" : "" ?>><?= tohtml( _("Not allowed")) ?></option>
++					</select>
++				</div>
++			<?php } ?>
+ 			<div class="u-mb10">
+ 				<label for="v_catchall" class="form-label"><?= tohtml( _("Catch-All Email")) ?></label>
+ 				<input type="email" class="form-control" name="v_catchall" id="v_catchall" value="<?= tohtml(trim($v_catchall, "'")) ?>">
 diff --git a/web/templates/pages/edit_mail_acc.php b/web/templates/pages/edit_mail_acc.php
-index e940a6b..9736fb7 100644
+index e940a6b..3034ebf 100644
 --- a/web/templates/pages/edit_mail_acc.php
 +++ b/web/templates/pages/edit_mail_acc.php
 @@ -40,6 +40,21 @@
@@ -2110,7 +2528,30 @@ index e940a6b..9736fb7 100644
  					<div class="u-mb10">
  						<label for="v_password" class="form-label">
  							<?= tohtml( _("Password")) ?>
-@@ -119,6 +134,78 @@
+@@ -60,6 +75,22 @@
+ 						<li><?= tohtml( _("1 uppercase & 1 lowercase character")) ?></li>
+ 						<li><?= tohtml( _("1 number")) ?></li>
+ 					</ul>
++					<?php if ($_SESSION["userContext"] === "admin" && in_array("mailcraft", explode(",", $_SESSION["WEBMAIL_SYSTEM"] ?? ""))) { ?>
++						<?php
++							exec(HESTIA_CMD . "v-list-mailcraft-accounts " . $user . " " . \Hestiacp\quoteshellarg\quoteshellarg($v_domain) . " " . \Hestiacp\quoteshellarg\quoteshellarg($v_account), $mailcraft_here, $mailcraft_code);
++							exec(HESTIA_CMD . "v-list-mailcraft-accounts " . $user . " " . \Hestiacp\quoteshellarg\quoteshellarg($v_domain), $mailcraft_above, $mailcraft_code);
++							$v_mailcraft_accounts = explode(" ", trim($mailcraft_here[0] ?? "default"))[0];
++							$v_mailcraft_above = (explode(" ", trim($mailcraft_above[0] ?? "default no"))[1] ?? "no") == "yes";
++						?>
++						<div class="u-mb10">
++							<label for="v_mailcraft_accounts" class="form-label"><?= tohtml( _("Personal accounts in MailCraft (this mailbox)")) ?></label>
++							<select class="form-select" name="v_mailcraft_accounts" id="v_mailcraft_accounts">
++								<option value="default" <?= $v_mailcraft_accounts == "default" ? "selected" : "" ?>><?= tohtml($v_mailcraft_above ? _("Default (allowed)") : _("Default (not allowed)")) ?></option>
++								<option value="yes" <?= $v_mailcraft_accounts == "yes" ? "selected" : "" ?>><?= tohtml( _("Allowed")) ?></option>
++								<option value="no" <?= $v_mailcraft_accounts == "no" ? "selected" : "" ?>><?= tohtml( _("Not allowed")) ?></option>
++							</select>
++						</div>
++					<?php } ?>
+ 					<div class="u-mb10">
+ 						<label for="v_send_email" class="form-label">
+ 							<?= tohtml( _("Email login credentials to:")) ?>
+@@ -119,6 +150,78 @@
  						</label>
  						<input type="text" class="form-control" name="v_rate" id="v_rate" value="<?= tohtml(trim($v_rate, "'")) ?>" <?php if ($_SESSION['userContext'] != "admin"){ echo "disabled"; }?>>
  					</div>
@@ -2189,3 +2630,63 @@ index e940a6b..9736fb7 100644
  				</div>
  				<div class="sidebar-right-grid-sidebar">
  					<?php require $_SERVER["HESTIA"] . "/web/templates/includes/email-settings-panel.php"; ?>
+diff --git a/web/templates/pages/edit_server.php b/web/templates/pages/edit_server.php
+index e3a33ff..99985ea 100644
+--- a/web/templates/pages/edit_server.php
++++ b/web/templates/pages/edit_server.php
+@@ -416,6 +416,28 @@
+ 								>
+ 							</div>
+ 						<?php } ?>
++						<?php if (in_array("mailcraft", explode(",", $_SESSION["WEBMAIL_SYSTEM"] ?? ""))) { ?>
++							<?php
++								exec(HESTIA_CMD . "v-list-mailcraft-accounts", $mailcraft_accounts_out, $mailcraft_accounts_code);
++								$v_mailcraft_accounts = explode(" ", trim($mailcraft_accounts_out[0] ?? ""))[0] == "yes" ? "yes" : "no";
++							?>
++							<div class="form-check u-mt20">
++								<input type="hidden" name="v_mailcraft_accounts_shown" value="1">
++								<input
++									class="form-check-input"
++									type="checkbox"
++									name="v_mailcraft_accounts"
++									id="v_mailcraft_accounts"
++									<?= $v_mailcraft_accounts == "yes" ? "checked" : "" ?>
++								>
++								<label for="v_mailcraft_accounts">
++									<?= tohtml( _("Allow personal accounts in MailCraft")) ?>
++								</label>
++								<p class="hint">
++									<?= tohtml( _("Ticked, everybody may add mailboxes they have with other providers (Gmail, Yahoo and others) to the webmail, and this server relays them. It can also be set for a user, a mail domain or a mailbox, on their own pages.")) ?>
++								</p>
++							</div>
++						<?php } ?>
+ 						<div class="form-check u-mt20">
+ 							<input
+ 								x-model="hasSmtpRelay"
+diff --git a/web/templates/pages/edit_user.php b/web/templates/pages/edit_user.php
+index a2315bd..10bc0fe 100644
+--- a/web/templates/pages/edit_user.php
++++ b/web/templates/pages/edit_user.php
+@@ -65,6 +65,22 @@
+ 				<input type="text" class="form-control" name="v_user" id="v_user" value="<?= tohtml(trim($v_username, "'")) ?>" disabled required>
+ 				<input type="hidden" name="v_username" value="<?= tohtml(trim($v_username, "'")) ?>">
+ 			</div>
++			<?php if ($_SESSION["userContext"] === "admin" && in_array("mailcraft", explode(",", $_SESSION["WEBMAIL_SYSTEM"] ?? ""))) { ?>
++				<?php
++					exec(HESTIA_CMD . "v-list-mailcraft-accounts " . \Hestiacp\quoteshellarg\quoteshellarg(trim($v_username, "'")), $mailcraft_here, $mailcraft_code);
++					exec(HESTIA_CMD . "v-list-mailcraft-accounts " . "", $mailcraft_above, $mailcraft_code);
++					$v_mailcraft_accounts = explode(" ", trim($mailcraft_here[0] ?? "default"))[0];
++					$v_mailcraft_above = (explode(" ", trim($mailcraft_above[0] ?? "default no"))[1] ?? "no") == "yes";
++				?>
++				<div class="u-mb10">
++					<label for="v_mailcraft_accounts" class="form-label"><?= tohtml( _("Personal accounts in MailCraft (this user's mail domains)")) ?></label>
++					<select class="form-select" name="v_mailcraft_accounts" id="v_mailcraft_accounts">
++						<option value="default" <?= $v_mailcraft_accounts == "default" ? "selected" : "" ?>><?= tohtml($v_mailcraft_above ? _("Default (allowed)") : _("Default (not allowed)")) ?></option>
++						<option value="yes" <?= $v_mailcraft_accounts == "yes" ? "selected" : "" ?>><?= tohtml( _("Allowed")) ?></option>
++						<option value="no" <?= $v_mailcraft_accounts == "no" ? "selected" : "" ?>><?= tohtml( _("Not allowed")) ?></option>
++					</select>
++				</div>
++			<?php } ?>
+ 			<div class="u-mb10">
+ 				<label for="v_name" class="form-label"><?= tohtml( _("Contact Name")) ?></label>
+ 				<input type="text" class="form-control" name="v_name" id="v_name" value="<?= tohtml(trim($v_name, "'")) ?>" <?php if (($_SESSION['userContext'] !=='admin' ) && ($_SESSION['POLICY_USER_EDIT_DETAILS'] !=='yes' )) { echo 'disabled' ; }?> required>

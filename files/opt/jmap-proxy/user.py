@@ -1,3 +1,4 @@
+import asyncio
 import binascii
 import hashlib
 import logging as log
@@ -10,6 +11,17 @@ from starlette.authentication import AuthenticationBackend, AuthenticationError,
 from jmap import errors
 from jmap.account import UserAccount
 from jmap.account.imap.account import LoginFailed
+import relay
+
+# "relay!<personal account>*<own address>": a personal account of <own address> (relay.py)
+RELAY = 'relay!'
+
+
+class NotNow(AuthenticationError):
+    """Not a wrong password: the sign-in is good, and what it asks for can't be had (`status`)."""
+    def __init__(self, text, status):
+        super().__init__(text)
+        self.status = status
 
 # Wrong passwords, one line each, for fail2ban (filter.d/jmap-proxy.conf)
 auth_log = log.getLogger('jmap.auth')
@@ -108,7 +120,13 @@ class User(BaseUser):
         self.shares = shares_of(login)
         self.shares_as_of = shares_changed()
         self.denied = False
-        if shared:
+        self.relay_of = None
+        self.relay_as_of = relay.stamp()
+        if shared and owner.startswith(RELAY):
+            # A personal account. Their own mailbox first: that is what checks the password
+            self.relay_of = (owner[len(RELAY):].lower(), login, password)
+            account = UserAccount(login, password, loop=loop)
+        elif shared:
             level, may_send, folders = self.shares.get(owner.lower(), ('none', False, {}))
             if level in ('read', 'manage') or may_send or folders:
                 account = UserAccount(login, password, shared=(owner.lower(), level, may_send, folders), loop=loop)
@@ -129,6 +147,20 @@ class User(BaseUser):
                 await account.ainit()
             except AttributeError:
                 continue
+        if self.relay_of:
+            address, login, password = self.relay_of
+            await self.close()
+            conf = None
+            if relay.allowed(login):
+                found = await asyncio.to_thread(relay.load, login, password)
+                conf = next((a for a in found if a['email'] == address), None)
+            if conf is None:
+                self.denied = True
+                return
+            account = relay.RelayAccount(login, conf)
+            self.accounts = {account.id: account}
+            self.primary_account_id = account.id
+            await account.ainit()
 
     async def close(self):
         for account in self.accounts.values():
@@ -172,6 +204,12 @@ class BasicAuthBackend(AuthenticationBackend):
         if shared_by and '*' not in decoded.partition(":")[0]:
             # /shared/<own address>/: the user name is the shared mailbox's address
             decoded = decoded.partition(":")[0] + '*' + shared_by + ':' + decoded.partition(":")[2]
+        relay_by = request.scope.get('relay_by')
+        if relay_by and '*' not in decoded.partition(":")[0]:
+            # /relay/<own address>/: the user name is the personal account's address
+            decoded = RELAY + decoded.partition(":")[0] + '*' + relay_by + ':' + decoded.partition(":")[2]
+        elif decoded.startswith(RELAY):
+            raise AuthenticationError('Invalid credentials')
         # A token in the password's place (see Tokens). One that is no longer good is no wrong
         # password: it isn't counted against the address it came from (fail2ban).
         name, _, secret = decoded.partition(":")
@@ -183,7 +221,8 @@ class BasicAuthBackend(AuthenticationBackend):
         key = hashlib.sha256(decoded.encode()).hexdigest()
         cached = self.users.get(key)
         # (A change to the shares takes effect at once, not when the sign-in is next checked)
-        if cached and time.monotonic() - cached[1] < 600 and cached[0].shares_as_of == shares_changed():
+        if cached and time.monotonic() - cached[1] < 600 and cached[0].shares_as_of == shares_changed() \
+                and (not cached[0].relay_of or cached[0].relay_as_of == relay.stamp()):
             return AuthCredentials(["authenticated"]), cached[0]
         if cached:
             self.users.pop(key, None)
@@ -200,10 +239,17 @@ class BasicAuthBackend(AuthenticationBackend):
             ip = request.client.host if request.client else '-'
             auth_log.warning(f'JMAP login failed: rip={ip} user={username[:200]!r}')
             raise AuthenticationError('Invalid credentials')
+        except errors.serverUnavailable as e:
+            # (A personal account whose own server is down or refuses it: nothing wrong here)
+            await user.close()
+            raise NotNow(str(e), 503)
         except Exception:
             await user.close()
             log.exception(f'JMAP login for {username[:200]!r} failed on the server side')
             raise
+        if user.denied and user.relay_of:
+            await user.close()
+            raise NotNow('This account is not one of yours here', 403)
         if user.denied:
             await user.close()
             raise AuthenticationError('This mailbox is not shared with you')
