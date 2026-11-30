@@ -42,6 +42,10 @@ from jmap.account.imap.imap_utf7 import imap_utf7_decode, imap_utf7_encode
 POLICY_FILE = os.getenv('RELAY_POLICY_FILE', '/etc/jmap-proxy/relay-policy')
 STORE = os.getenv('RELAY_DIR', '/var/lib/jmap-proxy/relay')
 MOST_ACCOUNTS = 10
+# What one request may take: the web server in front gives up at 100 s (Cloudflare: 524)
+BUDGET = 45
+WAIT = 40
+CHUNK = 400
 IMAP_PORTS = {993: 'tls', 143: 'starttls'}
 SMTP_PORTS = {465: 'tls', 587: 'starttls'}
 ADDRESS = re.compile(r'^[^\s@"<>:*!]+@[^\s@"<>:*!]+\.[^\s@"<>:*!]+$')
@@ -521,7 +525,15 @@ class RelayAccount(FileBlobMixin):
     async def run(self, work, *args):
         """`work` with the connection, one at a time; once more on a new connection when the
         server had hung up on the old one."""
-        async with self.lock:
+        # (Waited for by looking, not with a timeout on acquire(), which could leave it held)
+        deadline = time.monotonic() + WAIT
+        while self.lock.locked():
+            if time.monotonic() > deadline:
+                raise errors.serverUnavailable("The account's server is still busy with what was asked before")
+            await asyncio.sleep(0.2)
+        await self.lock.acquire()
+        try:
+            started = time.monotonic()
             for again in (False, True):
                 if self.conn is None:
                     try:
@@ -536,6 +548,12 @@ class RelayAccount(FileBlobMixin):
                         await asyncio.to_thread(_close, conn)
                     if again:
                         raise errors.serverUnavailable(f"The account's server stopped answering ({_said(e)})")
+                finally:
+                    took = time.monotonic() - started
+                    if took > 20:
+                        log.warning(f'Relay: {getattr(work, "__name__", "work")} for a personal account took {took:.0f} s')
+        finally:
+            self.lock.release()
 
     def _select(self, name, fresh=False):
         """Open the mailbox `name`; its UIDVALIDITY."""
@@ -906,25 +924,139 @@ class RelayAccount(FileBlobMixin):
 
     # -- changing emails --------------------------------------------------------------------
 
-    def _expunge(self, uid):
+    @staticmethod
+    def _ranges(uids):
+        """UIDs as an IMAP set: 1:4,7,9:10."""
+        out, run = [], None
+        for uid in sorted(set(uids)):
+            if run and uid == run[1] + 1:
+                run[1] = uid
+            else:
+                if run:
+                    out.append(str(run[0]) if run[0] == run[1] else f'{run[0]}:{run[1]}')
+                run = [uid, uid]
+        if run:
+            out.append(str(run[0]) if run[0] == run[1] else f'{run[0]}:{run[1]}')
+        return ','.join(out)
+
+    @staticmethod
+    def _expand(text):
+        out = []
+        for part in text.split(','):
+            first, _, last = part.partition(':')
+            if first.isdigit() and (not last or last.isdigit()):
+                a, b = int(first), int(last or first)
+                out.extend(range(min(a, b), max(a, b) + 1) if abs(b - a) < 100000 else [])
+        return out
+
+    def _copies(self):
+        """What COPYUID said since it was last asked: {old UID: (UIDVALIDITY, new UID)}."""
+        found = {}
+        typ, data = self.conn.response('COPYUID')
+        for item in data or ():
+            if not item:
+                continue
+            part = item.decode('ascii', 'replace').split() if isinstance(item, bytes) else str(item).split()
+            if len(part) == 3 and part[0].isdigit():
+                old, new = self._expand(part[1]), self._expand(part[2])
+                if len(old) == len(new):
+                    found.update({o: (int(part[0]), n) for o, n in zip(old, new)})
+        return found
+
+    def _copied(self):
+        """The UID an append was given, when the server says (UIDPLUS)."""
+        typ, data = self.conn.response('APPENDUID')
+        if data and data[0]:
+            part = data[0].split()
+            if len(part) >= 2 and part[0].isdigit() and part[-1].isdigit():
+                return int(part[0]), int(part[-1])
+        return None
+
+    def _batch(self, name, validity, flags, moves, gone):
+        """In the mailbox `name`: set flags ({uid: (add, take)}), move ({uid: target mailbox}) and
+        destroy (`gone`, UIDs), a few commands for all. {uid: what came of it}: 'gone' (not
+        there), 'done', (UIDVALIDITY, new UID) for a move the server told of, or an error text."""
+        if self._select(name) != validity:
+            return {uid: 'gone' for uid in set(flags) | set(moves) | set(gone)}
+        asked = sorted(set(flags) | set(moves) | set(gone))
+        there = set()
+        for at in range(0, len(asked), CHUNK):
+            typ, data = self.conn.uid('FETCH', self._ranges(asked[at:at + CHUNK]), '(UID)')
+            if typ == 'OK':
+                there |= set(parse_fetch(data))
+        out = {uid: 'gone' for uid in asked if uid not in there}
+        # The flags: each set of them on all the emails that get it
+        groups = {}
+        for uid, (add, take) in flags.items():
+            if uid not in there:
+                continue
+            for keys, how in ((add, '+FLAGS.SILENT'), (take - add, '-FLAGS.SILENT')):
+                names = tuple(FLAG_OF.get(k, k) for k in sorted(keys) if k in FLAG_OF or re.fullmatch(r'[a-z0-9$_.-]+', k))
+                if names:
+                    groups.setdefault((how, names), []).append(uid)
+            out[uid] = 'done'
+        for (how, names), uids in groups.items():
+            for at in range(0, len(uids), CHUNK):
+                try:
+                    self.conn.uid('STORE', self._ranges(uids[at:at + CHUNK]), how, '(' + ' '.join(names) + ')')
+                except imaplib.IMAP4.abort:
+                    raise
+                except imaplib.IMAP4.error:
+                    pass
+        # Moves, all those to one mailbox at once
+        targets = {}
+        for uid, target in moves.items():
+            if uid in there:
+                targets.setdefault(target, []).append(uid)
+        for target, uids in targets.items():
+            for at in range(0, len(uids), CHUNK):
+                part = uids[at:at + CHUNK]
+                self.conn.untagged_responses.pop('COPYUID', None)
+                try:
+                    if 'MOVE' in self.caps:
+                        typ, data = self.conn.uid('MOVE', self._ranges(part), quoted(target))
+                    else:
+                        typ, data = self.conn.uid('COPY', self._ranges(part), quoted(target))
+                    if typ != 'OK':
+                        raise Refused(_said(Exception(data[0] if data else 'refused')))
+                    given = self._copies()
+                    if 'MOVE' not in self.caps:
+                        self.conn.uid('STORE', self._ranges(part), '+FLAGS.SILENT', '(\\Deleted)')
+                        self._expunge(part)
+                except imaplib.IMAP4.abort:
+                    raise
+                except (Refused, imaplib.IMAP4.error) as e:
+                    out.update({uid: _said(e) for uid in part})
+                    continue
+                out.update({uid: given.get(uid, 'done') for uid in part})
+        # Destroyed: marked, and expunged once
+        doomed = [uid for uid in gone if uid in there]
+        for at in range(0, len(doomed), CHUNK):
+            part = doomed[at:at + CHUNK]
+            try:
+                typ, data = self.conn.uid('STORE', self._ranges(part), '+FLAGS.SILENT', '(\\Deleted)')
+                if typ != 'OK':
+                    raise Refused(_said(Exception(data[0] if data else 'refused')))
+                self._expunge(part)
+                out.update({uid: 'done' for uid in part})
+            except imaplib.IMAP4.abort:
+                raise
+            except (Refused, imaplib.IMAP4.error) as e:
+                out.update({uid: _said(e) for uid in part})
+        return out
+
+    def _expunge(self, uids):
         if 'UIDPLUS' in self.caps:
-            self.conn.uid('EXPUNGE', str(uid))
+            self.conn.uid('EXPUNGE', self._ranges(uids))
         else:
             self.conn.expunge()
 
-    def _copied(self):
-        """The UID a copy or an append was given, when the server says (UIDPLUS)."""
-        for code in ('COPYUID', 'APPENDUID'):
-            typ, data = self.conn.response(code)
-            if data and data[0]:
-                part = data[0].split()
-                if len(part) >= 2 and part[0].isdigit() and part[-1].isdigit():
-                    return int(part[0]), int(part[-1])
-        return None
-
     async def email_set(self, idmap, ifInState=None, create=None, update=None, destroy=None, **kwargs):
+        started = time.monotonic()
         not_created = {cid: {'type': 'forbidden', 'description': 'Emails are made by importing them'} for cid in create or {}}
         updated, not_updated, destroyed, not_destroyed = {}, {}, [], {}
+        # What is to be done, by the mailbox the emails are in
+        plans = {}
         for asked, patch in (update or {}).items():
             id = idmap.get(asked)
             where = await self._where(id)
@@ -958,76 +1090,52 @@ class RelayAccount(FileBlobMixin):
             except Refused as e:
                 not_updated[asked] = {'type': 'invalidProperties', 'description': str(e)}
                 continue
-
-            def work():
-                if self._select(box['imap']) != validity:
-                    return 'gone'
-                typ, data = self.conn.uid('FETCH', str(uid), '(UID)')
-                if typ != 'OK' or uid not in parse_fetch(data):
-                    return 'gone'
-                for flags, how in ((add, '+FLAGS.SILENT'), (take - add, '-FLAGS.SILENT')):
-                    names = [FLAG_OF.get(k, k) for k in sorted(flags) if k in FLAG_OF or re.fullmatch(r'[a-z0-9$_.-]+', k)]
-                    if names:
-                        try:
-                            self.conn.uid('STORE', str(uid), how, '(' + ' '.join(names) + ')')
-                        except imaplib.IMAP4.abort:
-                            raise
-                        except imaplib.IMAP4.error:
-                            pass
-                if target is None:
-                    return None
-                for code in ('COPYUID', 'APPENDUID'):
-                    self.conn.untagged_responses.pop(code, None)
-                if 'MOVE' in self.caps:
-                    typ, data = self.conn.uid('MOVE', str(uid), quoted(target['imap']))
-                    if typ != 'OK':
-                        raise Refused(_said(Exception(data[0] if data else 'refused')))
-                    return self._copied() or 'moved'
-                typ, data = self.conn.uid('COPY', str(uid), quoted(target['imap']))
-                if typ != 'OK':
-                    raise Refused(_said(Exception(data[0] if data else 'refused')))
-                copied = self._copied()
-                self.conn.uid('STORE', str(uid), '+FLAGS.SILENT', '(\\Deleted)')
-                self._expunge(uid)
-                return copied or 'moved'
-
-            try:
-                done = await self.run(work)
-            except (Refused, imaplib.IMAP4.error) as e:
-                not_updated[asked] = {'type': 'forbidden', 'description': _said(e)}
-                continue
-            if done == 'gone':
-                not_updated[asked] = {'type': 'notFound'}
-            elif isinstance(done, tuple):
-                updated[asked] = {'id': self._email_id(to, done[0], done[1]), 'mailboxIds': {to: True}}
-            else:
-                updated[asked] = None
+            plan = plans.setdefault((box['imap'], validity), {'flags': {}, 'moves': {}, 'gone': [], 'asked': {}})
+            plan['flags'][uid] = (add, take)
             if target is not None:
-                self.counted = None
+                plan['moves'][uid] = target['imap']
+                plan['asked'][('u', uid)] = (asked, to)
+            else:
+                plan['asked'][('u', uid)] = (asked, None)
         for asked in destroy or ():
             where = await self._where(idmap.get(asked))
             if not where:
                 not_destroyed[asked] = {'type': 'notFound'}
                 continue
             box, validity, uid = where
-
-            def work():
-                if self._select(box['imap']) != validity:
-                    return False
-                typ, data = self.conn.uid('STORE', str(uid), '+FLAGS.SILENT', '(\\Deleted)')
-                if typ != 'OK':
-                    return False
-                self._expunge(uid)
-                return True
-
+            plan = plans.setdefault((box['imap'], validity), {'flags': {}, 'moves': {}, 'gone': [], 'asked': {}})
+            plan['gone'].append(uid)
+            plan['asked'][('d', uid)] = (asked, None)
+        for (name, validity), plan in plans.items():
+            # (What is left once the time is spent is not answered: MailCraft asks again)
+            if time.monotonic() - started > BUDGET:
+                log.warning(f'Relay: {sum(len(p["asked"]) for p in plans.values())} changes, some left for the next run')
+                break
             try:
-                if await self.run(work):
-                    destroyed.append(asked)
-                    self.counted = None
+                came = await self.run(self._batch, name, validity, plan['flags'], plan['moves'], plan['gone'])
+            except errors.serverUnavailable:
+                if updated or destroyed:
+                    break  # (what was done is said; the rest waits)
+                raise
+            for (kind, uid), (asked, to) in plan['asked'].items():
+                what = came.get(uid, 'gone')
+                if kind == 'd':
+                    if what == 'done':
+                        destroyed.append(asked)
+                    elif what == 'gone':
+                        not_destroyed[asked] = {'type': 'notFound'}
+                    else:
+                        not_destroyed[asked] = {'type': 'forbidden', 'description': what}
+                elif what == 'gone':
+                    not_updated[asked] = {'type': 'notFound'}
+                elif isinstance(what, tuple):
+                    updated[asked] = {'id': self._email_id(to, what[0], what[1]), 'mailboxIds': {to: True}}
+                elif what == 'done':
+                    updated[asked] = None
                 else:
-                    not_destroyed[asked] = {'type': 'notFound'}
-            except imaplib.IMAP4.error as e:
-                not_destroyed[asked] = {'type': 'forbidden', 'description': _said(e)}
+                    not_updated[asked] = {'type': 'forbidden', 'description': what}
+            if plan['moves'] or plan['gone']:
+                self.counted = None
         return {'accountId': self.id, 'oldState': '0', 'newState': '0', 'created': {}, 'notCreated': not_created,
                 'updated': updated, 'notUpdated': not_updated, 'destroyed': destroyed, 'notDestroyed': not_destroyed}
 
