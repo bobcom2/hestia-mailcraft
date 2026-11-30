@@ -227,6 +227,10 @@
 			'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
 			'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>';
 		b.addEventListener("click", function () { signOut(email); });
+		// (MailCraft's account panel has Sign out now: this one stays out of sight, and is what
+		// carries the sizes and the animations the page follows.)
+		b.hidden = true;
+		b.style.display = "none";
 		var style = document.createElement("style");
 		// The bottom of MailCraft's left icon strip, which is empty, just above the status bar.
 		// Sizes are in MailCraft's own units (egui points) and scaled to match it: see place().
@@ -717,8 +721,53 @@
 		}
 		window.mailcraftJmap = {
 			accounts: accounts,
-			secret: function () { return password; },
+			// (One's own password, but for a mailbox opened since with another: see below.)
+			secret: function (address, session) {
+				var key = keyOf(address, session);
+				return Object.prototype.hasOwnProperty.call(opened, key) ? opened[key] : password;
+			},
 		};
+		// The account panel (MailCraft's, under the picture at the top right): signing out, and
+		// opening another mailbox of this server with its own password. That password is kept
+		// here in memory, as the first one is, and handed to MailCraft for that mailbox alone.
+		var opened = {};
+		function keyOf(address, session) { return String(address).trim().toLowerCase() + "\n" + String(session || "").trim(); }
+		function mailboxState(status, message, more) {
+			var state = { status: status, message: message || "" };
+			if (more) { state.email = more.email; state.session = more.session; }
+			window.mailcraftMailboxState = JSON.stringify(state);
+		}
+		window.mailcraftSignOut = function () { signOut(email); };
+		window.mailcraftOpenMailbox = function (text) {
+			var asked = null;
+			try { asked = text ? JSON.parse(String(text)) : null; } catch (e) {}
+			if (!asked) { mailboxState("idle"); return; }
+			var address = String(asked.email || "").trim(), secret = String(asked.password || "");
+			if (!ok.test(address) || !secret) { mailboxState("error", "Enter the mailbox's full email address and its password."); return; }
+			if (address.toLowerCase() === email.toLowerCase()) { mailboxState("error", "That is the mailbox you are signed in to."); return; }
+			mailboxState("busy");
+			fetch(SESSION, {
+				headers: { Authorization: basic(address, secret) },
+				credentials: "omit", cache: "no-store", redirect: "error",
+			}).then(function (r) {
+				if (r.status === 401 || r.status === 403) throw new Error("Wrong email address or password.");
+				if (r.status === 429) throw new Error("Too many attempts. Wait a minute and try again.");
+				if (!r.ok) throw new Error("The mail server didn't answer (" + r.status + "). Try again shortly.");
+				return r.json();
+			}, function () {
+				throw new Error("Couldn't reach the mail server. Check your connection.");
+			}).then(function (s) {
+				if (!s || !s.primaryAccounts || !s.primaryAccounts["urn:ietf:params:jmap:mail"])
+					throw new Error("This account has no mailbox on this server.");
+				opened[keyOf(address, SESSION)] = secret;
+				if (!accounts.some(function (a) { return keyOf(a.email, a.session) === keyOf(address, SESSION); }))
+					accounts.push({ email: address, session: SESSION, name: address });
+				mailboxState("ok", "", { email: address, session: SESSION });
+			}).catch(function (e) {
+				mailboxState("error", e.message);
+			});
+		};
+		mailboxState("idle");
 		// Folders are made in one's own mailbox and in those shared to manage (the whole mailbox)
 		syncFolders(accounts.filter(function (a, i) { return i === 0 || mailboxes[i - 1].access === "manage"; }), password);
 		shareFolders(email, password);
