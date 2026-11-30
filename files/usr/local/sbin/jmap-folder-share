@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Hestia: sharing a folder of one's own mailbox from MailCraft.
+
+The JMAP proxy runs without rights (it can't use sudo), so what Hestia's
+v-*-mail-account-folder-share commands do for a mailbox's owner is asked of this helper, over
+a socket only the proxy's group can open (jmap-share.socket, one run per request). The proxy has
+checked the owner's password; here is checked what is asked. One JSON line in, one out:
+
+  {"owner": "a@example.org", "action": "list"}
+  {"owner": "a@example.org", "action": "set", "folder": "Projects", "delegate": "b@example.org",
+   "access": "read" | "manage" | "none"}
+"""
+import json
+import re
+import subprocess
+import sys
+
+BIN = '/usr/local/hestia/bin/'
+ADDRESS = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}@[a-z0-9][a-z0-9.-]{0,252}$')
+
+
+def hestia(*args):
+    done = subprocess.run([BIN + args[0], *args[1:]], capture_output=True, text=True, timeout=120)
+    return done.returncode, done.stdout, (done.stdout + done.stderr).strip()
+
+
+def error(text):
+    text = (text.splitlines() or ['it could not be done'])[0]
+    return {'ok': False, 'error': re.sub(r'^Error: ', '', text)[:300]}
+
+
+def answer(ask):
+    owner = str(ask.get('owner', '')).lower()
+    if not ADDRESS.match(owner):
+        return error('not a mailbox')
+    account, domain = owner.split('@')
+    code, user, _ = hestia('v-search-domain-owner', domain, 'mail')
+    user = user.strip()
+    if code or not re.match(r'^[A-Za-z0-9._-]{1,64}$', user):
+        return error('this mailbox is not kept by Hestia')
+
+    if ask.get('action') == 'list':
+        code, out, said = hestia('v-list-mail-account-folder-shares', user, domain, account, 'json')
+        if code:
+            return error(said)
+        listed = json.loads(out)
+        return {'ok': True, 'folders': listed.get('FOLDERS', []),
+                'shares': [{'folder': s['FOLDER'], 'address': s['DELEGATE'], 'access': s['LEVEL']}
+                           for s in listed.get('SHARES', [])]}
+
+    if ask.get('action') == 'set':
+        folder, delegate, access = str(ask.get('folder', '')), str(ask.get('delegate', '')).lower(), ask.get('access')
+        if not ADDRESS.match(delegate) or delegate.split('@')[1] != domain:
+            return error('a folder is shared with mailboxes of its own domain (' + domain + ')')
+        if not folder or len(folder) > 200 or re.search(r'[\x00-\x1f:]', folder) or folder.startswith('-'):
+            return error('that folder cannot be shared')
+        if access in ('read', 'manage'):
+            code, _, said = hestia('v-add-mail-account-folder-share', user, domain, account, folder, delegate.split('@')[0], access)
+        elif access == 'none':
+            code, _, said = hestia('v-delete-mail-account-folder-share', user, domain, account, folder, delegate.split('@')[0])
+        else:
+            return error('access is read, manage or none')
+        return {'ok': True} if code == 0 else error(said)
+
+    return error('unknown request')
+
+
+def main():
+    line = sys.stdin.readline(8192)
+    try:
+        ask = json.loads(line)
+        reply = answer(ask) if isinstance(ask, dict) else error('unknown request')
+    except Exception as e:  # never a trace to the other side
+        print(f'jmap-folder-share: {e!r}', file=sys.stderr)
+        reply = error('it could not be done')
+    sys.stdout.write(json.dumps(reply) + '\n')
+    sys.stdout.flush()
+
+
+main()

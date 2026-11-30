@@ -1,0 +1,88 @@
+#!/bin/bash
+# info: add a folder to a mail account's mailbox
+# options: USER DOMAIN ACCOUNT FOLDER
+#
+# example: v-add-mail-account-folder admin acme.com support "Projects/2026"
+#
+# This function makes a folder in a mailbox on the server (and the folders it is in,
+# when they don't exist), for every mail app of the account to see. A folder in
+# another is named with a slash between them.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+folder=$4
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '4' "$#" 'USER DOMAIN ACCOUNT FOLDER'
+is_format_valid 'user' 'domain' 'account'
+is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_unsuspended 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+if [[ ! "$IMAP_SYSTEM" =~ dovecot ]] || ! command -v doveadm > /dev/null; then
+	check_result "$E_DISABLED" "folders are made through Dovecot"
+fi
+# A name a share can be made of, that is no part of the server's own layout
+if [ -z "$folder" ] || [ "${#folder}" -gt 200 ] || [[ "$folder" =~ [[:cntrl:]] ]] || [[ "$folder" == *[:*%\\\"~]* ]] \
+	|| [[ "$folder" == /* ]] || [[ "$folder" == */ ]] || [[ "$folder" == *//* ]] || [[ "$folder" == .* ]] || [[ "$folder" == */.* ]] \
+	|| [[ "$folder" == *" /"* ]] || [[ "$folder" == *"/ "* ]] || [[ "$folder" == " "* ]] || [[ "$folder" == *" " ]]; then
+	check_result "$E_INVALID" "invalid folder format :: $folder"
+fi
+case $(echo "${folder%%/*}" | tr '[:upper:]' '[:lower:]') in
+	shared | virtual | inbox) check_result "$E_INVALID" "invalid folder format :: $folder (a name the server keeps)" ;;
+esac
+if doveadm mailbox list -u "$account@$domain_idn" 2> /dev/null | grep -qixF -- "$folder"; then
+	check_result "$E_EXISTS" "$account@$domain already has a folder $folder"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+doveadm mailbox create -s -u "$account@$domain_idn" "$folder" > /dev/null 2>&1
+check_result $? "the folder couldn't be made" > /dev/null
+
+# A folder in one that is shared is shared as it is
+if [ -s "$HOMEDIR/$user/conf/mail/$domain/shares" ] || [ -s "$HOMEDIR/$user/conf/mail/$domain/shared-folders" ]; then
+	$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account" > /dev/null 2>&1
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "$user" "Info" "Mail" "Added folder $folder to mail account $account@$domain."
+log_event "$OK" "$ARGUMENTS"
+
+exit

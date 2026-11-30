@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <title>MailCraft</title>
+  <script src="./mailcraft-account.js?v=18"></script>
+  <link rel="icon" href="./io.github.billsecond.mailcraft-7256b1e165e2805e.png" integrity="sha384-TZy15JHIlBJ4i5+iPx8pcTsU9RgGhN+FVNeUA7UFikjHhIXy59G/PUJDmTcfmV0G"/>
+  <!-- Fetched by the page only when the interface language is Georgian (src/web.rs `load_face`). -->
+  
+  
+  
+<script type="module">
+import init, * as bindings from './mailcraft-web-b9bd56d34bf8113c.js';
+await window.mailcraftSignedIn;
+
+const wasm = await init({ module_or_path: './mailcraft-web-8680091fbfc44cc3_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+  <style>
+    :root { color-scheme: light dark; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #e6e6e6; }
+    #mailcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #mailcraft_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: #555; font: 14px system-ui, sans-serif; pointer-events: none; }
+    /* Before the app paints: the page already follows the system's light or dark appearance. */
+    @media (prefers-color-scheme: dark) {
+      html, body { background: #1f1f1f; }
+      #mailcraft_loading { color: #aaa; }
+    }
+  </style>
+<link rel="modulepreload" href="./mailcraft-web-b9bd56d34bf8113c.js" crossorigin="anonymous" integrity="sha384-izpgINBGbgG7YoiUZ7qZTxGLQ3CtlgOeHx9uiZ4UYN5N7WJpH66kFbzKiWIfn3M3"><link rel="preload" href="./mailcraft-web-8680091fbfc44cc3_bg.wasm" crossorigin="anonymous" integrity="sha384-gdHj9bZpBgKTczLDSx1M4FoL6BH/7ej8yIYU0RD7fBaW1gsAPuaJPc3hBn/1ho4W" as="fetch" type="application/wasm"></head>
+<body>
+  <canvas id="mailcraft_canvas"></canvas>
+  <div id="mailcraft_loading">Loading MailCraft&hellip;</div>
+</body>
+</html>

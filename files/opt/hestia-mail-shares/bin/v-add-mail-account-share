@@ -1,0 +1,106 @@
+#!/bin/bash
+# info: share a mail account's mailbox with another account
+# options: USER DOMAIN ACCOUNT DELEGATE [ACCESS]
+#
+# example: v-add-mail-account-share admin acme.com support alice manage,send
+#
+# This function lets another mail account of the same domain use a mailbox, as a
+# shared mailbox. ACCESS is one or more of, separated by commas:
+#   read    open the mailbox and read its mail, nothing else
+#   manage  read, mark as read, flag, file, move and delete its mail
+#   send    send mail from the mailbox's address (without manage, the copies of what they
+#           send are kept in a folder of their own in the mailbox, "Sent by <name>")
+# The default is read. Giving it again for the same DELEGATE replaces what they had.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+delegate=$4
+access=${5-read}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '4' "$#" 'USER DOMAIN ACCOUNT DELEGATE [ACCESS]'
+is_format_valid 'user' 'domain' 'account'
+is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_unsuspended 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+# The delegate: an account of the same domain, by its name or its address
+delegate=$(echo "$delegate" | tr '[:upper:]' '[:lower:]')
+if [[ "$delegate" == *@* ]]; then
+	if [ "${delegate#*@}" != "$domain" ] && [ "${delegate#*@}" != "$domain_idn" ]; then
+		check_result "$E_INVALID" "a mailbox is shared with accounts of its own domain ($domain)"
+	fi
+	delegate=${delegate%@*}
+fi
+is_localpart_format_valid "$delegate" 'delegate' '64'
+is_object_valid "mail/$domain" 'ACCOUNT' "$delegate"
+if [ "$delegate" = "$account" ]; then
+	check_result "$E_INVALID" "$account@$domain is the mailbox's own account"
+fi
+
+level='none'
+send='no'
+for word in $(echo "$access" | tr '[:upper:]' '[:lower:]' | tr ',+' '  '); do
+	case $word in
+		read) [ "$level" = 'none' ] && level='read' ;;
+		manage) level='manage' ;;
+		send) send='yes' ;;
+		*) check_result "$E_INVALID" "invalid access format :: $word (read, manage, send)" ;;
+	esac
+done
+if [ "$level" = 'none' ] && [ "$send" = 'no' ]; then
+	check_result "$E_INVALID" "invalid access format :: $access (read, manage, send)"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+shares="$HOMEDIR/$user/conf/mail/$domain/shares"
+touch "$shares"
+kept=$(awk -F : -v a="$account" -v d="$delegate@$domain_idn" '!($1 == a && $2 == d)' "$shares")
+echo "$kept" | grep . > "$shares"
+echo "$account:$delegate@$domain_idn:$level:$send" >> "$shares"
+
+$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account"
+check_result $? "the share couldn't be applied" > /dev/null
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "$user" "Info" "Mail" "Shared mail account $account@$domain with $delegate@$domain ($access)."
+log_event "$OK" "$ARGUMENTS"
+
+exit

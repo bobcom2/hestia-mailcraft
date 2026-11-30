@@ -1,0 +1,4 @@
+*.wasm binary
+*.ttf binary
+*.png binary
+* text=auto eol=lf

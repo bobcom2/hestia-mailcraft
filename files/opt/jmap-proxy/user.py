@@ -1,0 +1,165 @@
+import binascii
+import hashlib
+import logging as log
+import os
+import time
+from logging.handlers import WatchedFileHandler
+
+from starlette.authentication import AuthenticationBackend, AuthenticationError, BaseUser, AuthCredentials
+
+from jmap import errors
+from jmap.account import UserAccount
+from jmap.account.imap.account import LoginFailed
+
+# Wrong passwords, one line each, for fail2ban (filter.d/jmap-proxy.conf)
+auth_log = log.getLogger('jmap.auth')
+auth_log.setLevel(log.INFO)
+try:
+    _handler = WatchedFileHandler(os.getenv('AUTH_LOG', '/var/log/jmap-proxy/auth.log'))
+    _handler.setFormatter(log.Formatter('%(asctime)s %(message)s', '%Y-%m-%d %H:%M:%S'))
+    auth_log.addHandler(_handler)
+except OSError as e:
+    log.error(f'JMAP auth log not available, fail2ban sees no failed logins: {e}')
+
+
+# Who may use whose mailbox, written by Hestia's v-rebuild-mail-account-shares. One share per line:
+# who, whose mailbox, what they may do in it (read, manage or none), may they send as it (yes or no)
+SHARES_FILE = os.getenv('SHARES_FILE', '/etc/jmap-proxy/shares')
+
+
+def shares_changed():
+    try:
+        return os.stat(SHARES_FILE).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def shares_of(address):
+    """The other mailboxes an address was given: {address: (level, may send, folders)}.
+    The level is of the whole mailbox ('none' when only folders of it were given), and
+    `folders` those given by themselves: {folder: level}."""
+    found = {}
+    try:
+        with open(SHARES_FILE) as f:
+            for line in f:
+                part = line.rstrip('\r\n').split(None, 4)
+                if len(part) < 4 or part[0].lower() != address.lower():
+                    continue
+                share = found.setdefault(part[1].lower(), ['none', False, {}])
+                if len(part) == 5 and part[3] == 'folder':
+                    if part[2] in ('read', 'manage'):
+                        share[2][part[4]] = part[2]
+                elif len(part) == 4 and part[2] in ('read', 'manage', 'none'):
+                    share[0], share[1] = part[2], part[3] == 'yes'
+    except OSError:
+        pass
+    return {owner: tuple(share) for owner, share in found.items()}
+
+
+class User(BaseUser):
+    """
+    User is person with credentials.
+    User has one account per sign-in: their own mailbox, or, signing in as
+    "<shared address>*<own address>" with their own password, a mailbox shared with them.
+    """
+    def __init__(self, username: str, password: str, loop=None) -> None:
+        self.username = username
+        owner, shared, login = username.rpartition('*')
+        self.shares = shares_of(login)
+        self.shares_as_of = shares_changed()
+        self.denied = False
+        if shared:
+            level, may_send, folders = self.shares.get(owner.lower(), ('none', False, {}))
+            if level in ('read', 'manage') or may_send or folders:
+                account = UserAccount(login, password, shared=(owner.lower(), level, may_send, folders), loop=loop)
+            else:
+                # Not theirs to open. The password is still checked, so wrong ones count (fail2ban)
+                self.denied = True
+                account = UserAccount(login, password, loop=loop)
+        else:
+            account = UserAccount(username, password, loop=loop,
+                                  send_as=[address for address, share in self.shares.items() if share[1]])
+        self.accounts = {account.id: account}
+        self.primary_account_id = account.id
+        self.sessionState = '0'
+
+    async def ainit(self):
+        for account in self.accounts.values():
+            try:
+                await account.ainit()
+            except AttributeError:
+                continue
+
+    async def close(self):
+        for account in self.accounts.values():
+            try:
+                await account.imap.logout()
+            except Exception:
+                pass
+
+    def get_account(self, accountId):
+        try:
+            return self.accounts[accountId]
+        except KeyError:
+            raise errors.accountNotFound()
+
+    @property
+    def is_authenticated(self) -> bool:
+        return True
+
+    @property
+    def display_name(self) -> str:
+        return self.username
+
+
+class BasicAuthBackend(AuthenticationBackend):
+    def __init__(self):
+        self.users = {}
+    
+    async def authenticate(self, request):
+        if "Authorization" not in request.headers:
+            return
+        auth = request.headers["Authorization"]
+        try:
+            scheme, credentials = auth.split()
+            if scheme.lower() != 'basic':
+                return
+            decoded = binascii.a2b_base64(credentials).decode("ascii")
+        except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+            raise AuthenticationError('Invalid basic auth credentials')
+
+        shared_by = request.scope.get('shared_by')
+        if shared_by and '*' not in decoded.partition(":")[0]:
+            # /shared/<own address>/: the user name is the shared mailbox's address
+            decoded = decoded.partition(":")[0] + '*' + shared_by + ':' + decoded.partition(":")[2]
+        key = hashlib.sha256(decoded.encode()).hexdigest()
+        cached = self.users.get(key)
+        # (A change to the shares takes effect at once, not when the sign-in is next checked)
+        if cached and time.monotonic() - cached[1] < 600 and cached[0].shares_as_of == shares_changed():
+            return AuthCredentials(["authenticated"]), cached[0]
+        if cached:
+            self.users.pop(key, None)
+            await cached[0].close()
+        username, _, password = decoded.partition(":")
+        if not username or not password:
+            raise AuthenticationError('Invalid basic auth credentials')
+        user = User(username, password)
+        try:
+            await user.ainit()
+        except LoginFailed:
+            await user.close()
+            ip = request.client.host if request.client else '-'
+            auth_log.warning(f'JMAP login failed: rip={ip} user={username[:200]!r}')
+            raise AuthenticationError('Invalid credentials')
+        except Exception:
+            await user.close()
+            log.exception(f'JMAP login for {username[:200]!r} failed on the server side')
+            raise
+        if user.denied:
+            await user.close()
+            raise AuthenticationError('This mailbox is not shared with you')
+        if len(self.users) >= 200:
+            _, (old, _) = self.users.popitem()
+            await old.close()
+        self.users[key] = (user, time.monotonic())
+        return AuthCredentials(["authenticated"]), user

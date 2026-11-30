@@ -1,0 +1,10 @@
+/var/log/jmap-proxy/*.log {
+	su jmapproxy jmapproxy
+	weekly
+	rotate 8
+	compress
+	delaycompress
+	missingok
+	notifempty
+	create 0640 jmapproxy adm
+}

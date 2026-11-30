@@ -1,0 +1,14 @@
+# Wrong passwords on MailCraft's sign-in (the JMAP proxy). Kept out of jail.local, which Hestia rewrites.
+# 5 wrong passwords in 10 minutes ban the address for 10 minutes; repeat offenders are caught by [recidive].
+# Two actions: nginx refuses /jmap/ to the address (works through Cloudflare, see action.d/nginx-jmap-ban.conf),
+# and Hestia's firewall blocks the web ports to it (for connections that don't come through Cloudflare;
+# the ban also shows in Hestia's firewall list).
+[jmap-proxy]
+enabled  = true
+filter   = jmap-proxy
+action   = nginx-jmap-ban
+           hestia[name=WEB]
+logpath  = /var/log/jmap-proxy/auth.log
+maxretry = 5
+findtime = 600
+bantime  = 600

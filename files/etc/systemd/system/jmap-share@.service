@@ -1,0 +1,10 @@
+[Unit]
+Description=Folder sharing for the JMAP proxy (one request)
+
+[Service]
+ExecStart=/usr/local/sbin/jmap-folder-share
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutSec=150
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

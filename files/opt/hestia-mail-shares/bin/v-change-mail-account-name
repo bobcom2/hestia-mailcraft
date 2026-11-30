@@ -1,0 +1,101 @@
+#!/bin/bash
+# info: change the name of a mail account's owner
+# options: USER DOMAIN ACCOUNT [NAME] [LISTED] [FROM]
+#
+# example: v-change-mail-account-name admin acme.com alice "Alice Example"
+# example: v-change-mail-account-name admin acme.com noreply "" no
+#
+# This function sets who a mailbox is: the name it has in the contact list of its
+# organisation (the mail domain), which the domain's users search in MailCraft
+# (People, Address Book; Check Names in a message). LISTED (yes or no, default yes)
+# says whether the mailbox is in that list at all. An empty NAME lists the address alone.
+# FROM (yes or no, default no) says whether mail sent from the mailbox in MailCraft goes
+# out under that name ("Alice Example <alice@acme.com>").
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+name=$4
+listed=${5-yes}
+from=${6-no}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '3' "$#" 'USER DOMAIN ACCOUNT [NAME] [LISTED] [FROM]'
+is_format_valid 'user' 'domain' 'account'
+is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+# One line, of a length a list shows, with nothing an address is written with
+name=$(echo "$name" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
+if [ "${#name}" -gt 100 ] || [[ "$name" =~ [[:cntrl:]] ]] || [[ "$name" == *[\<\>\"\\\;]* ]]; then
+	check_result "$E_INVALID" "invalid name format :: $name"
+fi
+case $listed in
+	yes | no) ;;
+	*) check_result "$E_INVALID" "invalid listed format :: $listed (yes, no)" ;;
+esac
+case $from in
+	yes | no) ;;
+	*) check_result "$E_INVALID" "invalid from format :: $from (yes, no)" ;;
+esac
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+# One line per account that has a name or is left out: account:listed:name, where listed is
+# yes or no, with "+from" after it when mail goes out under the name
+names="$HOMEDIR/$user/conf/mail/$domain/names"
+touch "$names"
+chown "$(stat -c %U "$HOMEDIR/$user/conf/mail/$domain/aliases" 2> /dev/null || echo root)":mail "$names"
+chmod 660 "$names"
+kept=$(awk -F : -v a="$account" '$1 != a' "$names")
+echo "$kept" | grep . > "$names"
+if [ -n "$name" ] || [ "$listed" = 'no' ]; then
+	if [ "$from" = 'yes' ] && [ -n "$name" ]; then
+		listed="$listed+from"
+	fi
+	echo "$account:$listed:$name" >> "$names"
+fi
+
+$BIN/v-rebuild-mail-directory
+check_result $? "the contact list couldn't be written" > /dev/null
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "$user" "Info" "Mail" "Name of mail account $account@$domain changed."
+log_event "$OK" "$ARGUMENTS"
+
+exit

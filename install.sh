@@ -1,0 +1,203 @@
+#!/bin/bash
+# Install MailCraft webmail, mailbox and folder sharing, and the organization contact list on a
+# HestiaCP server. Run as root, from the directory this file is in:
+#
+#   ./install.sh webmail-domain.com          install (or install again: it keeps what is there)
+#   ./install.sh --check                     say whether this server can take it, change nothing
+#
+# webmail-domain.com is one of the server's mail domains: webmail.<it> is the address the mail
+# proxy falls back to when a request names none. Every mail domain can use MailCraft afterwards
+# (Mail, edit the domain, Webmail Client).
+#
+# Tested on Ubuntu 22.04 with HestiaCP 1.10.10, Dovecot 2.3, Exim 4.95, nginx in front of Apache.
+# README.md says what each step puts where.
+
+set -u
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+FILES="$HERE/files"
+HESTIA=${HESTIA:-/usr/local/hestia}
+
+say() { echo "==> $*"; }
+fail() {
+	echo "ERROR: $*" >&2
+	exit 1
+}
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+[ "$(id -u)" = '0' ] || fail "run as root"
+[ -d "$FILES/opt/jmap-proxy" ] || fail "run from the directory of the kit ($FILES is missing)"
+[ -f "$HESTIA/conf/hestia.conf" ] || fail "HestiaCP isn't installed here ($HESTIA/conf/hestia.conf)"
+# shellcheck disable=SC1091
+source "$HESTIA/conf/hestia.conf"
+
+problems=()
+[[ "${MAIL_SYSTEM:-}" =~ exim ]] || problems+=("the mail server isn't Exim (MAIL_SYSTEM='${MAIL_SYSTEM:-}')")
+[[ "${IMAP_SYSTEM:-}" =~ dovecot ]] || problems+=("the IMAP server isn't Dovecot (IMAP_SYSTEM='${IMAP_SYSTEM:-}')")
+if [ "${PROXY_SYSTEM:-}" != 'nginx' ] && [ "${WEB_SYSTEM:-}" != 'nginx' ]; then
+	problems+=("nginx isn't the web server or in front of it (WEB_SYSTEM='${WEB_SYSTEM:-}', PROXY_SYSTEM='${PROXY_SYSTEM:-}')")
+fi
+dovecot_version=$(dovecot --version 2> /dev/null | cut -d ' ' -f 1)
+case $dovecot_version in
+	2.3.*) ;;
+	*) problems+=("Dovecot is ${dovecot_version:-missing}; this was made for 2.3 (2.4 writes its configuration differently)") ;;
+esac
+for plugin in lib20_virtual_plugin.so lib01_acl_plugin.so lib02_imap_acl_plugin.so; do
+	if ! find /usr/lib/dovecot /usr/lib64/dovecot -name "$plugin" 2> /dev/null | grep -q .; then
+		problems+=("Dovecot's $plugin is missing")
+	fi
+done
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2> /dev/null; then
+	problems+=("Python 3.10 or newer is needed (python3 is $(python3 --version 2>&1))")
+fi
+command -v doveadm > /dev/null || problems+=("doveadm is missing")
+command -v exim4 > /dev/null || problems+=("exim4 is missing")
+[ -d /etc/fail2ban ] || problems+=("fail2ban isn't installed (wrong passwords at MailCraft's sign-in wouldn't be limited)")
+
+if [ "${1:-}" = '--check' ]; then
+	if [ "${#problems[@]}" -eq 0 ]; then
+		echo "This server can take it: HestiaCP $(grep -m1 "^VERSION=" "$HESTIA/conf/hestia.conf" | cut -d "'" -f 2), Dovecot $dovecot_version, $(exim4 -bV 2> /dev/null | head -1 | cut -d ' ' -f 1-3)."
+		exit 0
+	fi
+	printf 'NOT READY: %s\n' "${problems[@]}"
+	exit 1
+fi
+[ "${#problems[@]}" -eq 0 ] || fail "$(printf '%s; ' "${problems[@]}")"
+
+domain=${1:-}
+[ -n "$domain" ] || fail "say which mail domain's webmail address the proxy falls back to: ./install.sh example.com"
+[[ "$domain" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail "'$domain' isn't a domain name"
+ls -d /home/*/conf/mail/"$domain" > /dev/null 2>&1 || fail "$domain isn't a mail domain of this server"
+
+# One file of the kit into place: put FROM TO MODE [OWNER:GROUP]
+put() {
+	install -D -m "$3" -o "${4%%:*}" -g "${4##*:}" "$FILES/$1" "$2"
+}
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+say "The mail proxy's user and directories"
+if ! getent passwd jmapproxy > /dev/null; then
+	useradd --system --home-dir /var/lib/jmap-proxy --shell /usr/sbin/nologin --user-group jmapproxy || fail "the user jmapproxy couldn't be made"
+fi
+install -d -m 700 -o jmapproxy -g jmapproxy /var/lib/jmap-proxy /var/lib/jmap-proxy/blobs
+install -d -m 750 -o jmapproxy -g adm /var/log/jmap-proxy
+install -d -m 750 -o root -g jmapproxy /etc/jmap-proxy
+[ -e /etc/jmap-proxy/shares ] || install -m 640 -o root -g jmapproxy /dev/null /etc/jmap-proxy/shares
+
+say "The mail proxy (/opt/jmap-proxy)"
+if ! python3 -c 'import venv, ensurepip' 2> /dev/null; then
+	apt-get install -y python3-venv > /dev/null || fail "python3-venv couldn't be installed"
+fi
+mkdir -p /opt/jmap-proxy
+(cd "$FILES/opt/jmap-proxy" && tar cf - .) | (cd /opt/jmap-proxy && tar xf - --no-same-owner) || fail "the proxy couldn't be copied"
+chown -R root:root /opt/jmap-proxy
+chmod -R go-w /opt/jmap-proxy
+if [ ! -x /opt/jmap-proxy/venv/bin/uvicorn ]; then
+	python3 -m venv /opt/jmap-proxy/venv || fail "the proxy's Python environment couldn't be made"
+fi
+/opt/jmap-proxy/venv/bin/pip install --quiet --disable-pip-version-check -r /opt/jmap-proxy/requirements.lock \
+	|| fail "the proxy's Python packages couldn't be installed (the server needs to reach pypi.org)"
+sed "s/@DOMAIN@/$domain/" "$FILES/etc/systemd/system/jmap-proxy.service" > /etc/systemd/system/jmap-proxy.service
+chmod 644 /etc/systemd/system/jmap-proxy.service
+put etc/systemd/system/jmap-proxy.service.d/auth-log.conf /etc/systemd/system/jmap-proxy.service.d/auth-log.conf 644 root:root
+put etc/logrotate.d/jmap-proxy /etc/logrotate.d/jmap-proxy 644 root:root
+
+say "Dovecot: the views the proxy reads, sharing (ACLs and the shared/ namespace)"
+for f in 00-shared-mailboxes-plugins.conf 01-jmap-proxy-plugins.conf 99-jmap-proxy.conf 99-shared-mailboxes.conf; do
+	put "etc/dovecot/conf.d/$f" "/etc/dovecot/conf.d/$f" 644 root:root
+done
+put etc/dovecot/virtual/All/dovecot-virtual /etc/dovecot/virtual/All/dovecot-virtual 644 root:root
+install -d -m 755 /etc/dovecot/virtual/shared
+if ! doveconf -n > /dev/null 2> /tmp/hestia-mailcraft-doveconf.$$; then
+	cat /tmp/hestia-mailcraft-doveconf.$$ >&2
+	rm -f /tmp/hestia-mailcraft-doveconf.$$
+	for f in 00-shared-mailboxes-plugins.conf 01-jmap-proxy-plugins.conf 99-jmap-proxy.conf 99-shared-mailboxes.conf; do
+		rm -f "/etc/dovecot/conf.d/$f"
+	done
+	fail "Dovecot refused the configuration; the four files were taken out again"
+fi
+rm -f /tmp/hestia-mailcraft-doveconf.$$
+systemctl reload dovecot || systemctl restart dovecot
+
+say "nginx: limits and cache rules for /jmap/ and MailCraft"
+[ -e /etc/nginx/jmap-proxy-banned.conf ] || install -m 600 -o root -g root /dev/null /etc/nginx/jmap-proxy-banned.conf
+put etc/nginx/conf.d/jmap-proxy.conf /etc/nginx/conf.d/jmap-proxy.conf 644 root:root
+if ! nginx -t -q 2> /tmp/hestia-mailcraft-nginx.$$; then
+	cat /tmp/hestia-mailcraft-nginx.$$ >&2
+	rm -f /tmp/hestia-mailcraft-nginx.$$ /etc/nginx/conf.d/jmap-proxy.conf
+	fail "nginx refused the configuration; conf.d/jmap-proxy.conf was taken out again"
+fi
+rm -f /tmp/hestia-mailcraft-nginx.$$
+systemctl reload nginx
+
+say "fail2ban: wrong passwords at MailCraft's sign-in"
+put etc/fail2ban/filter.d/jmap-proxy.conf /etc/fail2ban/filter.d/jmap-proxy.conf 644 root:root
+put etc/fail2ban/action.d/nginx-jmap-ban.conf /etc/fail2ban/action.d/nginx-jmap-ban.conf 644 root:root
+put etc/fail2ban/jail.d/jmap-proxy.local /etc/fail2ban/jail.d/jmap-proxy.local 644 root:root
+[ -e /var/log/jmap-proxy/auth.log ] || install -m 640 -o jmapproxy -g adm /dev/null /var/log/jmap-proxy/auth.log
+
+say "The helper that shares a folder for its owner (the proxy has no rights of its own)"
+put usr/local/sbin/jmap-folder-share /usr/local/sbin/jmap-folder-share 755 root:root
+put etc/systemd/system/jmap-share.socket /etc/systemd/system/jmap-share.socket 644 root:root
+put "etc/systemd/system/jmap-share@.service" "/etc/systemd/system/jmap-share@.service" 644 root:root
+
+say "HestiaCP: the commands, the panel's sections, and what keeps them across its updates"
+mkdir -p /opt/hestia-mail-shares
+(cd "$FILES/opt/hestia-mail-shares" && tar cf - .) | (cd /opt/hestia-mail-shares && tar xf - --no-same-owner)
+chown -R root:root /opt/hestia-mail-shares
+chmod -R go-w /opt/hestia-mail-shares
+chmod 755 /opt/hestia-mail-shares/*.py /opt/hestia-mail-shares/bin/*
+put etc/apt/apt.conf.d/99hestia-mail-shares /etc/apt/apt.conf.d/99hestia-mail-shares 644 root:root
+put etc/systemd/system/hestia-mail-shares.service /etc/systemd/system/hestia-mail-shares.service 644 root:root
+put etc/systemd/system/hestia-mail-shares.timer /etc/systemd/system/hestia-mail-shares.timer 644 root:root
+# Hestia's own pages and v-delete-mail-account, as they are before anything is added
+backup=/root/hestia-mailcraft-backup
+if [ ! -d "$backup" ]; then
+	mkdir -p "$backup"
+	for f in web/edit/mail/index.php web/templates/pages/edit_mail_acc.php web/add/mail/index.php web/templates/pages/add_mail_acc.php bin/v-delete-mail-account; do
+		mkdir -p "$backup/$(dirname "$f")"
+		cp -p "$HESTIA/$f" "$backup/$f"
+	done
+	cp -p /etc/exim4/exim4.conf.template "$backup/exim4.conf.template" 2> /dev/null
+fi
+mkdir -p /var/lib/hestia-mail-shares
+/opt/hestia-mail-shares/reapply.py || fail "the additions to HestiaCP couldn't be made (see /var/log/hestia-mail-shares.log)"
+
+say "MailCraft (/opt/mailcraft-web)"
+mkdir -p /opt/mailcraft-web
+(cd "$FILES/opt/mailcraft-web" && tar cf - .) | (cd /opt/mailcraft-web && tar xf - --no-same-owner)
+chown -R root:root /opt/mailcraft-web
+chmod -R a+rX,go-w /opt/mailcraft-web
+
+say "Starting the services"
+systemctl daemon-reload
+systemctl enable --now jmap-proxy.service jmap-share.socket hestia-mail-shares.timer > /dev/null 2>&1
+systemctl restart jmap-proxy.service
+systemctl restart fail2ban > /dev/null 2>&1 || echo "    (fail2ban didn't restart: look at 'fail2ban-client status')"
+sleep 2
+systemctl is-active --quiet jmap-proxy.service || fail "the mail proxy didn't start: journalctl -u jmap-proxy"
+
+say "MailCraft among HestiaCP's webmail clients"
+"$HESTIA/bin/v-add-sys-mailcraft" || fail "MailCraft couldn't be added to the webmail clients"
+
+say "Exim: marking mail sent from inside (MailCraft's Internal tag)"
+if /opt/hestia-mail-shares/exim-internal.py; then
+	touch /var/lib/hestia-mail-shares/exim-internal
+else
+	echo "    (Exim's configuration was left as it was: the Internal tag won't show until this is looked at)"
+fi
+
+say "The contact lists and the shares, as they are now"
+"$HESTIA/bin/v-rebuild-mail-directory"
+/opt/hestia-mail-shares/reapply.py
+
+echo
+echo "Done. What is left to do in the HestiaCP panel:"
+echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that domain> then opens it."
+echo "  - Mail > edit a mail account: Name, Shared with, Shared folders."
+echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"

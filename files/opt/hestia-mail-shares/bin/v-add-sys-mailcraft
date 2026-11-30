@@ -1,0 +1,85 @@
+#!/bin/bash
+# info: add MailCraft to the webmail clients
+# options: NONE
+#
+# example: v-add-sys-mailcraft
+#
+# This function makes MailCraft a webmail client a mail domain can be given (Mail, edit the
+# domain, Webmail Client): it is then what webmail.<domain> opens, in place of another client.
+# It writes the mail templates "mailcraft" and adds it to WEBMAIL_SYSTEM. MailCraft itself
+# (/opt/mailcraft-web) and its JMAP proxy (jmap-proxy.service) are installed beforehand.
+# Running it again writes the templates again.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+MC_DIR='/opt/mailcraft-web'
+MC_TOOLS='/opt/hestia-mail-shares'
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "x$(id -u)" != 'x0' ]; then
+	echo "ERROR: v-add-sys-mailcraft can only be executed by the root user"
+	exit 10
+fi
+if [ -z "$IMAP_SYSTEM" ]; then
+	check_result "$E_DISABLED" "no IMAP server is configured (IMAP_SYSTEM is empty)"
+fi
+# nginx serves it and passes /jmap/ on to the proxy
+if [ "$PROXY_SYSTEM" != 'nginx' ] && [ "$WEB_SYSTEM" != 'nginx' ]; then
+	check_result "$E_DISABLED" "MailCraft is served by nginx, which this server doesn't run"
+fi
+if [ ! -f "$MC_DIR/index.html" ] || [ ! -f "$MC_DIR/mailcraft-account.js" ]; then
+	check_result "$E_NOTEXIST" "MailCraft isn't installed in $MC_DIR"
+fi
+if ! systemctl cat jmap-proxy.service > /dev/null 2>&1; then
+	check_result "$E_NOTEXIST" "the JMAP proxy (jmap-proxy.service) isn't installed"
+fi
+if [ ! -f /etc/nginx/conf.d/jmap-proxy.conf ]; then
+	check_result "$E_NOTEXIST" "/etc/nginx/conf.d/jmap-proxy.conf (the proxy's rate limit and cache rules) is missing"
+fi
+if [ ! -x "$MC_TOOLS/make-templates.py" ]; then
+	check_result "$E_NOTEXIST" "$MC_TOOLS/make-templates.py is missing"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+"$MC_TOOLS/make-templates.py" "$HESTIA/data/templates/mail"
+check_result $? "the templates couldn't be written" > /dev/null
+
+# Add mailcraft to the list of webmail clients (the default, the first, stays)
+if [ -z "$WEBMAIL_SYSTEM" ]; then
+	$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' 'mailcraft'
+elif ! echo ",$WEBMAIL_SYSTEM," | grep -q ',mailcraft,'; then
+	$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' "$WEBMAIL_SYSTEM,mailcraft"
+fi
+
+# Kept in place across Hestia's updates (reapply.py)
+mkdir -p /var/lib/hestia-mail-shares
+touch /var/lib/hestia-mail-shares/webmail-client
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Plugins" "MailCraft webmail client added."
+log_event "$OK" "$ARGUMENTS"
+
+exit

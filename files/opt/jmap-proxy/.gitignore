@@ -1,0 +1,6 @@
+data/
+.env
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/

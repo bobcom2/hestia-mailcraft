@@ -1,0 +1,88 @@
+#!/bin/bash
+# info: list the name of a mail account's owner
+# options: USER DOMAIN ACCOUNT [FORMAT]
+#
+# example: v-list-mail-account-name admin acme.com alice json
+#
+# This function lists the name a mailbox has in the contact list of its organisation,
+# whether it is listed there, and whether mail sent from the mailbox in MailCraft goes
+# out under that name (see v-change-mail-account-name).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+format=${4-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '3' "$#" 'USER DOMAIN ACCOUNT [FORMAT]'
+is_format_valid 'user' 'domain' 'account'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+line=$(awk -F : -v a="$account" '$1 == a { print; exit }' "$HOMEDIR/$user/conf/mail/$domain/names" 2> /dev/null)
+listed='yes'
+name=''
+if [ -n "$line" ]; then
+	listed=$(echo "$line" | cut -d : -f 2)
+	name=$(echo "$line" | cut -d : -f 3-)
+fi
+from='no'
+if [[ "$listed" == *+from ]]; then
+	from='yes'
+	listed=${listed%+from}
+fi
+[ "$listed" = 'no' ] || listed='yes'
+
+case $format in
+	json)
+		echo '{'
+		echo "    \"NAME\": \"$(printf '%s' "$name" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')\","
+		echo "    \"LISTED\": \"$listed\","
+		echo "    \"FROM\": \"$from\""
+		echo '}'
+		;;
+	plain) echo -e "$name\t$listed\t$from" ;;
+	csv)
+		echo "NAME,LISTED,FROM"
+		echo "\"${name//\"/\"\"}\",$listed,$from"
+		;;
+	shell)
+		echo "NAME:    $name"
+		echo "LISTED:  $listed"
+		echo "FROM:    $from"
+		;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

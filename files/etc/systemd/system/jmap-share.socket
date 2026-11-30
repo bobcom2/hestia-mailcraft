@@ -1,0 +1,14 @@
+# Hestia: the JMAP proxy asks the jmap-folder-share helper here (see /usr/local/sbin/jmap-folder-share)
+[Unit]
+Description=Folder sharing for the JMAP proxy (socket)
+
+[Socket]
+ListenStream=/run/jmap-share.sock
+SocketUser=root
+SocketGroup=jmapproxy
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

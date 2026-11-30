@@ -1,0 +1,123 @@
+#!/bin/bash
+# info: list a mail account's folders and who each is shared with
+# options: USER DOMAIN ACCOUNT [FORMAT]
+#
+# example: v-list-mail-account-folder-shares admin acme.com support json
+#
+# This function lists the folders of a mailbox that can be shared and the shares of single folders
+# (see v-add-mail-account-folder-share). As json: {"FOLDERS": [...], "SHARES":
+# [{"FOLDER", "DELEGATE", "LEVEL"}, ...]}; the other formats list the shares only.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+format=${4-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+# A text as a JSON string
+json_string() {
+	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+# JSON list function
+json_list() {
+	local sep=''
+	echo '{'
+	echo -n '    "FOLDERS": ['
+	while IFS= read -r folder; do
+		[ -z "$folder" ] && continue
+		echo -n "$sep$(json_string "$folder")"
+		sep=', '
+	done <<< "$mailboxes"
+	echo '],'
+	echo -n '    "SHARES": ['
+	sep=''
+	while IFS=: read -r _ delegate level folder; do
+		[ -z "$folder" ] && continue
+		echo "$sep"
+		echo -n "        {\"FOLDER\": $(json_string "$folder"), \"DELEGATE\": \"$delegate\", \"LEVEL\": \"$level\"}"
+		sep=','
+	done <<< "$list"
+	echo
+	echo '    ]'
+	echo '}'
+}
+
+# SHELL list function
+shell_list() {
+	echo -e "DELEGATE\tACCESS\tFOLDER"
+	echo -e "--------\t------\t------"
+	plain_list
+}
+
+# PLAIN list function
+plain_list() {
+	echo "$list" | while IFS=: read -r _ delegate level folder; do
+		[ -z "$folder" ] && continue
+		echo -e "$delegate\t$level\t$folder"
+	done
+}
+
+# CSV list function
+csv_list() {
+	echo "DELEGATE,ACCESS,FOLDER"
+	echo "$list" | while IFS=: read -r _ delegate level folder; do
+		[ -z "$folder" ] && continue
+		echo "$delegate,$level,\"${folder//\"/\"\"}\""
+	done
+}
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '3' "$#" 'USER DOMAIN ACCOUNT [FORMAT]'
+is_format_valid 'user' 'domain' 'account'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+list=$(awk -F : -v a="$account" '$1 == a' "$HOMEDIR/$user/conf/mail/$domain/shared-folders" 2> /dev/null | sort)
+mailboxes=''
+if [ "$format" = 'json' ] && [[ "$IMAP_SYSTEM" =~ dovecot ]] && command -v doveadm > /dev/null; then
+	# By name; without those that can't be shared by themselves (the Inbox) or named in a share
+	mailboxes=$(doveadm mailbox list -u "$account@$domain_idn" 2> /dev/null \
+		| grep -v '^shared\(/\|$\)' | grep -vix INBOX | grep -v '[:[:cntrl:]]' | LC_ALL=C sort -f)
+fi
+
+# Listing data
+case $format in
+	json) json_list ;;
+	plain) plain_list ;;
+	csv) csv_list ;;
+	shell) shell_list ;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

@@ -1,0 +1,78 @@
+#!/bin/bash
+# info: stop sharing a folder of a mail account's mailbox with another account
+# options: USER DOMAIN ACCOUNT FOLDER DELEGATE
+#
+# example: v-delete-mail-account-folder-share admin acme.com support "Projects/2026" alice
+#
+# This function takes away what v-add-mail-account-folder-share gave an account.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+folder=$4
+delegate=$5
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '5' "$#" 'USER DOMAIN ACCOUNT FOLDER DELEGATE'
+is_format_valid 'user' 'domain' 'account'
+is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+delegate=$(echo "$delegate" | tr '[:upper:]' '[:lower:]')
+delegate=${delegate%@*}
+is_localpart_format_valid "$delegate" 'delegate' '64'
+
+folders="$HOMEDIR/$user/conf/mail/$domain/shared-folders"
+line="$account:$delegate@$domain_idn"
+export P="$line:read:$folder" Q="$line:manage:$folder"
+if ! awk '$0 == ENVIRON["P"] || $0 == ENVIRON["Q"] { found = 1 } END { exit !found }' "$folders" 2> /dev/null; then
+	check_result "$E_NOTEXIST" "folder $folder of $account@$domain isn't shared with $delegate@$domain"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+kept=$(awk '$0 != ENVIRON["P"] && $0 != ENVIRON["Q"]' "$folders")
+echo "$kept" | grep . > "$folders"
+
+$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account"
+check_result $? "the share couldn't be removed" > /dev/null
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "$user" "Info" "Mail" "Stopped sharing folder $folder of mail account $account@$domain with $delegate@$domain."
+log_event "$OK" "$ARGUMENTS"
+
+exit

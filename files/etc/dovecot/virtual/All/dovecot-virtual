@@ -1,0 +1,8 @@
+INBOX
+%
+%/*
+-virtual
+-virtual/*
+-shared
+-shared/*
+  all

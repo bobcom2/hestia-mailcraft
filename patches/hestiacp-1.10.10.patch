@@ -1,0 +1,2191 @@
+diff --git a/bin/v-add-mail-account-folder b/bin/v-add-mail-account-folder
+new file mode 100755
+index 0000000..962b6cf
+--- /dev/null
++++ b/bin/v-add-mail-account-folder
+@@ -0,0 +1,88 @@
++#!/bin/bash
++# info: add a folder to a mail account's mailbox
++# options: USER DOMAIN ACCOUNT FOLDER
++#
++# example: v-add-mail-account-folder admin acme.com support "Projects/2026"
++#
++# This function makes a folder in a mailbox on the server (and the folders it is in,
++# when they don't exist), for every mail app of the account to see. A folder in
++# another is named with a slash between them.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++folder=$4
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '4' "$#" 'USER DOMAIN ACCOUNT FOLDER'
++is_format_valid 'user' 'domain' 'account'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_unsuspended 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_unsuspended 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++if [[ ! "$IMAP_SYSTEM" =~ dovecot ]] || ! command -v doveadm > /dev/null; then
++	check_result "$E_DISABLED" "folders are made through Dovecot"
++fi
++# A name a share can be made of, that is no part of the server's own layout
++if [ -z "$folder" ] || [ "${#folder}" -gt 200 ] || [[ "$folder" =~ [[:cntrl:]] ]] || [[ "$folder" == *[:*%\\\"~]* ]] \
++	|| [[ "$folder" == /* ]] || [[ "$folder" == */ ]] || [[ "$folder" == *//* ]] || [[ "$folder" == .* ]] || [[ "$folder" == */.* ]] \
++	|| [[ "$folder" == *" /"* ]] || [[ "$folder" == *"/ "* ]] || [[ "$folder" == " "* ]] || [[ "$folder" == *" " ]]; then
++	check_result "$E_INVALID" "invalid folder format :: $folder"
++fi
++case $(echo "${folder%%/*}" | tr '[:upper:]' '[:lower:]') in
++	shared | virtual | inbox) check_result "$E_INVALID" "invalid folder format :: $folder (a name the server keeps)" ;;
++esac
++if doveadm mailbox list -u "$account@$domain_idn" 2> /dev/null | grep -qixF -- "$folder"; then
++	check_result "$E_EXISTS" "$account@$domain already has a folder $folder"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++doveadm mailbox create -s -u "$account@$domain_idn" "$folder" > /dev/null 2>&1
++check_result $? "the folder couldn't be made" > /dev/null
++
++# A folder in one that is shared is shared as it is
++if [ -s "$HOMEDIR/$user/conf/mail/$domain/shares" ] || [ -s "$HOMEDIR/$user/conf/mail/$domain/shared-folders" ]; then
++	$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account" > /dev/null 2>&1
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Mail" "Added folder $folder to mail account $account@$domain."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-add-mail-account-folder-share b/bin/v-add-mail-account-folder-share
+new file mode 100755
+index 0000000..e3a66da
+--- /dev/null
++++ b/bin/v-add-mail-account-folder-share
+@@ -0,0 +1,117 @@
++#!/bin/bash
++# info: share one folder of a mail account's mailbox with another account
++# options: USER DOMAIN ACCOUNT FOLDER DELEGATE [ACCESS]
++#
++# example: v-add-mail-account-folder-share admin acme.com support "Projects/2026" alice manage
++#
++# This function lets another mail account of the same domain use one folder of a
++# mailbox, and the folders in it, without the rest of the mailbox. ACCESS is one of:
++#   read    open the folder and read its mail, nothing else
++#   manage  read, mark as read, flag, file, move and delete its mail
++# The default is read. Giving it again for the same FOLDER and DELEGATE replaces what
++# they had. For this folder it comes before what v-add-mail-account-share gave them
++# for the whole mailbox. FOLDER is named as the account sees it (Archive, A/B); any
++# folder but the Inbox.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++folder=$4
++delegate=$5
++access=${6-read}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '5' "$#" 'USER DOMAIN ACCOUNT FOLDER DELEGATE [ACCESS]'
++is_format_valid 'user' 'domain' 'account'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_unsuspended 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_unsuspended 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++# The delegate: an account of the same domain, by its name or its address
++delegate=$(echo "$delegate" | tr '[:upper:]' '[:lower:]')
++if [[ "$delegate" == *@* ]]; then
++	if [ "${delegate#*@}" != "$domain" ] && [ "${delegate#*@}" != "$domain_idn" ]; then
++		check_result "$E_INVALID" "a folder is shared with accounts of its own domain ($domain)"
++	fi
++	delegate=${delegate%@*}
++fi
++is_localpart_format_valid "$delegate" 'delegate' '64'
++is_object_valid "mail/$domain" 'ACCOUNT' "$delegate"
++if [ "$delegate" = "$account" ]; then
++	check_result "$E_INVALID" "$account@$domain is the mailbox's own account"
++fi
++
++case $(echo "$access" | tr '[:upper:]' '[:lower:]') in
++	read) level='read' ;;
++	manage) level='manage' ;;
++	*) check_result "$E_INVALID" "invalid access format :: $access (read, manage)" ;;
++esac
++
++# The folder: one the mailbox has
++if [[ ! "$IMAP_SYSTEM" =~ dovecot ]] || ! command -v doveadm > /dev/null; then
++	check_result "$E_DISABLED" "folders are shared through Dovecot"
++fi
++if [ -z "$folder" ] || [[ "$folder" == *:* ]] || [[ "$folder" =~ [[:cntrl:]] ]]; then
++	check_result "$E_INVALID" "invalid folder format :: $folder"
++fi
++# Not the Inbox: what is given for it, Dovecot gives for every folder that has no list of its
++# own (acl_defaults_from_inbox), so the rest of the mailbox would come with it
++if [ "$(echo "$folder" | tr '[:lower:]' '[:upper:]')" = 'INBOX' ]; then
++	check_result "$E_INVALID" "the Inbox isn't shared by itself: share the whole mailbox (v-add-mail-account-share)"
++fi
++if ! doveadm mailbox list -u "$account@$domain_idn" 2> /dev/null | grep -v '^shared\(/\|$\)' | grep -qxF -- "$folder"; then
++	check_result "$E_NOTEXIST" "$account@$domain has no folder $folder"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++folders="$HOMEDIR/$user/conf/mail/$domain/shared-folders"
++touch "$folders"
++line="$account:$delegate@$domain_idn"
++kept=$(P="$line:read:$folder" Q="$line:manage:$folder" awk '$0 != ENVIRON["P"] && $0 != ENVIRON["Q"]' "$folders")
++echo "$kept" | grep . > "$folders"
++echo "$line:$level:$folder" >> "$folders"
++
++$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account"
++check_result $? "the share couldn't be applied" > /dev/null
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Mail" "Shared folder $folder of mail account $account@$domain with $delegate@$domain ($level)."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-add-mail-account-share b/bin/v-add-mail-account-share
+new file mode 100755
+index 0000000..7d30b76
+--- /dev/null
++++ b/bin/v-add-mail-account-share
+@@ -0,0 +1,106 @@
++#!/bin/bash
++# info: share a mail account's mailbox with another account
++# options: USER DOMAIN ACCOUNT DELEGATE [ACCESS]
++#
++# example: v-add-mail-account-share admin acme.com support alice manage,send
++#
++# This function lets another mail account of the same domain use a mailbox, as a
++# shared mailbox. ACCESS is one or more of, separated by commas:
++#   read    open the mailbox and read its mail, nothing else
++#   manage  read, mark as read, flag, file, move and delete its mail
++#   send    send mail from the mailbox's address (without manage, the copies of what they
++#           send are kept in a folder of their own in the mailbox, "Sent by <name>")
++# The default is read. Giving it again for the same DELEGATE replaces what they had.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++delegate=$4
++access=${5-read}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '4' "$#" 'USER DOMAIN ACCOUNT DELEGATE [ACCESS]'
++is_format_valid 'user' 'domain' 'account'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_unsuspended 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_unsuspended 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++# The delegate: an account of the same domain, by its name or its address
++delegate=$(echo "$delegate" | tr '[:upper:]' '[:lower:]')
++if [[ "$delegate" == *@* ]]; then
++	if [ "${delegate#*@}" != "$domain" ] && [ "${delegate#*@}" != "$domain_idn" ]; then
++		check_result "$E_INVALID" "a mailbox is shared with accounts of its own domain ($domain)"
++	fi
++	delegate=${delegate%@*}
++fi
++is_localpart_format_valid "$delegate" 'delegate' '64'
++is_object_valid "mail/$domain" 'ACCOUNT' "$delegate"
++if [ "$delegate" = "$account" ]; then
++	check_result "$E_INVALID" "$account@$domain is the mailbox's own account"
++fi
++
++level='none'
++send='no'
++for word in $(echo "$access" | tr '[:upper:]' '[:lower:]' | tr ',+' '  '); do
++	case $word in
++		read) [ "$level" = 'none' ] && level='read' ;;
++		manage) level='manage' ;;
++		send) send='yes' ;;
++		*) check_result "$E_INVALID" "invalid access format :: $word (read, manage, send)" ;;
++	esac
++done
++if [ "$level" = 'none' ] && [ "$send" = 'no' ]; then
++	check_result "$E_INVALID" "invalid access format :: $access (read, manage, send)"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++shares="$HOMEDIR/$user/conf/mail/$domain/shares"
++touch "$shares"
++kept=$(awk -F : -v a="$account" -v d="$delegate@$domain_idn" '!($1 == a && $2 == d)' "$shares")
++echo "$kept" | grep . > "$shares"
++echo "$account:$delegate@$domain_idn:$level:$send" >> "$shares"
++
++$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account"
++check_result $? "the share couldn't be applied" > /dev/null
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Mail" "Shared mail account $account@$domain with $delegate@$domain ($access)."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-add-mail-domain-ssl b/bin/v-add-mail-domain-ssl
+index fee48e3..a300607 100755
+--- a/bin/v-add-mail-domain-ssl
++++ b/bin/v-add-mail-domain-ssl
+@@ -107,6 +107,12 @@ elif [ "$WEBMAIL" == "rainloop" ]; then
+ 	if [ -n "$PROXY_SYSTEM" ]; then
+ 		PROXY_TEMPLATE="default_rainloop"
+ 	fi
++elif [ -n "$WEBMAIL" ] && [ -f "$HESTIA/data/templates/mail/$WEB_SYSTEM/$WEBMAIL.stpl" ]; then
++	# Any other installed client that ships its own templates (e.g. tachyon)
++	WEBMAIL_TEMPLATE="$WEBMAIL"
++	if [ -n "$PROXY_SYSTEM" ]; then
++		PROXY_TEMPLATE="default_$WEBMAIL"
++	fi
+ else
+ 	WEBMAIL_TEMPLATE="disabled"
+ 	if [ -n "$PROXY_SYSTEM" ]; then
+diff --git a/bin/v-add-sys-mailcraft b/bin/v-add-sys-mailcraft
+new file mode 100755
+index 0000000..f8a0fc7
+--- /dev/null
++++ b/bin/v-add-sys-mailcraft
+@@ -0,0 +1,85 @@
++#!/bin/bash
++# info: add MailCraft to the webmail clients
++# options: NONE
++#
++# example: v-add-sys-mailcraft
++#
++# This function makes MailCraft a webmail client a mail domain can be given (Mail, edit the
++# domain, Webmail Client): it is then what webmail.<domain> opens, in place of another client.
++# It writes the mail templates "mailcraft" and adds it to WEBMAIL_SYSTEM. MailCraft itself
++# (/opt/mailcraft-web) and its JMAP proxy (jmap-proxy.service) are installed beforehand.
++# Running it again writes the templates again.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++MC_DIR='/opt/mailcraft-web'
++MC_TOOLS='/opt/hestia-mail-shares'
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "x$(id -u)" != 'x0' ]; then
++	echo "ERROR: v-add-sys-mailcraft can only be executed by the root user"
++	exit 10
++fi
++if [ -z "$IMAP_SYSTEM" ]; then
++	check_result "$E_DISABLED" "no IMAP server is configured (IMAP_SYSTEM is empty)"
++fi
++# nginx serves it and passes /jmap/ on to the proxy
++if [ "$PROXY_SYSTEM" != 'nginx' ] && [ "$WEB_SYSTEM" != 'nginx' ]; then
++	check_result "$E_DISABLED" "MailCraft is served by nginx, which this server doesn't run"
++fi
++if [ ! -f "$MC_DIR/index.html" ] || [ ! -f "$MC_DIR/mailcraft-account.js" ]; then
++	check_result "$E_NOTEXIST" "MailCraft isn't installed in $MC_DIR"
++fi
++if ! systemctl cat jmap-proxy.service > /dev/null 2>&1; then
++	check_result "$E_NOTEXIST" "the JMAP proxy (jmap-proxy.service) isn't installed"
++fi
++if [ ! -f /etc/nginx/conf.d/jmap-proxy.conf ]; then
++	check_result "$E_NOTEXIST" "/etc/nginx/conf.d/jmap-proxy.conf (the proxy's rate limit and cache rules) is missing"
++fi
++if [ ! -x "$MC_TOOLS/make-templates.py" ]; then
++	check_result "$E_NOTEXIST" "$MC_TOOLS/make-templates.py is missing"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++"$MC_TOOLS/make-templates.py" "$HESTIA/data/templates/mail"
++check_result $? "the templates couldn't be written" > /dev/null
++
++# Add mailcraft to the list of webmail clients (the default, the first, stays)
++if [ -z "$WEBMAIL_SYSTEM" ]; then
++	$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' 'mailcraft'
++elif ! echo ",$WEBMAIL_SYSTEM," | grep -q ',mailcraft,'; then
++	$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' "$WEBMAIL_SYSTEM,mailcraft"
++fi
++
++# Kept in place across Hestia's updates (reapply.py)
++mkdir -p /var/lib/hestia-mail-shares
++touch /var/lib/hestia-mail-shares/webmail-client
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Plugins" "MailCraft webmail client added."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-add-sys-tachyon b/bin/v-add-sys-tachyon
+new file mode 100755
+index 0000000..3f0281e
+--- /dev/null
++++ b/bin/v-add-sys-tachyon
+@@ -0,0 +1,168 @@
++#!/bin/bash
++# info: Install Tachyon webmail client
++# options: [MODE]
++#
++# example: v-add-sys-tachyon
++#
++# This function installs the Tachyon webmail client (https://tachyonmail.app),
++# a SnappyMail successor. Running it again when Tachyon is already installed
++# updates the code to the latest release and keeps data/ intact.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++MODE=$1
++UPDATE="no"
++
++TC_FILE="tachyon-latest.tar.gz"
++TC_URL="https://github.com/kimusan/Tachyon/releases/latest/download/${TC_FILE}"
++
++# Folder paths
++TC_INSTALL_DIR="/var/lib/tachyon"
++
++# Print the newest code version shipped in a Tachyon tree (tachyon/v/<version>)
++tachyon_version() {
++	ls -1 "$1/tachyon/v" 2> /dev/null | sort -V | tail -n1
++}
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++# Checking root permissions
++if [ "x$(id -u)" != 'x0' ]; then
++	echo "ERROR: v-add-sys-tachyon can only be executed by the root user"
++	exit 10
++fi
++
++# Ensure that $HESTIA (/usr/local/hestia/) and other variables are valid.
++if [ -z "$HESTIA" ]; then
++	HESTIA="/usr/local/hestia"
++fi
++
++if [ -z "$HOMEDIR" ] || [ -z "$HESTIA_INSTALL_DIR" ]; then
++	echo "ERROR: Environment variables not present, installation aborted."
++	exit 2
++fi
++
++if [ -z "$IMAP_SYSTEM" ]; then
++	echo "ERROR: No IMAP server configured (IMAP_SYSTEM is empty). Installation aborted."
++	exit 2
++fi
++
++# Webmail is served by the Hestia "www" PHP-FPM pool (/run/php/www.sock).
++# Tachyon supports PHP 8.2 - 8.4; warn if the pool runs something else.
++pool_conf=$(ls -1 /etc/php/*/fpm/pool.d/www.conf 2> /dev/null | head -n1)
++php_v=$(echo "$pool_conf" | cut -d / -f 4)
++if [ -z "$php_v" ]; then
++	echo "ERROR: Could not find the Hestia www PHP-FPM pool. Installation aborted."
++	exit 2
++fi
++if ! version_ge "$php_v" "8.2"; then
++	echo "ERROR: The www PHP-FPM pool runs PHP $php_v; Tachyon needs PHP 8.2 or newer."
++	exit 2
++fi
++if version_ge "$php_v" "8.5"; then
++	echo "WARNING: The www PHP-FPM pool runs PHP $php_v; Tachyon officially supports PHP 8.2 - 8.4."
++fi
++PHP_BIN="/usr/bin/php$php_v"
++[ -x "$PHP_BIN" ] || PHP_BIN="php"
++
++if [ -f "$TC_INSTALL_DIR/index.php" ]; then
++	UPDATE="yes"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++tmp_dir=$(mktemp -d)
++trap 'rm -rf "$tmp_dir"' EXIT
++
++wget "$TC_URL" --timeout=60 --tries=2 --retry-connrefused --quiet -O "$tmp_dir/$TC_FILE"
++if [ ! -s "$tmp_dir/$TC_FILE" ]; then
++	echo "ERROR: Download of $TC_URL failed, installation aborted."
++	exit 2
++fi
++
++mkdir "$tmp_dir/src"
++if ! tar -xzf "$tmp_dir/$TC_FILE" -C "$tmp_dir/src"; then
++	echo "ERROR: Could not extract $TC_FILE, installation aborted."
++	exit 2
++fi
++new_version=$(tachyon_version "$tmp_dir/src")
++if [ ! -f "$tmp_dir/src/index.php" ] || [ -z "$new_version" ]; then
++	echo "ERROR: Unexpected archive layout (missing index.php or tachyon/v/), installation aborted."
++	exit 2
++fi
++
++if [ "$UPDATE" = "no" ]; then
++	rm -rf "$TC_INSTALL_DIR"
++	mkdir -p "$TC_INSTALL_DIR"
++	cp -a "$tmp_dir/src/." "$TC_INSTALL_DIR/"
++
++	key=$(openssl rand -hex 4)
++	suffix=$(openssl rand -hex 4)
++	admin_password=$(generate_password)
++
++	(
++		umask 077
++		echo "Username: admin_$key" > ~/.tachyon
++		echo "Password: $admin_password" >> ~/.tachyon
++		echo "Admin Panel key: admin_$suffix" >> ~/.tachyon
++	)
++
++	mkdir -p "$TC_INSTALL_DIR/data/_data_/_default_/cache/"
++
++	# Initial configuration (admin login, plugins, IMAP/SMTP short login)
++	"$PHP_BIN" -f "$HESTIA_COMMON_DIR/tachyon/install.php" "admin_$key" "admin_$suffix" "$admin_password" "$BACKEND_PORT"
++
++	# Add robots.txt
++	echo "User-agent: *" > "$TC_INSTALL_DIR/robots.txt"
++	echo "Disallow: /" >> "$TC_INSTALL_DIR/robots.txt"
++
++	# Add tachyon to the list of webmail clients (keep existing default first)
++	if [ -z "$(grep WEBMAIL_SYSTEM $HESTIA/conf/hestia.conf)" ] || [ -z "$WEBMAIL_SYSTEM" ]; then
++		$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' 'tachyon'
++	elif [ -z "$(echo "$WEBMAIL_SYSTEM" | grep -w 'tachyon')" ]; then
++		$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' "$WEBMAIL_SYSTEM,tachyon"
++	fi
++else
++	old_version=$(tachyon_version "$TC_INSTALL_DIR")
++	if [ "$old_version" = "$new_version" ] && [ "$MODE" != "force" ]; then
++		echo "Error: Installed version ($old_version) is equal to the available version ($new_version)"
++		exit 2
++	fi
++	# Copy new code over the old; existing data/_data_ (settings, contacts) is kept
++	cp -a "$tmp_dir/src/." "$TC_INSTALL_DIR/"
++fi
++
++# Webmail runs as hestiamail in the www pool
++chown -R hestiamail:www-data "$TC_INSTALL_DIR/"
++chmod 750 "$TC_INSTALL_DIR"
++
++version=$(tachyon_version "$TC_INSTALL_DIR")
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++if [ "$UPDATE" = "yes" ]; then
++	$BIN/v-log-action "system" "Info" "Plugins" "Tachyon updated (Version: $version)."
++else
++	$BIN/v-log-action "system" "Info" "Plugins" "Tachyon enabled (Version: $version)."
++	echo "Tachyon $version installed. Admin credentials saved in ~/.tachyon"
++fi
++log_event "$OK" "$ARGUMENTS"
+diff --git a/bin/v-change-mail-account-name b/bin/v-change-mail-account-name
+new file mode 100755
+index 0000000..fef63a5
+--- /dev/null
++++ b/bin/v-change-mail-account-name
+@@ -0,0 +1,101 @@
++#!/bin/bash
++# info: change the name of a mail account's owner
++# options: USER DOMAIN ACCOUNT [NAME] [LISTED] [FROM]
++#
++# example: v-change-mail-account-name admin acme.com alice "Alice Example"
++# example: v-change-mail-account-name admin acme.com noreply "" no
++#
++# This function sets who a mailbox is: the name it has in the contact list of its
++# organisation (the mail domain), which the domain's users search in MailCraft
++# (People, Address Book; Check Names in a message). LISTED (yes or no, default yes)
++# says whether the mailbox is in that list at all. An empty NAME lists the address alone.
++# FROM (yes or no, default no) says whether mail sent from the mailbox in MailCraft goes
++# out under that name ("Alice Example <alice@acme.com>").
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++name=$4
++listed=${5-yes}
++from=${6-no}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '3' "$#" 'USER DOMAIN ACCOUNT [NAME] [LISTED] [FROM]'
++is_format_valid 'user' 'domain' 'account'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_unsuspended 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++# One line, of a length a list shows, with nothing an address is written with
++name=$(echo "$name" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
++if [ "${#name}" -gt 100 ] || [[ "$name" =~ [[:cntrl:]] ]] || [[ "$name" == *[\<\>\"\\\;]* ]]; then
++	check_result "$E_INVALID" "invalid name format :: $name"
++fi
++case $listed in
++	yes | no) ;;
++	*) check_result "$E_INVALID" "invalid listed format :: $listed (yes, no)" ;;
++esac
++case $from in
++	yes | no) ;;
++	*) check_result "$E_INVALID" "invalid from format :: $from (yes, no)" ;;
++esac
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++# One line per account that has a name or is left out: account:listed:name, where listed is
++# yes or no, with "+from" after it when mail goes out under the name
++names="$HOMEDIR/$user/conf/mail/$domain/names"
++touch "$names"
++chown "$(stat -c %U "$HOMEDIR/$user/conf/mail/$domain/aliases" 2> /dev/null || echo root)":mail "$names"
++chmod 660 "$names"
++kept=$(awk -F : -v a="$account" '$1 != a' "$names")
++echo "$kept" | grep . > "$names"
++if [ -n "$name" ] || [ "$listed" = 'no' ]; then
++	if [ "$from" = 'yes' ] && [ -n "$name" ]; then
++		listed="$listed+from"
++	fi
++	echo "$account:$listed:$name" >> "$names"
++fi
++
++$BIN/v-rebuild-mail-directory
++check_result $? "the contact list couldn't be written" > /dev/null
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Mail" "Name of mail account $account@$domain changed."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-change-sys-hostname b/bin/v-change-sys-hostname
+index cd75149..0b3f905 100755
+--- a/bin/v-change-sys-hostname
++++ b/bin/v-change-sys-hostname
+@@ -58,6 +58,9 @@ fi
+ if [ -d /var/lib/snappymail/ ]; then
+ 	sed -i "/\"hestia_host\":/c\\        \"hestia_host\": \"$domain\"," /var/lib/snappymail/data/_data_/_default_/configs/plugin-change-password.json
+ fi
++if [ -f /var/lib/tachyon/data/_data_/_default_/configs/plugin-change-password.json ]; then
++	sed -i "/\"hestia_host\":/c\\        \"hestia_host\": \"$domain\"," /var/lib/tachyon/data/_data_/_default_/configs/plugin-change-password.json
++fi
+ 
+ # Update /etc/hosts
+ if [ -f /etc/hosts ]; then
+diff --git a/bin/v-change-sys-port b/bin/v-change-sys-port
+index b4bb43a..d4e146f 100755
+--- a/bin/v-change-sys-port
++++ b/bin/v-change-sys-port
+@@ -73,6 +73,9 @@ else
+ 	if [ -d /var/lib/snappymail/ ]; then
+ 		sed -i "/\"hestia_port\":/c\\        \"hestia_port\": $PORT" /var/lib/snappymail/data/_data_/_default_/configs/plugin-change-password.json
+ 	fi
++	if [ -f /var/lib/tachyon/data/_data_/_default_/configs/plugin-change-password.json ]; then
++		sed -i "/\"hestia_port\":/c\\        \"hestia_port\": $PORT" /var/lib/tachyon/data/_data_/_default_/configs/plugin-change-password.json
++	fi
+ 
+ 	if [ -f "$HESTIA/data/firewall/rules.conf" ]; then
+ 		sed -i "/COMMENT='HESTIA'/c\RULE='2' ACTION='ACCEPT' PROTOCOL='TCP' PORT='$PORT' IP='0.0.0.0/0' COMMENT='HESTIA' SUSPENDED='no' TIME='07:40:16' DATE='2014-05-25'" "$HESTIA/data/firewall/rules.conf"
+diff --git a/bin/v-delete-mail-account b/bin/v-delete-mail-account
+index c45e990..bdeaf54 100755
+--- a/bin/v-delete-mail-account
++++ b/bin/v-delete-mail-account
+@@ -82,6 +82,12 @@ accounts=$(wc -l $USER_DATA/mail/$domain.conf | cut -f 1 -d ' ')
+ decrease_user_value "$user" '$U_MAIL_ACCOUNTS'
+ update_object_value 'mail' 'DOMAIN' "$domain" '$ACCOUNTS' "$accounts"
+ 
++# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
++# account of the same name doesn't inherit it
++if [ -x "$BIN/v-rebuild-mail-account-shares" ]; then
++	$BIN/v-rebuild-mail-account-shares "$user" "$domain" > /dev/null 2>&1
++fi
++
+ # Logging
+ $BIN/v-log-action "$user" "Info" "Mail" "Mail account removed (User: $account@$domain)."
+ log_event "$OK" "$ARGUMENTS"
+diff --git a/bin/v-delete-mail-account-folder-share b/bin/v-delete-mail-account-folder-share
+new file mode 100755
+index 0000000..61e21c7
+--- /dev/null
++++ b/bin/v-delete-mail-account-folder-share
+@@ -0,0 +1,78 @@
++#!/bin/bash
++# info: stop sharing a folder of a mail account's mailbox with another account
++# options: USER DOMAIN ACCOUNT FOLDER DELEGATE
++#
++# example: v-delete-mail-account-folder-share admin acme.com support "Projects/2026" alice
++#
++# This function takes away what v-add-mail-account-folder-share gave an account.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++folder=$4
++delegate=$5
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '5' "$#" 'USER DOMAIN ACCOUNT FOLDER DELEGATE'
++is_format_valid 'user' 'domain' 'account'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++delegate=$(echo "$delegate" | tr '[:upper:]' '[:lower:]')
++delegate=${delegate%@*}
++is_localpart_format_valid "$delegate" 'delegate' '64'
++
++folders="$HOMEDIR/$user/conf/mail/$domain/shared-folders"
++line="$account:$delegate@$domain_idn"
++export P="$line:read:$folder" Q="$line:manage:$folder"
++if ! awk '$0 == ENVIRON["P"] || $0 == ENVIRON["Q"] { found = 1 } END { exit !found }' "$folders" 2> /dev/null; then
++	check_result "$E_NOTEXIST" "folder $folder of $account@$domain isn't shared with $delegate@$domain"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++kept=$(awk '$0 != ENVIRON["P"] && $0 != ENVIRON["Q"]' "$folders")
++echo "$kept" | grep . > "$folders"
++
++$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account"
++check_result $? "the share couldn't be removed" > /dev/null
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Mail" "Stopped sharing folder $folder of mail account $account@$domain with $delegate@$domain."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-delete-mail-account-share b/bin/v-delete-mail-account-share
+new file mode 100755
+index 0000000..9c0cab3
+--- /dev/null
++++ b/bin/v-delete-mail-account-share
+@@ -0,0 +1,75 @@
++#!/bin/bash
++# info: stop sharing a mail account's mailbox with another account
++# options: USER DOMAIN ACCOUNT DELEGATE
++#
++# example: v-delete-mail-account-share admin acme.com support alice
++#
++# This function takes away what v-add-mail-account-share gave an account.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++delegate=$4
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '4' "$#" 'USER DOMAIN ACCOUNT DELEGATE'
++is_format_valid 'user' 'domain' 'account'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++delegate=$(echo "$delegate" | tr '[:upper:]' '[:lower:]')
++delegate=${delegate%@*}
++is_localpart_format_valid "$delegate" 'delegate' '64'
++
++shares="$HOMEDIR/$user/conf/mail/$domain/shares"
++if ! awk -F : -v a="$account" -v d="$delegate@$domain_idn" '$1 == a && $2 == d { found = 1 } END { exit !found }' "$shares" 2> /dev/null; then
++	check_result "$E_NOTEXIST" "$account@$domain isn't shared with $delegate@$domain"
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++kept=$(awk -F : -v a="$account" -v d="$delegate@$domain_idn" '!($1 == a && $2 == d)' "$shares")
++echo "$kept" | grep . > "$shares"
++
++$BIN/v-rebuild-mail-account-shares "$user" "$domain" "$account"
++check_result $? "the share couldn't be removed" > /dev/null
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "$user" "Info" "Mail" "Stopped sharing mail account $account@$domain with $delegate@$domain."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-delete-sys-mailcraft b/bin/v-delete-sys-mailcraft
+new file mode 100755
+index 0000000..fd4112a
+--- /dev/null
++++ b/bin/v-delete-sys-mailcraft
+@@ -0,0 +1,68 @@
++#!/bin/bash
++# info: remove MailCraft from the webmail clients
++# options: NONE
++#
++# example: v-delete-sys-mailcraft
++#
++# This function takes MailCraft off the list of webmail clients (see v-add-sys-mailcraft) and
++# removes its mail templates. Mail domains that use it are given the server's first other
++# webmail client, or none when there is no other. MailCraft itself and its proxy stay installed.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "x$(id -u)" != 'x0' ]; then
++	echo "ERROR: v-delete-sys-mailcraft can only be executed by the root user"
++	exit 10
++fi
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++rest=$(echo "$WEBMAIL_SYSTEM" | tr ',' '\n' | grep -vx 'mailcraft' | grep . | paste -sd ',')
++other=${rest%%,*}
++
++# Its mail domains go to another client first: their configuration is made from the templates
++for user in $("$BIN/v-list-users" list); do
++	for domain in $("$BIN/v-list-mail-domains" "$user" plain | cut -f 1); do
++		if [ "$("$BIN/v-list-mail-domain" "$user" "$domain" shell | awk '$1 == "WEBMAIL:" { print $2 }')" = 'mailcraft' ]; then
++			"$BIN/v-delete-mail-domain-webmail" "$user" "$domain" 'yes' 'yes'
++			if [ -n "$other" ]; then
++				"$BIN/v-add-mail-domain-webmail" "$user" "$domain" "$other" 'yes' 'yes'
++			fi
++		fi
++	done
++done
++
++rm -f /var/lib/hestia-mail-shares/webmail-client
++$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' "$rest"
++rm -f "$HESTIA"/data/templates/mail/nginx/mailcraft.tpl "$HESTIA"/data/templates/mail/nginx/mailcraft.stpl \
++	"$HESTIA"/data/templates/mail/nginx/default_mailcraft.tpl "$HESTIA"/data/templates/mail/nginx/default_mailcraft.stpl \
++	"$HESTIA"/data/templates/mail/apache2/mailcraft.tpl "$HESTIA"/data/templates/mail/apache2/mailcraft.stpl
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++$BIN/v-log-action "system" "Info" "Plugins" "MailCraft webmail client removed."
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-delete-sys-tachyon b/bin/v-delete-sys-tachyon
+new file mode 100755
+index 0000000..9f6ffbb
+--- /dev/null
++++ b/bin/v-delete-sys-tachyon
+@@ -0,0 +1,79 @@
++#!/bin/bash
++# info: Delete Tachyon webmail client
++# options: None
++#
++# example: v-delete-sys-tachyon
++#
++# This function removes the Tachyon webmail client. Mail domains that use it
++# are switched to the remaining default webmail client first.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Folder paths
++TC_INSTALL_DIR="/var/lib/tachyon"
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "x$(id -u)" != 'x0' ]; then
++	echo "ERROR: v-delete-sys-tachyon can only be executed by the root user"
++	exit 10
++fi
++
++if [ -z "$HESTIA" ]; then
++	HESTIA="/usr/local/hestia"
++fi
++
++if [ ! -f "$TC_INSTALL_DIR/index.php" ]; then
++	echo "Error: Tachyon is not installed"
++	exit 2
++fi
++version=$(ls -1 "$TC_INSTALL_DIR/tachyon/v" 2> /dev/null | sort -V | tail -n1)
++
++# Perform verification if read-only mode is enabled
++check_hestia_demo_mode
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++# Remove tachyon from the webmail list and make sure no stray commas remain
++remaining=$(echo "$WEBMAIL_SYSTEM" | tr ',' '\n' | grep -vx 'tachyon' | paste -sd ',')
++$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' "$remaining"
++
++# Move mail domains still using tachyon to the default client (or disable webmail)
++fallback=$(echo "$remaining" | cut -d , -f 1)
++for user in $($BIN/v-list-users plain | cut -f1); do
++	conf="$HESTIA/data/users/$user/mail.conf"
++	[ -f "$conf" ] || continue
++	for domain in $(grep "WEBMAIL='tachyon'" "$conf" | sed -n "s/^DOMAIN='\([^']*\)'.*/\1/p"); do
++		if [ -n "$fallback" ]; then
++			$BIN/v-add-mail-domain-webmail "$user" "$domain" "$fallback" 'no' 'yes'
++		else
++			$BIN/v-delete-mail-domain-webmail "$user" "$domain" 'no' 'yes'
++		fi
++	done
++done
++$BIN/v-restart-web 'yes'
++$BIN/v-restart-proxy 'yes'
++
++rm -rf "$TC_INSTALL_DIR"
++rm -f ~/.tachyon
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++$BIN/v-log-action "system" "Info" "Plugins" "Tachyon removed (Version: $version)."
++log_event "$OK" "$ARGUMENTS"
+diff --git a/bin/v-list-mail-account-folder-shares b/bin/v-list-mail-account-folder-shares
+new file mode 100755
+index 0000000..9881eaa
+--- /dev/null
++++ b/bin/v-list-mail-account-folder-shares
+@@ -0,0 +1,123 @@
++#!/bin/bash
++# info: list a mail account's folders and who each is shared with
++# options: USER DOMAIN ACCOUNT [FORMAT]
++#
++# example: v-list-mail-account-folder-shares admin acme.com support json
++#
++# This function lists the folders of a mailbox that can be shared and the shares of single folders
++# (see v-add-mail-account-folder-share). As json: {"FOLDERS": [...], "SHARES":
++# [{"FOLDER", "DELEGATE", "LEVEL"}, ...]}; the other formats list the shares only.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++format=${4-shell}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++# A text as a JSON string
++json_string() {
++	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
++}
++
++# JSON list function
++json_list() {
++	local sep=''
++	echo '{'
++	echo -n '    "FOLDERS": ['
++	while IFS= read -r folder; do
++		[ -z "$folder" ] && continue
++		echo -n "$sep$(json_string "$folder")"
++		sep=', '
++	done <<< "$mailboxes"
++	echo '],'
++	echo -n '    "SHARES": ['
++	sep=''
++	while IFS=: read -r _ delegate level folder; do
++		[ -z "$folder" ] && continue
++		echo "$sep"
++		echo -n "        {\"FOLDER\": $(json_string "$folder"), \"DELEGATE\": \"$delegate\", \"LEVEL\": \"$level\"}"
++		sep=','
++	done <<< "$list"
++	echo
++	echo '    ]'
++	echo '}'
++}
++
++# SHELL list function
++shell_list() {
++	echo -e "DELEGATE\tACCESS\tFOLDER"
++	echo -e "--------\t------\t------"
++	plain_list
++}
++
++# PLAIN list function
++plain_list() {
++	echo "$list" | while IFS=: read -r _ delegate level folder; do
++		[ -z "$folder" ] && continue
++		echo -e "$delegate\t$level\t$folder"
++	done
++}
++
++# CSV list function
++csv_list() {
++	echo "DELEGATE,ACCESS,FOLDER"
++	echo "$list" | while IFS=: read -r _ delegate level folder; do
++		[ -z "$folder" ] && continue
++		echo "$delegate,$level,\"${folder//\"/\"\"}\""
++	done
++}
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '3' "$#" 'USER DOMAIN ACCOUNT [FORMAT]'
++is_format_valid 'user' 'domain' 'account'
++is_object_valid 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++list=$(awk -F : -v a="$account" '$1 == a' "$HOMEDIR/$user/conf/mail/$domain/shared-folders" 2> /dev/null | sort)
++mailboxes=''
++if [ "$format" = 'json' ] && [[ "$IMAP_SYSTEM" =~ dovecot ]] && command -v doveadm > /dev/null; then
++	# By name; without those that can't be shared by themselves (the Inbox) or named in a share
++	mailboxes=$(doveadm mailbox list -u "$account@$domain_idn" 2> /dev/null \
++		| grep -v '^shared\(/\|$\)' | grep -vix INBOX | grep -v '[:[:cntrl:]]' | LC_ALL=C sort -f)
++fi
++
++# Listing data
++case $format in
++	json) json_list ;;
++	plain) plain_list ;;
++	csv) csv_list ;;
++	shell) shell_list ;;
++esac
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-list-mail-account-name b/bin/v-list-mail-account-name
+new file mode 100755
+index 0000000..085b494
+--- /dev/null
++++ b/bin/v-list-mail-account-name
+@@ -0,0 +1,88 @@
++#!/bin/bash
++# info: list the name of a mail account's owner
++# options: USER DOMAIN ACCOUNT [FORMAT]
++#
++# example: v-list-mail-account-name admin acme.com alice json
++#
++# This function lists the name a mailbox has in the contact list of its organisation,
++# whether it is listed there, and whether mail sent from the mailbox in MailCraft goes
++# out under that name (see v-change-mail-account-name).
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++format=${4-shell}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '3' "$#" 'USER DOMAIN ACCOUNT [FORMAT]'
++is_format_valid 'user' 'domain' 'account'
++is_object_valid 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++line=$(awk -F : -v a="$account" '$1 == a { print; exit }' "$HOMEDIR/$user/conf/mail/$domain/names" 2> /dev/null)
++listed='yes'
++name=''
++if [ -n "$line" ]; then
++	listed=$(echo "$line" | cut -d : -f 2)
++	name=$(echo "$line" | cut -d : -f 3-)
++fi
++from='no'
++if [[ "$listed" == *+from ]]; then
++	from='yes'
++	listed=${listed%+from}
++fi
++[ "$listed" = 'no' ] || listed='yes'
++
++case $format in
++	json)
++		echo '{'
++		echo "    \"NAME\": \"$(printf '%s' "$name" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')\","
++		echo "    \"LISTED\": \"$listed\","
++		echo "    \"FROM\": \"$from\""
++		echo '}'
++		;;
++	plain) echo -e "$name\t$listed\t$from" ;;
++	csv)
++		echo "NAME,LISTED,FROM"
++		echo "\"${name//\"/\"\"}\",$listed,$from"
++		;;
++	shell)
++		echo "NAME:    $name"
++		echo "LISTED:  $listed"
++		echo "FROM:    $from"
++		;;
++esac
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-list-mail-account-shares b/bin/v-list-mail-account-shares
+new file mode 100755
+index 0000000..1c321cf
+--- /dev/null
++++ b/bin/v-list-mail-account-shares
+@@ -0,0 +1,122 @@
++#!/bin/bash
++# info: list the accounts a mail account's mailbox is shared with
++# options: USER DOMAIN ACCOUNT [FORMAT]
++#
++# example: v-list-mail-account-shares admin acme.com support json
++#
++# This function lists who may use a mailbox and how (see v-add-mail-account-share).
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++account=$3
++format=${4-shell}
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++# What ACCESS reads as for v-add-mail-account-share
++access_of() {
++	local words=''
++	[ "$1" != 'none' ] && words=$1
++	if [ "$2" = 'yes' ]; then
++		words="${words:+$words,}send"
++	fi
++	echo "$words"
++}
++
++# JSON list function
++json_list() {
++	local i=0
++	local total
++	total=$(echo "$list" | grep -c .)
++	echo '{'
++	echo "$list" | while IFS=: read -r _ delegate level send; do
++		[ -z "$delegate" ] && continue
++		i=$((i + 1))
++		echo -n '    "'$delegate'": {
++        "LEVEL": "'$level'",
++        "SEND": "'$send'",
++        "ACCESS": "'$(access_of "$level" "$send")'"
++    }'
++		if [ "$i" -lt "$total" ]; then
++			echo ','
++		else
++			echo
++		fi
++	done
++	echo '}'
++}
++
++# SHELL list function
++shell_list() {
++	echo "DELEGATE   ACCESS"
++	echo "--------   ------"
++	echo "$list" | while IFS=: read -r _ delegate level send; do
++		[ -z "$delegate" ] && continue
++		echo "$delegate   $(access_of "$level" "$send")"
++	done | column -t
++}
++
++# PLAIN list function
++plain_list() {
++	echo "$list" | while IFS=: read -r _ delegate level send; do
++		[ -z "$delegate" ] && continue
++		echo -e "$delegate\t$(access_of "$level" "$send")"
++	done
++}
++
++# CSV list function
++csv_list() {
++	echo "DELEGATE,ACCESS"
++	echo "$list" | while IFS=: read -r _ delegate level send; do
++		[ -z "$delegate" ] && continue
++		echo "$delegate,\"$(access_of "$level" "$send")\""
++	done
++}
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '3' "$#" 'USER DOMAIN ACCOUNT [FORMAT]'
++is_format_valid 'user' 'domain' 'account'
++is_object_valid 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++is_object_valid "mail/$domain" 'ACCOUNT' "$account"
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++list=$(awk -F : -v a="$account" '$1 == a' "$HOMEDIR/$user/conf/mail/$domain/shares" 2> /dev/null | sort)
++
++# Listing data
++case $format in
++	json) json_list ;;
++	plain) plain_list ;;
++	csv) csv_list ;;
++	shell) shell_list ;;
++esac
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/bin/v-rebuild-mail-account-shares b/bin/v-rebuild-mail-account-shares
+new file mode 100755
+index 0000000..0f9e80c
+--- /dev/null
++++ b/bin/v-rebuild-mail-account-shares
+@@ -0,0 +1,223 @@
++#!/bin/bash
++# info: rebuild mail account shares
++# options: USER DOMAIN [ACCOUNT]
++#
++# example: v-rebuild-mail-account-shares admin acme.com support
++#
++# This function applies the shares of a mail domain (see v-add-mail-account-share):
++# it writes Dovecot's access lists for the shared mailboxes and the list the JMAP
++# proxy (MailCraft) reads. Shares of accounts that no longer exist are dropped.
++# The same for the shares of single folders (see v-add-mail-account-folder-share):
++# for a folder and what is in it, they come before what was given for the whole mailbox.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Argument definition
++user=$1
++domain=$2
++domain_idn=$2
++only_account=$3
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# shellcheck source=/usr/local/hestia/func/domain.sh
++source $HESTIA/func/domain.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++# Additional argument formatting
++format_domain
++format_domain_idn
++
++# What each level lets the other account do in the mailbox (Dovecot ACL rights)
++rights_read="lookup read"
++rights_manage="lookup read write write-seen write-deleted insert post expunge create delete"
++# Who may send as the mailbox without managing it files the copies of what they send in a
++# folder of their own in it, "Sent by <name>"; this is what they may do there
++rights_sent="lookup read write write-seen write-deleted insert expunge"
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++check_args '2' "$#" 'USER DOMAIN [ACCOUNT]'
++is_format_valid 'user' 'domain'
++is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
++is_object_valid 'user' 'USER' "$user"
++is_object_valid 'mail' 'DOMAIN' "$domain"
++if [ -n "$only_account" ]; then
++	account=$only_account
++	is_format_valid 'account'
++fi
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++conf_dir="$HOMEDIR/$user/conf/mail/$domain"
++shares="$conf_dir/shares"
++# The shares of single folders, one per line: account:delegate@domain:level:folder
++folders="$conf_dir/shared-folders"
++passwd="$conf_dir/passwd"
++
++for file in "$shares" "$folders"; do
++	if [ ! -e "$file" ]; then
++		touch "$file"
++	fi
++	chown "$(stat -c %U "$conf_dir/aliases" 2> /dev/null || echo root)":mail "$file"
++	chmod 660 "$file"
++done
++
++# What a delegate may do in one folder of an account: what was given for the folder, or for
++# the nearest folder it is in, else what was given for the whole mailbox
++level_in() {
++	local whole
++	whole=$(awk -F : -v a="$1" -v d="$2" '$1 == a && $2 == d { print $3; exit }' "$shares")
++	awk -F : -v a="$1" -v d="$2" -v m="$3" -v whole="$whole" '
++		$1 == a && $2 == d {
++			f = substr($0, length($1 ":" $2 ":" $3 ":") + 1)
++			if ((m == f || index(m, f "/") == 1) && length(f) > best) { best = length(f); level = $3 }
++		}
++		END { print (best ? level : whole) }' "$folders"
++}
++
++# Dropping the shares of accounts that are gone, so that a new account
++# of the same name doesn't inherit them
++accounts=$(cut -f 1 -d : "$passwd" 2> /dev/null)
++tmp=$(mktemp)
++while IFS=: read -r s_account s_delegate s_level s_send; do
++	[ -z "$s_account" ] && continue
++	echo "$accounts" | grep -qxF "$s_account" || continue
++	[ "${s_delegate#*@}" = "$domain_idn" ] || continue
++	echo "$accounts" | grep -qxF "${s_delegate%@*}" || continue
++	echo "$s_account:$s_delegate:$s_level:$s_send"
++done < "$shares" > "$tmp"
++cat "$tmp" > "$shares"
++while IFS=: read -r s_account s_delegate s_level s_folder; do
++	[ -z "$s_folder" ] && continue
++	echo "$accounts" | grep -qxF "$s_account" || continue
++	[ "${s_delegate#*@}" = "$domain_idn" ] || continue
++	echo "$accounts" | grep -qxF "${s_delegate%@*}" || continue
++	echo "$s_account:$s_delegate:$s_level:$s_folder"
++done < "$folders" > "$tmp"
++cat "$tmp" > "$folders"
++rm -f "$tmp"
++
++# Dovecot's own list of who was given which mailbox: the same for it
++dict="$HOMEDIR/$user/mail/$domain/.shared-mailboxes"
++if [ -f "$dict" ]; then
++	tmp=$(mktemp)
++	awk -v accounts="$(echo $accounts)" -v d="$domain_idn" '
++		BEGIN { n = split(accounts, name, " "); for (i = 1; i <= n; i++) known[name[i] "@" d] = 1 }
++		NR % 2 == 1 { split($0, part, "/"); keep = (part[4] in known) && (part[5] in known) }
++		keep { print }' "$dict" > "$tmp"
++	cat "$tmp" > "$dict"
++	rm -f "$tmp"
++fi
++
++# Dovecot: who may open each shared mailbox
++if [[ "$IMAP_SYSTEM" =~ dovecot ]] && command -v doveadm > /dev/null; then
++	for s_account in $accounts; do
++		if [ -n "$only_account" ] && [ "$s_account" != "$only_account" ]; then
++			continue
++		fi
++		owner="$s_account@$domain_idn"
++		# An account without shares, whose mailbox was never opened, has nothing to change
++		if ! awk -F : -v a="$s_account" '$1 == a { found = 1 } END { exit !found }' "$shares" "$folders" \
++			&& [ ! -e "$HOMEDIR/$user/mail/$domain/$s_account/dovecot-acl" ] \
++			&& ! ls "$HOMEDIR/$user/mail/$domain/$s_account"/.*/dovecot-acl > /dev/null 2>&1; then
++			continue
++		fi
++		mailboxes=$(doveadm mailbox list -u "$owner" 2> /dev/null | grep -v '^shared\(/\|$\)')
++		# The shares of folders that are gone are dropped, so that a new folder of the same
++		# name doesn't inherit them
++		if echo "$mailboxes" | grep -qxF INBOX; then
++			tmp=$(mktemp)
++			while IFS=: read -r f_account f_delegate f_level f_folder; do
++				if [ "$f_account" = "$s_account" ] && ! echo "$mailboxes" | grep -qxF -- "$f_folder"; then
++					continue
++				fi
++				echo "$f_account:$f_delegate:$f_level:$f_folder"
++			done < "$folders" > "$tmp"
++			cat "$tmp" > "$folders"
++			rm -f "$tmp"
++		fi
++		delegates=$(awk -F : -v a="$s_account" '$1 == a { print $2 }' "$shares" "$folders" | sort -u)
++		echo "$mailboxes" | grep . | while IFS= read -r mailbox; do
++			# Taking away what is no longer given
++			doveadm -f tab acl get -u "$owner" "$mailbox" 2> /dev/null | cut -f 1 | grep '^user=' | while IFS= read -r id; do
++				level=$(level_in "$s_account" "${id#user=}" "$mailbox")
++				if [ "$level" != "read" ] && [ "$level" != "manage" ]; then
++					doveadm acl delete -u "$owner" "$mailbox" "$id" 2> /dev/null
++				fi
++			done
++			# Giving what is
++			for s_delegate in $delegates; do
++				case $(level_in "$s_account" "$s_delegate" "$mailbox") in
++					read) doveadm acl set -u "$owner" "$mailbox" "user=$s_delegate" $rights_read ;;
++					manage) doveadm acl set -u "$owner" "$mailbox" "user=$s_delegate" $rights_manage ;;
++				esac
++			done
++		done
++		awk -F : -v a="$s_account" '$1 == a && $4 == "yes" && $3 != "manage"' "$shares" | while IFS=: read -r _ s_delegate _ _; do
++			folder="Sent by $(echo "${s_delegate%@*}" | tr . _)"
++			doveadm mailbox create -s -u "$owner" "$folder" 2> /dev/null
++			doveadm acl set -u "$owner" "$folder" "user=$s_delegate" $rights_sent
++		done
++	done
++fi
++
++# The JMAP proxy: every share on this server, one per line:
++# who, whose mailbox, what they may do in it (read, manage or none), may they send as it (yes or no)
++mkdir -p /etc/jmap-proxy
++tmp=$(mktemp /etc/jmap-proxy/.shares.XXXXXX)
++for file in "$HOMEDIR"/*/conf/mail/*/shares; do
++	[ -f "$file" ] || continue
++	share_domain=$(basename "$(dirname "$file")")
++	awk -F : -v d="$share_domain" 'NF >= 4 { print $2, $1 "@" d, $3, $4 }' "$file"
++	# and of single folders: who, whose mailbox, read or manage, the word "folder", which folder
++	if [ -f "$(dirname "$file")/shared-folders" ]; then
++		awk -F : -v d="$share_domain" 'NF >= 4 && ($3 == "read" || $3 == "manage") {
++			print $2, $1 "@" d, $3, "folder", substr($0, length($1 ":" $2 ":" $3 ":") + 1) }' "$(dirname "$file")/shared-folders"
++	fi
++done > "$tmp"
++if getent group jmapproxy > /dev/null; then
++	chgrp jmapproxy /etc/jmap-proxy "$tmp"
++fi
++chmod 750 /etc/jmap-proxy
++chmod 640 "$tmp"
++mv -f "$tmp" /etc/jmap-proxy/shares
++
++# Dovecot: the view of each shared mailbox's folders that the JMAP proxy reads it through
++if [ -d /etc/dovecot/virtual ]; then
++	mkdir -p /etc/dovecot/virtual/shared
++	wanted=$(awk '$3 == "read" || $3 == "manage" || $4 == "yes" { print $2 }' /etc/jmap-proxy/shares | sort -u)
++	for owner in $wanted; do
++		mkdir -p "/etc/dovecot/virtual/shared/$owner"
++		printf 'shared/%s
++shared/%s/*
++  all
++' "$owner" "$owner" > "/etc/dovecot/virtual/shared/$owner/dovecot-virtual"
++	done
++	for dir in /etc/dovecot/virtual/shared/*/; do
++		[ -d "$dir" ] || continue
++		if ! echo "$wanted" | grep -qxF "$(basename "$dir")"; then
++			rm -rf "/etc/dovecot/virtual/shared/$(basename "$dir")"
++		fi
++	done
++	chmod -R a+rX /etc/dovecot/virtual/shared
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++# Logging
++log_event "$OK" "$ARGUMENTS"
++
++exit
+diff --git a/bin/v-rebuild-mail-directory b/bin/v-rebuild-mail-directory
+new file mode 100755
+index 0000000..66901aa
+--- /dev/null
++++ b/bin/v-rebuild-mail-directory
+@@ -0,0 +1,86 @@
++#!/bin/bash
++# info: rebuild the contact lists of the mail domains
++# options: NONE
++#
++# example: v-rebuild-mail-directory
++#
++# This function writes the contact list of every mail domain, for the JMAP proxy
++# (MailCraft) to answer its users' searches from: each mailbox of the domain that is
++# listed, with its name (see v-change-mail-account-name). Names of accounts that no
++# longer exist are dropped, so that a new account of the same name doesn't inherit one.
++
++#----------------------------------------------------------#
++#                Variables & Functions                     #
++#----------------------------------------------------------#
++
++# Includes
++# shellcheck source=/etc/hestiacp/hestia.conf
++source /etc/hestiacp/hestia.conf
++# shellcheck source=/usr/local/hestia/func/main.sh
++source $HESTIA/func/main.sh
++# load config file
++source_conf "$HESTIA/conf/hestia.conf"
++
++#----------------------------------------------------------#
++#                    Verifications                         #
++#----------------------------------------------------------#
++
++if [ "x$(id -u)" != 'x0' ]; then
++	echo "ERROR: v-rebuild-mail-directory can only be executed by the root user"
++	exit 10
++fi
++
++#----------------------------------------------------------#
++#                       Action                             #
++#----------------------------------------------------------#
++
++mkdir -p /etc/jmap-proxy
++tmp=$(mktemp /etc/jmap-proxy/.directory.XXXXXX)
++
++# One mailbox per line, tabs between: its address, its name (empty when it has none), whether
++# it is listed (yes or no), whether mail from it goes out under the name (yes or no)
++for passwd in "$HOMEDIR"/*/conf/mail/*/passwd; do
++	[ -f "$passwd" ] || continue
++	conf=$(dirname "$passwd")
++	domain=$(basename "$conf")
++	names="$conf/names"
++	accounts=$(cut -f 1 -d : "$passwd")
++	if [ -f "$names" ]; then
++		kept=$(mktemp)
++		while IFS=: read -r n_account n_listed n_name; do
++			[ -z "$n_account" ] && continue
++			echo "$accounts" | grep -qxF -- "$n_account" || continue
++			echo "$n_account:$n_listed:$n_name"
++		done < "$names" > "$kept"
++		if ! cmp -s "$kept" "$names"; then
++			cat "$kept" > "$names"
++		fi
++		rm -f "$kept"
++	fi
++	for account in $accounts; do
++		line=$(awk -F : -v a="$account" '$1 == a { print; exit }' "$names" 2> /dev/null)
++		flags=$(echo "$line" | cut -s -d : -f 2)
++		listed='yes'
++		from='no'
++		[ "${flags%+from}" = 'no' ] && listed='no'
++		[[ "$flags" == *+from ]] && from='yes'
++		printf '%s@%s\t%s\t%s\t%s\n' "$account" "$domain" "$(echo "$line" | cut -s -d : -f 3- | tr -d '\t')" "$listed" "$from"
++	done
++done | LC_ALL=C sort > "$tmp"
++
++if getent group jmapproxy > /dev/null; then
++	chgrp jmapproxy /etc/jmap-proxy "$tmp"
++fi
++chmod 750 /etc/jmap-proxy
++chmod 640 "$tmp"
++if cmp -s "$tmp" /etc/jmap-proxy/directory; then
++	rm -f "$tmp"
++else
++	mv -f "$tmp" /etc/jmap-proxy/directory
++fi
++
++#----------------------------------------------------------#
++#                       Hestia                             #
++#----------------------------------------------------------#
++
++exit
+diff --git a/web/add/mail/index.php b/web/add/mail/index.php
+index 9bf1077..837f88d 100644
+--- a/web/add/mail/index.php
++++ b/web/add/mail/index.php
+@@ -296,6 +296,28 @@ if (!empty($_POST["ok_acc"]) && $read_only !== true) {
+ 		);
+ 		check_return_code($return_var, $output);
+ 		unset($output);
++		// Whose mailbox it is, for the organisation's contact list (it is listed there either way)
++		if ($return_var == 0) {
++			exec(
++				HESTIA_CMD .
++					"v-change-mail-account-name " .
++					$user .
++					" " .
++					$v_domain .
++					" " .
++					$v_account .
++					" " .
++					quoteshellarg(trim((string) ($_POST["v_name"] ?? ""))) .
++					" yes " .
++					(empty($_POST["v_from_name"]) || trim((string) ($_POST["v_name"] ?? "")) === "" ? "no" : "yes"),
++				$output,
++				$name_return_var,
++			);
++			if ($name_return_var != 0) {
++				check_return_code($name_return_var, $output);
++			}
++			unset($output);
++		}
+ 		if (file_exists($v_password)) {
+ 			unlink($v_password);
+ 		}
+diff --git a/web/edit/mail/index.php b/web/edit/mail/index.php
+index f2c7b9f..653cf4f 100644
+--- a/web/edit/mail/index.php
++++ b/web/edit/mail/index.php
+@@ -176,6 +176,94 @@ if (!empty($_GET["domain"]) && !empty($_GET["account"])) {
+ 	} else {
+ 		$v_autoreply_message = "";
+ 	}
++
++	// Whose mailbox it is: the name it has in the organisation's contact list, and whether it is listed
++	$v_name = "";
++	$v_listed = "yes";
++	$v_from_name = "no";
++	exec(
++		HESTIA_CMD .
++			"v-list-mail-account-name " .
++			$user .
++			" " .
++			quoteshellarg($v_domain) .
++			" " .
++			quoteshellarg($v_account) .
++			" json",
++		$output,
++		$return_var,
++	);
++	if ($return_var == 0) {
++		$named = json_decode(implode("", $output), true) ?: [];
++		$v_name = (string) ($named["NAME"] ?? "");
++		$v_listed = ($named["LISTED"] ?? "yes") == "no" ? "no" : "yes";
++		$v_from_name = ($named["FROM"] ?? "no") == "yes" ? "yes" : "no";
++	}
++	unset($output);
++
++	// Shared with: the other accounts of the domain, and what each may do with this mailbox
++	$v_shares = [];
++	$v_share_accounts = [];
++	exec(
++		HESTIA_CMD .
++			"v-list-mail-account-shares " .
++			$user .
++			" " .
++			quoteshellarg($v_domain) .
++			" " .
++			quoteshellarg($v_account) .
++			" json",
++		$output,
++		$return_var,
++	);
++	if ($return_var == 0) {
++		foreach (json_decode(implode("", $output), true) ?: [] as $share_address => $share) {
++			$v_shares[explode("@", $share_address)[0]] = $share;
++		}
++	}
++	unset($output);
++	exec(
++		HESTIA_CMD . "v-list-mail-accounts " . $user . " " . quoteshellarg($v_domain) . " json",
++		$output,
++		$return_var,
++	);
++	if ($return_var == 0) {
++		$v_share_accounts = array_map("strval", array_keys(json_decode(implode("", $output), true) ?: []));
++		sort($v_share_accounts);
++	}
++	unset($output);
++
++	// Shared folders: the folders of this mailbox, and those given to another account by themselves
++	$v_share_folders = [];
++	$v_folder_shares = [];
++	$read_folder_shares = function () use ($user, $v_domain, $v_account, &$v_share_folders, &$v_folder_shares) {
++		exec(
++			HESTIA_CMD .
++				"v-list-mail-account-folder-shares " .
++				$user .
++				" " .
++				quoteshellarg($v_domain) .
++				" " .
++				quoteshellarg($v_account) .
++				" json",
++			$output,
++			$return_var,
++		);
++		if ($return_var != 0) {
++			return;
++		}
++		$listed = json_decode(implode("", $output), true) ?: [];
++		$v_share_folders = array_map("strval", $listed["FOLDERS"] ?? []);
++		$v_folder_shares = [];
++		foreach ($listed["SHARES"] ?? [] as $share) {
++			$v_folder_shares[] = [
++				"FOLDER" => (string) $share["FOLDER"],
++				"ACCOUNT" => explode("@", (string) $share["DELEGATE"])[0],
++				"LEVEL" => (string) $share["LEVEL"],
++			];
++		}
++	};
++	$read_folder_shares();
+ }
+ 
+ // Check POST request for mail domain
+@@ -1225,6 +1313,173 @@ if (
+ 		}
+ 	}
+ 
++	// Change whose mailbox it is
++	if (isset($_POST["v_name_present"]) && empty($_SESSION["error_msg"])) {
++		$new_name = trim((string) ($_POST["v_name"] ?? ""));
++		$new_listed = empty($_POST["v_listed"]) ? "no" : "yes";
++		$new_from_name = empty($_POST["v_from_name"]) || $new_name === "" ? "no" : "yes";
++		if ($new_name !== $v_name || $new_listed !== $v_listed || $new_from_name !== $v_from_name) {
++			exec(
++				HESTIA_CMD .
++					"v-change-mail-account-name " .
++					$v_username .
++					" " .
++					quoteshellarg($v_domain) .
++					" " .
++					quoteshellarg($v_account) .
++					" " .
++					quoteshellarg($new_name) .
++					" " .
++					$new_listed .
++					" " .
++					$new_from_name,
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++			if ($return_var == 0) {
++				$v_listed = $new_listed;
++				$v_from_name = $new_from_name;
++			}
++			$v_name = $new_name;
++		}
++	}
++
++	// Change who the mailbox is shared with
++	if (isset($_POST["v_share_present"]) && empty($_SESSION["error_msg"])) {
++		$share_levels = is_array($_POST["v_share_level"] ?? null) ? $_POST["v_share_level"] : [];
++		$share_send = is_array($_POST["v_share_send"] ?? null) ? $_POST["v_share_send"] : [];
++		foreach ($v_share_accounts as $share_account) {
++			if ($share_account == $v_account || !empty($_SESSION["error_msg"])) {
++				continue;
++			}
++			$share_level = $share_levels[$share_account] ?? "none";
++			if (!in_array($share_level, ["read", "manage"], true)) {
++				$share_level = "none";
++			}
++			$share_access = [];
++			if ($share_level != "none") {
++				$share_access[] = $share_level;
++			}
++			if (!empty($share_send[$share_account])) {
++				$share_access[] = "send";
++			}
++			$share_access = implode(",", $share_access);
++			if ($share_access == ($v_shares[$share_account]["ACCESS"] ?? "")) {
++				continue;
++			}
++			exec(
++				HESTIA_CMD .
++					($share_access == "" ? "v-delete-mail-account-share " : "v-add-mail-account-share ") .
++					$v_username .
++					" " .
++					quoteshellarg($v_domain) .
++					" " .
++					quoteshellarg($v_account) .
++					" " .
++					quoteshellarg($share_account) .
++					($share_access == "" ? "" : " " . quoteshellarg($share_access)),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++			if ($return_var == 0) {
++				if ($share_access == "") {
++					unset($v_shares[$share_account]);
++				} else {
++					$v_shares[$share_account] = [
++						"LEVEL" => $share_level,
++						"SEND" => empty($share_send[$share_account]) ? "no" : "yes",
++						"ACCESS" => $share_access,
++					];
++				}
++			}
++		}
++	}
++
++	// Change which folders are shared by themselves
++	if (isset($_POST["v_fshare_present"]) && isset($read_folder_shares) && empty($_SESSION["error_msg"])) {
++		$fshare_levels = is_array($_POST["v_fshare_level"] ?? null) ? $_POST["v_fshare_level"] : [];
++		$fshare_changes = [];
++		foreach ($v_folder_shares as $share) {
++			$fshare_level = $fshare_levels[md5($share["FOLDER"] . "\n" . $share["ACCOUNT"])] ?? $share["LEVEL"];
++			if (in_array($fshare_level, ["none", "read", "manage"], true) && $fshare_level != $share["LEVEL"]) {
++				$fshare_changes[] = [$share["FOLDER"], $share["ACCOUNT"], $fshare_level];
++			}
++		}
++		$fshare_folder = (string) ($_POST["v_fshare_new_folder"] ?? "");
++		$fshare_account = (string) ($_POST["v_fshare_new_account"] ?? "");
++		// A new folder, made on the server; shared at once when an account was picked for it
++		$fshare_created = trim((string) ($_POST["v_fshare_create"] ?? ""));
++		if ($fshare_created !== "") {
++			exec(
++				HESTIA_CMD .
++					"v-add-mail-account-folder " .
++					$v_username .
++					" " .
++					quoteshellarg($v_domain) .
++					" " .
++					quoteshellarg($v_account) .
++					" " .
++					quoteshellarg($fshare_created),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++			if ($return_var == 0) {
++				$read_folder_shares();
++				if ($fshare_folder === "") {
++					$fshare_folder = $fshare_created;
++				}
++				$fshare_created = "";
++			}
++		}
++		if (
++			$fshare_folder !== "" &&
++			$fshare_account !== "" &&
++			$fshare_account != $v_account &&
++			in_array($fshare_folder, $v_share_folders, true) &&
++			in_array($fshare_account, $v_share_accounts, true)
++		) {
++			$fshare_changes[] = [
++				$fshare_folder,
++				$fshare_account,
++				($_POST["v_fshare_new_level"] ?? "") == "manage" ? "manage" : "read",
++			];
++		}
++		foreach ($fshare_changes as $fshare_change) {
++			if (!empty($_SESSION["error_msg"])) {
++				break;
++			}
++			exec(
++				HESTIA_CMD .
++					($fshare_change[2] == "none"
++						? "v-delete-mail-account-folder-share "
++						: "v-add-mail-account-folder-share ") .
++					$v_username .
++					" " .
++					quoteshellarg($v_domain) .
++					" " .
++					quoteshellarg($v_account) .
++					" " .
++					quoteshellarg($fshare_change[0]) .
++					" " .
++					quoteshellarg($fshare_change[1]) .
++					($fshare_change[2] == "none" ? "" : " " . $fshare_change[2]),
++				$output,
++				$return_var,
++			);
++			check_return_code($return_var, $output);
++			unset($output);
++		}
++		if (!empty($fshare_changes)) {
++			$read_folder_shares();
++		}
++	}
++
+ 	$hostname = get_hostname();
+ 	$webmail = "http://" . $hostname . "/" . $v_webmail_alias . "/";
+ 	if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
+diff --git a/web/templates/pages/add_mail_acc.php b/web/templates/pages/add_mail_acc.php
+index de03425..05c9e43 100644
+--- a/web/templates/pages/add_mail_acc.php
++++ b/web/templates/pages/add_mail_acc.php
+@@ -42,6 +42,16 @@
+ 						<label for="v_account" class="form-label"><?= tohtml( _("Account")) ?></label>
+ 						<input type="text" class="form-control js-account-input" name="v_account" id="v_account" value="<?= tohtml(trim($v_account, "'")) ?>" required>
+ 					</div>
++					<div class="u-mb10">
++						<label for="v_name" class="form-label">
++							<?= tohtml( _("Name")) ?> <span class="optional">(<?= tohtml( _("whose mailbox it is, in the organization's contact list")) ?>)</span>
++						</label>
++						<input type="text" class="form-control" name="v_name" id="v_name" maxlength="100" value="<?= tohtml(empty($_SESSION["ok_msg"]) ? ($_POST["v_name"] ?? "") : "") ?>">
++					</div>
++					<div class="form-check u-mb10">
++						<input class="form-check-input" type="checkbox" name="v_from_name" id="v_from_name" <?php if (empty($_POST) || !empty($_POST["v_from_name"])) echo "checked"; ?>>
++						<label for="v_from_name"><?= tohtml( _("Send mail under this name (the From name, in MailCraft)")) ?></label>
++					</div>
+ 					<div class="u-mb10">
+ 						<label for="v_password" class="form-label">
+ 							<?= tohtml( _("Password")) ?>
+diff --git a/web/templates/pages/edit_mail_acc.php b/web/templates/pages/edit_mail_acc.php
+index e940a6b..9736fb7 100644
+--- a/web/templates/pages/edit_mail_acc.php
++++ b/web/templates/pages/edit_mail_acc.php
+@@ -40,6 +40,21 @@
+ 						<input type="hidden" name="v_domain" value="<?= tohtml(trim($v_domain, "'")) ?>">
+ 						<input type="hidden" name="v_account" value="<?= tohtml(trim($v_account, "'")) ?>" class="js-account-input">
+ 					</div>
++					<div class="u-mb10">
++						<input type="hidden" name="v_name_present" value="1">
++						<label for="v_name" class="form-label">
++							<?= tohtml( _("Name")) ?> <span class="optional">(<?= tohtml( _("whose mailbox it is, in the organization's contact list")) ?>)</span>
++						</label>
++						<input type="text" class="form-control" name="v_name" id="v_name" maxlength="100" value="<?= tohtml($v_name ?? "") ?>">
++					</div>
++					<div class="form-check u-mb10">
++						<input class="form-check-input" type="checkbox" name="v_listed" id="v_listed" <?php if (($v_listed ?? "yes") != "no") echo "checked"; ?>>
++						<label for="v_listed"><?= tohtml( _("Show in the organization's contact list")) ?></label>
++					</div>
++					<div class="form-check u-mb10">
++						<input class="form-check-input" type="checkbox" name="v_from_name" id="v_from_name" <?php if (($v_from_name ?? "no") == "yes") echo "checked"; ?>>
++						<label for="v_from_name"><?= tohtml( _("Send mail under this name (the From name, in MailCraft)")) ?></label>
++					</div>
+ 					<div class="u-mb10">
+ 						<label for="v_password" class="form-label">
+ 							<?= tohtml( _("Password")) ?>
+@@ -119,6 +134,78 @@
+ 						</label>
+ 						<input type="text" class="form-control" name="v_rate" id="v_rate" value="<?= tohtml(trim($v_rate, "'")) ?>" <?php if ($_SESSION['userContext'] != "admin"){ echo "disabled"; }?>>
+ 					</div>
++					<?php if (!empty($v_share_accounts) && count($v_share_accounts) > 1) { ?>
++						<div class="u-mb20">
++							<input type="hidden" name="v_share_present" value="1">
++							<p class="form-label u-mb5">
++								<?= tohtml( _("Shared with")) ?> <span class="optional">(<?= tohtml( _("other accounts that may use this mailbox")) ?>)</span>
++							</p>
++							<?php foreach ($v_share_accounts as $share_account) {
++								if ($share_account == $v_account) continue;
++								$share_level = $v_shares[$share_account]["LEVEL"] ?? "none";
++								$share_send = ($v_shares[$share_account]["SEND"] ?? "no") == "yes";
++								$share_id = "v_share_" . md5($share_account);
++							?>
++								<div class="u-mb5" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
++									<label for="<?= $share_id ?>" style="flex:1 1 170px;overflow-wrap:anywhere;margin:0;"><?= tohtml($share_account . "@" . $v_domain) ?></label>
++									<select class="form-select" style="flex:0 1 190px;" name="v_share_level[<?= tohtml($share_account) ?>]" id="<?= $share_id ?>">
++										<option value="none" <?php if ($share_level == "none") echo "selected"; ?>><?= tohtml( _("No access")) ?></option>
++										<option value="read" <?php if ($share_level == "read") echo "selected"; ?>><?= tohtml( _("Read only")) ?></option>
++										<option value="manage" <?php if ($share_level == "manage") echo "selected"; ?>><?= tohtml( _("Read and manage")) ?></option>
++									</select>
++									<div class="form-check" style="margin:0;">
++										<input class="form-check-input" type="checkbox" name="v_share_send[<?= tohtml($share_account) ?>]" id="<?= $share_id ?>_send" <?php if ($share_send) echo "checked"; ?>>
++										<label for="<?= $share_id ?>_send"><?= tohtml( _("Send as")) ?></label>
++									</div>
++								</div>
++							<?php } ?>
++						</div>
++					<?php } ?>
++					<?php if (!empty($v_share_accounts) && count($v_share_accounts) > 1) { ?>
++						<div class="u-mb20">
++							<input type="hidden" name="v_fshare_present" value="1">
++							<p class="form-label u-mb5">
++								<?= tohtml( _("Shared folders")) ?> <span class="optional">(<?= tohtml( _("one folder and what is in it, without the rest of the mailbox")) ?>)</span>
++							</p>
++							<?php foreach ($v_folder_shares ?? [] as $share) {
++								$share_id = "v_fshare_" . md5($share["FOLDER"] . "\n" . $share["ACCOUNT"]);
++							?>
++								<div class="u-mb5" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
++									<label for="<?= $share_id ?>" style="flex:1 1 170px;overflow-wrap:anywhere;margin:0;"><b><?= tohtml($share["FOLDER"]) ?></b> &rarr; <?= tohtml($share["ACCOUNT"] . "@" . $v_domain) ?></label>
++									<select class="form-select" style="flex:0 1 190px;" name="v_fshare_level[<?= md5($share["FOLDER"] . "\n" . $share["ACCOUNT"]) ?>]" id="<?= $share_id ?>">
++										<option value="none"><?= tohtml( _("Stop sharing")) ?></option>
++										<option value="read" <?php if ($share["LEVEL"] == "read") echo "selected"; ?>><?= tohtml( _("Read only")) ?></option>
++										<option value="manage" <?php if ($share["LEVEL"] == "manage") echo "selected"; ?>><?= tohtml( _("Read and manage")) ?></option>
++									</select>
++								</div>
++							<?php } ?>
++							<?php if (true) { ?>
++								<div class="u-mb5">
++									<input type="text" class="form-control" name="v_fshare_create" maxlength="200" value="<?= tohtml($fshare_created ?? "") ?>" placeholder="<?= tohtml( _("New folder (made in this mailbox on the server)")) ?>" aria-label="<?= tohtml( _("New folder")) ?>">
++								</div>
++								<div class="u-mb5" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
++									<select class="form-select" style="flex:1 1 150px;" name="v_fshare_new_folder" aria-label="<?= tohtml( _("Folder to share")) ?>">
++										<option value=""><?= tohtml( _("Share a folder (or the new one)")) ?>&hellip;</option>
++										<?php foreach ($v_share_folders ?? [] as $share_folder) { ?>
++											<option value="<?= tohtml($share_folder) ?>"><?= tohtml($share_folder) ?></option>
++										<?php } ?>
++									</select>
++									<select class="form-select" style="flex:1 1 150px;" name="v_fshare_new_account" aria-label="<?= tohtml( _("Account to share it with")) ?>">
++										<option value=""><?= tohtml( _("with")) ?>&hellip;</option>
++										<?php foreach ($v_share_accounts as $share_account) {
++											if ($share_account == $v_account) continue;
++										?>
++											<option value="<?= tohtml($share_account) ?>"><?= tohtml($share_account . "@" . $v_domain) ?></option>
++										<?php } ?>
++									</select>
++									<select class="form-select" style="flex:0 1 190px;" name="v_fshare_new_level" aria-label="<?= tohtml( _("Access")) ?>">
++										<option value="read"><?= tohtml( _("Read only")) ?></option>
++										<option value="manage"><?= tohtml( _("Read and manage")) ?></option>
++									</select>
++								</div>
++							<?php } ?>
++						</div>
++					<?php } ?>
+ 				</div>
+ 				<div class="sidebar-right-grid-sidebar">
+ 					<?php require $_SERVER["HESTIA"] . "/web/templates/includes/email-settings-panel.php"; ?>

@@ -1,0 +1,86 @@
+#!/bin/bash
+# info: rebuild the contact lists of the mail domains
+# options: NONE
+#
+# example: v-rebuild-mail-directory
+#
+# This function writes the contact list of every mail domain, for the JMAP proxy
+# (MailCraft) to answer its users' searches from: each mailbox of the domain that is
+# listed, with its name (see v-change-mail-account-name). Names of accounts that no
+# longer exist are dropped, so that a new account of the same name doesn't inherit one.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "x$(id -u)" != 'x0' ]; then
+	echo "ERROR: v-rebuild-mail-directory can only be executed by the root user"
+	exit 10
+fi
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+mkdir -p /etc/jmap-proxy
+tmp=$(mktemp /etc/jmap-proxy/.directory.XXXXXX)
+
+# One mailbox per line, tabs between: its address, its name (empty when it has none), whether
+# it is listed (yes or no), whether mail from it goes out under the name (yes or no)
+for passwd in "$HOMEDIR"/*/conf/mail/*/passwd; do
+	[ -f "$passwd" ] || continue
+	conf=$(dirname "$passwd")
+	domain=$(basename "$conf")
+	names="$conf/names"
+	accounts=$(cut -f 1 -d : "$passwd")
+	if [ -f "$names" ]; then
+		kept=$(mktemp)
+		while IFS=: read -r n_account n_listed n_name; do
+			[ -z "$n_account" ] && continue
+			echo "$accounts" | grep -qxF -- "$n_account" || continue
+			echo "$n_account:$n_listed:$n_name"
+		done < "$names" > "$kept"
+		if ! cmp -s "$kept" "$names"; then
+			cat "$kept" > "$names"
+		fi
+		rm -f "$kept"
+	fi
+	for account in $accounts; do
+		line=$(awk -F : -v a="$account" '$1 == a { print; exit }' "$names" 2> /dev/null)
+		flags=$(echo "$line" | cut -s -d : -f 2)
+		listed='yes'
+		from='no'
+		[ "${flags%+from}" = 'no' ] && listed='no'
+		[[ "$flags" == *+from ]] && from='yes'
+		printf '%s@%s\t%s\t%s\t%s\n' "$account" "$domain" "$(echo "$line" | cut -s -d : -f 3- | tr -d '\t')" "$listed" "$from"
+	done
+done | LC_ALL=C sort > "$tmp"
+
+if getent group jmapproxy > /dev/null; then
+	chgrp jmapproxy /etc/jmap-proxy "$tmp"
+fi
+chmod 750 /etc/jmap-proxy
+chmod 640 "$tmp"
+if cmp -s "$tmp" /etc/jmap-proxy/directory; then
+	rm -f "$tmp"
+else
+	mv -f "$tmp" /etc/jmap-proxy/directory
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

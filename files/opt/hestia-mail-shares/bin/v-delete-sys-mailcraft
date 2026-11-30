@@ -1,0 +1,68 @@
+#!/bin/bash
+# info: remove MailCraft from the webmail clients
+# options: NONE
+#
+# example: v-delete-sys-mailcraft
+#
+# This function takes MailCraft off the list of webmail clients (see v-add-sys-mailcraft) and
+# removes its mail templates. Mail domains that use it are given the server's first other
+# webmail client, or none when there is no other. MailCraft itself and its proxy stay installed.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "x$(id -u)" != 'x0' ]; then
+	echo "ERROR: v-delete-sys-mailcraft can only be executed by the root user"
+	exit 10
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+rest=$(echo "$WEBMAIL_SYSTEM" | tr ',' '\n' | grep -vx 'mailcraft' | grep . | paste -sd ',')
+other=${rest%%,*}
+
+# Its mail domains go to another client first: their configuration is made from the templates
+for user in $("$BIN/v-list-users" list); do
+	for domain in $("$BIN/v-list-mail-domains" "$user" plain | cut -f 1); do
+		if [ "$("$BIN/v-list-mail-domain" "$user" "$domain" shell | awk '$1 == "WEBMAIL:" { print $2 }')" = 'mailcraft' ]; then
+			"$BIN/v-delete-mail-domain-webmail" "$user" "$domain" 'yes' 'yes'
+			if [ -n "$other" ]; then
+				"$BIN/v-add-mail-domain-webmail" "$user" "$domain" "$other" 'yes' 'yes'
+			fi
+		fi
+	done
+done
+
+rm -f /var/lib/hestia-mail-shares/webmail-client
+$BIN/v-change-sys-config-value 'WEBMAIL_SYSTEM' "$rest"
+rm -f "$HESTIA"/data/templates/mail/nginx/mailcraft.tpl "$HESTIA"/data/templates/mail/nginx/mailcraft.stpl \
+	"$HESTIA"/data/templates/mail/nginx/default_mailcraft.tpl "$HESTIA"/data/templates/mail/nginx/default_mailcraft.stpl \
+	"$HESTIA"/data/templates/mail/apache2/mailcraft.tpl "$HESTIA"/data/templates/mail/apache2/mailcraft.stpl
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+# Logging
+$BIN/v-log-action "system" "Info" "Plugins" "MailCraft webmail client removed."
+log_event "$OK" "$ARGUMENTS"
+
+exit

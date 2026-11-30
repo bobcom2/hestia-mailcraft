@@ -1,0 +1,25 @@
+[Unit]
+Description=JMAP-to-IMAP proxy (for MailCraft webmail)
+After=network.target dovecot.service exim4.service
+
+[Service]
+User=jmapproxy
+Group=jmapproxy
+WorkingDirectory=/opt/jmap-proxy
+Environment=BASEURL=https://webmail.@DOMAIN@/jmap
+Environment=BLOB_DIR=/var/lib/jmap-proxy/blobs
+ExecStart=/opt/jmap-proxy/venv/bin/uvicorn server:app --host 127.0.0.1 --port 8790 --loop uvloop --log-level info --workers 1 --no-server-header --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/jmap-proxy
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

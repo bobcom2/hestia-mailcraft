@@ -1,0 +1,89 @@
+# MailCraft webmail and mailbox sharing for HestiaCP: install kit
+
+Everything needed to put this on a HestiaCP mail server, ready to copy over and install:
+
+- **MailCraft as a webmail client** of the panel: pick it for a mail domain and `webmail.<domain>`
+  opens it. MailCraft is included already built, with the changes it needs.
+- **Shared mailboxes and shared folders** between the accounts of a mail domain (read, manage,
+  send as), set on the mail account's page in the panel or, for one's own folders, in MailCraft.
+- **An organization contact list**: each mailbox can have its owner's name; MailCraft's Address
+  Book and Check Names search the mailboxes of the domain. The name can be the From name too.
+- In MailCraft: pictures in messages, an **Internal** tag for mail sent from inside, a
+  **Confidential** marking, folders that reach the server, mail kept in the browser between visits.
+
+## Install
+
+On the server, as root:
+
+```
+git clone <this repository> hestia-mailcraft
+cd hestia-mailcraft
+./install.sh --check            # says whether the server can take it; changes nothing
+./install.sh example.com        # example.com: one of the server's mail domains
+```
+
+Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client › MailCraft*.
+
+The server needs to reach pypi.org once, for the mail proxy's Python packages. Running
+`install.sh` again is safe: it puts the same files in place.
+
+### What it was tested on
+
+Ubuntu 22.04, HestiaCP 1.10.10, Dovecot 2.3, Exim 4.95, nginx in front of Apache: one server,
+where it was built, and where the installer was run again over the existing installation. **It
+has not been installed on a fresh second server yet**; treat the first one as a test, and keep a
+backup. `--check` refuses a server it wasn't made for (another mail server, Dovecot 2.4, no nginx).
+
+## What the installer does
+
+| Step | Puts | Undo |
+| --- | --- | --- |
+| Mail proxy | `/opt/jmap-proxy` (own user `jmapproxy`, port 8790 on localhost), `jmap-proxy.service`, `/etc/jmap-proxy`, `/var/lib/jmap-proxy`, `/var/log/jmap-proxy` | stop and disable the service, remove them |
+| Dovecot | four files in `/etc/dovecot/conf.d/` (`*jmap-proxy*`, `*shared-mailboxes*`) and `/etc/dovecot/virtual/` | remove them, reload Dovecot |
+| nginx | `/etc/nginx/conf.d/jmap-proxy.conf`, `/etc/nginx/jmap-proxy-banned.conf` | remove them after no domain uses MailCraft |
+| fail2ban | jail `jmap-proxy` (filter, action, `jail.d/jmap-proxy.local`) | remove the three files |
+| Sharing helper | `/usr/local/sbin/jmap-folder-share`, `jmap-share.socket` | disable the socket, remove them |
+| HestiaCP | `v-*` commands in `/usr/local/hestia/bin`, sections on the mail account pages, a line in `v-delete-mail-account`; `/opt/hestia-mail-shares` with an apt hook and a timer that put these back after HestiaCP updates | remove the hook and the timer first; HestiaCP's own files are in `/root/hestia-mailcraft-backup` |
+| MailCraft | `/opt/mailcraft-web`, mail templates `mailcraft`, `mailcraft` in `WEBMAIL_SYSTEM` | `v-delete-sys-mailcraft` |
+| Exim | two marked blocks in `/etc/exim4/exim4.conf.template` (checked by Exim before use) | `/opt/hestia-mail-shares/exim-internal.py --remove` |
+
+```
+/opt/hestia-mail-shares/reapply.py --status     # is everything still in place?
+```
+
+## Commands it adds
+
+| Command | Does |
+| --- | --- |
+| `v-add-mail-account-share`, `v-delete-mail-account-share`, `v-list-mail-account-shares` | Share a whole mailbox (read, manage, send) |
+| `v-add-mail-account-folder-share`, `v-delete-mail-account-folder-share`, `v-list-mail-account-folder-shares` | Share a single folder |
+| `v-add-mail-account-folder` | Make a folder in a mailbox on the server |
+| `v-rebuild-mail-account-shares` | Apply the shares again |
+| `v-change-mail-account-name`, `v-list-mail-account-name`, `v-rebuild-mail-directory` | Owner's name, contact list, From name |
+| `v-add-sys-mailcraft`, `v-delete-sys-mailcraft` | MailCraft among the webmail clients |
+
+## Limits to know
+
+- Sharing works between accounts of the same mail domain. The Inbox is not shared by itself
+  (share the whole mailbox).
+- Send-as is enforced by the mail proxy, not by Exim: another mail program signed in to the same
+  server is not held to it.
+- The Internal tag says a signed-in mailbox of the domain sent the message. The server makes no
+  SPF or DMARC check for it, and mail received before the install has no tag.
+- Confidential is a label (the `Sensitivity` header). It does not encrypt anything.
+- A newer HestiaCP may change the mail account pages so that the additions no longer fit. They
+  are then left out (the log says so) until this kit is updated; the commands keep working.
+
+## What is in here, and whose it is
+
+| Path | What | Licence |
+| --- | --- | --- |
+| `install.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
+| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.15.0 (commit `d64ba11`) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
+| `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
+| `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
+
+To build MailCraft yourself: apply `patches/mailcraft-hestia.patch` to MailCraft at that commit,
+run `trunk build --release` in `apps/mailcraft-web`, and put `mailcraft-account.js` before the
+program in the built `index.html`, with `await window.mailcraftSignedIn;` after the import (as in
+`files/opt/mailcraft-web/index.html`).

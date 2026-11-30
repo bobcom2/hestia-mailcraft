@@ -1,0 +1,848 @@
+diff --git a/apps/mailcraft-web/src/directory.rs b/apps/mailcraft-web/src/directory.rs
+new file mode 100644
+index 0000000..a83c44d
+--- /dev/null
++++ b/apps/mailcraft-web/src/directory.rs
+@@ -0,0 +1,53 @@
++// SPDX-FileCopyrightText: MailCraft contributors
++// SPDX-License-Identifier: MIT OR Apache-2.0
++//! The organisation's address list, in the browser (Hestia build): People's Address Book and Check
++//! Names, which the desktop asks an Exchange server for, are asked of the page that serves
++//! MailCraft, for the mailboxes of its own server. When the page offers
++//! `window.mailcraftDirectory(request)`, a function taking the request as JSON text
++//! ([`mailcraft_model::sync::EwsResolveRequest`]) and answering a promise of the result as JSON
++//! text ([`mailcraft_model::sync::EwsResolveResult`]), that is the window's
++//! [`Services::ews_resolve`]. What comes back is read as the type says, or it is an error.
++
++use mailcraft_model::sync::EwsResolveResult;
++use mailcraft_ui_egui::Services;
++use mailcraft_ui_egui::check_names::EwsResolveJob;
++use wasm_bindgen::{JsCast as _, JsValue};
++use wasm_bindgen_futures::JsFuture;
++
++/// Most characters of an answer that are read.
++const MAX_ANSWER: usize = 16 * 1024 * 1024;
++
++/// Give the window the page's address list, when the page has one.
++pub(crate) fn install(services: &mut Services, ctx: &egui::Context) {
++    let Some(window) = web_sys::window() else { return };
++    let Ok(hook) = js_sys::Reflect::get(&window, &JsValue::from_str("mailcraftDirectory")) else { return };
++    if !hook.is_function() {
++        return;
++    }
++    let hook = js_sys::Function::from(hook);
++    let ctx = ctx.clone();
++    services.ews_resolve = Some(Box::new(move |job: EwsResolveJob| {
++        let (tx, rx) = std::sync::mpsc::channel();
++        let (hook, ctx) = (hook.clone(), ctx.clone());
++        wasm_bindgen_futures::spawn_local(async move {
++            let account = job.request.account;
++            let result = match ask(&hook, &job).await {
++                Ok(result) => EwsResolveResult { account, ..result },
++                Err(error) => EwsResolveResult { account, error: Some(error), ..Default::default() },
++            };
++            let _ = tx.send(result);
++            ctx.request_repaint();
++        });
++        rx
++    }));
++}
++
++async fn ask(hook: &js_sys::Function, job: &EwsResolveJob) -> Result<EwsResolveResult, String> {
++    let failed = || "The address list couldn't be read".to_string();
++    let request = serde_json::to_string(&job.request).map_err(|_| failed())?;
++    let promise = hook.call1(&JsValue::NULL, &JsValue::from_str(&request)).map_err(|_| failed())?;
++    let promise: js_sys::Promise = promise.dyn_into().map_err(|_| failed())?;
++    let value = JsFuture::from(promise).await.map_err(|e| e.as_string().filter(|s| !s.is_empty() && s.len() <= 200).unwrap_or_else(failed))?;
++    let text = value.as_string().filter(|text| text.len() <= MAX_ANSWER).ok_or_else(failed)?;
++    serde_json::from_str::<EwsResolveResult>(&text).map_err(|_| failed())
++}
+diff --git a/apps/mailcraft-web/src/jmap.rs b/apps/mailcraft-web/src/jmap.rs
+index 6cc4036..2c1fd14 100644
+--- a/apps/mailcraft-web/src/jmap.rs
++++ b/apps/mailcraft-web/src/jmap.rs
+@@ -58,6 +58,9 @@ pub(crate) struct Hook {
+     /// The page's object itself, `this` of `secret`.
+     hook: JsValue,
+     accounts: Vec<PageAccount>,
++    /// (Hestia build.) The name mail from an account goes out under, for the accounts the page
++    /// gives one (`displayName`): address, name.
++    display_names: Vec<(String, String)>,
+     secret: Option<js_sys::Function>,
+ }
+ 
+@@ -81,8 +84,17 @@ impl Hook {
+                 })
+             })
+             .collect();
++        let display_names = list
++            .iter()
++            .flat_map(|list| list.iter().take(MAX_ACCOUNTS))
++            .filter_map(|entry| {
++                let text = |name: &str| field(&entry, name).and_then(|value| value.as_string()).map(|text| text.trim().to_string());
++                let name = text("displayName").filter(|name| !name.is_empty() && name.chars().count() <= 100 && !name.contains(|c: char| c.is_control()))?;
++                Some((text("email").filter(|email| !email.is_empty())?, name))
++            })
++            .collect();
+         let secret = field(&hook, "secret").and_then(|value| value.dyn_into::<js_sys::Function>().ok());
+-        Some(Hook { hook, accounts, secret })
++        Some(Hook { hook, accounts, display_names, secret })
+     }
+ 
+     /// Whether the page names accounts of its own.
+@@ -121,10 +133,19 @@ impl Hook {
+     /// the status bar (the log gets no address).
+     pub(crate) fn add_accounts(&self, app: &mut MailApp) {
+         for p in &self.accounts {
+-            if app.session.mailbox.accounts.iter().any(|a| a.email.trim().eq_ignore_ascii_case(&p.email)) {
++            let display = self.display_names.iter().find(|(email, _)| email.eq_ignore_ascii_case(&p.email)).map(|(_, name)| name.clone());
++            let here = app.session.mailbox.accounts.iter().find(|a| a.email.trim().eq_ignore_ascii_case(&p.email)).map(|a| (a.id, a.display_name.clone()));
++            if let Some((id, has)) = here {
++                // (The server's name for whose mailbox it is, when it says mail goes out under it.)
++                if let Some(name) = display.filter(|name| *name != has) {
++                    let _ = app.execute("account.edit", json!({"id": id, "displayName": name}));
++                }
+                 continue;
+             }
+             let mut params = json!({"email": p.email, "kind": "jmap", "jmap": {"session": p.session, "bearer": p.bearer}});
++            if let Some(name) = display {
++                params["displayName"] = json!(name);
++            }
+             if !p.name.is_empty() {
+                 params["name"] = json!(p.name);
+             }
+diff --git a/apps/mailcraft-web/src/main.rs b/apps/mailcraft-web/src/main.rs
+index d3f1565..446fc98 100644
+--- a/apps/mailcraft-web/src/main.rs
++++ b/apps/mailcraft-web/src/main.rs
+@@ -28,6 +28,10 @@ mod fetch;
+ #[cfg(target_arch = "wasm32")]
+ mod jmap;
+ #[cfg(target_arch = "wasm32")]
++mod pictures;
++#[cfg(target_arch = "wasm32")]
++mod directory;
++#[cfg(target_arch = "wasm32")]
+ mod web;
+ 
+ #[cfg(target_arch = "wasm32")]
+diff --git a/apps/mailcraft-web/src/pictures.rs b/apps/mailcraft-web/src/pictures.rs
+new file mode 100644
+index 0000000..61f8557
+--- /dev/null
++++ b/apps/mailcraft-web/src/pictures.rs
+@@ -0,0 +1,53 @@
++// SPDX-FileCopyrightText: MailCraft contributors
++// SPDX-License-Identifier: MIT OR Apache-2.0
++//! Pictures on the web, in the browser (Hestia build). A page can't fetch a picture from another
++//! site and read its bytes (the browser's same-origin rule), so the page that serves MailCraft
++//! fetches it through its own server: when it offers `window.mailcraftPicture(url)`, a function
++//! answering a promise of the picture's bytes (an `ArrayBuffer`), that is the window's
++//! [`Services::pictures`], and a message's pictures are offered as on the desktop. Where the
++//! address leads is the server's to check; what comes back is held to the same size here.
++
++use mailcraft_ui_egui::Services;
++use wasm_bindgen::{JsCast as _, JsValue};
++use wasm_bindgen_futures::JsFuture;
++
++/// Most bytes taken for one picture, as on the desktop (`mailcraft_net::pictures::MAX_BYTES`).
++const MAX_BYTES: u32 = 8 * 1024 * 1024;
++
++/// Give the window the page's picture fetcher, when the page has one.
++pub(crate) fn install(services: &mut Services, ctx: &egui::Context) {
++    let Some(window) = web_sys::window() else { return };
++    let Ok(hook) = js_sys::Reflect::get(&window, &JsValue::from_str("mailcraftPicture")) else { return };
++    if !hook.is_function() {
++        return;
++    }
++    let hook = js_sys::Function::from(hook);
++    let ctx = ctx.clone();
++    services.pictures = Some(Box::new(move |url: String| {
++        let (tx, rx) = std::sync::mpsc::channel();
++        let (hook, ctx) = (hook.clone(), ctx.clone());
++        wasm_bindgen_futures::spawn_local(async move {
++            let _ = tx.send(fetch(&hook, &url).await);
++            ctx.request_repaint();
++        });
++        rx
++    }));
++}
++
++async fn fetch(hook: &js_sys::Function, url: &str) -> Result<Vec<u8>, String> {
++    let failed = || "the picture couldn't be downloaded".to_string();
++    let promise = hook.call1(&JsValue::NULL, &JsValue::from_str(url)).map_err(|_| failed())?;
++    let promise: js_sys::Promise = promise.dyn_into().map_err(|_| failed())?;
++    let value = JsFuture::from(promise).await.map_err(|e| e.as_string().filter(|s| !s.is_empty() && s.len() <= 200).unwrap_or_else(failed))?;
++    if !value.is_instance_of::<js_sys::ArrayBuffer>() {
++        return Err(failed());
++    }
++    let bytes = js_sys::Uint8Array::new(&value);
++    if bytes.length() == 0 {
++        return Err(failed());
++    }
++    if bytes.length() > MAX_BYTES {
++        return Err("the picture is too large".into());
++    }
++    Ok(bytes.to_vec())
++}
+diff --git a/apps/mailcraft-web/src/web.rs b/apps/mailcraft-web/src/web.rs
+index 25ee8a4..f526dd3 100644
+--- a/apps/mailcraft-web/src/web.rs
++++ b/apps/mailcraft-web/src/web.rs
+@@ -60,6 +60,8 @@ pub fn start() {
+                     let build: mailcraft_ui_egui::opening::Build = Box::new(move |arrival| {
+                         let mut services = services(build_inbox, ctx.clone());
+                         crate::jmap::install(&mut services, &ctx, hook.clone());
++                        crate::pictures::install(&mut services, &ctx);
++                        crate::directory::install(&mut services, &ctx);
+                         let mut session = Session::new(arrival.mailbox);
+                         // The browser trusts no certification authority for mail (#30): handed in as
+                         // none, so that its signers say so, not that they are still being read.
+diff --git a/crates/engine/src/cmd/compose.rs b/crates/engine/src/cmd/compose.rs
+index 481db69..aeec67e 100644
+--- a/crates/engine/src/cmd/compose.rs
++++ b/crates/engine/src/cmd/compose.rs
+@@ -96,6 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
+             .when_writing(needs_compose)
+             .params(r#"{"days": 1-365 | "at": number | "YYYY-MM-DDTHH:MM", or "clear": true} — remind me if nobody replies: once the message has gone, after that many days (or at that time), if nobody it went to has replied in its conversation by then, a reminder is raised and the message flagged; a reply is noticed when the time comes, and then there is no reminder. Kept on this computer only"#),
+         CommandSpec::new("compose.highImportance", "High Importance", "Message › Tags", high_importance).pure().when_writing(needs_compose),
++        CommandSpec::new("compose.confidential", "Confidential", "Message › Tags", confidential).pure().when_writing(needs_compose),
+         CommandSpec::new("compose.lowImportance", "Low Importance", "Message › Tags", low_importance).pure().when_writing(needs_compose),
+         CommandSpec::new("compose.send", "Send", "Message", send)
+             .key("Mod+Enter / Alt+S")
+@@ -1270,6 +1271,7 @@ fn reopened(s: &Session, m: &Message) -> Compose {
+         // A reminder kept with a draft is "if nobody replies" for the days it was given as, or the time.
+         follow_up: m.follow_up.filter(|f| f.if_no_reply).map(|f| if f.days > 0 { FollowUpPlan::Days(f.days) } else { FollowUpPlan::At(f.at) }),
+         read_receipt: asked_receipt(m),
++        confidential: m.sensitivity() == mailcraft_model::Sensitivity::Confidential,
+         send_at: m.send_at,
+         in_reply_to: m.in_reply_to.clone(),
+         references: m.references.clone(),
+@@ -1809,6 +1811,14 @@ fn toggle_importance(s: &mut Session, level: Importance) -> CmdResult {
+     Ok(json!({"importance": c.importance}))
+ }
+ 
++/// (Hestia build.) Confidential: on or off for the message being written.
++fn confidential(s: &mut Session, _: &Value) -> CmdResult {
++    let c = compose_mut(s)?;
++    c.confidential = !c.confidential;
++    c.dirty = true;
++    Ok(json!({"confidential": c.confidential}))
++}
++
+ fn high_importance(s: &mut Session, _: &Value) -> CmdResult {
+     toggle_importance(s, Importance::High)
+ }
+@@ -1875,6 +1885,7 @@ fn build_as(s: &Session, c: &Compose, strict: bool, message_id: Option<&str>) ->
+         read: true,
+         importance: c.importance,
+         read_receipt: c.read_receipt,
++        headers: if c.confidential { vec![("Sensitivity".to_string(), "Company-Confidential".to_string())] } else { Vec::new() },
+         follow_up: c.follow_up.map(|plan| {
+             let (at, days) = match plan {
+                 FollowUpPlan::Days(d) => (now.saturating_add(i64::from(d).saturating_mul(86_400)), d),
+diff --git a/crates/engine/src/cmd/ews_mail.rs b/crates/engine/src/cmd/ews_mail.rs
+index 57568b0..005950b 100644
+--- a/crates/engine/src/cmd/ews_mail.rs
++++ b/crates/engine/src/cmd/ews_mail.rs
+@@ -143,7 +143,14 @@ fn named_account(s: &Session, v: &Value) -> Result<Id, CmdError> {
+ /// Whether `account` is an Exchange server account whose server can be asked (for its address
+ /// list, People's Address Book).
+ pub fn has_address_list(mb: &Mailbox, account: Id) -> bool {
+-    ews_account(mb, account).is_ok()
++    ews_account(mb, account).is_ok() || jmap_directory_account(mb, account).is_some()
++}
++
++/// (Hestia build.) The JMAP account whose organisation's address list the host can ask its page
++/// for: the first one, which is the owner's own mailbox (the mailboxes shared with them come
++/// after it, and are the same organisation's).
++fn jmap_directory_account(mb: &Mailbox, account: Id) -> Option<&Account> {
++    mb.accounts.iter().find(|a| a.kind == AccountKind::Jmap).filter(|a| a.id == account)
+ }
+ 
+ /// The account `account` and the server it is reached at, when it is an Exchange server account
+@@ -322,7 +329,8 @@ pub fn ews_resolve_request(s: &Session, texts: &[String]) -> Result<EwsResolveRe
+ /// What the address list of the Exchange server account `account` is asked for `texts` (People's
+ /// Address Book: what the owner searches for).
+ pub fn ews_resolve_request_for(s: &Session, account: Id, texts: &[String]) -> Result<EwsResolveRequest, CmdError> {
+-    let (a, server) = ews_account(&s.mailbox, account)?;
++    let directory = jmap_directory_account(&s.mailbox, account);
++    let ews = if directory.is_none() { Some(ews_account(&s.mailbox, account)?) } else { None };
+     let mut asked: Vec<String> = Vec::new();
+     for text in texts {
+         let text = one_line(text, MAX_RESOLVE_TEXT);
+@@ -330,6 +338,11 @@ pub fn ews_resolve_request_for(s: &Session, account: Id, texts: &[String]) -> Re
+             asked.push(text);
+         }
+     }
++    if let Some(a) = directory {
++        let url = a.jmap.as_ref().map(|server| server.session.clone()).unwrap_or_default();
++        return Ok(EwsResolveRequest { account, email: a.email.clone(), url, texts: asked, ..Default::default() });
++    }
++    let Some((a, server)) = ews else { return Err(fail("the account has no address list")) };
+     Ok(EwsResolveRequest {
+         account,
+         email: a.email.clone(),
+diff --git a/crates/engine/src/cmd/folder.rs b/crates/engine/src/cmd/folder.rs
+index b577190..03f2b82 100644
+--- a/crates/engine/src/cmd/folder.rs
++++ b/crates/engine/src/cmd/folder.rs
+@@ -59,6 +59,30 @@ pub fn favorites_from_server(s: &Session, account: Id) -> bool {
+     !s.prefs.own_favorites && s.mailbox.favorites_from_server.iter().any(|list| list.account == account)
+ }
+ 
++/// (Hestia: folders of another mailbox shared one by one.) The standard folders that stand for
++/// nothing: those of a JMAP account whose server has folders but no Inbox. Such an account is
++/// the folders shared and nothing else, so the Inbox, Drafts, Sent Items, Outbox… this mailbox
++/// keeps for every account have nothing there, and are listed nowhere: not in the folder pane,
++/// not under Favorites, not among every account's in All Accounts.
++pub fn standing_for_nothing(mb: &mailcraft_model::Mailbox) -> HashSet<Id> {
++    let mut on_server: HashMap<Id, (bool, bool)> = HashMap::new();
++    for f in mb.folders.iter().filter(|f| f.server.is_some()) {
++        let has = on_server.entry(f.account).or_default();
++        has.0 = true;
++        has.1 |= f.kind == FolderKind::Inbox;
++    }
++    let only: HashSet<Id> = mb
++        .accounts
++        .iter()
++        .filter(|a| a.kind == mailcraft_model::AccountKind::Jmap && on_server.get(&a.id) == Some(&(true, false)))
++        .map(|a| a.id)
++        .collect();
++    if only.is_empty() {
++        return HashSet::new();
++    }
++    mb.folders.iter().filter(|f| f.server.is_none() && f.kind != FolderKind::Custom && only.contains(&f.account)).map(|f| f.id).collect()
++}
++
+ /// The folders the pane lists under Favorites, in its order: for each account whose Favorites
+ /// come from its server, that list in the server's order; then the folders marked as favourites
+ /// here of every other account, as they always were. The marks of an account whose list comes
+@@ -86,6 +110,10 @@ fn all_favorites(s: &Session) -> Vec<Id> {
+     // In the order the owner put them in (#1514); those without a place after them, as they were.
+     own.sort_by_key(|f| f.favorite_place.unwrap_or(u32::MAX));
+     out.extend(own.into_iter().map(|f| f.id));
++    let nothing = standing_for_nothing(&s.mailbox);
++    if !nothing.is_empty() {
++        out.retain(|id| !nothing.contains(id));
++    }
+     out
+ }
+ 
+diff --git a/crates/engine/src/sender_warnings.rs b/crates/engine/src/sender_warnings.rs
+index 1ae4284..2653d25 100644
+--- a/crates/engine/src/sender_warnings.rs
++++ b/crates/engine/src/sender_warnings.rs
+@@ -320,6 +320,26 @@ impl Session {
+     /// The sender warnings of `m` (`mailcraft_model::sender_warnings`): with its links looked at
+     /// when `links` is set and its body is here. Worked out once and kept, until the message, or
+     /// what they are measured against (the contacts, Sent Items, the owner's accounts), changes.
++    /// (Hestia build.) Whether `m` came from inside the owner's organisation: its sender's
++    /// domain is one of the organisation's, the organisation's mail server marked it as sent by
++    /// one of its signed-in mailboxes (`X-Hestia-Internal`: that server takes the mark off all
++    /// other mail, so a sender can't write it), and nothing at all is said against the sender.
++    /// Never for the owner's own Sent Items, Drafts or Outbox.
++    pub fn sender_internal(&mut self, m: &Message) -> bool {
++        let kind = self.mailbox.folder(m.folder).map(|f| f.kind);
++        if matches!(kind, Some(FolderKind::Sent | FolderKind::Drafts | FolderKind::Outbox)) {
++            return false;
++        }
++        if !m.has_header("X-Hestia-Internal") || !self.sender_warnings(m, false).is_empty() {
++            return false;
++        }
++        let Some(domain) = sender_warnings::sender_domain(&m.from.email) else { return false };
++        let mut checks = std::mem::take(&mut self.sender_checks);
++        let inside = checks.facts().is_inside(&domain);
++        self.sender_checks = checks;
++        inside
++    }
++
+     pub fn sender_warnings(&mut self, m: &Message, links: bool) -> Arc<Vec<Warning>> {
+         let mut checks = std::mem::take(&mut self.sender_checks);
+         checks.known.update(self);
+diff --git a/crates/engine/src/session.rs b/crates/engine/src/session.rs
+index 65e0fad..969a1d7 100644
+--- a/crates/engine/src/session.rs
++++ b/crates/engine/src/session.rs
+@@ -779,6 +779,10 @@ pub struct Compose {
+     /// Request a Read Receipt: the message asks for one, to its sender (`compose.readReceipt`).
+     #[serde(skip_serializing_if = "std::ops::Not::not")]
+     pub read_receipt: bool,
++    /// (Hestia build.) Confidential (`compose.confidential`): the message says so of itself
++    /// (`Sensitivity: Company-Confidential`), and a program that reads it shows that.
++    #[serde(skip_serializing_if = "std::ops::Not::not")]
++    pub confidential: bool,
+     /// Delay Delivery (#950, `compose.delay`): the message is not sent before this time (seconds
+     /// since 1970). A time that has passed by the time of Send is no delay.
+     #[serde(skip_serializing_if = "Option::is_none")]
+diff --git a/crates/engine/src/unified.rs b/crates/engine/src/unified.rs
+index dc53c1c..72b25a4 100644
+--- a/crates/engine/src/unified.rs
++++ b/crates/engine/src/unified.rs
+@@ -15,7 +15,8 @@ pub const KINDS: [FolderKind; 5] = [FolderKind::Inbox, FolderKind::Drafts, Folde
+ /// The folders of `kind` the list shows: each account's top-level one, shared mailboxes' too, in
+ /// the folder pane's order.
+ pub fn folders(mb: &Mailbox, kind: FolderKind) -> Vec<Id> {
+-    mb.accounts_in_order().into_iter().filter_map(|a| mb.folder_of_kind(a.id, kind)).collect()
++    let nothing = crate::cmd::folder::standing_for_nothing(mb);
++    mb.accounts_in_order().into_iter().filter_map(|a| mb.folder_of_kind(a.id, kind)).filter(|id| !nothing.contains(id)).collect()
+ }
+ 
+ /// Whether the folder pane offers All Accounts: two mailboxes at least (accounts, or an account
+diff --git a/crates/model/src/headers.rs b/crates/model/src/headers.rs
+index f891554..f68f977 100644
+--- a/crates/model/src/headers.rs
++++ b/crates/model/src/headers.rs
+@@ -53,6 +53,9 @@ pub const WORKING: &[&str] = &[
+     // too, #566).
+     "Sender",
+     "Sensitivity",
++    // (Hestia build.) The mark the organisation's own mail server puts on mail one of its
++    // signed-in mailboxes sent, and takes off everything else (`Session::sender_internal`).
++    "X-Hestia-Internal",
+     // An automatic reply, an out-of-office one say (a rule's condition, #566; one in a block kept
+     // before is read there too, `Message::is_automatic_reply`).
+     "Auto-Submitted",
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 97a67bf..4c016ab 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -41,6 +41,8 @@ pub enum Dialog {
+     /// Move Items or Copy Items (#1176): the folder for Move to Folder or Copy to Folder, when
+     /// it was run without one; runs `mail.move` or `mail.copy`.
+     MoveItems(crate::move_items::MoveItems),
++    /// Share Folder (Hestia build): who a folder is shared with on its server.
++    ShareFolder(crate::share_folder::ShareFolder),
+     /// Add Reminder on the selected messages, or Follow Up › Choose a date… in the message being
+     /// written (#948); runs `mail.reminder` or `compose.followUp`.
+     AddReminder(crate::reminder_dialog::AddReminder),
+@@ -314,6 +316,7 @@ impl Dialog {
+             Dialog::Folder { .. } => "folder",
+             Dialog::GoToDate { .. } => "goToDate",
+             Dialog::MoveItems(d) => d.name(),
++            Dialog::ShareFolder(d) => d.name(),
+             Dialog::AddReminder(d) => d.name(),
+             Dialog::ReplyTo { .. } => "replyTo",
+             Dialog::SendLater(d) => d.name(),
+@@ -2501,6 +2504,11 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
+             let open = window(ctx, d.title(), 400.0, |ui| outcome = d.ui(ui, app, &t, enter));
+             close |= !open || matches!(outcome, crate::move_items::Outcome::Close);
+         }
++        Dialog::ShareFolder(d) => {
++            let mut done = false;
++            let open = window(ctx, "Share Folder", 460.0, |ui| done = d.ui(ui, &t, enter));
++            close |= !open || done;
++        }
+         Dialog::AddReminder(d) => {
+             let mut outcome = crate::reminder_dialog::Outcome::Open;
+             let title = if d.target == crate::reminder_dialog::Target::Composing { tl!("Follow Up") } else { tl!("Add Reminder") };
+diff --git a/crates/ui-egui/src/ews_mail.rs b/crates/ui-egui/src/ews_mail.rs
+index 379bd07..1ab2e4f 100644
+--- a/crates/ui-egui/src/ews_mail.rs
++++ b/crates/ui-egui/src/ews_mail.rs
+@@ -64,6 +64,11 @@ impl MailApp {
+     /// the one typed this session, or else the one the operating system was asked to remember (what
+     /// the background read of the store brought, never the store itself, #613).
+     pub(crate) fn ews_secret(&self, account: Id) -> Option<String> {
++        // (Hestia build: a JMAP account's address list is the hosting page's, which signed the
++        // owner in itself. Nothing is handed over.)
++        if self.session.mailbox.account(account).is_some_and(|a| a.kind == mailcraft_model::AccountKind::Jmap) {
++            return Some(String::new());
++        }
+         let account = self.ews_credential_account(account);
+         if let Some(typed) = self.passwords.get(&account) {
+             return Some(typed.clone());
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 377b8a7..e103620 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -202,6 +202,7 @@ pub mod motion;
+ mod motion_tests;
+ mod move_contacts;
+ mod move_items;
++mod share_folder;
+ #[cfg(test)]
+ mod move_items_tests;
+ pub mod nav;
+@@ -1211,6 +1212,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
+         r#"{"name": string (signature; or "account": number for its default)} — desktop owner only; opens the system file picker"#,
+     ),
+     ("ui.tab", "Show Ribbon Tab", "Ribbon", r#"{"tab": "Home"|"Send / Receive"|"Folder"|"View"|"Help"}"#),
++    ("ui.shareFolder", "Share Folder", "Folder › Share", "{}"),
+     ("ui.backstage", "File", "Ribbon", r#"{"value"?: bool, "page"?: "info"|"open"|"options"|"about"}"#),
+     ("ui.collapseRibbon", "Collapse the Ribbon", "Ribbon", r#"{"value"?: bool}"#),
+     ("ui.ribbonMode", "Ribbon Layout", "View › Layout", r#"{"value": "simplified"|"classic"}"#),
+@@ -2495,6 +2497,37 @@ impl MailApp {
+         }
+     }
+ 
++    /// Share Folder (Hestia): hand the folder in view to the page that hosts the browser build,
++    /// `window.mailcraftShareFolder(json)`, which asks who to share it with and has its server
++    /// do it. What it is told: the account's address, the folder's names from the top, the
++    /// server's id of it (none for a folder the server hasn't got) and its kind.
++    fn share_folder(&mut self) -> Result<Value, String> {
++        let mb = &self.session.mailbox;
++        let Some(folder) = mb.folder(self.session.view.folder) else { return Err("No folder is open".into()) };
++        let email = mb.account(folder.account).map(|a| a.email.clone()).unwrap_or_default();
++        let mut path: Vec<String> = vec![folder.name.clone()];
++        let mut at = folder.parent;
++        while let Some(parent) = at.and_then(|id| mb.folder(id)) {
++            if path.len() >= 20 {
++                break;
++            }
++            path.push(parent.name.clone());
++            at = parent.parent;
++        }
++        path.reverse();
++        let detail = json!({
++            "email": email,
++            "path": path,
++            "server": folder.server.as_ref().map(|s| s.id.clone()),
++            "kind": format!("{:?}", folder.kind).to_lowercase(),
++        })
++        .to_string();
++        let place = path.join(" › ");
++        let dialog = share_folder::ShareFolder::open(place, &detail)?;
++        self.set_dialog(Some(dialogs::Dialog::ShareFolder(dialog)));
++        Ok(json!({}))
++    }
++
+     /// Put `next` in place of the dialog that is open. A dialog a compose window opened stays
+     /// that window's only until the dialog is replaced: the window that opened this one claims it
+     /// afterwards ([`windows::compose_window`]), and any other replacement is the main window's,
+@@ -2975,6 +3008,7 @@ impl MailApp {
+             "ui.confirmServers" => self.confirm_servers(),
+             "ui.dismissSettingsNotice" => settings_notice::dismiss(self),
+             "ui.dismissSoftwareNotice" => software::dismiss(self),
++            "ui.shareFolder" => self.share_folder(),
+             "ui.tab" => {
+                 let Some(tab) = s("tab") else { return Some(Err("missing `tab`".into())) };
+                 if tab == "File" {
+diff --git a/crates/ui-egui/src/nav.rs b/crates/ui-egui/src/nav.rs
+index 867e892..251e3e7 100644
+--- a/crates/ui-egui/src/nav.rs
++++ b/crates/ui-egui/src/nav.rs
+@@ -296,7 +296,15 @@ fn visible(mailbox: &Mailbox, folded: &[Id], account: Id) -> Vec<(Folder, usize,
+ /// folders however many accounts there are, each list in the order the pane shows it.
+ fn trees(mailbox: &Mailbox, wanted: impl Fn(Id) -> bool) -> HashMap<Id, Tree<'_>> {
+     let mut trees: HashMap<Id, Tree> = HashMap::new();
++    // (Hestia: folders of another mailbox shared one by one.) A JMAP account whose server has
++    // folders but no Inbox is those folders and nothing else: the standard folders this mailbox
++    // keeps for every account (Inbox, Drafts, Sent Items, Outbox…) have nothing there to stand
++    // for, and aren't listed.
++    let nothing = mailcraft_engine::cmd::folder::standing_for_nothing(mailbox);
+     for f in mailbox.folders.iter().filter(|f| wanted(f.account)) {
++        if nothing.contains(&f.id) {
++            continue;
++        }
+         trees.entry(f.account).or_default().entry(f.parent).or_default().push(f);
+     }
+     for tree in trees.values_mut() {
+diff --git a/crates/ui-egui/src/reading.rs b/crates/ui-egui/src/reading.rs
+index d58ccac..742804e 100644
+--- a/crates/ui-egui/src/reading.rs
++++ b/crates/ui-egui/src/reading.rs
+@@ -564,7 +564,13 @@ fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictur
+                     const TAG_GAP: f32 = 6.0;
+                     let room = ui.available_width();
+                     let external = warnings::external(app, m);
+-                    let tag_room = if external { warnings::external_tag_width(ui, &t) + TAG_GAP } else { 0.0 };
++                    // (Hestia build: Internal beside a sender of the organisation, Confidential on a
++                    // message marked so.)
++                    let internal = !external && warnings::internal(app, m);
++                    let marked_confidential = m.sensitivity() == mailcraft_model::Sensitivity::Confidential;
++                    let tag_room = if external { warnings::external_tag_width(ui, &t) + TAG_GAP } else { 0.0 }
++                        + if internal { warnings::word_tag_width(ui, &t, "Internal") + TAG_GAP } else { 0.0 }
++                        + if marked_confidential { warnings::word_tag_width(ui, &t, "Confidential") + TAG_GAP } else { 0.0 };
+                     let has_address = !m.from.name.is_empty();
+                     let looks_like_address = mailcraft_model::confusables::as_seen(&m.from.name, 1_000).contains('@');
+                     let name = egui::RichText::new(m.from.display().to_string()).font(semibold(13.0)).color(if looks_like_address {
+@@ -599,6 +605,14 @@ fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictur
+                                 app.hit.add("externalTag", m.id, tag.rect);
+                             }
+                         }
++                        if internal {
++                            ui.add_space(TAG_GAP);
++                            warnings::word_tag(ui, &t, "Internal", "This message came from inside your organisation.", Some(t.green));
++                        }
++                        if marked_confidential {
++                            ui.add_space(TAG_GAP);
++                            warnings::word_tag(ui, &t, "Confidential", "The sender marked this message as confidential.", Some(t.red));
++                        }
+                     };
+ 
+                     if address_on_own_line {
+diff --git a/crates/ui-egui/src/reading/warnings.rs b/crates/ui-egui/src/reading/warnings.rs
+index 527de88..23ebef2 100644
+--- a/crates/ui-egui/src/reading/warnings.rs
++++ b/crates/ui-egui/src/reading/warnings.rs
+@@ -272,6 +272,37 @@ pub(super) fn external_tag(ui: &mut Ui, t: &Tokens) -> egui::Response {
+         .on_hover_text(tl!("This message came from outside your organisation."))
+ }
+ 
++/// (Hestia build.) A tag like the External one, with another word: Internal for a sender of the
++/// owner's organisation, Confidential for a message that says so of itself.
++pub(super) fn word_tag_width(ui: &Ui, t: &Tokens, word: &str) -> f32 {
++    ui.painter().layout_no_wrap(word.to_string(), regular(10.5), t.text_dim).size().x + 8.0 + 2.0 + 6.0 + ui.spacing().item_spacing.x
++}
++
++pub(super) fn word_tag(ui: &mut Ui, t: &Tokens, word: &str, tip: &str, hue: Option<egui::Color32>) -> egui::Response {
++    egui::Frame::NONE
++        .stroke(egui::Stroke::new(1.0, hue.unwrap_or(t.border_strong)))
++        .corner_radius(3.0)
++        .inner_margin(egui::Margin { left: 4, right: 4, top: 0, bottom: 0 })
++        .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(word).font(regular(10.5)).color(hue.unwrap_or(t.text_dim))).selectable(false)))
++        .response
++        .on_hover_text(tip)
++}
++
++/// Whether `m` came from inside the owner's organisation (worked out once for a message, while
++/// it is the one shown).
++pub(super) fn internal(app: &mut MailApp, m: &Message) -> bool {
++    thread_local! {
++        static LAST: std::cell::RefCell<Option<(mailcraft_model::Id, String, u64, bool)>> = const { std::cell::RefCell::new(None) };
++    }
++    let rev = app.session.rev();
++    if let Some(known) = LAST.with(|last| last.borrow().as_ref().filter(|(id, from, at, _)| *id == m.id && *from == m.from.email && *at == rev).map(|l| l.3)) {
++        return known;
++    }
++    let inside = app.session.sender_internal(m);
++    LAST.with(|last| *last.borrow_mut() = Some((m.id, m.from.email.clone(), rev, inside)));
++    inside
++}
++
+ /// Whether `m`'s row in the list wears the warning mark: a warning, not a caution (the server
+ /// says its checks failed, its name hides another address, or it names a brand whose domains
+ /// the sender's isn't one of). Worked out for the rows on screen, without reading bodies.
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 4bf08ed..1ef2ae7 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -927,6 +927,7 @@ pub(crate) const FONT_SIZES: [u8; 12] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 2
+ fn message(app: &MailApp) -> Tab {
+     let importance = app.session.compose.as_ref().map(|c| c.importance);
+     let read_receipt = app.session.compose.as_ref().is_some_and(|c| c.read_receipt);
++    let confidential = app.session.compose.as_ref().is_some_and(|c| c.confidential);
+     let delayed = crate::send_later::delay_is_on(app);
+     let look = look_now(app);
+     let painting = app.session.doc().is_some_and(|(b, _)| b.painter().is_some());
+@@ -983,6 +984,9 @@ fn message(app: &MailApp) -> Tab {
+                 Item::small("lowImportance", "Low Importance", "Low Importance", "compose.lowImportance", no())
+                     .checked(importance == Some(Importance::Low))
+                     .at(4, 4),
++                Item::small("lock", "Confidential", "Mark the message as confidential", "compose.confidential", no())
++                    .checked(confidential)
++                    .at(4, 4),
+                 Item::small("reply", "Direct Replies To", "Have replies sent to other addresses", "compose.replyTo", no()).at(4, 6),
+                 Item::small("read", "Request a Read Receipt", "Ask to be told when the message is read", "compose.readReceipt", no())
+                     .checked(read_receipt)
+@@ -993,7 +997,7 @@ fn message(app: &MailApp) -> Tab {
+         .classic_rows(&[
+             &["compose.highImportance", "compose.readReceipt"],
+             &["compose.lowImportance", "compose.replyTo"],
+-            &["composeFollowUp", "compose.delay"],
++            &["composeFollowUp", "compose.delay", "compose.confidential"],
+         ]),
+         g(
+             "Format",
+@@ -1202,6 +1206,8 @@ fn folder(app: &MailApp) -> Tab {
+                 Item::big("delete", "Delete\nFolder", "folder.delete", no()).at(1, 2),
+             ],
+         ),
++        // (Hestia: the page that hosts the browser build shares the folder on its server.)
++        g("Share", vec![Item::big("people", "Share\nFolder", "ui.shareFolder", no()).at(1, 2)]),
+         g(
+             "Clean Up",
+             vec![
+diff --git a/crates/ui-egui/src/share_folder.rs b/crates/ui-egui/src/share_folder.rs
+new file mode 100644
+index 0000000..8ebc24d
+--- /dev/null
++++ b/crates/ui-egui/src/share_folder.rs
+@@ -0,0 +1,186 @@
++// SPDX-FileCopyrightText: MailCraft contributors
++// SPDX-License-Identifier: MIT OR Apache-2.0
++//! Share Folder (Hestia build): who a folder of the owner's mailbox is shared with on its server,
++//! and sharing it. The window is drawn here; the server is the hosting page's to talk to. Opening
++//! hands the page the folder (`window.mailcraftShareFolder(json)`), each change is asked of it
++//! (`window.mailcraftShareAction(json)`), and what it knows comes back as
++//! `window.mailcraftShareState`, a JSON text read every frame the dialog is drawn:
++//!
++//! `{"status": "loading" | "ready" | "busy" | "error", "domain"?: string,
++//!   "shares"?: [{"address": string, "access": "read" | "manage"}],
++//!   "message"?: string, "bad"?: bool}`
++//!
++//! `error` is something the dialog can't get past (not the owner's own mailbox, the Inbox, a
++//! folder the server hasn't got); `message` with `bad` is what the last change failed with.
++
++use egui::{Ui, vec2};
++use serde_json::{Value, json};
++
++use crate::theme::Tokens;
++use crate::widgets::primary_button;
++
++/// Most characters of the address box.
++const ADDRESS_MAX: usize = 320;
++/// Most shares listed, whatever the page says.
++const SHARES_MAX: usize = 200;
++
++/// The dialog's state: what the page is told of the folder, and what is being typed.
++#[derive(Clone, Debug, PartialEq)]
++pub struct ShareFolder {
++    /// The folder, as the owner reads it ("Projects › 2026").
++    place: String,
++    address: String,
++    manage: bool,
++}
++
++impl ShareFolder {
++    /// Open it on a folder: `detail` is what the page is handed. An error when the page shares
++    /// no folders.
++    pub fn open(place: String, detail: &str) -> Result<ShareFolder, String> {
++        host::call("mailcraftShareFolder", detail)?;
++        Ok(ShareFolder { place, address: String::new(), manage: false })
++    }
++
++    /// The name `ui.inspect` reports.
++    pub fn name(&self) -> &'static str {
++        "shareFolder"
++    }
++
++    /// The dialog's body. Answers whether it is to close. `enter` is the frame's Enter.
++    pub fn ui(&mut self, ui: &mut Ui, t: &Tokens, enter: bool) -> bool {
++        let state = host::state();
++        let status = state.get("status").and_then(Value::as_str).unwrap_or("loading").to_string();
++        let message = state.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
++        let bad = state.get("bad").and_then(Value::as_bool).unwrap_or(false);
++        let domain = state.get("domain").and_then(Value::as_str).unwrap_or_default().to_string();
++        let mut close = false;
++
++        ui.label(egui::RichText::new(self.place.as_str()).strong());
++        if status == "error" {
++            ui.label(egui::RichText::new(if message.is_empty() { "This folder can't be shared." } else { message.as_str() }).color(t.red));
++            crate::dialogs::button_row(ui, |ui| close = ui.add(egui::Button::new("Close").min_size(vec2(72.0, 26.0))).clicked());
++            return close || enter;
++        }
++        if status == "loading" {
++            ui.label(egui::RichText::new("Asking the server who it is shared with…").color(t.text_dim));
++            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
++            crate::dialogs::button_row(ui, |ui| close = ui.add(egui::Button::new("Close").min_size(vec2(72.0, 26.0))).clicked());
++            return close;
++        }
++        let busy = status == "busy";
++        if busy {
++            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
++        }
++
++        // Who has it now: what they may do, changed with a click, and taking it back
++        ui.label(egui::RichText::new("Shared with").color(t.text_dim));
++        let shares: Vec<(String, bool)> = state
++            .get("shares")
++            .and_then(Value::as_array)
++            .map(|list| {
++                list.iter()
++                    .take(SHARES_MAX)
++                    .filter_map(|s| {
++                        let address = s.get("address")?.as_str()?.chars().filter(|c| !c.is_control()).take(ADDRESS_MAX).collect::<String>();
++                        Some((address, s.get("access").and_then(Value::as_str) == Some("manage")))
++                    })
++                    .collect()
++            })
++            .unwrap_or_default();
++        let mut change: Option<(String, &'static str)> = None;
++        if shares.is_empty() {
++            ui.label("Nobody yet.");
++        }
++        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
++            for (address, manage) in &shares {
++                ui.horizontal(|ui| {
++                    ui.add_enabled_ui(!busy, |ui| {
++                        if ui.add(egui::Button::new("Remove").min_size(vec2(64.0, 22.0))).clicked() {
++                            change = Some((address.clone(), "none"));
++                        }
++                        if ui.selectable_label(!*manage, "Read only").clicked() && *manage {
++                            change = Some((address.clone(), "read"));
++                        }
++                        if ui.selectable_label(*manage, "Read and manage").clicked() && !*manage {
++                            change = Some((address.clone(), "manage"));
++                        }
++                    });
++                    ui.label(address.as_str());
++                });
++            }
++        });
++
++        ui.separator();
++        // Someone new
++        ui.label(egui::RichText::new("Share it with").color(t.text_dim));
++        let hint = if domain.is_empty() { "Their address".to_string() } else { format!("A mailbox at {domain}") };
++        let resp = ui.add_enabled(
++            !busy,
++            egui::TextEdit::singleline(&mut self.address).hint_text(hint).char_limit(ADDRESS_MAX).desired_width(f32::INFINITY),
++        );
++        let resp = crate::text_menu::field(resp);
++        ui.horizontal(|ui| {
++            ui.radio_value(&mut self.manage, false, "Read only");
++            ui.radio_value(&mut self.manage, true, "Read and manage (mark, file, move and delete its mail)");
++        });
++        if !message.is_empty() {
++            ui.label(egui::RichText::new(message.as_str()).color(if bad { t.red } else { t.green }));
++        }
++        let typed = !self.address.trim().is_empty();
++        let mut share = false;
++        ui.add_space(4.0);
++        crate::dialogs::button_row(ui, |ui| {
++            close = ui.add(egui::Button::new("Close").min_size(vec2(72.0, 26.0))).clicked();
++            share = primary_button(ui, if busy { "Sharing…" } else { "Share" }, typed && !busy).clicked();
++        });
++        if (share || (enter && typed && !busy && (resp.has_focus() || resp.lost_focus()))) && change.is_none() {
++            change = Some((self.address.trim().to_string(), if self.manage { "manage" } else { "read" }));
++            self.address.clear();
++        }
++        if let Some((address, access)) = change {
++            // (A page that can't be asked says so in its state; nothing to say here.)
++            let _ = host::call("mailcraftShareAction", &json!({"address": address, "access": access}).to_string());
++        }
++        close
++    }
++}
++
++/// The hosting page's side of the dialog.
++#[cfg(target_arch = "wasm32")]
++mod host {
++    use serde_json::{Value, json};
++
++    /// Call the page's function `name` with one text.
++    pub fn call(name: &str, text: &str) -> Result<(), String> {
++        let global = js_sys::global();
++        let hook = js_sys::Reflect::get(&global, &name.into()).map_err(|_| "This page can't share folders".to_string())?;
++        if !hook.is_function() {
++            return Err("Folders are shared in the server's control panel here".into());
++        }
++        js_sys::Function::from(hook).call1(&global, &text.into()).map(|_| ()).map_err(|_| "The folder couldn't be shared".to_string())
++    }
++
++    /// What the page knows now; `loading` when it says nothing that reads.
++    pub fn state() -> Value {
++        js_sys::Reflect::get(&js_sys::global(), &"mailcraftShareState".into())
++            .ok()
++            .and_then(|v| v.as_string())
++            .filter(|text| text.len() <= 256 * 1024)
++            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
++            .filter(Value::is_object)
++            .unwrap_or_else(|| json!({"status": "loading"}))
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++mod host {
++    use serde_json::{Value, json};
++
++    pub fn call(_name: &str, _text: &str) -> Result<(), String> {
++        Err("Folders are shared from MailCraft in the browser, on a server that offers it".into())
++    }
++
++    pub fn state() -> Value {
++        json!({"status": "error", "message": "Folders are shared from MailCraft in the browser, on a server that offers it"})
++    }
++}

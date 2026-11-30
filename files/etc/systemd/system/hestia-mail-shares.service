@@ -1,0 +1,7 @@
+[Unit]
+Description=Hestia mail sharing: put back what a Hestia update replaced, apply shares after account changes
+
+[Service]
+Type=oneshot
+ExecStart=/opt/hestia-mail-shares/reapply.py
+Nice=10

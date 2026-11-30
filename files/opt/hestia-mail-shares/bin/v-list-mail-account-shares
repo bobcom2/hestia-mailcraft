@@ -1,0 +1,122 @@
+#!/bin/bash
+# info: list the accounts a mail account's mailbox is shared with
+# options: USER DOMAIN ACCOUNT [FORMAT]
+#
+# example: v-list-mail-account-shares admin acme.com support json
+#
+# This function lists who may use a mailbox and how (see v-add-mail-account-share).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+format=${4-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+
+# What ACCESS reads as for v-add-mail-account-share
+access_of() {
+	local words=''
+	[ "$1" != 'none' ] && words=$1
+	if [ "$2" = 'yes' ]; then
+		words="${words:+$words,}send"
+	fi
+	echo "$words"
+}
+
+# JSON list function
+json_list() {
+	local i=0
+	local total
+	total=$(echo "$list" | grep -c .)
+	echo '{'
+	echo "$list" | while IFS=: read -r _ delegate level send; do
+		[ -z "$delegate" ] && continue
+		i=$((i + 1))
+		echo -n '    "'$delegate'": {
+        "LEVEL": "'$level'",
+        "SEND": "'$send'",
+        "ACCESS": "'$(access_of "$level" "$send")'"
+    }'
+		if [ "$i" -lt "$total" ]; then
+			echo ','
+		else
+			echo
+		fi
+	done
+	echo '}'
+}
+
+# SHELL list function
+shell_list() {
+	echo "DELEGATE   ACCESS"
+	echo "--------   ------"
+	echo "$list" | while IFS=: read -r _ delegate level send; do
+		[ -z "$delegate" ] && continue
+		echo "$delegate   $(access_of "$level" "$send")"
+	done | column -t
+}
+
+# PLAIN list function
+plain_list() {
+	echo "$list" | while IFS=: read -r _ delegate level send; do
+		[ -z "$delegate" ] && continue
+		echo -e "$delegate\t$(access_of "$level" "$send")"
+	done
+}
+
+# CSV list function
+csv_list() {
+	echo "DELEGATE,ACCESS"
+	echo "$list" | while IFS=: read -r _ delegate level send; do
+		[ -z "$delegate" ] && continue
+		echo "$delegate,\"$(access_of "$level" "$send")\""
+	done
+}
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '3' "$#" 'USER DOMAIN ACCOUNT [FORMAT]'
+is_format_valid 'user' 'domain' 'account'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+list=$(awk -F : -v a="$account" '$1 == a' "$HOMEDIR/$user/conf/mail/$domain/shares" 2> /dev/null | sort)
+
+# Listing data
+case $format in
+	json) json_list ;;
+	plain) plain_list ;;
+	csv) csv_list ;;
+	shell) shell_list ;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

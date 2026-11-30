@@ -1,0 +1,3 @@
+// Hestia mail sharing: after any package is installed (a Hestia update among them), put back
+// what the update replaced. See /opt/hestia-mail-shares/reapply.py
+DPkg::Post-Invoke { "if [ -x /opt/hestia-mail-shares/reapply.py ]; then /opt/hestia-mail-shares/reapply.py || true; fi"; };
