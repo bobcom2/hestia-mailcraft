@@ -16,7 +16,7 @@ Everything needed to put this on a HestiaCP mail server, ready to copy over and 
 On the server, as root:
 
 ```
-git clone <this repository> hestia-mailcraft
+git clone https://github.com/bobcom2/hestia-mailcraft
 cd hestia-mailcraft
 ./install.sh --check            # says whether the server can take it; changes nothing
 ./install.sh example.com        # example.com: one of the server's mail domains
@@ -82,6 +82,8 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.15.0 (commit `d64ba11`) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
+
+The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing) (HestiaCP, branch `mailcraft-sharing`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia) (MailCraft, branch `hestia`).
 
 To build MailCraft yourself: apply `patches/mailcraft-hestia.patch` to MailCraft at that commit,
 run `trunk build --release` in `apps/mailcraft-web`, and put `mailcraft-account.js` before the
