@@ -701,17 +701,19 @@
 			return typeof name === "string" && name.trim() ? name.trim() : undefined;
 		}
 		var accounts = [{ email: email, session: SESSION, name: email, displayName: fromName(email) }];
-		mailboxes.forEach(function (m) {
-			accounts.push({
-				displayName: fromName(m.address),
+		function sharedAccount(m, names) {
+			var name = (names || fromNames)[String(m.address).toLowerCase()];
+			return {
+				displayName: typeof name === "string" && name.trim() ? name.trim() : undefined,
 				email: m.address,
 				session: location.origin + "/jmap/shared/" + encodeURIComponent(email).replace(/%40/g, "@") + "/session",
 				name: m.address + (m.access === "manage" ? " (shared)" :
 					m.access !== "read" && !m.send ? (folders(m) === 1 ? " (shared folder)" : " (shared folders)") :
 					m.access !== "read" ? " (shared, send only)" :
 					m.send ? " (shared, read and send)" : " (shared, read only)"),
-			});
-		});
+			};
+		}
+		mailboxes.forEach(function (m) { accounts.push(sharedAccount(m)); });
 		// MailCraft only adds the accounts it is told of. When the shared mailboxes are no longer
 		// the ones its copy was made with, the copy is made again, so that one taken away is gone.
 		var now = mailboxes.map(function (m) { return m.address.toLowerCase() + " " + m.access + " " + !!m.send + " " + folders(m); }).sort().join(",");
@@ -727,25 +729,63 @@
 				return Object.prototype.hasOwnProperty.call(opened, key) ? opened[key] : password;
 			},
 		};
-		// The account panel (MailCraft's, under the picture at the top right): signing out, and
-		// opening another mailbox of this server with its own password. That password is kept
-		// here in memory, as the first one is, and handed to MailCraft for that mailbox alone.
+		// The account panel (MailCraft's, under the picture at the top right): signing out;
+		// opening a mailbox that was shared with one, by its address; and signing in to another
+		// mailbox of this server with its own password. That password is kept here in memory, as
+		// the first one is, and handed to MailCraft for that mailbox alone.
 		var opened = {};
 		function keyOf(address, session) { return String(address).trim().toLowerCase() + "\n" + String(session || "").trim(); }
-		function mailboxState(status, message, more) {
-			var state = { status: status, message: message || "" };
-			if (more) { state.email = more.email; state.session = more.session; }
-			window.mailcraftMailboxState = JSON.stringify(state);
+		function said(where) {
+			return function (status, message, more) {
+				var state = { status: status, message: message || "" };
+				if (more) { state.email = more.email; state.session = more.session; state.name = more.name || more.email; }
+				window[where] = JSON.stringify(state);
+			};
+		}
+		function named(account) {
+			if (!accounts.some(function (a) { return keyOf(a.email, a.session) === keyOf(account.email, account.session); }))
+				accounts.push(account);
 		}
 		window.mailcraftSignOut = function () { signOut(email); };
+
+		// Open another mailbox: one that was shared with who is signed in (Hestia: "Shared with",
+		// "Shared folders"; or its owner's Share Folder). Asked of the server again, so one shared
+		// since signing in is found.
+		var mailboxState = said("mailcraftMailboxState");
 		window.mailcraftOpenMailbox = function (text) {
 			var asked = null;
 			try { asked = text ? JSON.parse(String(text)) : null; } catch (e) {}
 			if (!asked) { mailboxState("idle"); return; }
-			var address = String(asked.email || "").trim(), secret = String(asked.password || "");
-			if (!ok.test(address) || !secret) { mailboxState("error", "Enter the mailbox's full email address and its password."); return; }
-			if (address.toLowerCase() === email.toLowerCase()) { mailboxState("error", "That is the mailbox you are signed in to."); return; }
+			var address = String(asked.email || "").trim().toLowerCase();
+			if (address && address.indexOf("@") < 0) address += "@" + email.split("@")[1].toLowerCase();
+			if (!ok.test(address)) { mailboxState("error", "Enter the mailbox's email address."); return; }
+			if (address === email.toLowerCase()) { mailboxState("error", "That is your own mailbox."); return; }
 			mailboxState("busy");
+			shared(email, password).then(function (list) {
+				var m = list.filter(function (x) { return String(x.address).toLowerCase() === address; })[0];
+				if (!m) {
+					mailboxState("error", address + " isn't shared with you. Its owner, or the server's administrator, can share it with " + email + ".");
+					return;
+				}
+				var account = sharedAccount(m, list.fromNames);
+				named(account);
+				mailboxState("ok", "", account);
+			}, function () {
+				mailboxState("error", "Couldn't reach the mail server. Check your connection.");
+			});
+		};
+		mailboxState("idle");
+
+		// Sign in with a different account: another mailbox of this server, with its own password
+		var signInState = said("mailcraftSignInState");
+		window.mailcraftSignInAnother = function (text) {
+			var asked = null;
+			try { asked = text ? JSON.parse(String(text)) : null; } catch (e) {}
+			if (!asked) { signInState("idle"); return; }
+			var address = String(asked.email || "").trim(), secret = String(asked.password || "");
+			if (!ok.test(address) || !secret) { signInState("error", "Enter the full email address and its password."); return; }
+			if (address.toLowerCase() === email.toLowerCase()) { signInState("error", "That is the mailbox you are signed in to."); return; }
+			signInState("busy");
 			fetch(SESSION, {
 				headers: { Authorization: basic(address, secret) },
 				credentials: "omit", cache: "no-store", redirect: "error",
@@ -760,14 +800,14 @@
 				if (!s || !s.primaryAccounts || !s.primaryAccounts["urn:ietf:params:jmap:mail"])
 					throw new Error("This account has no mailbox on this server.");
 				opened[keyOf(address, SESSION)] = secret;
-				if (!accounts.some(function (a) { return keyOf(a.email, a.session) === keyOf(address, SESSION); }))
-					accounts.push({ email: address, session: SESSION, name: address });
-				mailboxState("ok", "", { email: address, session: SESSION });
+				var account = { email: address, session: SESSION, name: address };
+				named(account);
+				signInState("ok", "", account);
 			}).catch(function (e) {
-				mailboxState("error", e.message);
+				signInState("error", e.message);
 			});
 		};
-		mailboxState("idle");
+		signInState("idle");
 		// Folders are made in one's own mailbox and in those shared to manage (the whole mailbox)
 		syncFolders(accounts.filter(function (a, i) { return i === 0 || mailboxes[i - 1].access === "manage"; }), password);
 		shareFolders(email, password);

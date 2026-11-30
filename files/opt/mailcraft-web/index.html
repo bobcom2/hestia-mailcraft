@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
   <title>MailCraft</title>
-  <script src="./mailcraft-account.js?v=19"></script>
+  <script src="./mailcraft-account.js?v=20"></script>
   <link rel="icon" href="./io.github.billsecond.mailcraft-7256b1e165e2805e.png" integrity="sha384-TZy15JHIlBJ4i5+iPx8pcTsU9RgGhN+FVNeUA7UFikjHhIXy59G/PUJDmTcfmV0G"/>
   <!-- Fetched by the page only when the interface language is Georgian (src/web.rs `load_face`). -->
   
   
   
 <script type="module">
-import init, * as bindings from './mailcraft-web-d00bcc2ee9697463.js';
+import init, * as bindings from './mailcraft-web-5f02dffa08470d10.js';
 await window.mailcraftSignedIn;
 
-const wasm = await init({ module_or_path: './mailcraft-web-4c27652f9faa934b_bg.wasm' });
+const wasm = await init({ module_or_path: './mailcraft-web-d39833f5ac776de8_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -35,7 +35,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       #mailcraft_loading { color: #aaa; }
     }
   </style>
-<link rel="modulepreload" href="./mailcraft-web-d00bcc2ee9697463.js" crossorigin="anonymous" integrity="sha384-SkeGFxFD3IpEGxznWJlsRJpBdKkvzMtQBfOL5VPk51V2UkjZmAcnCIhvTILt/iVN"><link rel="preload" href="./mailcraft-web-4c27652f9faa934b_bg.wasm" crossorigin="anonymous" integrity="sha384-+r7Y2oUwqNL4z1DHj91HbG0o3ZPgm9rk8teoQc7BSYn+XsG0ACfk6+mA09JPGkpC" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./mailcraft-web-5f02dffa08470d10.js" crossorigin="anonymous" integrity="sha384-EFtSUzccIlxJpuGcfJyllDYvckfO6sP7meHPYWjWZu3ctpcGEdSSD7KA3FZSOIBO"><link rel="preload" href="./mailcraft-web-d39833f5ac776de8_bg.wasm" crossorigin="anonymous" integrity="sha384-bc3MMsgInG2GsJOQ8Pd743II24rORBRtrBUoIxNyjbJtK/x/mzvfRrVxin5y0lv4" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="mailcraft_canvas"></canvas>
   <div id="mailcraft_loading">Loading MailCraft&hellip;</div>
