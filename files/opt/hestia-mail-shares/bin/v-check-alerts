@@ -415,15 +415,18 @@ def settings(user):
 MAILER = '/opt/hestia-mail-shares/alert-mail.php'
 
 
-def send(user, contact, subject, body):
+def send(user, contact, subject, body, html=None):
     """True only when the mail was handed over (a failed send keeps the old state: tried again
     at the next run)."""
     if DRY:
         print(f'===== to {user} <{contact}>: {subject}\n{body}\n')
+        if html and os.environ.get('ALERTS_HTML_OUT'):
+            with open(os.environ['ALERTS_HTML_OUT'], 'w', encoding='utf-8') as f:
+                f.write(html)
         return True
     try:
         done = subprocess.run([os.path.join(HESTIA, 'php', 'bin', 'php'), MAILER, contact, subject],
-                              input=body, text=True, capture_output=True, timeout=120)
+                              input=json.dumps({'text': body, 'html': html}) if html else body, text=True, capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f'{user}: the alert could not be sent: {e}', file=sys.stderr)
         return False
@@ -482,6 +485,80 @@ def main():
             print(f'{u}: ' + traceback.format_exc(), file=sys.stderr)
 
 
+# ------------------------------------------------------------ the HTML email
+
+# What each problem is about (by its key) and how bad: red = down or broken now,
+# amber = needs doing soon
+KINDS = [
+    ('cert:', 'Certificate', 'amber'), ('web', 'Website', 'red'), ('backup:', 'Backup', 'amber'),
+    ('quota', 'Disk quota', 'amber'), ('disk:', 'Disk', 'red'), ('memory', 'Memory', 'red'),
+    ('swap', 'Memory', 'amber'), ('service:', 'Service', 'red'), ('failed:', 'Service', 'red'),
+    ('firewall', 'Firewall', 'red'), ('crowdsec', 'Firewall', 'red'), ('reboot', 'Updates', 'amber'),
+    ('security-updates', 'Updates', 'amber'), ('public-ip', 'Network', 'amber'), ('mailq', 'Mail queue', 'amber'),
+]
+COLORS = {'red': ('#dc2626', '#fef2f2'), 'amber': ('#d97706', '#fffbeb'), 'green': ('#16a34a', '#f0fdf4')}
+
+
+def kind_of(key, text=''):
+    key = key.split('/', 1)[-1]  # another user's problem: "user/key"
+    if key.endswith(':error'):
+        return 'Check failed', 'amber'
+    for prefix, label, level in KINDS:
+        if key.startswith(prefix):
+            if prefix == 'cert:' and 'expired' in text:
+                return label, 'red'
+            return label, level
+    return 'Problem', 'amber'
+
+
+def panel_url():
+    port = conf(os.path.join(HESTIA, 'conf', 'hestia.conf')).get('BACKEND_PORT', '8083')
+    return f'https://{HOST}:{port}/'
+
+
+def esc(text):
+    import html
+    return html.escape(str(text), quote=True)
+
+
+def html_email(title, intro, sections, new, footer, all_clear=False):
+    # The alert as an email-safe HTML page (tables and inline styles, as mail apps need)
+    font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+    out = [f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light"><title>{esc(title)}</title></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:{font};color:#0f172a">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
+<tr><td style="background:{'#16a34a' if all_clear else '#0f172a'};padding:22px 28px">
+<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#cbd5e1">{esc(HOST)}</div>
+<div style="font-size:22px;font-weight:600;color:#ffffff;margin-top:4px">{esc(title)}</div>
+</td></tr>
+<tr><td style="padding:20px 28px 4px;font-size:14px;color:#475569">{esc(intro)}</td></tr>''']
+    for heading, lines in sections:
+        out.append(f'<tr><td style="padding:18px 28px 6px;font-size:13px;font-weight:600;text-transform:uppercase;'
+                   f'letter-spacing:.06em;color:#64748b">{esc(heading)}</td></tr>')
+        for key, text in lines:
+            label, level = kind_of(key, text)
+            edge, tint = COLORS[level]
+            parts = re.split(r'(?<=[.!?])\s+(?=[A-Z])', text, maxsplit=1)
+            head, rest = parts[0], (parts[1] if len(parts) > 1 else '')
+            badge = ('<span style="display:inline-block;background:#2563eb;color:#fff;font-size:11px;font-weight:600;'
+                     'padding:2px 7px;border-radius:999px;margin-left:6px;vertical-align:1px">NEW</span>' if key in new else '')
+            out.append(f'''<tr><td style="padding:4px 28px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{tint};border-left:4px solid {edge};border-radius:8px">
+<tr><td style="padding:12px 16px">
+<div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:{edge}">{esc(label)}{badge}</div>
+<div style="font-size:15px;font-weight:600;color:#0f172a;margin-top:4px;line-height:1.4">{esc(head)}</div>
+{f'<div style="font-size:14px;color:#475569;margin-top:4px;line-height:1.5">{esc(rest)}</div>' if rest else ''}
+</td></tr></table></td></tr>''')
+    out.append(f'''<tr><td style="padding:22px 28px 8px">
+<a href="{esc(panel_url())}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px">Open the control panel</a>
+</td></tr>
+<tr><td style="padding:14px 28px 24px;font-size:12px;line-height:1.5;color:#94a3b8;border-top:1px solid #f1f5f9">{esc(footer)}</td></tr>
+</table></td></tr></table></body></html>''')
+    return ''.join(out)
+
+
 def alert(u, p, found, server):
     """Build and send (or not) one recipient's email, and keep its state."""
     u_conf = conf(os.path.join(HESTIA, 'data', 'users', u, 'user.conf'))
@@ -526,10 +603,15 @@ def alert(u, p, found, server):
         body.append(f'Problems that are still there are sent again every {hours} hour{"s" if hours != 1 else ""}; '
                     'a new one at the next check. Choose what you are alerted about, and how often, under '
                     'Email alerts on your Edit User page in the control panel.')
-        if send(u, contact, subject, '\n'.join(body)):
+        count_text = f'{count} problem{"s" if count != 1 else ""} need{"" if count != 1 else "s"} attention'
+        html = html_email(count_text[0].upper() + count_text[1:], f'Found at {time.strftime("%Y-%m-%d %H:%M %Z")}.',
+                          sections, new, body[-1])
+        if send(u, contact, subject, '\n'.join(body), html):
             state = {'last_sent': NOW, 'keys': keys}
     elif not keys and state.get('keys'):
-        if send(u, contact, f'{HOST}: all clear', f'The problems sent earlier on {HOST} are fixed.\n'):
+        html = html_email('All clear', f'The problems sent earlier on {HOST} are fixed.', [], set(),
+                          'Choose what you are alerted about under Email alerts on your Edit User page.', all_clear=True)
+        if send(u, contact, f'{HOST}: all clear', f'The problems sent earlier on {HOST} are fixed.\n', html):
             state = {'last_sent': 0, 'keys': []}
     if not DRY:
         with open(state_path + '.new', 'w') as f:

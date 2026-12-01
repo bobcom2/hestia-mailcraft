@@ -3,7 +3,7 @@
 // and say whether it was sent: exit 0 when sent, 1 (with the reason on stderr) when not. Hestia's
 // mail-wrapper.php always exits 0, so a failed alert would count as sent and never be tried again.
 //
-//     php alert-mail.php TO SUBJECT < BODY
+//     php alert-mail.php TO SUBJECT < BODY (text, or JSON {"text": ..., "html": ...})
 
 use PHPMailer\PHPMailer\PHPMailer;
 
@@ -45,8 +45,17 @@ $mail->CharSet = "utf-8";
 $mail->AddAddress($to);
 $mail->SetFrom($from, $from_name);
 $mail->Subject = $subject;
+// The body is plain text, or JSON {"text": ..., "html": ...} with a designed HTML version
+$html = null;
+if (str_starts_with(ltrim($body), "{")) {
+	$parts = json_decode($body, true);
+	if (is_array($parts) && is_string($parts["text"] ?? null)) {
+		$body = $parts["text"];
+		$html = is_string($parts["html"] ?? null) ? $parts["html"] : null;
+	}
+}
 $mail->IsHTML(true);
-$mail->MsgHTML(nl2br(htmlspecialchars($body, ENT_QUOTES, "UTF-8")));
+$mail->Body = $html ?? nl2br(htmlspecialchars($body, ENT_QUOTES, "UTF-8"));
 $mail->AltBody = $body;
 if (!$mail->Send()) {
 	fwrite(STDERR, $mail->ErrorInfo . "\n");
