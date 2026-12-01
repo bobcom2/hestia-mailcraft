@@ -14,7 +14,14 @@
 	.cs-details > summary { list-style: none; }
 	.cs-details > summary::-webkit-details-marker { display: none; }
 	.cs-details[open] > summary { margin-bottom: 12px; }
-	.cs-form-row { display: grid; gap: 10px; }
+	.cs-details[open] { margin-bottom: 10px; }
+	/* The fold-out forms (ban, allowlist, rules) as a framed panel */
+	.cs-details > form { padding: 16px; border: 1px solid rgb(128 128 128 / 30%); border-radius: 6px; }
+	.cs-form-row { display: grid; gap: 12px 14px; }
+	.cs-form-row > div { min-width: 0; }
+	.cs-form-row .form-control, .cs-form-row .form-select { width: 100%; box-sizing: border-box; }
+	/* The submit button, as tall as the inputs beside it (set by the script below) */
+	.cs-form-row .button[type="submit"] { width: 100%; justify-content: center; box-sizing: border-box; }
 	.cs-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 	.cs-filter[hidden] { display: none; }
 	.cs-filter .form-control { max-width: 320px; }
@@ -58,6 +65,8 @@
 	.cs-chip-count { opacity: 0.7; margin-left: 4px; }
 	@media (min-width: 768px) {
 		.cs-form-row { grid-template-columns: 2fr 1fr 2fr auto; align-items: end; }
+		.cs-form-row .button[type="submit"] { width: auto; min-width: 110px; }
+		.cs-form-row.cs-form-row-2 { grid-template-columns: 2fr 3fr auto; }
 		.cs-lists { grid-template-columns: 1fr 1fr; }
 		.cs-alert { grid-template-columns: 40px minmax(0, 1fr) auto; }
 		.cs-alert-side { grid-column: 3; grid-row: 1 / span 2; justify-content: flex-end; }
@@ -200,7 +209,7 @@ function cs_alert_row($a, $ban_action) {
 			<?php } else { ?>
 				<span class="cs-status is-open"><?= tohtml(_("Not banned")) ?></span>
 				<?php if ($ban_action && $ip !== "") { ?>
-					<a class="button button-secondary" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "bans", "ban" => $ip])) ?>" title="<?= tohtml(sprintf(_("Ban %s"), $ip)) ?>"><i class="fas fa-ban icon-red"></i><?= tohtml(_("Ban")) ?></a>
+					<a class="button button-secondary" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "bans", "ban" => $ip, "reason" => $scenario])) ?>" title="<?= tohtml(sprintf(_("Ban %s"), $ip)) ?>"><i class="fas fa-ban icon-red"></i><?= tohtml(_("Ban")) ?></a>
 				<?php } ?>
 			<?php } ?>
 		</div>
@@ -344,7 +353,14 @@ function cs_alert_row($a, $ban_action) {
 	<?php if ($cs_section === "bans" && $cs_installed) { ?>
 		<!-- Begin bans -->
 		<?php if ($cs_admin_view) { ?>
-			<?php $cs_ban_ip = filter_var($_GET["ban"] ?? "", FILTER_VALIDATE_IP) ?: ""; ?>
+			<?php
+			$cs_ban_ip = filter_var($_GET["ban"] ?? "", FILTER_VALIDATE_IP) ?: "";
+			// The alert's scenario, from its Ban button (what v-add-crowdsec-decision accepts)
+			$cs_ban_reason = $cs_ban_ip !== "" && is_string($_GET["reason"] ?? null) ? trim($_GET["reason"]) : "";
+			if (strlen($cs_ban_reason) > 100 || preg_match("/[[:cntrl:]]/", $cs_ban_reason) || str_starts_with($cs_ban_reason, "-")) {
+				$cs_ban_reason = "";
+			}
+			?>
 			<details class="cs-details cs-block u-mt20" <?= $cs_ban_ip !== "" ? "open" : "" ?>>
 				<summary class="button"><i class="fas fa-ban icon-red"></i><?= tohtml(_("Ban IP")) ?></summary>
 				<form method="post" action="/add/crowdsec/">
@@ -369,7 +385,7 @@ function cs_alert_row($a, $ban_action) {
 							<label for="v_ban_reason" class="form-label">
 								<?= tohtml(_("Reason")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span>
 							</label>
-							<input type="text" class="form-control" name="v_reason" id="v_ban_reason" maxlength="100">
+							<input type="text" class="form-control" name="v_reason" id="v_ban_reason" maxlength="100" value="<?= tohtml($cs_ban_reason) ?>">
 						</div>
 						<div>
 							<button type="submit" class="button">
@@ -526,14 +542,13 @@ function cs_alert_row($a, $ban_action) {
 			<form method="post" action="/add/crowdsec/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="allowlist">
-				<div class="cs-form-row">
+				<div class="cs-form-row cs-form-row-2">
 					<div>
 						<label for="v_allow_value" class="form-label">
 							<?= tohtml(_("IP Address")) ?> <span class="optional">(<?= tohtml(_("Support CIDR format")) ?>)</span>
 						</label>
 						<input type="text" class="form-control" name="v_value" id="v_allow_value" maxlength="64" required>
 					</div>
-					<div></div>
 					<div>
 						<label for="v_allow_description" class="form-label">
 							<?= tohtml(_("Description")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span>
@@ -830,6 +845,26 @@ function cs_alert_row($a, $ban_action) {
 </div>
 
 <script>
+	// Form rows: the submit button exactly as tall as the inputs beside it (themes differ)
+	(function () {
+		function fit() {
+			document.querySelectorAll(".cs-form-row").forEach(function (row) {
+				var field = row.querySelector(".form-control, .form-select");
+				var button = row.querySelector('.button[type="submit"]');
+				if (field && button && field.offsetHeight > 0) {
+					button.style.height = field.offsetHeight + "px";
+					button.style.paddingTop = "0";
+					button.style.paddingBottom = "0";
+				}
+			});
+		}
+		fit();
+		window.addEventListener("resize", fit);
+		document.querySelectorAll(".cs-details").forEach(function (d) {
+			d.addEventListener("toggle", fit);
+		});
+	})();
+
 	// Table filters: show the search box and hide rows that do not match (no JS: all rows show)
 	(function () {
 		document.querySelectorAll(".js-cs-filter").forEach(function (input) {
