@@ -204,7 +204,7 @@ def meta_value(alert, key):
 
 
 def is_local(origin):
-	return text(origin).lower() not in ('capi', 'lists')
+	return text(origin).lower() not in ('capi', 'lists', 'cscli-import')
 
 
 def number(value):

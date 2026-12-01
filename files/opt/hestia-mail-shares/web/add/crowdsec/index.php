@@ -110,6 +110,33 @@ if ($action === "ban") {
 			$_SESSION["error_msg"] = implode("; ", $failed);
 		}
 	}
+} elseif ($action === "blocklist" || $action === "blocklist_delete") {
+	// Add or delete a blocklist (an https URL of IPs and ranges) CrowdSec bans
+	$section = "blocklists";
+	$v_name = strtolower(trim((string) ($_POST["v_name"] ?? "")));
+	if (!preg_match('/^[a-z0-9][a-z0-9-]{1,39}$/', $v_name)) {
+		$_SESSION["error_msg"] = _("Name: 2-40 lowercase letters, digits and dashes.");
+	} elseif ($action === "blocklist_delete") {
+		exec(HESTIA_CMD . "v-delete-crowdsec-blocklist " . quoteshellarg($v_name), $output, $return_var);
+		check_return_code($return_var, $output);
+		unset($output);
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = sprintf(_("Blocklist %s has been deleted."), $v_name);
+		}
+	} else {
+		$v_url = trim((string) ($_POST["v_url"] ?? ""));
+		$v_description = trim((string) ($_POST["v_description"] ?? ""));
+		exec(
+			HESTIA_CMD . "v-add-crowdsec-blocklist " . quoteshellarg($v_name) . " " . quoteshellarg($v_url) . " " . quoteshellarg($v_description),
+			$output,
+			$return_var,
+		);
+		check_return_code($return_var, $output);
+		unset($output);
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = sprintf(_("Blocklist %s has been added."), $v_name);
+		}
+	}
 } else {
 	$_SESSION["error_msg"] = _("Unknown action.");
 }

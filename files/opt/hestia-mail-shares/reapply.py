@@ -385,6 +385,25 @@ def firewall():
 RESTIC_CRON = '40 05 * * * sudo /usr/local/hestia/bin/v-backup-users-restic'
 ALERTS_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-check-alerts'
 CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-cache'
+CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
+
+
+def crowdsec_blocklists():
+    """The 6-hourly refresh of the blocklists added in the panel (v-update-crowdsec-blocklists)."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-crowdsec-blocklists')) or not os.path.exists('/usr/bin/cscli'):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-update-crowdsec-blocklists' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the 6-hourly blocklist refresh (v-update-crowdsec-blocklists) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + CROWDSEC_BLOCKLISTS_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the 6-hourly blocklist refresh (v-update-crowdsec-blocklists) back into the crontab of hestiaweb')
+    else:
+        once('crowdsec-blocklists' + done.stderr, 'the blocklist refresh could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 def crowdsec_cache():
@@ -472,7 +491,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

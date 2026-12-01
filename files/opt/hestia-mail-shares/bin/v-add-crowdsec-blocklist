@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+# info: add a blocklist for CrowdSec's firewall bouncer to block
+# options: NAME URL [DESCRIPTION]
+#
+# example: v-add-crowdsec-blocklist spamhaus-drop https://www.spamhaus.org/drop/drop.txt 'Spamhaus DROP'
+#
+# This function adds an IP blocklist (an https URL of a plain list, one IP or CIDR range per line;
+# comments after # or ; are ignored), downloads it at once and has CrowdSec ban its addresses.
+# v-update-crowdsec-blocklists refreshes it every 6 hours. NAME: 2-40 lowercase letters, digits
+# and dashes. At most 20 lists.
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+
+CONF = '/usr/local/hestia/data/crowdsec/blocklists.json'
+BIN = '/usr/local/hestia/bin/'
+
+
+def fail(code, msg):
+    print('Error: ' + msg)
+    sys.exit(code)
+
+
+if os.geteuid() != 0:
+    fail(1, 'run as root')
+if len(sys.argv) < 3:
+    fail(1, 'Usage: v-add-crowdsec-blocklist NAME URL [DESCRIPTION]')
+name, url = sys.argv[1], sys.argv[2].strip()
+desc = sys.argv[3].strip() if len(sys.argv) > 3 else ''
+if not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,39}', name):
+    fail(2, 'invalid name format :: 2-40 lowercase letters, digits and dashes')
+if len(url) > 500 or not re.fullmatch(r'https://[A-Za-z0-9.-]+(:\d+)?(/[\x21-\x7e]*)?', url):
+    fail(2, 'invalid URL format :: an https:// address')
+if len(desc) > 100 or re.search(r'[\x00-\x1f\x7f]', desc):
+    fail(2, 'invalid description format :: at most 100 characters')
+if os.path.exists('/usr/local/hestia/conf/hestia.conf'):
+    with open('/usr/local/hestia/conf/hestia.conf') as f:
+        if re.search(r"^DEMO_MODE='?yes", f.read(), re.M):
+            fail(8, 'Unable to perform operation due to security restrictions that are in place.')
+
+os.makedirs(os.path.dirname(CONF), mode=0o700, exist_ok=True)
+with open(CONF + '.lock', 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with open(CONF, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if name in data:
+        fail(4, 'blocklist %s already exists' % name)
+    if any(e.get('URL') == url for e in data.values()):
+        fail(4, 'this URL is already added')
+    if len(data) >= 20:
+        fail(2, 'at most 20 blocklists')
+    data[name] = {'URL': url, 'DESCRIPTION': desc, 'ADDED': int(__import__('time').time())}
+    fd = os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+    os.replace(CONF + '.new', CONF)
+
+r = subprocess.run([BIN + 'v-update-crowdsec-blocklists', name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+if r.returncode != 0:
+    # Not usable: take it out again
+    subprocess.run([BIN + 'v-delete-crowdsec-blocklist', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    fail(15, 'the list could not be used: ' + r.stdout.decode('utf-8', 'replace').strip()[-300:])
+subprocess.run([BIN + 'v-log-action', 'system', 'Info', 'Firewall', 'CrowdSec: added blocklist %s (%s).' % (name, url)])

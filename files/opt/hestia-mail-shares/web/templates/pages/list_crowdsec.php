@@ -689,12 +689,89 @@ function cs_alert_row($a, $ban_action) {
 			</div>
 		</div>
 
+		<?php
+			$cs_bl_have = array_map(fn($b) => cs_str($b["URL"] ?? ""), $cs_bl_lists);
+			$cs_bl_presets = [
+				["spamhaus-drop", "https://www.spamhaus.org/drop/drop.txt", "Spamhaus DROP (hijacked networks, IPv4)"],
+				["spamhaus-dropv6", "https://www.spamhaus.org/drop/dropv6.txt", "Spamhaus DROP (IPv6)"],
+				["firehol-level1", "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset", "FireHOL level 1 (attacks, malware, hijacked)"],
+				["et-compromised", "https://rules.emergingthreats.net/blockrules/compromised-ips.txt", "Emerging Threats compromised hosts"],
+				["blocklist-de", "https://lists.blocklist.de/lists/all.txt", "blocklist.de (reported attackers, last 48h)"],
+			];
+		?>
+		<details class="cs-details cs-block u-mt20">
+			<summary class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add Blocklist")) ?></summary>
+			<p class="cs-empty"><?= tohtml(_("A list at an https address, one IP or CIDR range per line. It is downloaded now and every 6 hours; private ranges and this server's own addresses are never blocked. Pick a known list or enter your own:")) ?></p>
+			<div class="cs-chips u-mb10">
+				<?php foreach ($cs_bl_presets as [$pn, $pu, $pd]) { if (in_array($pu, $cs_bl_have, true)) { continue; } ?>
+					<button type="button" class="cs-chip js-cs-bl-preset" data-name="<?= tohtml($pn) ?>" data-url="<?= tohtml($pu) ?>" data-desc="<?= tohtml($pd) ?>"><?= tohtml($pd) ?></button>
+				<?php } ?>
+			</div>
+			<form method="post" action="/add/crowdsec/">
+				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+				<input type="hidden" name="action" value="blocklist">
+				<div class="cs-form-row cs-form-row-2">
+					<div>
+						<label for="v_bl_name" class="form-label"><?= tohtml(_("Name")) ?></label>
+						<input type="text" class="form-control" name="v_name" id="v_bl_name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]{1,39}" required>
+					</div>
+					<div>
+						<label for="v_bl_url" class="form-label"><?= tohtml(_("URL")) ?></label>
+						<input type="url" class="form-control" name="v_url" id="v_bl_url" maxlength="500" pattern="https://.*" placeholder="https://" required>
+					</div>
+					<div>
+						<label for="v_bl_desc" class="form-label"><?= tohtml(_("Description")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span></label>
+						<input type="text" class="form-control" name="v_description" id="v_bl_desc" maxlength="100">
+					</div>
+					<div>
+						<button type="submit" class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add")) ?></button>
+					</div>
+				</div>
+			</form>
+			<script>
+				document.querySelectorAll(".js-cs-bl-preset").forEach(function (b) {
+					b.addEventListener("click", function () {
+						document.getElementById("v_bl_name").value = b.dataset.name;
+						document.getElementById("v_bl_url").value = b.dataset.url;
+						document.getElementById("v_bl_desc").value = b.dataset.desc;
+					});
+				});
+			</script>
+		</details>
+
 		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Blocklists")) ?></h2>
 		<div class="cs-alerts cs-block">
-			<?php foreach ($cs_bl_lists as $bl) {
-				$cs_bl_kind = cs_str($bl["KIND"] ?? "");
-				if ($cs_bl_kind === "local") { continue; }
-			?>
+				<?php foreach ($cs_bl_lists as $bl) {
+					$cs_bl_kind = cs_str($bl["KIND"] ?? "");
+					if ($cs_bl_kind === "local") { continue; }
+					if ($cs_bl_kind === "custom") {
+						$cs_bl_err = cs_str($bl["ERROR"] ?? "");
+						$cs_bl_name = cs_str($bl["NAME"] ?? "");
+				?>
+					<div class="cs-alert">
+						<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-link <?= $cs_bl_err === "" ? "icon-green" : "icon-red" ?>"></i></div>
+						<div class="cs-alert-title">
+							<span class="cs-alert-name"><?= tohtml(cs_str($bl["LABEL"] ?? "")) ?></span>
+							<span class="cs-alert-scenario"><?= tohtml($cs_bl_name) ?></span>
+						</div>
+						<div class="cs-alert-meta">
+							<span style="white-space:normal;word-break:break-all"><i class="fas fa-globe icon-dim"></i><?= tohtml(cs_str($bl["URL"] ?? "")) ?></span>
+							<span><i class="fas fa-network-wired icon-dim"></i><?= tohtml(sprintf(_("%s IPs, %s ranges"), $cs_bl_n($bl["IPS"] ?? 0), $cs_bl_n($bl["RANGES"] ?? 0))) ?></span>
+							<?php if ((int) ($bl["UPDATED"] ?? 0) > 0) { ?><span><i class="fas fa-clock-rotate-left icon-dim"></i><?= tohtml(sprintf(_("Refreshed %s"), date("Y-m-d H:i", (int) $bl["UPDATED"]))) ?></span><?php } ?>
+							<?php if ($cs_bl_err !== "") { ?><span class="icon-red" style="white-space:normal"><i class="fas fa-triangle-exclamation"></i><?= tohtml(sprintf(_("Last refresh failed: %s"), $cs_bl_err)) ?></span><?php } ?>
+						</div>
+						<div class="cs-alert-side">
+							<span class="units-table-badge" title="<?= tohtml(_("Addresses blocked now")) ?>"><?= $cs_bl_n($bl["TOTAL"] ?? 0) ?></span>
+							<span class="cs-status"><?= tohtml(_("Added")) ?></span>
+							<form method="post" action="/add/crowdsec/" onsubmit="return confirm(this.dataset.confirm)" data-confirm="<?= tohtml(sprintf(_("Delete blocklist %s? Its addresses are unblocked."), $cs_bl_name)) ?>">
+								<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+								<input type="hidden" name="action" value="blocklist_delete">
+								<input type="hidden" name="v_name" value="<?= tohtml($cs_bl_name) ?>">
+								<button type="submit" class="button button-secondary"><i class="fas fa-trash icon-red"></i><?= tohtml(_("Delete")) ?></button>
+							</form>
+						</div>
+					</div>
+				<?php continue; } ?>
 				<div class="cs-alert">
 					<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= $cs_bl_kind === "community" ? "fa-users icon-blue" : "fa-list-ul icon-purple" ?>"></i></div>
 					<div class="cs-alert-title">
@@ -726,7 +803,7 @@ function cs_alert_row($a, $ban_action) {
 		<?php } ?>
 
 		<p class="cs-block cs-empty u-mt20">
-			<?= tohtml(sprintf(_("Also blocked: %s addresses banned on this server itself (see Bans). More lists, including CrowdSec's own, can be subscribed to after enrolling this server in the CrowdSec Console."), $cs_bl_n($cs_blocklists["LOCAL"] ?? 0))) ?>
+			<?= tohtml(sprintf(_("Also blocked: %s addresses banned on this server itself (see Bans). CrowdSec's own lists can also be subscribed to after enrolling this server in the CrowdSec Console."), $cs_bl_n($cs_blocklists["LOCAL"] ?? 0))) ?>
 		</p>
 		<!-- End blocklists -->
 	<?php } ?>

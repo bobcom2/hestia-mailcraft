@@ -203,7 +203,7 @@ def alert_domains(alert):
 
 
 def is_local(origin):
-	return text(origin).lower() not in ('capi', 'lists')
+	return text(origin).lower() not in ('capi', 'lists', 'cscli-import')
 
 
 def duration(value):

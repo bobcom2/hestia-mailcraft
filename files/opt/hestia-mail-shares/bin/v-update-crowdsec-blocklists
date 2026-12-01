@@ -1,0 +1,164 @@
+#!/usr/bin/python3
+# info: refresh the blocklists added in the panel
+# options: [NAME]
+#
+# example: v-update-crowdsec-blocklists
+# example: v-update-crowdsec-blocklists spamhaus-drop
+#
+# This function downloads each blocklist added with v-add-crowdsec-blocklist (or only NAME) and
+# hands its addresses to CrowdSec as bans for 48 hours (reason "blocklist:NAME"), replacing the
+# ones it gave before; the firewall bouncer then blocks them. It runs every 6 hours (cron), so a
+# list that stops downloading keeps its last addresses for 2 days and then ages out. Private,
+# reserved and very wide ranges, and any range holding this server's own addresses, are skipped.
+import fcntl
+import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+CONF = '/usr/local/hestia/data/crowdsec/blocklists.json'
+DURATION = '48h'
+MAX_BYTES = 32 * 1024 * 1024
+MAX_ENTRIES = 200000
+
+
+def load():
+    try:
+        with open(CONF, encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(data):
+    os.makedirs(os.path.dirname(CONF), mode=0o700, exist_ok=True)
+    tmp = CONF + '.new'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+    os.replace(tmp, CONF)
+
+
+def own_addresses():
+    nets = []
+    try:
+        out = subprocess.run(['ip', '-j', 'addr'], stdout=subprocess.PIPE, timeout=10).stdout
+        for link in json.loads(out or b'[]'):
+            for a in link.get('addr_info') or []:
+                try:
+                    nets.append(ipaddress.ip_address(a.get('local', '')))
+                except ValueError:
+                    pass
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return nets
+
+
+def fetch(url):
+    req = urllib.request.Request(url, headers={'User-Agent': 'hestia-blocklist/1.0'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if not r.geturl().startswith('https://'):
+            raise ValueError('redirected away from https')
+        body = r.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError('the list is larger than 32 MB')
+    return body.decode('utf-8', 'replace')
+
+
+def parse(body, mine):
+    ips, ranges, skipped = set(), set(), 0
+    for line in body.splitlines():
+        for sep in ('#', ';', '//'):
+            line = line.split(sep, 1)[0]
+        token = line.strip().split()[0] if line.strip() else ''
+        if not token:
+            continue
+        try:
+            net = ipaddress.ip_network(token.strip(','), strict=False)
+        except ValueError:
+            skipped += 1
+            continue
+        if not net.is_global or net.prefixlen < (8 if net.version == 4 else 19) \
+                or any(a in net for a in mine):
+            skipped += 1
+            continue
+        if net.prefixlen == net.max_prefixlen:
+            ips.add(str(net.network_address))
+        else:
+            ranges.add(str(net))
+        if len(ips) + len(ranges) >= MAX_ENTRIES:
+            break
+    return sorted(ips), sorted(ranges), skipped
+
+
+def cscli(cscli_bin, args):
+    r = subprocess.run([cscli_bin] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    return r.returncode, r.stdout.decode('utf-8', 'replace').strip()
+
+
+def refresh(cscli_bin, name, entry, mine):
+    try:
+        ips, ranges, skipped = parse(fetch(entry['URL']), mine)
+    except Exception as e:  # keep the bans it gave last time; they age out after 48h
+        entry['ERROR'] = str(e)[:200] or e.__class__.__name__
+        return False
+    if not ips and not ranges:
+        entry['ERROR'] = 'the list holds no usable address'
+        return False
+    reason = 'blocklist:' + name
+    cscli(cscli_bin, ['decisions', 'delete', '--origin', 'cscli-import', '--scenario', reason])
+    for values, scope in ((ips, 'ip'), (ranges, 'range')):
+        if not values:
+            continue
+        with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as f:
+            f.write('\n'.join(values) + '\n')
+        try:
+            code, out = cscli(cscli_bin, ['decisions', 'import', '-i', f.name, '--format', 'values', '--scope', scope,
+                                          '-d', DURATION, '-R', reason, '-t', 'ban', '--batch', '5000'])
+        finally:
+            os.unlink(f.name)
+        if code != 0:
+            entry['ERROR'] = 'cscli import failed: ' + (out.splitlines() or [''])[-1][:200]
+            return False
+    entry.update({'IPS': len(ips), 'RANGES': len(ranges), 'SKIPPED': skipped,
+                  'UPDATED': int(time.time()), 'ERROR': ''})
+    return True
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit('run as root')
+    cscli_bin = shutil.which('cscli') or '/usr/bin/cscli'
+    if not os.path.exists(cscli_bin):
+        print('CrowdSec is not installed')
+        sys.exit(3)
+    only = sys.argv[1] if len(sys.argv) > 1 else None
+    os.makedirs(os.path.dirname(CONF), mode=0o700, exist_ok=True)
+    lock = open(CONF + '.lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    data = load()
+    if only is not None and only not in data:
+        print('blocklist %s does not exist' % only)
+        sys.exit(3)
+    mine = own_addresses()
+    ok = True
+    for name in sorted(data):
+        if only is None or name == only:
+            ok = refresh(cscli_bin, name, data[name], mine) and ok
+    save(data)
+    for f in os.listdir('/var/cache/hestia-crowdsec') if os.path.isdir('/var/cache/hestia-crowdsec') else []:
+        if f.endswith('.out'):
+            os.unlink(os.path.join('/var/cache/hestia-crowdsec', f))
+    if only is not None and not ok:
+        print(data[only].get('ERROR') or 'the blocklist could not be refreshed')
+        sys.exit(15)
+
+
+if __name__ == '__main__':
+    main()

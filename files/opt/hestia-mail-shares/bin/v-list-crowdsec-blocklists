@@ -118,12 +118,28 @@ about = {
     'cscli': ('local', 'Banned by hand', 'Banned from the panel or the command line.'),
 }
 rows = []
+# Lists added in the panel (v-add-crowdsec-blocklist): CrowdSec holds them as imported bans
+try:
+    with open('/usr/local/hestia/data/crowdsec/blocklists.json', encoding='utf-8') as f:
+        custom = json.load(f)
+except (OSError, ValueError):
+    custom = {}
+for name, e in sorted((custom if isinstance(custom, dict) else {}).items()):
+    if not isinstance(e, dict):
+        continue
+    rows.append({'NAME': name, 'KIND': 'custom', 'LABEL': str(e.get('DESCRIPTION') or name),
+                 'DESCRIPTION': str(e.get('URL', '')), 'URL': str(e.get('URL', '')),
+                 'IPV4': 0, 'IPV6': 0, 'IPS': int(e.get('IPS') or 0), 'RANGES': int(e.get('RANGES') or 0),
+                 'TOTAL': int(e.get('IPS') or 0) + int(e.get('RANGES') or 0),
+                 'UPDATED': int(e.get('UPDATED') or 0), 'ERROR': str(e.get('ERROR') or '')})
 for name, n in lists.items():
+    if name == 'cscli-import':
+        continue
     kind, label, desc = about.get(name, ('curated' if name.startswith('lists:') else 'other',
                                          name.split(':', 1)[-1].replace('_', ' ').replace('-', ' ').capitalize(), ''))
     rows.append({'NAME': name, 'KIND': kind, 'LABEL': label, 'DESCRIPTION': desc,
                  'IPV4': n['IPV4'], 'IPV6': n['IPV6'], 'TOTAL': n['IPV4'] + n['IPV6']})
-order = {'community': 0, 'curated': 1, 'other': 2, 'local': 3}
+order = {'community': 0, 'curated': 1, 'custom': 2, 'other': 3, 'local': 4}
 rows.sort(key=lambda r: (order.get(r['KIND'], 9), -r['TOTAL']))
 result = {
     'LISTS': rows,
