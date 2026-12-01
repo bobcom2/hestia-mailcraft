@@ -32,14 +32,182 @@
 	.cs-rule-main { flex: 1; min-width: 0; word-break: break-all; }
 	.cs-rule-meta { display: block; font-size: 0.75rem; opacity: 0.75; }
 	.cs-empty { font-size: 0.85rem; opacity: 0.75; }
+	/* Alerts: one two-line row per alert */
+	.cs-alerts { display: grid; gap: 8px; }
+	.cs-alert { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 12px 16px; border: 1px solid rgb(128 128 128 / 25%); border-radius: 6px; background: var(--units-table-row-background, transparent); }
+	.cs-alert:hover { border-color: rgb(128 128 128 / 50%); }
+	.cs-alert-title { grid-column: 2; grid-row: 1; }
+	.cs-alert-meta { grid-column: 2; grid-row: 2; }
+	.cs-alert-side { grid-column: 2; grid-row: 3; }
+	.cs-alert-icon { grid-column: 1; grid-row: 1 / span 2; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgb(128 128 128 / 15%); font-size: 1rem; }
+	.cs-alert-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+	.cs-alert-name { font-weight: 600; }
+	.cs-alert-scenario { font-size: 0.75rem; opacity: 0.6; overflow-wrap: anywhere; }
+	.cs-alert-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 0.8rem; min-width: 0; }
+	.cs-alert-meta > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+	.cs-alert-ip { font-weight: 700; font-size: 0.85rem; }
+	.cs-alert-as { opacity: 0.65; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+	.cs-alert-side { display: flex; align-items: center; gap: 10px; }
+	.cs-status { display: inline-block; padding: 1px 10px; border-radius: 10px; font-size: 0.75rem; font-weight: 600; border: 1px solid rgb(128 128 128 / 40%); white-space: nowrap; }
+	.cs-status.is-banned { color: var(--alert-danger-color); border-color: currentcolor; }
+	.cs-status.is-open { opacity: 0.7; }
+	.cs-alert .button { padding: 2px 10px; min-height: 0; font-size: 0.75rem; }
+	.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+	.cs-chip { padding: 3px 12px; border-radius: 14px; border: 1px solid rgb(128 128 128 / 40%); background: transparent; color: inherit; font: inherit; font-size: 0.8rem; cursor: pointer; }
+	.cs-chip.is-active { border-color: var(--color-text-link); color: var(--color-text-link); font-weight: 600; }
+	.cs-chip-count { opacity: 0.7; margin-left: 4px; }
 	@media (min-width: 768px) {
 		.cs-form-row { grid-template-columns: 2fr 1fr 2fr auto; align-items: end; }
 		.cs-lists { grid-template-columns: 1fr 1fr; }
+		.cs-alert { grid-template-columns: 40px minmax(0, 1fr) auto; }
+		.cs-alert-side { grid-column: 3; grid-row: 1 / span 2; justify-content: flex-end; }
 	}
 	@media (min-width: 1024px) {
 		.cs-cards, .cs-block { padding-left: 0; padding-right: 0; }
 	}
 </style>
+<?php
+// Alerts: what kind of service was attacked (for the icon and the filter chips)
+function cs_alert_group($a) {
+	$text = strtolower(cs_str($a["SERVICE"] ?? "") . " " . cs_str($a["SCENARIO"] ?? ""));
+	if (preg_match("/ssh/", $text)) {
+		return "ssh";
+	}
+	if (preg_match("/postfix|dovecot|exim|smtp|imap|pop3|mail|jmap|sasl/", $text)) {
+		return "mail";
+	}
+	if (preg_match("/http|nginx|apache|web|wordpress|wp-|cve|php|crawl|probing|xss|sqli|traversal|user-agent/", $text)) {
+		return "web";
+	}
+	return "other";
+}
+
+function cs_alert_icon($group) {
+	return [
+		"ssh" => "fa-terminal icon-orange",
+		"mail" => "fa-envelope icon-blue",
+		"web" => "fa-globe icon-purple",
+		"other" => "fa-shield-halved icon-dim",
+	][$group] ?? "fa-shield-halved icon-dim";
+}
+
+// A CrowdSec scenario ("crowdsecurity/ssh-time-based-bf_user-enum") said plainly
+function cs_alert_label($scenario) {
+	$s = strtolower(preg_replace("#^[^/]*/#", "", cs_str($scenario)));
+	if (preg_match("/(cve-\d{4}-\d+)/", $s, $m)) {
+		return sprintf(_("Exploit attempt (%s)"), strtoupper($m[1]));
+	}
+	$known = [
+		"user-enum" => _("SSH user enumeration"),
+		"ssh-slow-bf" => _("SSH slow brute force"),
+		"ssh-time-based-bf" => _("SSH brute force"),
+		"ssh-bf" => _("SSH brute force"),
+		"ssh-cve" => _("SSH exploit attempt"),
+		"http-probing" => _("Web probing"),
+		"http-crawl-non_statics" => _("Aggressive crawling"),
+		"http-bad-user-agent" => _("Bad web client"),
+		"http-sensitive-files" => _("Sensitive file scan"),
+		"http-path-traversal" => _("Path traversal attempt"),
+		"http-sqli" => _("SQL injection attempt"),
+		"http-xss" => _("Cross-site scripting attempt"),
+		"http-backdoors" => _("Backdoor scan"),
+		"http-admin-interface" => _("Admin page probing"),
+		"http-wordpress" => _("WordPress scan"),
+		"wordpress" => _("WordPress scan"),
+		"http-generic-bf" => _("Web login brute force"),
+		"http-open-proxy" => _("Open proxy probing"),
+		"http-technology-probing" => _("Technology fingerprinting"),
+		"http-dos" => _("Web flood"),
+		"http-bf" => _("Web login brute force"),
+		"http-cve" => _("Exploit attempt"),
+		"postfix-spam" => _("Mail spam attempt"),
+		"postfix" => _("Mail login brute force"),
+		"dovecot" => _("Mail login brute force"),
+		"exim" => _("Mail login brute force"),
+		"smb-bf" => _("SMB brute force"),
+		"mysql-bf" => _("MySQL brute force"),
+		"ftp-bf" => _("FTP brute force"),
+		"vsftpd" => _("FTP brute force"),
+		"hestia" => _("Control panel brute force"),
+		"jmap" => _("Webmail login brute force"),
+		"port-scan" => _("Port scan"),
+	];
+	foreach ($known as $needle => $label) {
+		if (str_contains($s, $needle)) {
+			return $label;
+		}
+	}
+	$plain = trim(preg_replace(["/[-_]+/", "/^http /"], [" ", "web "], $s));
+	return $plain === "" ? _("Unknown") : ucfirst($plain);
+}
+
+// "12 min ago" and the full local time, from CrowdSec's UTC time
+function cs_alert_time($time) {
+	$t = strtotime(cs_str($time));
+	if (!$t) {
+		return [cs_str($time), cs_str($time)];
+	}
+	$d = max(0, time() - $t);
+	if ($d < 60) {
+		$ago = _("just now");
+	} elseif ($d < 3600) {
+		$ago = sprintf(_("%d min ago"), intdiv($d, 60));
+	} elseif ($d < 86400) {
+		$ago = sprintf(ngettext("%d hour ago", "%d hours ago", intdiv($d, 3600)), intdiv($d, 3600));
+	} else {
+		$ago = sprintf(ngettext("%d day ago", "%d days ago", intdiv($d, 86400)), intdiv($d, 86400));
+	}
+	return [$ago, date("Y-m-d H:i:s T", $t)];
+}
+
+// One alert: what happened, from where, when, and whether it was banned
+function cs_alert_row($a, $ban_action) {
+	$group = cs_alert_group($a);
+	$scenario = cs_str($a["SCENARIO"] ?? "");
+	[$ago, $when] = cs_alert_time($a["TIME"] ?? "");
+	$ip = cs_str($a["IP"] ?? "");
+	$country = cs_str($a["COUNTRY"] ?? "");
+	$as = cs_str($a["AS"] ?? "");
+	$domain = cs_str($a["DOMAIN"] ?? "");
+	$events = cs_str($a["EVENTS"] ?? "");
+	$banned = cs_is_banned_flag($a["BANNED"] ?? false);
+	?>
+	<div class="cs-alert" data-group="<?= tohtml($group) ?>">
+		<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= tohtml(cs_alert_icon($group)) ?>"></i></div>
+		<div class="cs-alert-title">
+			<span class="cs-alert-name"><?= tohtml(cs_alert_label($scenario)) ?></span>
+			<span class="cs-alert-scenario"><?= tohtml($scenario) ?></span>
+		</div>
+		<div class="cs-alert-meta">
+			<span class="cs-alert-ip"><?= tohtml($ip) ?></span>
+			<?php if ($country !== "") { ?>
+				<span title="<?= tohtml(_("Country")) ?>"><i class="fas fa-location-dot icon-dim"></i><?= tohtml($country) ?></span>
+			<?php } ?>
+			<?php if ($as !== "") { ?>
+				<span class="cs-alert-as" title="<?= tohtml($as) ?>"><i class="fas fa-network-wired icon-dim"></i><?= tohtml($as) ?></span>
+			<?php } ?>
+			<?php if ($domain !== "") { ?>
+				<span title="<?= tohtml(_("Domain")) ?>"><i class="fas fa-earth-americas icon-dim"></i><?= tohtml($domain) ?></span>
+			<?php } ?>
+			<span title="<?= tohtml($when) ?>"><i class="fas fa-clock icon-dim"></i><?= tohtml($ago) ?></span>
+		</div>
+		<div class="cs-alert-side">
+			<?php if ($events !== "") { ?>
+				<span class="units-table-badge" title="<?= tohtml(_("Events")) ?>"><?= tohtml($events) ?></span>
+			<?php } ?>
+			<?php if ($banned) { ?>
+				<span class="cs-status is-banned"><i class="fas fa-ban"></i> <?= tohtml(_("Banned")) ?></span>
+			<?php } else { ?>
+				<span class="cs-status is-open"><?= tohtml(_("Not banned")) ?></span>
+				<?php if ($ban_action && $ip !== "") { ?>
+					<a class="button button-secondary" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "bans", "ban" => $ip])) ?>" title="<?= tohtml(sprintf(_("Ban %s"), $ip)) ?>"><i class="fas fa-ban icon-red"></i><?= tohtml(_("Ban")) ?></a>
+				<?php } ?>
+			<?php } ?>
+		</div>
+	</div>
+	<?php
+}
+?>
 
 <!-- Begin toolbar -->
 <div class="toolbar">
@@ -158,47 +326,12 @@
 					<p><?= tohtml(_("No alerts in the last 7 days.")) ?></p>
 				</div>
 			<?php } else { ?>
-				<div class="units-table">
-					<div class="units-table-header">
-						<div class="units-table-cell"><?= tohtml(_("Time")) ?></div>
-						<div class="units-table-cell"><?= tohtml(_("IP Address")) ?></div>
-						<div class="units-table-cell u-text-center"><?= tohtml(_("Country")) ?></div>
-						<div class="units-table-cell"><?= tohtml(_("Scenario")) ?></div>
-						<div class="units-table-cell"><?= tohtml(_("Domain")) ?></div>
-						<div class="units-table-cell u-text-center"><?= tohtml(_("Banned")) ?></div>
-					</div>
-					<?php foreach ($cs_summary["recent"] as $a) { ?>
-						<div class="units-table-row">
-							<div class="units-table-cell">
-								<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time")) ?>:</span>
-								<?= tohtml(cs_str($a["TIME"] ?? "")) ?>
-							</div>
-							<div class="units-table-cell units-table-heading-cell u-text-bold">
-								<span class="u-hide-desktop"><?= tohtml(_("IP Address")) ?>:</span>
-								<span title="<?= tohtml(cs_str($a["AS"] ?? "")) ?>"><?= tohtml(cs_str($a["IP"] ?? "")) ?></span>
-							</div>
-							<div class="units-table-cell u-text-center-desktop">
-								<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Country")) ?>:</span>
-								<?= tohtml(cs_str($a["COUNTRY"] ?? "")) ?>
-							</div>
-							<div class="units-table-cell">
-								<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Scenario")) ?>:</span>
-								<?= tohtml(cs_str($a["SCENARIO"] ?? "")) ?>
-							</div>
-							<div class="units-table-cell">
-								<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Domain")) ?>:</span>
-								<?= tohtml(cs_str($a["DOMAIN"] ?? "")) ?>
-							</div>
-							<div class="units-table-cell u-text-center-desktop">
-								<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Banned")) ?>:</span>
-								<?php if (!empty($a["BANNED"])) { ?>
-									<i class="fas fa-ban icon-red" title="<?= tohtml(_("Banned")) ?>"></i>
-								<?php } else { ?>
-									<i class="fas fa-minus icon-dim" title="<?= tohtml(_("No")) ?>"></i>
-								<?php } ?>
-							</div>
-						</div>
-					<?php } ?>
+				<div class="cs-alerts cs-block">
+					<?php foreach ($cs_summary["recent"] as $a) {
+						if (is_array($a)) {
+							cs_alert_row($a, $cs_admin_view);
+						}
+					} ?>
 				</div>
 				<div class="units-table-footer">
 					<p><a href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "alerts"])) ?>"><?= tohtml(_("View all alerts")) ?></a></p>
@@ -211,7 +344,8 @@
 	<?php if ($cs_section === "bans" && $cs_installed) { ?>
 		<!-- Begin bans -->
 		<?php if ($cs_admin_view) { ?>
-			<details class="cs-details cs-block u-mt20">
+			<?php $cs_ban_ip = filter_var($_GET["ban"] ?? "", FILTER_VALIDATE_IP) ?: ""; ?>
+			<details class="cs-details cs-block u-mt20" <?= $cs_ban_ip !== "" ? "open" : "" ?>>
 				<summary class="button"><i class="fas fa-ban icon-red"></i><?= tohtml(_("Ban IP")) ?></summary>
 				<form method="post" action="/add/crowdsec/">
 					<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
@@ -221,7 +355,7 @@
 							<label for="v_ban_ip" class="form-label">
 								<?= tohtml(_("IP Address")) ?> <span class="optional">(<?= tohtml(_("Support CIDR format")) ?>)</span>
 							</label>
-							<input type="text" class="form-control" name="v_ip" id="v_ban_ip" maxlength="64" required>
+							<input type="text" class="form-control" name="v_ip" id="v_ban_ip" maxlength="64" value="<?= tohtml($cs_ban_ip) ?>" required <?= $cs_ban_ip !== "" ? "autofocus" : "" ?>>
 						</div>
 						<div>
 							<label for="v_ban_duration" class="form-label"><?= tohtml(_("Duration")) ?></label>
@@ -342,71 +476,42 @@
 	<?php if ($cs_section === "alerts" && $cs_installed) { ?>
 		<!-- Begin alerts -->
 		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml($cs_admin_view ? _("Recent Alerts (last 7 days)") : _("Alerts on Your Domains (last 7 days)")) ?></h2>
+		<?php
+		$cs_rows = array_values(array_filter($alerts, "is_array"));
+		$cs_groups = ["ssh" => 0, "web" => 0, "mail" => 0, "other" => 0];
+		foreach ($cs_rows as $a) {
+			++$cs_groups[cs_alert_group($a)];
+		}
+		$cs_group_names = ["ssh" => _("SSH"), "web" => _("Web"), "mail" => _("Mail"), "other" => _("Other")];
+		$cs_count = count($cs_rows);
+		?>
 		<div class="cs-filter cs-block u-mb10 js-cs-filter-wrap" hidden>
-			<input type="search" class="form-control js-cs-filter" data-target="cs-alerts-table" data-status="cs-alerts-status" data-format="<?= tohtml(_("Showing %s of %s")) ?>" value="<?= tohtml($cs_query) ?>" aria-label="<?= tohtml(_("Filter")) ?>" placeholder="<?= tohtml(_("IP, country, scenario, domain...")) ?>">
+			<input type="search" class="form-control js-cs-filter" data-target="cs-alerts-table" data-rows=".cs-alert" data-status="cs-alerts-status" data-format="<?= tohtml(_("Showing %s of %s")) ?>" value="<?= tohtml($cs_query) ?>" aria-label="<?= tohtml(_("Filter")) ?>" placeholder="<?= tohtml(_("IP, country, attack, domain...")) ?>">
+			<div class="cs-chips" role="group" aria-label="<?= tohtml(_("Service")) ?>">
+				<button type="button" class="cs-chip js-cs-chip is-active" data-group="" aria-pressed="true"><?= tohtml(_("All")) ?><span class="cs-chip-count"><?= $cs_count ?></span></button>
+				<?php foreach ($cs_groups as $g => $n) {
+					if ($n === 0) { continue; } ?>
+					<button type="button" class="cs-chip js-cs-chip" data-group="<?= tohtml($g) ?>" aria-pressed="false"><i class="fas <?= tohtml(cs_alert_icon($g)) ?>"></i> <?= tohtml($cs_group_names[$g]) ?><span class="cs-chip-count"><?= $n ?></span></button>
+				<?php } ?>
+			</div>
 			<span class="u-text-small" id="cs-alerts-status" aria-live="polite"></span>
 		</div>
-		<div class="units-table" id="cs-alerts-table">
-			<div class="units-table-header">
-				<div class="units-table-cell"><?= tohtml(_("Time")) ?></div>
-				<div class="units-table-cell"><?= tohtml(_("IP Address")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Country")) ?></div>
-				<div class="units-table-cell"><?= tohtml(_("Scenario")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Service")) ?></div>
-				<div class="units-table-cell"><?= tohtml(_("Domain")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Events")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Banned")) ?></div>
-			</div>
-			<?php $cs_count = 0; foreach ($alerts as $a) {
-				if (!is_array($a)) { continue; }
-				++$cs_count;
-				$cs_banned = cs_is_banned_flag($a["BANNED"] ?? false);
+		<?php if ($cs_count === 0) { ?>
+			<div class="units-table-footer"><p><?= tohtml(_("No alerts in the last 7 days.")) ?></p></div>
+		<?php } ?>
+		<div class="cs-alerts cs-block" id="cs-alerts-table">
+			<?php foreach ($cs_rows as $a) {
 				$cs_filter = strtolower(implode(" ", array_map("cs_str", [
 					$a["TIME"] ?? "", $a["IP"] ?? "", $a["COUNTRY"] ?? "", $a["AS"] ?? "",
-					$a["SCENARIO"] ?? "", $a["SERVICE"] ?? "", $a["DOMAIN"] ?? "",
+					$a["SCENARIO"] ?? "", cs_alert_label($a["SCENARIO"] ?? ""), $a["SERVICE"] ?? "", $a["DOMAIN"] ?? "",
 					// Also match the web domain an alias belongs to
 					$cs_alias_map[strtolower(cs_str($a["DOMAIN"] ?? ""))] ?? "",
 				])));
-			?>
-				<div class="units-table-row" data-filter="<?= tohtml($cs_filter) ?>">
-					<div class="units-table-cell">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time")) ?>:</span>
-						<?= tohtml(cs_str($a["TIME"] ?? "")) ?>
-					</div>
-					<div class="units-table-cell units-table-heading-cell u-text-bold">
-						<span class="u-hide-desktop"><?= tohtml(_("IP Address")) ?>:</span>
-						<span title="<?= tohtml(cs_str($a["AS"] ?? "")) ?>"><?= tohtml(cs_str($a["IP"] ?? "")) ?></span>
-					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Country")) ?>:</span>
-						<?= tohtml(cs_str($a["COUNTRY"] ?? "")) ?>
-					</div>
-					<div class="units-table-cell">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Scenario")) ?>:</span>
-						<?= tohtml(cs_str($a["SCENARIO"] ?? "")) ?>
-					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Service")) ?>:</span>
-						<?= tohtml(cs_str($a["SERVICE"] ?? "")) ?>
-					</div>
-					<div class="units-table-cell">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Domain")) ?>:</span>
-						<?= tohtml(cs_str($a["DOMAIN"] ?? "")) ?>
-					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Events")) ?>:</span>
-						<span class="units-table-badge"><?= tohtml(cs_str($a["EVENTS"] ?? "")) ?></span>
-					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Banned")) ?>:</span>
-						<?php if ($cs_banned) { ?>
-							<i class="fas fa-ban icon-red" title="<?= tohtml(_("Banned")) ?>"></i>
-						<?php } else { ?>
-							<i class="fas fa-minus icon-dim" title="<?= tohtml(_("No")) ?>"></i>
-						<?php } ?>
-					</div>
-				</div>
-			<?php } ?>
+				ob_start();
+				cs_alert_row($a, $cs_admin_view);
+				// The row with its search text
+				echo preg_replace('/^(\s*<div class="cs-alert")/', '$1 data-filter="' . tohtml($cs_filter) . '"', ob_get_clean(), 1);
+			} ?>
 		</div>
 		<div class="units-table-footer">
 			<p><?php printf(ngettext("%d alert", "%d alerts", $cs_count), $cs_count); ?></p>
@@ -734,24 +839,37 @@
 			}
 			var status = document.getElementById(input.dataset.status || "");
 			var format = input.dataset.format || "";
-			var rows = Array.prototype.slice.call(table.querySelectorAll(".units-table-row"));
+			var rows = Array.prototype.slice.call(table.querySelectorAll(input.dataset.rows || ".units-table-row"));
 			var wrap = input.closest(".js-cs-filter-wrap");
 			if (wrap) {
 				wrap.hidden = false;
 			}
+			var group = "";
+			var chips = wrap ? Array.prototype.slice.call(wrap.querySelectorAll(".js-cs-chip")) : [];
+			chips.forEach(function (chip) {
+				chip.addEventListener("click", function () {
+					group = chip.dataset.group || "";
+					chips.forEach(function (c) {
+						var on = c === chip;
+						c.classList.toggle("is-active", on);
+						c.setAttribute("aria-pressed", on ? "true" : "false");
+					});
+					apply();
+				});
+			});
 			function apply() {
 				var q = input.value.toLowerCase().trim();
 				var shown = 0;
 				rows.forEach(function (row) {
 					var text = row.dataset.filter || row.textContent.toLowerCase();
-					var match = q === "" || text.indexOf(q) !== -1;
+					var match = (q === "" || text.indexOf(q) !== -1) && (group === "" || row.dataset.group === group);
 					row.style.display = match ? "" : "none";
 					if (match) {
 						shown++;
 					}
 				});
 				if (status) {
-					status.textContent = q === "" ? "" : format.replace("%s", String(shown)).replace("%s", String(rows.length));
+					status.textContent = q === "" && group === "" ? "" : format.replace("%s", String(shown)).replace("%s", String(rows.length));
 				}
 			}
 			input.addEventListener("input", apply);
