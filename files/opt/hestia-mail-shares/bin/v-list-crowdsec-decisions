@@ -79,6 +79,10 @@ def text(value):
 CACHE_DIR = '/var/cache/hestia-crowdsec'
 
 
+# When each cscli list was taken: "time left" (duration) counts from then
+LIST_TIME = {}
+
+
 def cache_read(args, maxage=120):
 	"""What v-update-crowdsec-cache saved for these cscli arguments, when it is recent
 	(None otherwise: then cscli is asked directly)."""
@@ -90,6 +94,7 @@ def cache_read(args, maxage=120):
 		if st.st_uid != 0 or time.time() - st.st_mtime > maxage:
 			return None
 		with open(path, encoding='utf-8', errors='replace') as f:
+			LIST_TIME[' '.join(args)] = st.st_mtime
 			return f.read()
 	except OSError:
 		return None
@@ -107,6 +112,8 @@ def cscli(args, parse=True, timeout=120, strict=True):
 			return json.loads(out)
 		except ValueError:
 			pass
+	import time
+	LIST_TIME[' '.join(args)] = time.time()
 	try:
 		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
 	except (OSError, subprocess.SubprocessError) as e:
@@ -203,6 +210,17 @@ def duration(value):
 	return re.sub(r'\.[0-9]+s$', 's', text(value))
 
 
+def seconds(value):
+	"""A Go duration ("167h59m12.5s", "-3s") in seconds, None when it isn't one."""
+	value = text(value).strip()
+	units = {'h': 3600, 'm': 60, 's': 1, 'ms': 0.001, 'us': 0.000001, 'µs': 0.000001, 'ns': 0.000000001}
+	parts = re.findall(r'([0-9.]+)(h|ms|us|µs|ns|m|s)', value)
+	if not parts or not re.fullmatch(r'-?([0-9.]+(h|ms|us|µs|ns|m|s))+', value):
+		return None
+	total = sum(float(n) * units[u] for n, u in parts)
+	return -total if value.startswith('-') else total
+
+
 def number(value):
 	try:
 		return int(value)
@@ -236,7 +254,8 @@ def emit(rows, cols, fmt):
 user_mode = os.environ.get('HCP_USER_MODE') == '1'
 mine = set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
 
-alerts = cscli(['decisions', 'list', '-o', 'json', '--limit', '0']) or []
+DECISIONS_ARGS = ['decisions', 'list', '-o', 'json', '--limit', '0']
+alerts = cscli(DECISIONS_ARGS) or []
 if not isinstance(alerts, list):
 	alerts = []
 
@@ -277,11 +296,14 @@ for alert in alerts:
 			'COUNTRY': text(source.get('cn')),
 			'AS': text(source.get('as_name')),
 			'DURATION': duration(d.get('duration')),
+			# When the decision ends (Unix time), from the moment the list was taken
+			'EXPIRES': '' if seconds(d.get('duration')) is None
+			else str(int((LIST_TIME.get(' '.join(DECISIONS_ARGS)) or __import__('time').time()) + seconds(d.get('duration')))),
 			'DOMAINS': domains,
 		})
 
 rows.sort(key=lambda r: number(r['ID']), reverse=True)
-emit(rows, ['ID', 'IP', 'SCOPE', 'TYPE', 'REASON', 'ORIGIN', 'COUNTRY', 'AS', 'DURATION', 'DOMAINS'], os.environ['HCP_FORMAT'])
+emit(rows, ['ID', 'IP', 'SCOPE', 'TYPE', 'REASON', 'ORIGIN', 'COUNTRY', 'AS', 'DURATION', 'EXPIRES', 'DOMAINS'], os.environ['HCP_FORMAT'])
 PYEOF
 
 #----------------------------------------------------------#

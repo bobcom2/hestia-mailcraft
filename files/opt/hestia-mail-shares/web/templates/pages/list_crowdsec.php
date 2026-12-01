@@ -58,7 +58,10 @@
 	.cs-status { display: inline-block; padding: 1px 10px; border-radius: 10px; font-size: 0.75rem; font-weight: 600; border: 1px solid rgb(128 128 128 / 40%); white-space: nowrap; }
 	.cs-status.is-banned { color: var(--alert-danger-color); border-color: currentcolor; }
 	.cs-status.is-open { opacity: 0.7; }
+	.cs-status.is-ok { color: var(--icon-color-green); border-color: currentcolor; }
 	.cs-alert .button { padding: 2px 10px; min-height: 0; font-size: 0.75rem; }
+	.cs-left { font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.cs-left.is-expired { opacity: 0.55; }
 	.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 	.cs-chip { padding: 3px 12px; border-radius: 14px; border: 1px solid rgb(128 128 128 / 40%); background: transparent; color: inherit; font: inherit; font-size: 0.8rem; cursor: pointer; }
 	.cs-chip.is-active { border-color: var(--color-text-link); color: var(--color-text-link); font-weight: 600; }
@@ -148,6 +151,24 @@ function cs_alert_label($scenario) {
 	}
 	$plain = trim(preg_replace(["/[-_]+/", "/^http /"], [" ", "web "], $s));
 	return $plain === "" ? _("Unknown") : ucfirst($plain);
+}
+
+// Time left of a ban: "6d 23h 59m", "3h 44m 8s", "14m 12s" (the page counts it down)
+function cs_time_left($s) {
+	if ($s <= 0) {
+		return _("Expired");
+	}
+	$d = intdiv($s, 86400);
+	$h = intdiv($s % 86400, 3600);
+	$m = intdiv($s % 3600, 60);
+	$sec = $s % 60;
+	if ($d > 0) {
+		return sprintf("%dd %dh %dm", $d, $h, $m);
+	}
+	if ($h > 0) {
+		return sprintf("%dh %dm %ds", $h, $m, $sec);
+	}
+	return $m > 0 ? sprintf("%dm %ds", $m, $sec) : sprintf("%ds", $sec);
 }
 
 // "12 min ago" and the full local time, from CrowdSec's UTC time
@@ -478,7 +499,12 @@ function cs_alert_row($a, $ban_action) {
 					<?php } ?>
 					<div class="units-table-cell u-text-center-desktop">
 						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time Left")) ?>:</span>
-						<?= tohtml(cs_str($d["DURATION"] ?? "")) ?>
+						<?php $cs_exp = (int) cs_str($d["EXPIRES"] ?? ""); ?>
+						<?php if ($cs_exp > 0) { ?>
+							<span class="cs-left js-cs-left" data-expires="<?= $cs_exp ?>" title="<?= tohtml(sprintf(_("Until %s"), date("Y-m-d H:i T", $cs_exp))) ?>"><?= tohtml(cs_time_left($cs_exp - time())) ?></span>
+						<?php } else { ?>
+							<?= tohtml(cs_str($d["DURATION"] ?? "")) ?>
+						<?php } ?>
 					</div>
 				</div>
 			<?php } ?>
@@ -641,33 +667,36 @@ function cs_alert_row($a, $ban_action) {
 		</div>
 
 		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Bouncers")) ?></h2>
-		<div class="units-table">
-			<div class="units-table-header">
-				<div class="units-table-cell"><?= tohtml(_("Name")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Service")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Last Pull")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Version")) ?></div>
-			</div>
-			<?php foreach ((array) ($status["BOUNCERS"] ?? []) as $b) { if (!is_array($b)) { continue; } ?>
-				<div class="units-table-row">
-					<div class="units-table-cell units-table-heading-cell u-text-bold">
-						<span class="u-hide-desktop"><?= tohtml(_("Name")) ?>:</span>
-						<?= tohtml(cs_str($b["NAME"] ?? "")) ?>
+		<div class="cs-alerts cs-block">
+			<?php foreach ((array) ($status["BOUNCERS"] ?? []) as $b) {
+				if (!is_array($b)) { continue; }
+				$cs_b_name = cs_str($b["NAME"] ?? "");
+				// "cs-firewall-bouncer-1793253628" -> "Firewall bouncer"
+				$cs_b_label = ucfirst(trim(str_replace("-", " ", preg_replace(["/^cs-/", "/-[0-9]+$/"], "", strtolower($cs_b_name)))));
+				$cs_b_version = cs_str($b["VERSION"] ?? "");
+				$cs_b_short = preg_match("/^v?[0-9]+(\.[0-9]+)+/", $cs_b_version, $cs_m) ? (str_starts_with($cs_m[0], "v") ? $cs_m[0] : "v" . $cs_m[0]) : $cs_b_version;
+				[$cs_b_ago, $cs_b_when] = cs_alert_time($b["LAST_PULL"] ?? "");
+				$cs_b_has = isset($b["SERVICE_ACTIVE"]) && $b["SERVICE_ACTIVE"] !== "";
+				$cs_b_active = $cs_b_has && in_array($b["SERVICE_ACTIVE"], ["active", "yes", true], true);
+			?>
+				<div class="cs-alert">
+					<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-shield-halved <?= $cs_b_active || !$cs_b_has ? "icon-green" : "icon-red" ?>"></i></div>
+					<div class="cs-alert-title">
+						<span class="cs-alert-name"><?= tohtml($cs_b_label !== "" ? $cs_b_label : $cs_b_name) ?></span>
+						<span class="cs-alert-scenario"><?= tohtml($cs_b_name) ?></span>
 					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Service")) ?>:</span>
-						<?php if (isset($b["SERVICE_ACTIVE"]) && $b["SERVICE_ACTIVE"] !== "") { ?>
-							<?php $cs_b_active = in_array($b["SERVICE_ACTIVE"], ["active", "yes", true], true); ?>
-							<i class="fas <?= $cs_b_active ? "fa-circle-check icon-green" : "fa-circle-xmark icon-red" ?> u-mr5"></i><?= tohtml(is_bool($b["SERVICE_ACTIVE"]) ? ($b["SERVICE_ACTIVE"] ? "active" : "inactive") : cs_str($b["SERVICE_ACTIVE"])) ?>
+					<div class="cs-alert-meta">
+						<?php if ($cs_b_version !== "") { ?>
+							<span title="<?= tohtml($cs_b_version) ?>"><i class="fas fa-code-branch icon-dim"></i><?= tohtml($cs_b_short) ?></span>
+						<?php } ?>
+						<?php if (cs_str($b["LAST_PULL"] ?? "") !== "") { ?>
+							<span title="<?= tohtml($cs_b_when) ?>"><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Last pull %s"), $cs_b_ago)) ?></span>
 						<?php } ?>
 					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Last Pull")) ?>:</span>
-						<?= tohtml(cs_str($b["LAST_PULL"] ?? "")) ?>
-					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Version")) ?>:</span>
-						<?= tohtml(cs_str($b["VERSION"] ?? "")) ?>
+					<div class="cs-alert-side">
+						<?php if ($cs_b_has) { ?>
+							<span class="cs-status <?= $cs_b_active ? "is-ok" : "is-banned" ?>"><i class="fas <?= $cs_b_active ? "fa-circle-check" : "fa-circle-xmark" ?>"></i> <?= tohtml($cs_b_active ? _("Running") : _("Stopped")) ?></span>
+						<?php } ?>
 					</div>
 				</div>
 			<?php } ?>
@@ -863,6 +892,43 @@ function cs_alert_row($a, $ban_action) {
 		document.querySelectorAll(".cs-details").forEach(function (d) {
 			d.addEventListener("toggle", fit);
 		});
+	})();
+
+	// Bans: count the time left down every second (the server's clock gives the start)
+	(function () {
+		var cells = document.querySelectorAll(".js-cs-left");
+		if (!cells.length) {
+			return;
+		}
+		var expired = <?= json_encode(_("Expired")) ?>;
+		// Offset between this browser's clock and the server's
+		var skew = <?= time() ?> * 1000 - Date.now();
+		function fmt(s) {
+			if (s <= 0) {
+				return expired;
+			}
+			var d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+			if (d > 0) {
+				return d + "d " + h + "h " + m + "m";
+			}
+			if (h > 0) {
+				return h + "h " + m + "m " + x + "s";
+			}
+			return m > 0 ? m + "m " + x + "s" : x + "s";
+		}
+		function tick() {
+			var now = Math.floor((Date.now() + skew) / 1000);
+			cells.forEach(function (cell) {
+				var left = parseInt(cell.dataset.expires, 10) - now;
+				var text = fmt(left);
+				if (cell.textContent !== text) {
+					cell.textContent = text;
+				}
+				cell.classList.toggle("is-expired", left <= 0);
+			});
+		}
+		tick();
+		setInterval(tick, 1000);
 	})();
 
 	// Table filters: show the search box and hide rows that do not match (no JS: all rows show)
