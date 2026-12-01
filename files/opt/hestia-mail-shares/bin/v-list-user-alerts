@@ -1,0 +1,104 @@
+#!/bin/bash
+# info: list a user's email alert settings
+# options: USER [FORMAT]
+#
+# example: v-list-user-alerts alice json
+#
+# This function lists what v-check-alerts emails a user about, and how often. Every user can
+# be alerted about their own certificates (CERTS), backups (BACKUPS), disk quota (QUOTA) and
+# websites (WEBSITES). An administrator can also be alerted about the server (SERVER_*) and get
+# a copy of every user's problems (ALL_USERS). INTERVAL is the hours before a problem that is
+# still there is sent again (a new problem is sent at the next check). IGNORE_UNITS lists failed
+# systemd units that SERVER_SERVICES leaves out. Users start with everything off, and so do
+# other administrators; the main administrator (ROOT_USER) starts with everything on.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+format=${2-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'USER [FORMAT]'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+role=$(get_user_value '$ROLE')
+USER_KEYS="CERTS BACKUPS QUOTA WEBSITES"
+ADMIN_KEYS="SERVER_DISK SERVER_MEMORY SERVER_SERVICES SERVER_FIREWALL SERVER_UPDATES SERVER_IP SERVER_MAILQ ALL_USERS"
+if [ "$role" = 'admin' ]; then
+	keys="$USER_KEYS $ADMIN_KEYS"
+	# Only the main administrator starts with everything on; other administrators opt in
+	default='no'
+	interval=24
+	if [ "$user" = "${ROOT_USER:-admin}" ]; then
+		default='yes'
+		interval=6
+	fi
+else
+	keys="$USER_KEYS"
+	default='no'
+	interval=24
+fi
+ignore=''
+declare -A value
+for key in $keys; do
+	value[$key]=$default
+done
+if [ -f "$USER_DATA/alerts.conf" ]; then
+	while IFS='=' read -r key val; do
+		val=${val#\'}
+		val=${val%\'}
+		case $key in
+			INTERVAL) [[ "$val" =~ ^(1|3|6|12|24|72|168)$ ]] && interval=$val ;;
+			IGNORE_UNITS) [[ "$val" =~ ^[A-Za-z0-9@._:\ -]*$ ]] && ignore=$val ;;
+			*) [[ " $keys " == *" $key "* ]] && [[ "$val" =~ ^(yes|no)$ ]] && value[$key]=$val ;;
+		esac
+	done < "$USER_DATA/alerts.conf"
+fi
+
+case $format in
+	json)
+		printf '{'
+		for key in $keys; do
+			printf '"%s": "%s", ' "$key" "${value[$key]}"
+		done
+		printf '"INTERVAL": "%s", "IGNORE_UNITS": "%s", "ROLE": "%s"}\n' "$interval" "$ignore" "$role"
+		;;
+	plain)
+		for key in $keys; do
+			printf '%s=%s\t' "$key" "${value[$key]}"
+		done
+		printf 'INTERVAL=%s\tIGNORE_UNITS=%s\n' "$interval" "$ignore"
+		;;
+	*)
+		for key in $keys; do
+			printf '%-17s %s\n' "$key:" "${value[$key]}"
+		done
+		printf '%-17s %s\n' "INTERVAL:" "$interval hours"
+		[ "$role" = 'admin' ] && printf '%-17s %s\n' "IGNORE_UNITS:" "$ignore"
+		;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

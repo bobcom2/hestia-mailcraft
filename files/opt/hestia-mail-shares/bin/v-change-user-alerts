@@ -1,0 +1,95 @@
+#!/bin/bash
+# info: change a user's email alert settings
+# options: USER KEY=VALUE [KEY=VALUE...]
+#
+# example: v-change-user-alerts alice CERTS=yes WEBSITES=yes INTERVAL=12
+# example: v-change-user-alerts admin SERVER_UPDATES=no IGNORE_UNITS='unbound.service'
+#
+# This function changes what v-check-alerts emails a user about (to the user's contact
+# address). Keys: CERTS, BACKUPS, QUOTA, WEBSITES (yes|no) for every user; SERVER_DISK,
+# SERVER_MEMORY, SERVER_SERVICES, SERVER_FIREWALL, SERVER_UPDATES, SERVER_IP, SERVER_MAILQ,
+# ALL_USERS (yes|no) and IGNORE_UNITS (failed systemd units to leave out, separated by spaces)
+# for administrators; INTERVAL, the hours before a problem that is still there is sent again:
+# 1, 3, 6, 12, 24, 72 or 168.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+shift
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$(($# + 1))" 'USER KEY=VALUE [KEY=VALUE...]'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+role=$(get_user_value '$ROLE')
+USER_KEYS="CERTS BACKUPS QUOTA WEBSITES"
+ADMIN_KEYS="SERVER_DISK SERVER_MEMORY SERVER_SERVICES SERVER_FIREWALL SERVER_UPDATES SERVER_IP SERVER_MAILQ ALL_USERS"
+allowed="$USER_KEYS"
+[ "$role" = 'admin' ] && allowed="$USER_KEYS $ADMIN_KEYS"
+
+declare -A change
+for pair in "$@"; do
+	key=${pair%%=*}
+	val=${pair#*=}
+	[ "$key" = "$pair" ] && check_result "$E_INVALID" "not KEY=VALUE: $pair"
+	case $key in
+		INTERVAL)
+			[[ "$val" =~ ^(1|3|6|12|24|72|168)$ ]] || check_result "$E_INVALID" "INTERVAL must be 1, 3, 6, 12, 24, 72 or 168 (hours)"
+			;;
+		IGNORE_UNITS)
+			[ "$role" = 'admin' ] || check_result "$E_FORBIDEN" "IGNORE_UNITS is for administrators"
+			val=$(echo "$val" | tr -s ' ,' '  ' | sed 's/^ //; s/ $//')
+			[[ "$val" =~ ^[A-Za-z0-9@._:\ -]{0,500}$ ]] || check_result "$E_INVALID" "IGNORE_UNITS: unit names separated by spaces"
+			;;
+		*)
+			[[ " $allowed " == *" $key "* ]] || check_result "$E_INVALID" "unknown or not allowed for this user: $key"
+			[[ "$val" =~ ^(yes|no)$ ]] || check_result "$E_INVALID" "$key must be yes or no"
+			;;
+	esac
+	change[$key]=$val
+done
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+# The settings as they are (defaults included), with the changes
+eval "$($BIN/v-list-user-alerts "$user" plain | tr '\t' '\n' | grep -E '^[A-Z_]+=' | sed -E "s/^([A-Z_]+)=(.*)$/current_\1='\2'/")"
+conf="$USER_DATA/alerts.conf"
+{
+	for key in $allowed INTERVAL IGNORE_UNITS; do
+		[ "$key" = 'IGNORE_UNITS' ] && [ "$role" != 'admin' ] && continue
+		cur="current_$key"
+		val=${change[$key]-${!cur}}
+		echo "$key='$val'"
+	done
+} > "$conf.new"
+chmod 640 "$conf.new"
+mv -f "$conf.new" "$conf"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+$BIN/v-log-action "$user" "Info" "System" "Email alert settings changed."
+log_event "$OK" "$ARGUMENTS"
+
+exit

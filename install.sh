@@ -209,4 +209,5 @@ if command -v cscli > /dev/null; then
 	echo "  - CrowdSec: the SECURITY menu has its bans, alerts and allowlist, and each user's per-domain web firewall."
 fi
 echo "  - Two-factor authentication by email: each user can turn it on under Edit User (codes go to the contact address)."
+echo "  - Email alerts: under Edit User (checked every hour; the main administrator gets them from the start)."
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"

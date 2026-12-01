@@ -1,0 +1,55 @@
+<?php
+// Send one email alert (v-check-alerts) with the panel's mail settings, as Hestia's own mail does,
+// and say whether it was sent: exit 0 when sent, 1 (with the reason on stderr) when not. Hestia's
+// mail-wrapper.php always exits 0, so a failed alert would count as sent and never be tried again.
+//
+//     php alert-mail.php TO SUBJECT < BODY
+
+use PHPMailer\PHPMailer\PHPMailer;
+
+if (PHP_SAPI !== "cli" || count($argv) < 3) {
+	fwrite(STDERR, "usage: alert-mail.php TO SUBJECT < BODY\n");
+	exit(2);
+}
+define("NO_AUTH_REQUIRED", true);
+include "/usr/local/hestia/web/inc/main.php";
+
+$to = $argv[1];
+$subject = str_replace(["\r", "\n"], " ", $argv[2]);
+$body = stream_get_contents(STDIN);
+if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+	fwrite(STDERR, "not an email address\n");
+	exit(2);
+}
+
+$hostname = get_hostname();
+$from = !empty($_SESSION["FROM_EMAIL"]) ? $_SESSION["FROM_EMAIL"] : "noreply@" . $hostname;
+$from_name = !empty($_SESSION["FROM_NAME"]) ? $_SESSION["FROM_NAME"] : $_SESSION["APP_NAME"];
+
+$mail = new PHPMailer();
+if (isset($_SESSION["USE_SERVER_SMTP"]) && $_SESSION["USE_SERVER_SMTP"] == "true") {
+	if (!empty($_SESSION["SERVER_SMTP_ADDR"]) && filter_var($_SESSION["SERVER_SMTP_ADDR"], FILTER_VALIDATE_EMAIL)) {
+		$from = $_SESSION["SERVER_SMTP_ADDR"];
+	}
+	$mail->IsSMTP();
+	$mail->Mailer = "smtp";
+	$mail->SMTPDebug = 0;
+	$mail->SMTPAuth = true;
+	$mail->SMTPSecure = $_SESSION["SERVER_SMTP_SECURITY"];
+	$mail->Port = $_SESSION["SERVER_SMTP_PORT"];
+	$mail->Host = $_SESSION["SERVER_SMTP_HOST"];
+	$mail->Username = $_SESSION["SERVER_SMTP_USER"];
+	$mail->Password = $_SESSION["SERVER_SMTP_PASSWD"];
+}
+$mail->CharSet = "utf-8";
+$mail->AddAddress($to);
+$mail->SetFrom($from, $from_name);
+$mail->Subject = $subject;
+$mail->IsHTML(true);
+$mail->MsgHTML(nl2br(htmlspecialchars($body, ENT_QUOTES, "UTF-8")));
+$mail->AltBody = $body;
+if (!$mail->Send()) {
+	fwrite(STDERR, $mail->ErrorInfo . "\n");
+	exit(1);
+}
+exit(0);

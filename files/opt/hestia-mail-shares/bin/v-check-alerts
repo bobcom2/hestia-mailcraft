@@ -1,0 +1,539 @@
+#!/usr/bin/python3
+# info: check the server and its users, and email the problems found
+# options: [--dry-run] [--user USER]
+#
+# example: v-check-alerts --dry-run
+#
+# This function checks what each user asked to be alerted about (v-change-user-alerts) and
+# emails the problems found to the user's contact address: certificates that expire within
+# 14 days, backups older than 36 hours, a disk quota over 90% full, websites that don't answer
+# or answer with a server error. An administrator can also be alerted about the server (disk
+# space, memory and swap, stopped or failed services, the firewall and CrowdSec, security
+# updates and a pending reboot, a changed public IP address, the mail queue) and get a copy of
+# every user's problems. A new problem is sent at the next check; one that is still there is
+# sent again after the user's INTERVAL; when all is fixed, an "all clear" is sent once. Run every
+# hour (cron). --dry-run prints what would be sent and changes nothing.
+import fcntl
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HESTIA = os.environ.get('HESTIA', '/usr/local/hestia')
+STATE = '/var/lib/hestia-alerts'
+DRY = '--dry-run' in sys.argv
+ONLY = sys.argv[sys.argv.index('--user') + 1] if '--user' in sys.argv[:-1] else None
+NOW = time.time()
+CERT_DAYS = 14
+BACKUP_HOURS = 36
+QUOTA_PCT = 90
+DISK_PCT = 85
+MAILQ_MAX = 100
+SLACK = 300  # the hourly runs drift a little: "an hour later" is a few minutes early or late
+
+PAIR = re.compile(r"([A-Z0-9_]+)='([^']*)'")
+
+
+def conf(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return dict(PAIR.findall(f.read()))
+    except OSError:
+        return {}
+
+
+def records(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return [dict(PAIR.findall(line)) for line in f if line.strip()]
+    except OSError:
+        return []
+
+
+def run(cmd, timeout=60):
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return done.returncode, done.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 255, ''
+
+
+def cached(name, hours, compute):
+    """A slow result (offsite backups, updates, public IP), kept for some hours."""
+    path = os.path.join(STATE, 'cache-' + name + '.json')
+    try:
+        with open(path) as f:
+            saved = json.load(f)
+        if NOW - saved['at'] < hours * 3600 - SLACK:
+            return saved['value']
+    except (OSError, ValueError, KeyError):
+        pass
+    value = compute()
+    if not DRY:
+        with open(path + '.new', 'w') as f:
+            json.dump({'at': NOW, 'value': value}, f)
+        os.replace(path + '.new', path)
+    return value
+
+
+SYS = conf(os.path.join(HESTIA, 'conf', 'hestia.conf'))
+HOST = socket.getfqdn()
+
+
+# ------------------------------------------------------------ the users' own checks
+
+def cert_days(path):
+    code, out = run(['openssl', 'x509', '-noout', '-enddate', '-in', path], 10)
+    if code != 0 or '=' not in out:
+        return None
+    code, out2 = run(['date', '-d', out.split('=', 1)[1].strip(), '+%s'], 5)
+    return (int(out2) - NOW) / 86400 if code == 0 and out2.strip().isdigit() else None
+
+
+def check_certs(user, data):
+    issues = []
+    for kind, conf_name, prefix in (('website', 'web.conf', ''), ('mail', 'mail.conf', 'mail.')):
+        for d in records(os.path.join(data, conf_name)):
+            domain = d.get('DOMAIN')
+            if not domain or d.get('SSL') != 'yes' or d.get('SUSPENDED') == 'yes':
+                continue
+            path = os.path.join(data, 'ssl', prefix + domain + '.crt')
+            if not os.path.exists(path):
+                continue
+            days = cert_days(path)
+            if days is None or days >= CERT_DAYS:
+                continue
+            name = prefix + domain
+            auto = d.get('LETSENCRYPT') == 'yes'
+            if days < 0:
+                text = f'The {kind} certificate of {name} expired {int(-days)} days ago: visitors get security warnings.'
+            else:
+                text = f'The {kind} certificate of {name} expires in {int(days)} days.'
+            fix = ("Let's Encrypt renews it 30 days before it expires, so renewal is failing: check that "
+                   f'{name} points to this server, then renew it on the {"web" if kind == "website" else "mail"} domain\'s page.'
+                   if auto else 'Install a new certificate on the domain\'s page.')
+            issues.append(('cert:' + name, text + ' ' + fix))
+    return issues
+
+
+def restic_latest(user, data):
+    rconf = conf(os.path.join(HESTIA, 'conf', 'restic.conf'))
+    repo = rconf.get('REPO')
+    if not repo or not os.path.exists(os.path.join(data, 'restic.conf')):
+        return None
+
+    def latest():
+        code, out = run(['restic', '--repo', repo.rstrip('/') + '/' + user, '--password-file',
+                         os.path.join(data, 'restic.conf'), '--no-lock', 'snapshots', '--latest', '1', '--json'], 180)
+        if code != 0:
+            return 'error'
+        try:
+            snaps = json.loads(out)
+            stamp = max(s['time'] for s in snaps) if snaps else ''
+        except (ValueError, KeyError):
+            return 'error'
+        if not stamp:
+            return 0
+        code, out = run(['date', '-d', stamp, '+%s'], 5)
+        return int(out) if code == 0 and out.strip().isdigit() else 'error'
+    return cached('restic-' + user, 6, latest)
+
+
+def mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
+
+
+def created(data, u):
+    """When the account was made (v-add-user writes DATE and TIME): a new account has had no
+    night to be backed up in yet."""
+    code, out = run(['date', '-d', f'{u.get("DATE", "")} {u.get("TIME", "")}', '+%s'], 5)
+    if u.get('DATE') and code == 0 and out.strip().isdigit():
+        return int(out)
+    return mtime(os.path.join(data, 'user.conf'))
+
+
+def check_backups(user, data, u):
+    issues = []
+    born = created(data, u)
+    if u.get('BACKUPS', '0') not in ('0', '') and 'local' in SYS.get('BACKUP_SYSTEM', ''):
+        tars = glob.glob(os.path.join(SYS.get('BACKUP', '/backup'), user + '.*.tar'))
+        newest = max((mtime(t) for t in tars), default=0)
+        if NOW - max(newest, born) > BACKUP_HOURS * 3600:
+            when = f'is from {time.strftime("%Y-%m-%d", time.localtime(newest))}' if newest else 'has not been made yet'
+            issues.append(('backup:local', f'The last local backup of {user} {when} (over {BACKUP_HOURS} hours). '
+                           'Check the backup log (Server settings, or /usr/local/hestia/log/backup.log).'))
+    if SYS.get('BACKUP_INCREMENTAL') == 'yes' and u.get('BACKUPS_INCREMENTAL') == 'yes':
+        latest = restic_latest(user, data)
+        if latest == 'error':
+            issues.append(('backup:offsite', f'The offsite (incremental) backup of {user} could not be read. '
+                           'Check the backup host and /usr/local/hestia/log/backup.log.'))
+        elif latest is not None and NOW - max(latest, born) > BACKUP_HOURS * 3600:
+            when = time.strftime('%Y-%m-%d', time.localtime(latest)) if latest else 'never'
+            issues.append(('backup:offsite', f'The last offsite (incremental) backup of {user} is from {when} '
+                           f'(over {BACKUP_HOURS} hours ago). Check /usr/local/hestia/log/backup.log.'))
+    return issues
+
+
+def check_quota(user, u):
+    quota, used = u.get('DISK_QUOTA', ''), u.get('U_DISK', '')
+    if not quota.isdigit() or not used.isdigit() or int(quota) == 0:
+        return []
+    pct = 100 * int(used) / int(quota)
+    if pct < QUOTA_PCT:
+        return []
+    return [('quota', f'{user} uses {int(pct)}% of its disk quota ({int(used)} of {int(quota)} MB). '
+             'Delete old files, mail or backups, or ask for a bigger package.')]
+
+
+def probe(domain, ip, ssl):
+    scheme, port = ('https', 443) if ssl else ('http', 80)
+    for attempt in range(2):
+        code, out = run(['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '15',
+                         '--resolve', f'{domain}:{port}:{ip}', f'{scheme}://{domain}/'], 20)
+        status = out.strip()
+        if status.isdigit() and 0 < int(status) < 500:
+            return None
+        if attempt == 0:
+            time.sleep(5)
+    return 'no answer' if status in ('', '000') else f'HTTP {status}'
+
+
+def check_websites(user, data):
+    sites = []
+    for d in records(os.path.join(data, 'web.conf')):
+        if d.get('DOMAIN') and d.get('SUSPENDED') != 'yes':
+            ip = d.get('IP') or '127.0.0.1'
+            sites.append((d['DOMAIN'], ip, d.get('SSL') == 'yes'))
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda s: probe(*s), sites))
+    return [('web:' + domain, f'The website {domain} is down ({why}, checked from the server). '
+             'Check its web server and application logs (the domain\'s page, Logs).')
+            for (domain, _, _), why in zip(sites, results) if why]
+
+
+def user_issues(user):
+    data = os.path.join(HESTIA, 'data', 'users', user)
+    u = conf(os.path.join(data, 'user.conf'))
+    return {
+        'CERTS': safe('certificates', check_certs, user, data),
+        'BACKUPS': safe('backups', check_backups, user, data, u),
+        'QUOTA': safe('disk quota', check_quota, user, u),
+        'WEBSITES': safe('websites', check_websites, user, data),
+    }
+
+
+# ------------------------------------------------------------ the server's checks
+
+def check_disk():
+    issues, seen = [], set()
+    for path in ('/', '/home', SYS.get('BACKUP', '/backup'), '/var'):
+        if not os.path.isdir(path):
+            continue
+        dev = os.stat(path).st_dev
+        if dev in seen:
+            continue
+        seen.add(dev)
+        total, used, free = shutil.disk_usage(path)
+        pct = 100 * used / total if total else 0
+        if pct >= DISK_PCT:
+            issues.append(('disk:' + path, f'The disk holding {path} is {int(pct)}% full ({free // 2**30} GB free). '
+                           'Free up space: old backups, logs, mail.'))
+    return issues
+
+
+def check_memory():
+    info = {}
+    with open('/proc/meminfo') as f:
+        for line in f:
+            key, value = line.split(':', 1)
+            info[key] = int(value.split()[0])
+    issues = []
+    if info.get('MemTotal') and info.get('MemAvailable', 0) < 0.10 * info['MemTotal']:
+        issues.append(('memory', f'Memory is nearly used up ({info["MemAvailable"] // 1024} MB available). '
+                       'Find what grew (top, by memory) and restart or limit it.'))
+    if info.get('SwapTotal') and info['SwapTotal'] - info.get('SwapFree', 0) > 0.80 * info['SwapTotal']:
+        issues.append(('swap', f'Swap is {int(100 * (info["SwapTotal"] - info["SwapFree"]) / info["SwapTotal"])}% used: '
+                       'the server is short of memory. Find what grew and restart or limit it.'))
+    return issues
+
+
+def hestia_services():
+    """The services Hestia runs, from its configuration, plus the enabled PHP-FPM versions."""
+    units = []
+    for key in ('WEB_SYSTEM', 'PROXY_SYSTEM', 'MAIL_SYSTEM', 'IMAP_SYSTEM', 'ANTIVIRUS_SYSTEM', 'FIREWALL_EXTENSION'):
+        value = SYS.get(key, '')
+        if value and value not in ('no', 'remote'):
+            units.append(value)
+    if SYS.get('ANTISPAM_SYSTEM') == 'spamassassin':
+        units.append('spamd' if os.path.exists('/lib/systemd/system/spamd.service') else 'spamassassin')
+    dns = SYS.get('DNS_SYSTEM', '')
+    if dns:
+        units.append('named' if dns.startswith('bind') else dns)
+    for db in SYS.get('DB_SYSTEM', '').split(','):
+        if db == 'mysql':
+            units.append('mariadb' if os.path.exists('/lib/systemd/system/mariadb.service') else 'mysql')
+        elif db == 'pgsql':
+            units.append('postgresql')
+    code, out = run(['systemctl', 'list-unit-files', 'php*-fpm.service', '--state=enabled', '--no-legend', '--plain'], 15)
+    units += [line.split()[0].rsplit('.', 1)[0] for line in out.splitlines() if line.split()]
+    units.append('hestia')
+    return sorted(set(u for u in units if u))
+
+
+def check_services(ignore):
+    issues = []
+    for unit in hestia_services():
+        code, out = run(['systemctl', 'is-active', unit], 10)
+        state = out.strip()
+        if state not in ('active', 'reloading', 'activating') and state != '':
+            code, known = run(['systemctl', 'cat', unit], 10)
+            if code == 0:
+                issues.append(('service:' + unit, f'The service {unit} is {state}. Start it: systemctl restart {unit} '
+                               f'(then check: journalctl -u {unit}).'))
+    code, out = run(['systemctl', 'list-units', '--failed', '--plain', '--no-legend'], 15)
+    for line in out.splitlines():
+        unit = line.split()[0] if line.split() else ''
+        base = unit.rsplit('.', 1)[0]
+        if not unit or unit in ignore or base in ignore or ('service:' + base) in [i[0] for i in issues]:
+            continue
+        if any(re.fullmatch(p.replace('.', r'\.').replace('*', '.*'), unit) for p in ignore if '*' in p):
+            continue
+        issues.append(('failed:' + unit, f'{unit} has failed. See: systemctl status {unit} '
+                       '(or leave it out with "Ignore these failed services" on your Edit User page).'))
+    return issues
+
+
+def check_firewall():
+    issues = []
+    if SYS.get('FIREWALL_SYSTEM') == 'iptables':
+        code, out = run(['iptables', '-S', 'INPUT'], 15)
+        if code == 0 and '-P INPUT DROP' not in out:
+            issues.append(('firewall', 'The firewall is not blocking: the INPUT policy is not DROP, so every port '
+                           'is open. Reload it: v-update-firewall.'))
+    code, out = run(['systemctl', 'is-active', 'crowdsec-firewall-bouncer'], 10)
+    if out.strip() == 'active':
+        code, out = run(['iptables', '-L', 'CROWDSEC_CHAIN', '-n'], 15)
+        refs = re.search(r'\((\d+) references\)', out.splitlines()[0] if out else '')
+        if code != 0 or not refs or refs.group(1) == '0':
+            issues.append(('crowdsec-chain', "CrowdSec's bans are not applied by the firewall (its chain is not "
+                           'linked). Restart it: systemctl restart crowdsec-firewall-bouncer.'))
+    for unit in ('crowdsec',):
+        if os.path.exists(f'/etc/systemd/system/multi-user.target.wants/{unit}.service'):
+            code, out = run(['systemctl', 'is-active', unit], 10)
+            if out.strip() != 'active':
+                issues.append(('service:' + unit, f'CrowdSec ({unit}) is {out.strip()}: no new attackers are '
+                               f'detected. Start it: systemctl restart {unit}.'))
+    return issues
+
+
+def check_updates():
+    issues = []
+    try:
+        age = NOW - os.path.getmtime('/var/run/reboot-required')
+        if age > 86400:
+            issues.append(('reboot', f'A reboot has been pending for {int(age // 86400)} days (new kernel or '
+                           'libraries). Reboot when it suits you.'))
+    except OSError:
+        pass
+
+    def security():
+        if not os.path.exists('/usr/lib/update-notifier/apt-check'):
+            return 0
+        # apt-check writes "UPDATES;SECURITY" to stderr
+        try:
+            done = subprocess.run(['/usr/lib/update-notifier/apt-check'], capture_output=True, text=True, timeout=120)
+            return int(done.stderr.strip().split(';')[1])
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            return 0
+    count = cached('security-updates', 6, security)
+    if count:
+        issues.append(('security-updates', f'{count} security updates are waiting. Install them: '
+                       'apt-get update && apt-get upgrade.'))
+    return issues
+
+
+def check_ip():
+    def public():
+        for url in ('https://api.ipify.org', 'https://ifconfig.co/ip'):
+            code, out = run(['curl', '-4', '-s', '--max-time', '10', url], 15)
+            if code == 0 and re.fullmatch(r'\d+\.\d+\.\d+\.\d+', out.strip()):
+                return out.strip()
+        return ''
+    ip = cached('public-ip', 1, public)
+    if not ip:
+        return []
+    known = set()
+    for path in glob.glob(os.path.join(HESTIA, 'data', 'ips', '*')):
+        known.add(os.path.basename(path))
+        nat = conf(path).get('NAT')
+        if nat:
+            known.add(nat)
+    if ip in known:
+        return []
+    return [('public-ip', f'The public IP address of the server is now {ip}, which Hestia doesn\'t know '
+             f'(it has {", ".join(sorted(known))}). Websites and mail will fail until DNS points to the new address: '
+             'update the NAT address in Server settings, IP, the DNS records, and the glue records of your name '
+             'servers at the registrar.')]
+
+
+def check_mailq():
+    code, out = run(['exim', '-bpc'], 30)
+    count = int(out.strip()) if code == 0 and out.strip().isdigit() else 0
+    if count <= MAILQ_MAX:
+        return []
+    return [('mailq', f'{count} messages are waiting in the mail queue. See them: exim -bp; '
+             'look for a blocked recipient domain or a sender sending spam.')]
+
+
+SERVER_CHECKS = {
+    'SERVER_DISK': check_disk, 'SERVER_MEMORY': check_memory, 'SERVER_FIREWALL': check_firewall,
+    'SERVER_UPDATES': check_updates, 'SERVER_IP': check_ip, 'SERVER_MAILQ': check_mailq,
+}
+
+
+# ------------------------------------------------------------ who gets what
+
+def settings(user):
+    code, out = run([os.path.join(HESTIA, 'bin', 'v-list-user-alerts'), user, 'json'], 15)
+    try:
+        return json.loads(out) if code == 0 else None
+    except ValueError:
+        return None
+
+
+MAILER = '/opt/hestia-mail-shares/alert-mail.php'
+
+
+def send(user, contact, subject, body):
+    """True only when the mail was handed over (a failed send keeps the old state: tried again
+    at the next run)."""
+    if DRY:
+        print(f'===== to {user} <{contact}>: {subject}\n{body}\n')
+        return True
+    try:
+        done = subprocess.run([os.path.join(HESTIA, 'php', 'bin', 'php'), MAILER, contact, subject],
+                              input=body, text=True, capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f'{user}: the alert could not be sent: {e}', file=sys.stderr)
+        return False
+    if done.returncode != 0:
+        print(f'{user}: the alert could not be sent: {(done.stderr or done.stdout).strip()[:300]}', file=sys.stderr)
+    return done.returncode == 0
+
+
+def safe(name, check, *args):
+    """A check that fails becomes a problem of its own, instead of stopping every other alert."""
+    try:
+        return check(*args)
+    except Exception as e:  # noqa: BLE001 - any failure of one check
+        return [(name + ':error', f'The {name} check could not be made ({type(e).__name__}: {str(e)[:150]}).')]
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit('run as root')
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(STATE, '.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # the previous run is still going
+    users = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'user.conf')))
+    prefs = {u: settings(u) for u in users}
+    prefs = {u: p for u, p in prefs.items() if p}
+    recipients = [u for u in users if u in prefs and (ONLY is None or u == ONLY)
+                  and any(v == 'yes' for k, v in prefs[u].items() if k not in ('INTERVAL', 'IGNORE_UNITS', 'ROLE'))]
+    if not recipients:
+        return
+    copy_all = any(prefs[u].get('ALL_USERS') == 'yes' for u in recipients)
+    wanted_users = set(users) if copy_all else set(recipients)
+    found = {}
+    for u in sorted(wanted_users):
+        if conf(os.path.join(HESTIA, 'data', 'users', u, 'user.conf')).get('SUSPENDED') == 'yes':
+            continue
+        found[u] = user_issues(u)
+    server = {}
+    admins = [u for u in recipients if prefs[u].get('ROLE') == 'admin']
+    for key, check in SERVER_CHECKS.items():
+        if any(prefs[a].get(key) == 'yes' for a in admins):
+            server[key] = safe(key.split('_', 1)[1].lower(), check)
+    if any(prefs[a].get('SERVER_SERVICES') == 'yes' for a in admins):
+        ignore = set()
+        for a in admins:
+            ignore |= set(prefs[a].get('IGNORE_UNITS', '').split())
+        server['SERVER_SERVICES'] = safe('services', check_services, ignore)
+
+    for u in recipients:
+        try:
+            alert(u, prefs[u], found, server)
+        except Exception:  # noqa: BLE001 - one recipient failing doesn't stop the others
+            import traceback
+            print(f'{u}: ' + traceback.format_exc(), file=sys.stderr)
+
+
+def alert(u, p, found, server):
+    """Build and send (or not) one recipient's email, and keep its state."""
+    u_conf = conf(os.path.join(HESTIA, 'data', 'users', u, 'user.conf'))
+    contact = u_conf.get('CONTACT', '')
+    if u_conf.get('SUSPENDED') == 'yes' or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', contact):
+        return
+    sections = []
+    if p.get('ROLE') == 'admin':
+        lines = [i for k, v in server.items() if p.get(k) == 'yes' for i in v]
+        if lines:
+            sections.append(('Server', lines))
+    own = [i for k, v in found.get(u, {}).items() if p.get(k) == 'yes' for i in v]
+    if own:
+        sections.append((f'Your account ({u})', own))
+    if p.get('ALL_USERS') == 'yes':
+        for other in sorted(found):
+            if other == u:
+                continue
+            lines = [i for v in found[other].values() for i in v]
+            if lines:
+                sections.append((f'User {other}', [(f'{other}/{k}', t) for k, t in lines]))
+    keys = sorted(k for _, lines in sections for k, _ in lines)
+
+    state_path = os.path.join(STATE, u + '.json')
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {'last_sent': 0, 'keys': []}
+    interval = int(p.get('INTERVAL', '24')) * 3600
+    new = set(keys) - set(state.get('keys', []))
+    if keys and (new or NOW - state.get('last_sent', 0) >= interval - SLACK):
+        count = len(keys)
+        subject = f'{HOST}: {count} problem{"s" if count != 1 else ""} need{"" if count != 1 else "s"} attention'
+        body = [f'Found on {HOST} at {time.strftime("%Y-%m-%d %H:%M %Z")}:', '']
+        for title, lines in sections:
+            body.append(title + ':')
+            for key, text in lines:
+                body.append(('- NEW: ' if key in new else '- ') + text)
+            body.append('')
+        hours = int(p.get('INTERVAL', '24'))
+        body.append(f'Problems that are still there are sent again every {hours} hour{"s" if hours != 1 else ""}; '
+                    'a new one at the next check. Choose what you are alerted about, and how often, under '
+                    'Email alerts on your Edit User page in the control panel.')
+        if send(u, contact, subject, '\n'.join(body)):
+            state = {'last_sent': NOW, 'keys': keys}
+    elif not keys and state.get('keys'):
+        if send(u, contact, f'{HOST}: all clear', f'The problems sent earlier on {HOST} are fixed.\n'):
+            state = {'last_sent': 0, 'keys': []}
+    if not DRY:
+        with open(state_path + '.new', 'w') as f:
+            json.dump(state, f)
+        os.replace(state_path + '.new', state_path)
+
+
+if __name__ == '__main__':
+    main()

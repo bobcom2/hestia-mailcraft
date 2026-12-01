@@ -61,6 +61,8 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-rebuild-mail-account-shares` | Apply the shares again |
 | `v-change-mail-account-name`, `v-list-mail-account-name`, `v-rebuild-mail-directory` | Owner's name, contact list, From name |
 | `v-add-sys-mailcraft`, `v-delete-sys-mailcraft` | MailCraft among the webmail clients |
+| `v-check-alerts` | Check the server and its users every hour (cron) and email the problems each user asked about; `--dry-run` shows what would be sent |
+| `v-list-user-alerts`, `v-change-user-alerts` | A user's email alerts: what about (certificates, backups, disk quota, websites; for administrators the server and every user's problems) and how often |
 | `v-change-user-2fa-email`, `v-list-user-2fa-email` | Two-factor authentication by email for a user of the panel: turn it on or off, and say which second factors the user has |
 | `v-send-user-2fa-email-code`, `v-check-user-2fa-email` | Email a one-time login code to the user's contact address, and check it (used by the login page) |
 | `v-list-crowdsec-decisions`, `v-add-crowdsec-decision`, `v-delete-crowdsec-decision`, `v-list-crowdsec-ip` | CrowdSec bans: list (all, or those on a user's domains), ban, unban, look up one IP |
@@ -72,6 +74,26 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
 whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
 mail domain and a mailbox to the command to say it for those alone, with `no` or `default`.
+
+## Email alerts
+
+Every user can be emailed when something is wrong, at their contact address: on Edit User, **Email
+alerts** has what about and how often. `v-check-alerts` runs every hour (Hestia's system crontab, kept
+there by the update repair).
+
+| Alert | When |
+|---|---|
+| Certificates | a website or mail certificate expires within 14 days (with "renewal is failing" for Let's Encrypt ones) |
+| Backups | the last local or offsite (incremental) backup is over 36 hours old, or can't be read |
+| Disk quota | over 90% of the quota is used |
+| Websites | a site doesn't answer, or answers with a server error (5xx), checked from the server |
+| Server (administrators) | disk space, memory and swap, stopped or failed services (with a list to ignore), the firewall and CrowdSec's link to it, security updates and a pending reboot, the public IP address no longer being Hestia's, the mail queue |
+| Every user's problems (administrators) | a copy of all users' problems, whatever they chose |
+
+A new problem is sent at the next check; one that is still there is sent again after the user's
+chosen time (1 hour to 1 week); an "all clear" is sent once when all is fixed. Users start with alerts
+off, and so do other administrators; the main administrator (ROOT_USER) starts with everything on.
+A failed send is tried again at the next check, and one check failing doesn't stop the others.
 
 ## Two-factor authentication by email
 

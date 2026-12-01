@@ -67,6 +67,9 @@ STEPS = [
     ('09-user-2fa-email.py', 'web/edit/user/index.php', 'v-change-user-2fa-email ',
      ['web/edit/user/index.php', 'web/templates/pages/edit_user.php'],
      'the two-factor authentication by email setting of the Edit User page', '08-login-2fa-email.py'),
+    ('10-user-alerts.py', 'web/edit/user/index.php', 'v-change-user-alerts ',
+     ['web/edit/user/index.php', 'web/templates/pages/edit_user.php'],
+     'the Email alerts settings of the Edit User page', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -380,6 +383,25 @@ def firewall():
 
 
 RESTIC_CRON = '40 05 * * * sudo /usr/local/hestia/bin/v-backup-users-restic'
+ALERTS_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-check-alerts'
+
+
+def alerts():
+    """The hourly run of v-check-alerts (the users' email alerts) in Hestia's system crontab."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-check-alerts')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-check-alerts' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the hourly email alerts (v-check-alerts) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + ALERTS_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the hourly email alerts (v-check-alerts) back into the crontab of hestiaweb')
+    else:
+        once('alerts' + done.stderr, 'the hourly email alerts could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 def offsite():
@@ -430,7 +452,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
