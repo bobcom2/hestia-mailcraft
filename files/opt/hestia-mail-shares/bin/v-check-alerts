@@ -196,14 +196,16 @@ def check_quota(user, u):
 
 def probe(domain, ip, ssl):
     scheme, port = ('https', 443) if ssl else ('http', 80)
-    for attempt in range(2):
+    # Three tries, the last 30 seconds on: a web server restarting (a domain or PHP change) is
+    # not a site down
+    for wait in (5, 30, None):
         code, out = run(['curl', '-sk', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '15',
                          '--resolve', f'{domain}:{port}:{ip}', f'{scheme}://{domain}/'], 20)
         status = out.strip()
         if status.isdigit() and 0 < int(status) < 500:
             return None
-        if attempt == 0:
-            time.sleep(5)
+        if wait:
+            time.sleep(wait)
     return 'no answer' if status in ('', '000') else f'HTTP {status}'
 
 
