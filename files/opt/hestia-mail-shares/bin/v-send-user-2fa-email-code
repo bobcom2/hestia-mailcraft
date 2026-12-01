@@ -1,0 +1,117 @@
+#!/bin/bash
+# info: email a one-time login code to a user
+# options: USER [IP]
+#
+# example: v-send-user-2fa-email-code alice 203.0.113.7
+#
+# This function sends a new 6-digit login code to the contact email address of a user who
+# has two-factor authentication by email on (v-change-user-2fa-email). The code replaces
+# any earlier one, is valid for 10 minutes, for one login, and for 5 tries. Only its hash
+# is kept. A new code can be sent once a minute, and 5 times an hour (exit code 8 when
+# asked too soon). The control panel's login page calls it after a correct password.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+ip=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+CODES=/var/lib/hestia-2fa-email
+VALID=600
+GAP=60
+PER_HOUR=5
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'USER [IP]'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+if [ -n "$ip" ] && ! [[ "$ip" =~ ^[0-9A-Fa-f:.]{2,45}$ ]]; then
+	ip=''
+fi
+if [ "$(cat "$USER_DATA/twofa-email" 2> /dev/null)" != 'yes' ]; then
+	check_result "$E_DISABLED" "two-factor authentication by email is off for $user"
+fi
+contact=$(get_user_value '$CONTACT')
+if ! [[ "$contact" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; then
+	check_result "$E_INVALID" "$user has no valid contact email address"
+fi
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+mkdir -p "$CODES"
+chmod 700 "$CODES"
+state="$CODES/$user"
+exec 9> "$CODES/.lock-$user"
+flock -w 10 9 || check_result "$E_LA" "busy, try again"
+
+now=$(date +%s)
+sent=0
+window=0
+count=0
+if [ -f "$state" ]; then
+	while IFS='=' read -r key value; do
+		case $key in
+			SENT) [[ "$value" =~ ^[0-9]+$ ]] && sent=$value ;;
+			WINDOW) [[ "$value" =~ ^[0-9]+$ ]] && window=$value ;;
+			COUNT) [[ "$value" =~ ^[0-9]+$ ]] && count=$value ;;
+		esac
+	done < "$state"
+fi
+if [ $((now - sent)) -lt "$GAP" ]; then
+	echo "Error: a code was sent less than a minute ago"
+	exit "$E_LIMIT"
+fi
+if [ $((now - window)) -ge 3600 ]; then
+	window=$now
+	count=0
+fi
+if [ "$count" -ge "$PER_HOUR" ]; then
+	echo "Error: too many codes sent in the last hour"
+	exit "$E_LIMIT"
+fi
+
+code=$(printf '%06d' $(($(od -An -N4 -tu4 /dev/urandom | tr -d ' ') % 1000000)))
+salt=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+hash=$(printf '%s:%s' "$salt" "$code" | sha256sum | cut -d' ' -f1)
+
+umask 077
+printf 'SALT=%s\nHASH=%s\nEXPIRES=%s\nTRIES=0\nSENT=%s\nWINDOW=%s\nCOUNT=%s\n' \
+	"$salt" "$hash" "$((now + VALID))" "$now" "$window" "$((count + 1))" > "$state.new"
+mv -f "$state.new" "$state"
+
+app=${APP_NAME:-Control Panel}
+host=$(hostname -f 2> /dev/null || hostname)
+when=$(date '+%Y-%m-%d %H:%M %Z')
+subject="$app login code: $code"
+{
+	echo "Your login code for $app ($host) is:"
+	echo
+	echo "$code"
+	echo
+	echo "It is valid for 10 minutes, for one login."
+	echo "Requested for the user $user at $when${ip:+ from $ip}."
+	echo
+	echo "If this wasn't you, someone knows your password: change it now."
+} | $SENDMAIL -s "$subject" "$contact" 'yes'
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

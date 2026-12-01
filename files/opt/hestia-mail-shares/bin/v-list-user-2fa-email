@@ -1,0 +1,73 @@
+#!/bin/bash
+# info: list a user's two-factor authentication methods
+# options: USER [FORMAT]
+#
+# example: v-list-user-2fa-email alice json
+#
+# This function says whether login codes by email are on for a user (EMAIL2FA), whether an
+# authenticator app is set up (APP2FA), and the contact address the codes go to, masked
+# (a***@example.com), as the login page shows it.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+format=${2-shell}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'USER [FORMAT]'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+email2fa='no'
+if [ "$(cat "$USER_DATA/twofa-email" 2> /dev/null)" = 'yes' ]; then
+	email2fa='yes'
+fi
+app2fa='no'
+if [ -n "$(get_user_value '$TWOFA')" ]; then
+	app2fa='yes'
+fi
+contact=$(get_user_value '$CONTACT')
+masked=''
+if [[ "$contact" =~ ^([^@])[^@]*@(.+)$ ]]; then
+	masked="${BASH_REMATCH[1]}***@${BASH_REMATCH[2]}"
+fi
+# The masked address is shown on a web page: keep only plain address characters
+masked=$(printf '%s' "$masked" | tr -cd 'A-Za-z0-9.@*_+-')
+
+case $format in
+	json)
+		printf '{"EMAIL2FA": "%s", "APP2FA": "%s", "CONTACT_MASKED": "%s"}\n' "$email2fa" "$app2fa" "$masked"
+		;;
+	plain)
+		printf '%s\t%s\t%s\n' "$email2fa" "$app2fa" "$masked"
+		;;
+	*)
+		echo "EMAIL2FA:       $email2fa"
+		echo "APP2FA:         $app2fa"
+		echo "CONTACT:        $masked"
+		;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

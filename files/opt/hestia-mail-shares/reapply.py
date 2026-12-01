@@ -61,6 +61,12 @@ STEPS = [
      'the MailCraft personal accounts setting (server, user, mail domain and mailbox pages)', None),
     ('07-crowdsec-menu.py', 'web/templates/includes/panel.php', '/list/crowdsec/', ['web/templates/includes/panel.php'],
      'the SECURITY menu', None),
+    ('08-login-2fa-email.py', 'web/login/index.php', 'hcp_twofa_methods',
+     ['web/login/index.php', 'web/templates/pages/login/login_2.php'],
+     'two-factor authentication by email on the login page', None),
+    ('09-user-2fa-email.py', 'web/edit/user/index.php', 'v-change-user-2fa-email ',
+     ['web/edit/user/index.php', 'web/templates/pages/edit_user.php'],
+     'the two-factor authentication by email setting of the Edit User page', '08-login-2fa-email.py'),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -238,6 +244,43 @@ def panel():
             once(script + type(e).__name__ + str(e), f'{script}: {what} was not put back. {type(e).__name__}: {str(e)[:300]}')
         if not made:
             missing.add(script)
+    twofa_email_guard()
+
+
+def twofa_email_guard():
+    """Codes by email are only asked for by the patched login page (08). When it is not in place
+    (a Hestia update changed it so the step no longer fits) while users have them on, those users
+    log in with their password alone: say so loudly, in the panel's notifications too."""
+    login = os.path.join(HESTIA, 'web', 'login', 'index.php')
+    try:
+        if 'hcp_twofa_methods' in read(login):
+            return
+    except OSError:
+        return
+    users = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'twofa-email'))
+                   if read(p).strip() == 'yes')
+    if not users:
+        return
+    text = ('two-factor authentication by email is NOT asked for at login (the login page of this '
+            'Hestia could not be changed); these users log in with their password alone: ' + ', '.join(users))
+    if STATUS:
+        say('MISSING  ' + text)
+        return
+    mark = os.path.join(STATE, 'said-' + hashlib.sha256(('twofa-guard' + read(login)).encode()).hexdigest()[:16])
+    if os.path.exists(mark):
+        return
+    say(text)
+    admin = 'admin'
+    try:
+        for line in read(os.path.join(HESTIA, 'conf', 'hestia.conf')).splitlines():
+            if line.startswith('ROOT_USER='):
+                admin = line.split('=', 1)[1].strip("'\"") or admin
+    except OSError:
+        pass
+    subprocess.run([os.path.join(HESTIA, 'bin', 'v-add-user-notification'), admin,
+                    'Two-factor authentication by email is not enforced', text[0].upper() + text[1:] + '.'],
+                   capture_output=True)
+    open(mark, 'w').close()
 
 
 def shares():
@@ -336,6 +379,31 @@ def firewall():
         once('firewall' + done.stdout + done.stderr, 'the web firewall could not be written: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+RESTIC_CRON = '40 05 * * * sudo /usr/local/hestia/bin/v-backup-users-restic'
+
+
+def offsite():
+    """The nightly run of the incremental (restic) backups, once a restic backup host is set
+    (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
+    system crontab again. A run already scheduled at another time is left as it is."""
+    if not os.path.exists(os.path.join(HESTIA, 'conf', 'restic.conf')):
+        return
+    if "BACKUP_INCREMENTAL='yes'" not in read(os.path.join(HESTIA, 'conf', 'hestia.conf')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-backup-users-restic' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the nightly offsite (restic) backup in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + RESTIC_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the nightly offsite (restic) backup back into the crontab of hestiaweb')
+    else:
+        once('offsite' + done.stderr, 'the nightly offsite backup could not be scheduled: ' + done.stderr.strip()[:200])
+
+
 def exim():
     """Exim's rules that mark internal mail (exim-internal.py), once they were added: an update
     of Hestia that writes its own Exim configuration takes them out."""
@@ -362,7 +430,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

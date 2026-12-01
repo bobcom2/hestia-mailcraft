@@ -1,0 +1,72 @@
+#!/bin/bash
+# info: turn login codes by email on or off for a user
+# options: USER yes|no
+#
+# example: v-change-user-2fa-email alice yes
+#
+# This function turns two-factor authentication by email on or off for a user of the
+# control panel. When it is on, a one-time code is sent to the user's contact email
+# address after a correct password, and the login needs that code (or, when the user
+# also has an authenticator app set up, a code from the app). Turning it off also drops
+# a code that is still waiting.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+state=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+CODES=/var/lib/hestia-2fa-email
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER yes|no'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+if [ "$state" != 'yes' ] && [ "$state" != 'no' ]; then
+	check_result "$E_INVALID" "invalid value: $state (yes or no)"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+marker="$USER_DATA/twofa-email"
+if [ "$state" = 'yes' ]; then
+	contact=$(get_user_value '$CONTACT')
+	if ! [[ "$contact" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; then
+		check_result "$E_INVALID" "the user has no valid contact email address to send codes to"
+	fi
+	echo 'yes' > "$marker"
+	chmod 640 "$marker"
+else
+	rm -f "$marker" "$CODES/$user"
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+if [ "$state" = 'yes' ]; then
+	$BIN/v-log-action "$user" "Info" "Security" "Two-factor authentication by email turned on."
+else
+	$BIN/v-log-action "$user" "Info" "Security" "Two-factor authentication by email turned off."
+fi
+log_event "$OK" "$ARGUMENTS"
+
+exit

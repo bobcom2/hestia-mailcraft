@@ -61,6 +61,8 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-rebuild-mail-account-shares` | Apply the shares again |
 | `v-change-mail-account-name`, `v-list-mail-account-name`, `v-rebuild-mail-directory` | Owner's name, contact list, From name |
 | `v-add-sys-mailcraft`, `v-delete-sys-mailcraft` | MailCraft among the webmail clients |
+| `v-change-user-2fa-email`, `v-list-user-2fa-email` | Two-factor authentication by email for a user of the panel: turn it on or off, and say which second factors the user has |
+| `v-send-user-2fa-email-code`, `v-check-user-2fa-email` | Email a one-time login code to the user's contact address, and check it (used by the login page) |
 | `v-list-crowdsec-decisions`, `v-add-crowdsec-decision`, `v-delete-crowdsec-decision`, `v-list-crowdsec-ip` | CrowdSec bans: list (all, or those on a user's domains), ban, unban, look up one IP |
 | `v-list-crowdsec-alerts`, `v-list-crowdsec-status` | CrowdSec alerts (all, or on a user's domains) and its status |
 | `v-list-crowdsec-allowlist`, `v-add-crowdsec-allowlist`, `v-delete-crowdsec-allowlist` | The server's CrowdSec allowlist (`hestia`) |
@@ -70,6 +72,23 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
 whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
 mail domain and a mailbox to the command to say it for those alone, with `no` or `default`.
+
+## Two-factor authentication by email
+
+Hestia's own two-factor authentication needs an authenticator app. This adds a second way, optional
+and per user: with **Enable two-factor authentication by email** ticked on Edit User (by the user, or
+an administrator for any user), the login asks, after a correct password, for a 6-digit code sent to
+the account's contact email address. A user with an authenticator app too can use either.
+
+- A code is good for one login, for 10 minutes and for 5 tries; only its salted hash is kept
+  (`/var/lib/hestia-2fa-email`). A new code can be sent once a minute and 5 times an hour.
+- The two-factor step only ever acts for the account whose password was checked: another user name
+  sent on that step ends it.
+- It fails closed: when a user's second factors can't be read, the login is refused. When a Hestia
+  update has changed the login page so that the change can't be put back, the update repair says so
+  and the administrator gets a notification naming the users who then log in with their password alone.
+- The codes are sent with the panel's mail settings (Hestia's own mail, or the SMTP server set under
+  Server settings); test the delivery before turning it on for an account.
 
 ## CrowdSec in the panel (optional)
 
@@ -91,6 +110,9 @@ Mail is not split per domain: all mail domains share the same ports.
 
 ## Limits to know
 
+- When incremental (restic) backups are set up (`v-add-backup-host-restic`), the update repair also
+  keeps their nightly run (`v-backup-users-restic`, 05:40) in Hestia's system crontab: Hestia doesn't
+  schedule it itself.
 - CrowdSec's own bans apply to the whole server. A user's per-domain lists don't reach mail, and the panel
   page reads CrowdSec at each visit (alerts: the newest 300 of 7 days).
 - Personal accounts are mailboxes at other providers that this server signs in to for their

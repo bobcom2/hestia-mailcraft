@@ -1,0 +1,108 @@
+#!/bin/bash
+# info: check a login code sent by email
+# options: USER CODE
+#
+# example: v-check-user-2fa-email alice 123456
+#
+# This function checks a 6-digit code sent with v-send-user-2fa-email-code. A right code
+# is used up; a wrong one counts as a try, and after 5 tries (or 10 minutes) the code is
+# dropped and a new one must be sent. Exit code 9 when the code is not accepted.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+code=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+CODES=/var/lib/hestia-2fa-email
+TRIES=5
+
+refuse() {
+	echo "Error: $1"
+	exit "$E_PASSWORD"
+}
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER CODE'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+if [ "$(cat "$USER_DATA/twofa-email" 2> /dev/null)" != 'yes' ]; then
+	refuse "two-factor authentication by email is off for $user"
+fi
+[[ "$code" =~ ^[0-9]{6}$ ]] || refuse "not a 6-digit code"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+state="$CODES/$user"
+[ -f "$state" ] || refuse "no code was sent"
+exec 9> "$CODES/.lock-$user"
+flock -w 10 9 || refuse "busy, try again"
+
+salt=''
+hash=''
+expires=0
+tries=0
+sent=0
+window=0
+count=0
+while IFS='=' read -r key value; do
+	case $key in
+		SALT) [[ "$value" =~ ^[0-9a-f]+$ ]] && salt=$value ;;
+		HASH) [[ "$value" =~ ^[0-9a-f]{64}$ ]] && hash=$value ;;
+		EXPIRES) [[ "$value" =~ ^[0-9]+$ ]] && expires=$value ;;
+		TRIES) [[ "$value" =~ ^[0-9]+$ ]] && tries=$value ;;
+		SENT) [[ "$value" =~ ^[0-9]+$ ]] && sent=$value ;;
+		WINDOW) [[ "$value" =~ ^[0-9]+$ ]] && window=$value ;;
+		COUNT) [[ "$value" =~ ^[0-9]+$ ]] && count=$value ;;
+	esac
+done < "$state"
+
+# Keep what limits sending (SENT, WINDOW, COUNT) when the code itself is dropped
+drop() {
+	umask 077
+	printf 'SENT=%s\nWINDOW=%s\nCOUNT=%s\n' "$sent" "$window" "$count" > "$state.new"
+	mv -f "$state.new" "$state"
+}
+
+[ -n "$hash" ] && [ -n "$salt" ] || refuse "no code is waiting"
+if [ "$(date +%s)" -ge "$expires" ] || [ "$tries" -ge "$TRIES" ]; then
+	drop
+	refuse "the code has expired, ask for a new one"
+fi
+
+given=$(printf '%s:%s' "$salt" "$code" | sha256sum | cut -d' ' -f1)
+if [ "$given" != "$hash" ]; then
+	tries=$((tries + 1))
+	if [ "$tries" -ge "$TRIES" ]; then
+		drop
+	else
+		umask 077
+		sed "s/^TRIES=.*/TRIES=$tries/" "$state" > "$state.new" && mv -f "$state.new" "$state"
+	fi
+	refuse "wrong code"
+fi
+# A code that was used doesn't hold back the next login: it doesn't count against the limits
+sent=0
+count=$((count > 0 ? count - 1 : 0))
+drop
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit
