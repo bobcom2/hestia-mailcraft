@@ -200,6 +200,26 @@ say "The contact lists and the shares, as they are now"
 /opt/hestia-mail-shares/reapply.py
 
 echo
+# CrowdSec's hub: older cscli (1.8 and before) download from cdn-hub.crowdsec.net, which now
+# answers 403 to everything, so collections can't be installed or updated. Point those at the
+# same hub on GitHub (only when the old address fails and nothing else was set).
+if command -v cscli > /dev/null && [ -d /etc/crowdsec ]; then
+	local_conf=/etc/crowdsec/config.yaml.local
+	if ! grep -q "__hub_url_template__" "$local_conf" 2> /dev/null \
+		&& strings "$(command -v cscli)" 2> /dev/null | grep -q "cdn-hub.crowdsec.net" \
+		&& [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://cdn-hub.crowdsec.net/crowdsecurity/master/.index.json)" = "403" ] \
+		&& [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://raw.githubusercontent.com/crowdsecurity/hub/master/.index.json)" = "200" ]; then
+		say "CrowdSec's hub moved: downloading collections from its copy on GitHub"
+		[ -f "$local_conf" ] && cp -p "$local_conf" "$backup/crowdsec-config.yaml.local"
+		if grep -q "^cscli:" "$local_conf" 2> /dev/null; then
+			sed -i "/^cscli:/a\  __hub_url_template__: https://raw.githubusercontent.com/crowdsecurity/hub/%s/%s" "$local_conf"
+		else
+			printf 'cscli:\n  __hub_url_template__: https://raw.githubusercontent.com/crowdsecurity/hub/%%s/%%s\n' >> "$local_conf"
+		fi
+		cscli hub update > /dev/null 2>&1 || echo "    (cscli hub update failed: check $local_conf)"
+	fi
+fi
+
 echo "Done. What is left to do in the HestiaCP panel:"
 echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that domain> then opens it."
 echo "  - Mail > edit a mail account: Name, Shared with, Shared folders."
