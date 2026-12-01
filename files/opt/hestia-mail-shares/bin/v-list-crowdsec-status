@@ -56,7 +56,37 @@ def text(value):
 	return '' if value is None else str(value)
 
 
+CACHE_DIR = '/var/cache/hestia-crowdsec'
+
+
+def cache_read(args, maxage=120):
+	"""What v-update-crowdsec-cache saved for these cscli arguments, when it is recent
+	(None otherwise: then cscli is asked directly)."""
+	import hashlib
+	import time
+	path = os.path.join(CACHE_DIR, hashlib.sha1(' '.join(args).encode()).hexdigest()[:20] + '.out')
+	try:
+		st = os.stat(path)
+		if st.st_uid != 0 or time.time() - st.st_mtime > maxage:
+			return None
+		with open(path, encoding='utf-8', errors='replace') as f:
+			return f.read()
+	except OSError:
+		return None
+
+
 def cscli(args, parse=True, timeout=120, strict=True):
+	saved = cache_read(args)
+	if saved is not None:
+		out = saved.strip()
+		if not parse:
+			return out
+		if out in ('', 'null'):
+			return None
+		try:
+			return json.loads(out)
+		except ValueError:
+			pass
 	try:
 		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
 	except (OSError, subprocess.SubprocessError) as e:
@@ -193,7 +223,10 @@ status['BOUNCERS'] = bouncers
 
 # Console enrolment (cscli capi status says it in words)
 enrolled = 'no'
-code, out = run([os.environ['HCP_CSCLI'], 'capi', 'status'], timeout=30)
+# (it asks CrowdSec's central API: slow, and rarely changes, so a saved answer is kept longer)
+out = cache_read(['capi', 'status'], maxage=3600)
+if out is None:
+	code, out = run([os.environ['HCP_CSCLI'], 'capi', 'status'], timeout=30)
 words = out.lower()
 if 'not enrolled' in words or 'is not enrolled' in words:
 	enrolled = 'no'
@@ -218,7 +251,8 @@ status['COLLECTIONS'] = collections
 
 # Alerts per domain in the last 7 days
 counts = {}
-alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '5000', '--since', '168h'], strict=False) or []
+# (the same list as v-list-crowdsec-alerts, so the saved copy serves it)
+alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '3000', '--since', '168h'], strict=False) or []
 for alert in alerts if isinstance(alerts, list) else []:
 	if not isinstance(alert, dict):
 		continue

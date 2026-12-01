@@ -1,0 +1,105 @@
+#!/usr/bin/python3
+# info: save CrowdSec's lists for the SECURITY page
+# options: [--force]
+#
+# example: v-update-crowdsec-cache
+#
+# This function asks CrowdSec for the lists the SECURITY page shows (alerts of the last 7 days,
+# decisions, bouncers, collections, console enrolment) and saves them in
+# /var/cache/hestia-crowdsec, so that the page reads them at once instead of waiting seconds
+# for cscli on every click. It runs every minute (cron); enrolment, which asks CrowdSec's
+# central API, every 30 minutes, and collections every 10. The v-list-crowdsec-* commands use a
+# saved list only while it is recent, and ask cscli directly otherwise; a ban, unban or
+# allowlist change drops the saved lists. --force saves everything now.
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+CACHE_DIR = '/var/cache/hestia-crowdsec'
+FORCE = '--force' in sys.argv
+# The cscli arguments exactly as the v-list-crowdsec-* commands use them, and how often
+LISTS = [
+    (['alerts', 'list', '-o', 'json', '--limit', '3000', '--since', '168h'], 0),
+    (['decisions', 'list', '-o', 'json', '--limit', '0'], 0),
+    (['bouncers', 'list', '-o', 'json'], 0),
+    (['collections', 'list', '-o', 'json'], 600),
+    (['capi', 'status'], 1800),
+]
+
+
+def slim_alerts(raw):
+    """The alert list without its repeated events: the SECURITY page reads only the events' meta
+    values (which log, so which domain), and counts events from events_count. Each alert keeps
+    one event per different set of meta values, without their timestamps (tens of MB to a few)."""
+    try:
+        alerts = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(alerts, list):
+        return raw
+    for alert in alerts:
+        if not isinstance(alert, dict) or not isinstance(alert.get('events'), list):
+            continue
+        seen, kept = set(), []
+        for event in alert['events']:
+            if not isinstance(event, dict):
+                continue
+            meta = [m for m in event.get('meta') or [] if isinstance(m, dict) and m.get('key') != 'timestamp']
+            key = tuple(sorted((str(m.get('key')), str(m.get('value'))) for m in meta))
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append({'meta': meta})
+        alert['events'] = kept
+    return json.dumps(alerts, separators=(',', ':')).encode()
+
+
+def path_for(args):
+    return os.path.join(CACHE_DIR, hashlib.sha1(' '.join(args).encode()).hexdigest()[:20] + '.out')
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit('run as root')
+    cscli = shutil.which('cscli') or ('/usr/bin/cscli' if os.path.exists('/usr/bin/cscli') else None)
+    if not cscli:
+        return
+    os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
+    os.chmod(CACHE_DIR, 0o700)
+    lock = open(os.path.join(CACHE_DIR, '.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # the previous run is still going
+    for args, every in LISTS:
+        path = path_for(args)
+        try:
+            if not FORCE and every and time.time() - os.path.getmtime(path) < every:
+                continue
+        except OSError:
+            pass
+        try:
+            # capi status writes its answer to stderr: keep both, as v-list-crowdsec-status reads them
+            done = subprocess.run([cscli] + args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT if args[0] == 'capi' else subprocess.DEVNULL,
+                                  timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode != 0 and args[0] != 'capi':
+            continue  # keep the last good list (it ages out by itself)
+        if args[:2] == ['alerts', 'list']:
+            done.stdout = slim_alerts(done.stdout)
+        tmp = path + '.new'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(done.stdout)
+        os.replace(tmp, path)
+
+
+if __name__ == '__main__':
+    main()

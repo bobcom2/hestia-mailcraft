@@ -77,7 +77,37 @@ def text(value):
 	return '' if value is None else str(value)
 
 
+CACHE_DIR = '/var/cache/hestia-crowdsec'
+
+
+def cache_read(args, maxage=120):
+	"""What v-update-crowdsec-cache saved for these cscli arguments, when it is recent
+	(None otherwise: then cscli is asked directly)."""
+	import hashlib
+	import time
+	path = os.path.join(CACHE_DIR, hashlib.sha1(' '.join(args).encode()).hexdigest()[:20] + '.out')
+	try:
+		st = os.stat(path)
+		if st.st_uid != 0 or time.time() - st.st_mtime > maxage:
+			return None
+		with open(path, encoding='utf-8', errors='replace') as f:
+			return f.read()
+	except OSError:
+		return None
+
+
 def cscli(args, parse=True, timeout=120, strict=True):
+	saved = cache_read(args)
+	if saved is not None:
+		out = saved.strip()
+		if not parse:
+			return out
+		if out in ('', 'null'):
+			return None
+		try:
+			return json.loads(out)
+		except ValueError:
+			pass
 	try:
 		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
 	except (OSError, subprocess.SubprocessError) as e:
@@ -217,7 +247,8 @@ def emit(rows, cols, fmt):
 user_mode = os.environ.get('HCP_USER_MODE') == '1'
 mine = set(d.strip().lower() for d in os.environ.get('HCP_DOMAINS', '').split('\n') if d.strip())
 
-alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '3000' if user_mode else '600', '--since', '168h']) or []
+# The same list for users and administrators, so that one saved copy serves both
+alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '3000', '--since', '168h']) or []
 if not isinstance(alerts, list):
 	alerts = []
 

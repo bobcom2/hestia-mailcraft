@@ -6,24 +6,59 @@ $TAB = "CROWDSEC";
 // Main include
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
+// Results of the commands run for this request: command => [decoded json or null, exit code]
+$CS_RAN = [];
+
 // Run a Hestia command and decode its json output (null on failure)
 function cs_exec_json($cmd, &$return_var = null) {
+	global $CS_RAN;
+	if (isset($CS_RAN[$cmd])) {
+		[$data, $return_var] = $CS_RAN[$cmd];
+		return $data;
+	}
 	$output = [];
 	exec(HESTIA_CMD . $cmd, $output, $return_var);
-	if ($return_var != 0) {
-		return null;
+	$data = null;
+	if ($return_var == 0) {
+		$data = json_decode(implode("", $output), true);
+		$data = is_array($data) ? $data : null;
 	}
-	$data = json_decode(implode("", $output), true);
-	return is_array($data) ? $data : null;
+	$CS_RAN[$cmd] = [$data, $return_var];
+	return $data;
 }
 
 // Same, but each command runs at most once per request
 function cs_cmd($cmd) {
-	static $memo = [];
-	if (!array_key_exists($cmd, $memo)) {
-		$memo[$cmd] = cs_exec_json($cmd);
+	return cs_exec_json($cmd);
+}
+
+// Run the commands this page is about to need all at once (each takes up to a second; one
+// after the other they added up to several seconds). Their results wait in $CS_RAN.
+function cs_prefetch($cmds) {
+	global $CS_RAN;
+	$running = [];
+	foreach (array_unique($cmds) as $cmd) {
+		if (isset($CS_RAN[$cmd])) {
+			continue;
+		}
+		$pipes = [];
+		$proc = proc_open(HESTIA_CMD . $cmd, [0 => ["file", "/dev/null", "r"], 1 => ["pipe", "w"], 2 => ["file", "/dev/null", "w"]], $pipes);
+		if (is_resource($proc)) {
+			$running[$cmd] = [$proc, $pipes[1]];
+		}
 	}
-	return $memo[$cmd];
+	// Each pipe is read to its end in turn; the others keep running meanwhile
+	foreach ($running as $cmd => [$proc, $out]) {
+		$text = stream_get_contents($out);
+		fclose($out);
+		$code = proc_close($proc);
+		$data = null;
+		if ($code === 0) {
+			$data = json_decode((string) $text, true);
+			$data = is_array($data) ? $data : null;
+		}
+		$CS_RAN[$cmd] = [$data, $code];
+	}
 }
 
 // Scalar to string (arrays and objects become "")
@@ -295,6 +330,42 @@ $cs_my_ip_banned = false;
 $cs_my_ip_admin_ban = false;
 $cs_my_ip_range = "";
 $cs_my_ip_valid = !empty($cs_my_ip) && filter_var($cs_my_ip, FILTER_VALIDATE_IP);
+
+// Start every command this request will use at once (same command strings as below)
+$cs_pre_scope = $cs_admin_view ? "''" : $user;
+$cs_pre_key = ($cs_admin_view ? "admin:" : "user:") . $cs_view_user;
+$cs_pre_cached = empty($_SESSION["ok_msg"]) && is_array($_SESSION["cs_summary"][$cs_pre_key] ?? null)
+	&& time() - (int) ($_SESSION["cs_summary"][$cs_pre_key]["time"] ?? 0) < 60;
+$cs_pre = ["v-list-web-domains " . $user . " json"];
+if ($cs_installed && $cs_my_ip_valid) {
+	$cs_pre[] = "v-list-crowdsec-ip " . quoteshellarg($cs_my_ip) . " json";
+}
+if (!$cs_pre_cached) {
+	if ($cs_installed) {
+		$cs_pre[] = "v-list-crowdsec-alerts " . $cs_pre_scope . " json";
+		$cs_pre[] = "v-list-crowdsec-decisions " . $cs_pre_scope . " json";
+		if ($cs_admin_view) {
+			$cs_pre[] = "v-list-crowdsec-allowlist json";
+			$cs_pre[] = "v-list-crowdsec-status json";
+		}
+	}
+	if (!$cs_admin_view) {
+		$cs_pre[] = "v-list-web-firewall " . $user . " '' json";
+	}
+}
+if ($cs_installed) {
+	$cs_pre_tab = [
+		"bans" => ["v-list-crowdsec-decisions " . $cs_pre_scope . " json"],
+		"alerts" => ["v-list-crowdsec-alerts " . $cs_pre_scope . " json"],
+		"allowlist" => $cs_admin_view ? ["v-list-crowdsec-allowlist json"] : [],
+		"status" => $cs_admin_view ? ["v-list-crowdsec-status json"] : [],
+	];
+	$cs_pre = array_merge($cs_pre, $cs_pre_tab[$cs_section] ?? []);
+}
+if ($cs_section === "firewall") {
+	$cs_pre[] = "v-list-web-firewall " . $user . " '' json";
+}
+cs_prefetch($cs_pre);
 
 if ($cs_installed) {
 	// Cheap per-IP lookup on every page load (never the full decisions list)

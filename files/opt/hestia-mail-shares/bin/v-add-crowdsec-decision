@@ -177,6 +177,9 @@ banned=$(printf '%s\n' "$out" | tail -n 1)
 
 # Logging
 $BIN/v-log-action "system" "Warning" "Firewall" "CrowdSec: banned $banned for $duration."
+# The saved CrowdSec lists (v-update-crowdsec-cache) are out of date now
+rm -f /var/cache/hestia-crowdsec/*.out
+
 log_event "$OK" "$ARGUMENTS"
 
 exit
