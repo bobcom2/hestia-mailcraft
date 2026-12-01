@@ -659,6 +659,78 @@ function cs_alert_row($a, $ban_action) {
 		<!-- End allowlist -->
 	<?php } ?>
 
+	<?php if ($cs_section === "blocklists" && $cs_admin_view && $cs_installed) { ?>
+		<!-- Begin blocklists -->
+		<?php
+			$cs_bl_lists = array_values(array_filter((array) ($cs_blocklists["LISTS"] ?? []), "is_array"));
+			$cs_bl_capi = cs_str($cs_blocklists["CAPI_STATUS"] ?? "");
+			$cs_bl_ok = $cs_bl_capi === "ok";
+			$cs_bl_kinds = (array) ($cs_blocklists["CAPI_KINDS"] ?? []);
+			$cs_bl_n = fn($n) => number_format((int) $n);
+		?>
+		<div class="cs-block u-mt20">
+			<div class="cs-alert">
+				<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-shield-halved <?= $cs_bl_ok ? "icon-green" : "icon-red" ?>"></i></div>
+				<div class="cs-alert-title">
+					<span class="cs-alert-name"><?= tohtml(sprintf(_("%s addresses blocked before they reach the server"), $cs_bl_n($cs_blocklists["BLOCKED"] ?? 0))) ?></span>
+				</div>
+				<div class="cs-alert-meta">
+					<span style="white-space:normal">
+						<?php if ($cs_bl_ok) { ?>
+							<?= tohtml(_("CrowdSec's Central API is reachable: the community blocklist is kept up to date.")) ?>
+						<?php } else { ?>
+							<?= tohtml(sprintf(_("CrowdSec can't reach its Central API (%s): the lists aren't refreshed, and what they hold ages out."), $cs_bl_capi !== "" ? $cs_bl_capi : _("unknown"))) ?>
+						<?php } ?>
+					</span>
+				</div>
+				<div class="cs-alert-side">
+					<span class="cs-status <?= $cs_bl_ok ? "is-ok" : "is-banned" ?>"><i class="fas <?= $cs_bl_ok ? "fa-circle-check" : "fa-triangle-exclamation" ?>"></i> <?= tohtml($cs_bl_ok ? _("Updating") : _("Not updating")) ?></span>
+				</div>
+			</div>
+		</div>
+
+		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Blocklists")) ?></h2>
+		<div class="cs-alerts cs-block">
+			<?php foreach ($cs_bl_lists as $bl) {
+				$cs_bl_kind = cs_str($bl["KIND"] ?? "");
+				if ($cs_bl_kind === "local") { continue; }
+			?>
+				<div class="cs-alert">
+					<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= $cs_bl_kind === "community" ? "fa-users icon-blue" : "fa-list-ul icon-purple" ?>"></i></div>
+					<div class="cs-alert-title">
+						<span class="cs-alert-name"><?= tohtml(cs_str($bl["LABEL"] ?? "")) ?></span>
+						<span class="cs-alert-scenario"><?= tohtml(cs_str($bl["NAME"] ?? "")) ?></span>
+					</div>
+					<div class="cs-alert-meta">
+						<?php if (cs_str($bl["DESCRIPTION"] ?? "") !== "") { ?><span style="white-space:normal"><?= tohtml(cs_str($bl["DESCRIPTION"])) ?></span><?php } ?>
+						<span><i class="fas fa-network-wired icon-dim"></i>IPv4 <?= $cs_bl_n($bl["IPV4"] ?? 0) ?> &middot; IPv6 <?= $cs_bl_n($bl["IPV6"] ?? 0) ?></span>
+					</div>
+					<div class="cs-alert-side">
+						<span class="units-table-badge" title="<?= tohtml(_("Addresses blocked now")) ?>"><?= $cs_bl_n($bl["TOTAL"] ?? 0) ?></span>
+						<span class="cs-status"><?= tohtml($cs_bl_kind === "community" ? _("Community") : _("Curated list")) ?></span>
+					</div>
+				</div>
+			<?php } ?>
+			<?php if (empty($cs_bl_lists)) { ?>
+				<p class="cs-empty"><?= tohtml(_("No blocklist is applied by the firewall bouncer.")) ?></p>
+			<?php } ?>
+		</div>
+
+		<?php if (!empty($cs_bl_kinds)) { ?>
+			<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Community blocklist by attack")) ?></h2>
+			<div class="cs-block cs-chips">
+				<?php foreach ($cs_bl_kinds as $cs_k => $cs_v) { ?>
+					<span class="cs-chip" style="cursor:default"><?= tohtml(ucfirst(str_replace([":", "_", "-"], [": ", " ", " "], (string) $cs_k))) ?><span class="cs-chip-count"><?= $cs_bl_n($cs_v) ?></span></span>
+				<?php } ?>
+			</div>
+		<?php } ?>
+
+		<p class="cs-block cs-empty u-mt20">
+			<?= tohtml(sprintf(_("Also blocked: %s addresses banned on this server itself (see Bans). More lists, including CrowdSec's own, can be subscribed to after enrolling this server in the CrowdSec Console."), $cs_bl_n($cs_blocklists["LOCAL"] ?? 0))) ?>
+		</p>
+		<!-- End blocklists -->
+	<?php } ?>
+
 	<?php if ($cs_section === "status" && $cs_admin_view && $cs_installed) { ?>
 		<!-- Begin status -->
 		<?php
@@ -672,10 +744,11 @@ function cs_alert_row($a, $ban_action) {
 				<span class="u-text-bold"><?= tohtml(_("CrowdSec service")) ?>:</span>
 				<?= tohtml(isset($status["CROWDSEC"]) ? cs_str($status["CROWDSEC"]) : _("unknown")) ?>
 			</p>
+			<?php $cs_capi = cs_str($status["CAPI"] ?? "unknown"); ?>
 			<p class="u-mb10">
-				<i class="fas <?= $cs_enrolled ? "fa-circle-check icon-green" : "fa-circle-minus icon-dim" ?> u-mr5"></i>
-				<span class="u-text-bold"><?= tohtml(_("Console enrolled")) ?>:</span>
-				<?= tohtml($cs_enrolled ? _("yes") : _("no")) ?>
+				<i class="fas <?= $cs_capi === "ok" ? "fa-circle-check icon-green" : ($cs_capi === "unknown" ? "fa-circle-minus icon-dim" : "fa-circle-xmark icon-red") ?> u-mr5"></i>
+				<span class="u-text-bold"><?= tohtml(_("Central API (community blocklist)")) ?>:</span>
+				<?= tohtml($cs_capi === "ok" ? _("connected") : $cs_capi) ?>
 			</p>
 		</div>
 

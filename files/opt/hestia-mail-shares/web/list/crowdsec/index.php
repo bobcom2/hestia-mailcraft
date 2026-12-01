@@ -293,6 +293,7 @@ if ($cs_admin_view) {
 		"bans" => _("Bans"),
 		"alerts" => _("Alerts"),
 		"allowlist" => _("Allowlist"),
+		"blocklists" => _("Blocklists"),
 		"status" => _("Status"),
 		"firewall" => _("My Domains"),
 	];
@@ -322,6 +323,7 @@ $wf_rules = [];
 $wf_domains = [];
 $cs_error = "";
 $cs_collections = [];
+$cs_blocklists = [];
 
 // Visitor's own IP, computed server-side only
 $cs_my_ip = get_real_user_ip();
@@ -360,6 +362,7 @@ if ($cs_installed) {
 		"alerts" => ["v-list-crowdsec-alerts " . $cs_pre_scope . " json"],
 		"allowlist" => $cs_admin_view ? ["v-list-crowdsec-allowlist json"] : [],
 		"status" => $cs_admin_view ? ["v-list-crowdsec-status json", "v-list-crowdsec-collections json"] : [],
+		"blocklists" => $cs_admin_view ? ["v-list-crowdsec-blocklists json"] : [],
 	];
 	$cs_pre = array_merge($cs_pre, $cs_pre_tab[$cs_section] ?? []);
 }
@@ -451,6 +454,13 @@ if ($cs_installed) {
 		}
 	}
 
+	if ($cs_section === "blocklists" && $cs_admin_view) {
+		$cs_blocklists = cs_cmd("v-list-crowdsec-blocklists json");
+		if ($cs_blocklists === null) {
+			$cs_blocklists = [];
+			$cs_error = _("Could not read the blocklists.");
+		}
+	}
 	if ($cs_section === "status" && $cs_admin_view) {
 		$status = cs_cmd("v-list-crowdsec-status json");
 		if ($status === null) {

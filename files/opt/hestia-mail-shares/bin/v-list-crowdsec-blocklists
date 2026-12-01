@@ -1,0 +1,143 @@
+#!/bin/bash
+# info: list the CrowdSec blocklists the firewall enforces
+# options: [FORMAT]
+#
+# example: v-list-crowdsec-blocklists json
+#
+# This function lists the IP blocklists CrowdSec's firewall bouncer applies (the community
+# blocklist "CAPI" and the curated lists), with how many addresses each blocks now (IPv4 and
+# IPv6, from the bouncer's ipsets), the community list by kind of attack, and whether
+# CrowdSec can reach its Central API (CAPI_STATUS: ok, or the reason it can't, in which case
+# the lists are not refreshed). Bans made on this server (origin crowdsec or cscli) are
+# counted apart (LOCAL).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+format=${1-shell}
+
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+source_conf "$HESTIA/conf/hestia.conf"
+
+CSCLI=$(command -v cscli 2> /dev/null || echo /usr/bin/cscli)
+[ -x "$CSCLI" ] || check_result "$E_NOTEXIST" "CrowdSec is not installed"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" python3 -I - << 'PYEOF'
+import hashlib, json, os, re, subprocess, time
+
+def run(args, timeout=30):
+    try:
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        return r.returncode, r.stdout.decode('utf-8', 'replace')
+    except Exception:
+        return 1, ''
+
+def saved(args, maxage):
+    """v-update-crowdsec-cache's copy, when recent."""
+    path = '/var/cache/hestia-crowdsec/' + hashlib.sha1(' '.join(args).encode()).hexdigest()[:20] + '.out'
+    try:
+        if time.time() - os.path.getmtime(path) < maxage:
+            return open(path, encoding='utf-8', errors='replace').read()
+    except OSError:
+        pass
+    return None
+
+# Which list each ipset holds (the bouncer names it in the rule's comment), and its size
+lists = {}
+for tool in ('iptables', 'ip6tables'):
+    code, out = run([tool, '-S', 'CROWDSEC_CHAIN'])
+    for m in re.finditer(r'--match-set (\S+) src .*?--comment "CrowdSec: ([^"]+)"', out):
+        ipset, name = m.group(1), m.group(2)
+        code, info = run(['ipset', 'list', '-t', ipset])
+        n = re.search(r'Number of entries: (\d+)', info)
+        entry = lists.setdefault(name, {'IPV4': 0, 'IPV6': 0})
+        entry['IPV6' if tool == 'ip6tables' else 'IPV4'] += int(n.group(1)) if n else 0
+
+# The community list by kind of attack, from CrowdSec's own decision counts
+kinds = {}
+code, out = run([os.environ['HCP_CSCLI'], 'metrics', 'show', 'decisions', '-o', 'json'])
+try:
+    for reason, origins in (json.loads(out).get('decisions') or {}).items():
+        for origin, actions in (origins or {}).items():
+            if origin == 'CAPI':
+                kinds[reason] = kinds.get(reason, 0) + sum(int(v) for v in (actions or {}).values())
+except ValueError:
+    pass
+
+def capi_health():
+    """Whether CrowdSec talks to its Central API, from its own log of the last 2 hours (no
+    login: "cscli capi status" logs in each time, and too many logins get the server banned)."""
+    import time
+    from datetime import datetime
+    try:
+        with open('/var/log/crowdsec.log', 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 2000000))
+            lines = f.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return 'unknown'
+    since = time.time() - 7200
+    seen = False
+    for line in reversed(lines):
+        low = line.lower()
+        if 'api.crowdsec.net' not in low and 'capi' not in low and 'central api' not in low:
+            continue
+        stamp = line[6:31] if line.startswith('time="') else ''
+        try:
+            when = datetime.fromisoformat(stamp).timestamp()
+        except ValueError:
+            continue
+        if when < since:
+            break
+        seen = True
+        if 'level=error' in low:
+            if 'forbidden' in low or ' 403' in low:
+                return 'the Central API refuses this server (403, often a temporary ban after too many logins)'
+            if '429' in low or 'too many' in low:
+                return 'rate limited by the Central API (429)'
+            if 'lookup' in low or 'dial tcp' in low or 'timeout' in low:
+                return 'the Central API could not be reached (network)'
+    return 'ok' if seen else 'unknown'
+
+capi = capi_health()
+
+about = {
+    'CAPI': ('community', 'Community blocklist', "IPs reported by CrowdSec users worldwide for attacks like yours (CrowdSec's Central API)."),
+    'lists:firehol_cybercrime': ('curated', 'FireHOL cybercrime', 'Addresses of known cybercrime infrastructure (FireHOL).'),
+    'lists:firehol_voipbl': ('curated', 'FireHOL VoIP blacklist', 'Sources of VoIP and SIP fraud and attacks (VoIPBL via FireHOL).'),
+    'lists:otx-webscanners': ('curated', 'OTX web scanners', 'Web vulnerability scanners seen by AlienVault OTX.'),
+    'crowdsec': ('local', 'Detected on this server', 'Banned by this server\'s own collections (Alerts).'),
+    'cscli': ('local', 'Banned by hand', 'Banned from the panel or the command line.'),
+}
+rows = []
+for name, n in lists.items():
+    kind, label, desc = about.get(name, ('curated' if name.startswith('lists:') else 'other',
+                                         name.split(':', 1)[-1].replace('_', ' ').replace('-', ' ').capitalize(), ''))
+    rows.append({'NAME': name, 'KIND': kind, 'LABEL': label, 'DESCRIPTION': desc,
+                 'IPV4': n['IPV4'], 'IPV6': n['IPV6'], 'TOTAL': n['IPV4'] + n['IPV6']})
+order = {'community': 0, 'curated': 1, 'other': 2, 'local': 3}
+rows.sort(key=lambda r: (order.get(r['KIND'], 9), -r['TOTAL']))
+result = {
+    'LISTS': rows,
+    'BLOCKED': sum(r['TOTAL'] for r in rows if r['KIND'] != 'local'),
+    'LOCAL': sum(r['TOTAL'] for r in rows if r['KIND'] == 'local'),
+    'CAPI_KINDS': dict(sorted(kinds.items(), key=lambda kv: -kv[1])),
+    'CAPI_STATUS': capi,
+}
+if os.environ.get('HCP_FORMAT') == 'json':
+    print(json.dumps(result, indent=4))
+else:
+    for r in rows:
+        print('%s\t%s\t%d\t%d' % (r['NAME'], r['KIND'], r['IPV4'], r['IPV6']))
+    print('CAPI\t%s' % capi)
+PYEOF
+
+exit

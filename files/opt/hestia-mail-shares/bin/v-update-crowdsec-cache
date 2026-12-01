@@ -28,7 +28,6 @@ LISTS = [
     (['decisions', 'list', '-o', 'json', '--limit', '0'], 0),
     (['bouncers', 'list', '-o', 'json'], 0),
     (['collections', 'list', '-o', 'json'], 600),
-    (['capi', 'status'], 1800),
 ]
 
 

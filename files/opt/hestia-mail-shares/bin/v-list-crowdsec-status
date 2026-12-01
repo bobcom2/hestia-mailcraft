@@ -221,18 +221,44 @@ for b in data if isinstance(data, list) else []:
 	bouncers.append(row)
 status['BOUNCERS'] = bouncers
 
-# Console enrolment (cscli capi status says it in words)
-enrolled = 'no'
-# (it asks CrowdSec's central API: slow, and rarely changes, so a saved answer is kept longer)
-out = cache_read(['capi', 'status'], maxage=3600)
-if out is None:
-	code, out = run([os.environ['HCP_CSCLI'], 'capi', 'status'], timeout=30)
-words = out.lower()
-if 'not enrolled' in words or 'is not enrolled' in words:
-	enrolled = 'no'
-elif 'enrolled' in words:
-	enrolled = 'yes'
-status['ENROLLED'] = enrolled
+def capi_health():
+	"""Whether CrowdSec talks to its Central API, from its own log of the last 2 hours (no
+	login: "cscli capi status" logs in each time, and too many logins get the server banned)."""
+	import time
+	from datetime import datetime
+	try:
+		with open('/var/log/crowdsec.log', 'rb') as f:
+			f.seek(0, 2)
+			f.seek(max(0, f.tell() - 2000000))
+			lines = f.read().decode('utf-8', 'replace').splitlines()
+	except OSError:
+		return 'unknown'
+	since = time.time() - 7200
+	seen = False
+	for line in reversed(lines):
+		low = line.lower()
+		if 'api.crowdsec.net' not in low and 'capi' not in low and 'central api' not in low:
+			continue
+		stamp = line[6:31] if line.startswith('time="') else ''
+		try:
+			when = datetime.fromisoformat(stamp).timestamp()
+		except ValueError:
+			continue
+		if when < since:
+			break
+		seen = True
+		if 'level=error' in low:
+			if 'forbidden' in low or ' 403' in low:
+				return 'the Central API refuses this server (403, often a temporary ban after too many logins)'
+			if '429' in low or 'too many' in low:
+				return 'rate limited by the Central API (429)'
+			if 'lookup' in low or 'dial tcp' in low or 'timeout' in low:
+				return 'the Central API could not be reached (network)'
+	return 'ok' if seen else 'unknown'
+
+# Console enrolment can't be read without logging in to the Central API: not asked
+status['ENROLLED'] = 'unknown'
+status['CAPI'] = capi_health()
 
 # Collections
 collections = []

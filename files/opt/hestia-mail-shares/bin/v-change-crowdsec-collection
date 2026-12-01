@@ -1,12 +1,13 @@
 #!/bin/bash
 # info: enable (install) or disable (remove) a CrowdSec collection
-# options: NAME yes|no
+# options: NAME yes|no [RELOAD]
 #
 # example: v-change-crowdsec-collection crowdsecurity/wordpress yes
 #
 # This function installs (yes) or removes (no) a collection of the CrowdSec hub, with the
 # parsers and scenarios it brings, and reloads CrowdSec. Only collections listed in the hub
-# are accepted.
+# are accepted. RELOAD=no leaves the reload to the caller (several changes, one reload:
+# each reload logs CrowdSec in to its Central API, which bans servers that log in too often).
 
 #----------------------------------------------------------#
 #                Variables & Functions                     #
@@ -14,6 +15,7 @@
 
 name=$1
 state=$2
+reload=${3-yes}
 
 # shellcheck source=/etc/hestiacp/hestia.conf
 source /etc/hestiacp/hestia.conf
@@ -51,7 +53,9 @@ else
 	out=$("$CSCLI" collections remove "$name" 2>&1)
 fi
 check_result $? "cscli failed: $(echo "$out" | tail -1)"
-systemctl reload crowdsec > /dev/null 2>&1 || systemctl restart crowdsec > /dev/null 2>&1
+if [ "$reload" != 'no' ]; then
+	systemctl reload crowdsec > /dev/null 2>&1 || systemctl restart crowdsec > /dev/null 2>&1
+fi
 rm -f /var/cache/hestia-crowdsec/*.out
 
 #----------------------------------------------------------#

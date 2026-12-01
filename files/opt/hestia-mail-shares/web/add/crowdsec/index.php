@@ -92,7 +92,8 @@ if ($action === "ban") {
 		$done = [];
 		$failed = [];
 		foreach ($v_names as $v_name) {
-			exec(HESTIA_CMD . "v-change-crowdsec-collection " . quoteshellarg($v_name) . " " . $v_state, $output, $return_var);
+			// One reload at the end, not one per collection (each reload logs in to the Central API)
+			exec(HESTIA_CMD . "v-change-crowdsec-collection " . quoteshellarg($v_name) . " " . $v_state . " no", $output, $return_var);
 			if ($return_var === 0) {
 				$done[] = $v_name;
 			} else {
@@ -101,6 +102,8 @@ if ($action === "ban") {
 			unset($output);
 		}
 		if (!empty($done)) {
+			exec(HESTIA_CMD . "v-restart-service crowdsec", $output, $return_var);
+			unset($output);
 			$_SESSION["ok_msg"] = sprintf($v_state === "yes" ? _("Enabled: %s.") : _("Disabled: %s."), implode(", ", $done));
 		}
 		if (!empty($failed)) {
