@@ -726,30 +726,74 @@ function cs_alert_row($a, $ban_action) {
 			<?php } ?>
 		</div>
 
-		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Collections")) ?></h2>
-		<div class="units-table">
-			<div class="units-table-header">
-				<div class="units-table-cell"><?= tohtml(_("Name")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Version")) ?></div>
-				<div class="units-table-cell u-text-center"><?= tohtml(_("Status")) ?></div>
-			</div>
-			<?php foreach ((array) ($status["COLLECTIONS"] ?? []) as $c) { if (!is_array($c)) { continue; } ?>
-				<div class="units-table-row">
-					<div class="units-table-cell units-table-heading-cell u-text-bold">
-						<span class="u-hide-desktop"><?= tohtml(_("Name")) ?>:</span>
-						<?= tohtml(cs_str($c["NAME"] ?? "")) ?>
+		<?php
+		$cs_on = array_values(array_filter($cs_collections, fn($c) => is_array($c) && ($c["ENABLED"] ?? "") === "yes"));
+		$cs_off = array_values(array_filter($cs_collections, fn($c) => is_array($c) && ($c["ENABLED"] ?? "") !== "yes"));
+		?>
+		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(sprintf(_("Collections (%d enabled)"), count($cs_on))) ?></h2>
+		<details class="cs-details cs-block u-mt10">
+			<summary class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add a Collection")) ?></summary>
+			<form method="post" action="/add/crowdsec/">
+				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+				<input type="hidden" name="action" value="collection">
+				<input type="hidden" name="v_state" value="yes">
+				<div class="cs-form-row cs-form-row-2">
+					<div>
+						<label for="v_collection" class="form-label"><?= tohtml(_("Collection")) ?> <span class="optional">(<?= tohtml(sprintf(_("%d available in the CrowdSec hub"), count($cs_off))) ?>)</span></label>
+						<input type="text" class="form-control" name="v_collection" id="v_collection" list="cs-collection-list" placeholder="<?= tohtml(_("Type to search, e.g. wordpress, nginx, postfix")) ?>" autocomplete="off" required>
+						<datalist id="cs-collection-list">
+							<?php foreach ($cs_off as $c) { ?>
+								<option value="<?= tohtml(cs_str($c["NAME"])) ?>"><?= tohtml(cs_str($c["DESCRIPTION"] ?? "")) ?></option>
+							<?php } ?>
+						</datalist>
 					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Version")) ?>:</span>
-						<?= tohtml(cs_str($c["VERSION"] ?? "")) ?>
+					<div>
+						<p class="form-label"><?= tohtml(_("What it detects")) ?></p>
+						<p class="cs-empty js-cs-coll-desc" style="min-height:37px;display:flex;align-items:center;">&mdash;</p>
 					</div>
-					<div class="units-table-cell u-text-center-desktop">
-						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Status")) ?>:</span>
-						<?= tohtml(cs_str($c["STATUS"] ?? "")) ?>
+					<div>
+						<button type="submit" class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Enable")) ?></button>
+					</div>
+				</div>
+			</form>
+		</details>
+		<div class="cs-alerts cs-block u-mt10">
+			<?php if (empty($cs_on)) { ?>
+				<p class="cs-empty"><?= tohtml(_("No collection is enabled: CrowdSec detects nothing.")) ?></p>
+			<?php } ?>
+			<?php foreach ($cs_on as $c) { $cs_cn = cs_str($c["NAME"]); ?>
+				<div class="cs-alert">
+					<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-layer-group icon-blue"></i></div>
+					<div class="cs-alert-title">
+						<span class="cs-alert-name"><?= tohtml($cs_cn) ?></span>
+						<?php if (cs_str($c["VERSION"] ?? "") !== "") { ?><span class="cs-alert-scenario">v<?= tohtml(cs_str($c["VERSION"])) ?></span><?php } ?>
+					</div>
+					<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml(cs_str($c["DESCRIPTION"] ?? "")) ?></span></div>
+					<div class="cs-alert-side">
+						<?php if (($c["UPDATE"] ?? "") === "yes") { ?><span class="cs-status" title="<?= tohtml(_("A newer version is in the hub")) ?>"><?= tohtml(_("Update available")) ?></span><?php } ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(_("Enabled")) ?></span>
+						<form method="post" action="/add/crowdsec/" onsubmit="return confirm(this.dataset.confirm)" data-confirm="<?= tohtml(sprintf(_("Disable %s? CrowdSec stops detecting what it covers."), $cs_cn)) ?>">
+							<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+							<input type="hidden" name="action" value="collection">
+							<input type="hidden" name="v_state" value="no">
+							<input type="hidden" name="v_collection" value="<?= tohtml($cs_cn) ?>">
+							<button type="submit" class="button button-secondary"><i class="fas fa-power-off icon-red"></i><?= tohtml(_("Disable")) ?></button>
+						</form>
 					</div>
 				</div>
 			<?php } ?>
 		</div>
+		<script>
+			// The picked collection's description
+			(function () {
+				var input = document.getElementById("v_collection");
+				var desc = document.querySelector(".js-cs-coll-desc");
+				if (!input || !desc) { return; }
+				var map = {};
+				document.querySelectorAll("#cs-collection-list option").forEach(function (o) { map[o.value] = o.textContent; });
+				input.addEventListener("input", function () { desc.textContent = map[input.value] || "—"; });
+			})();
+		</script>
 		<!-- End status -->
 	<?php } ?>
 

@@ -1,0 +1,58 @@
+#!/bin/bash
+# info: list CrowdSec collections (enabled and available)
+# options: [FORMAT]
+#
+# example: v-list-crowdsec-collections json
+#
+# This function lists the collections of the CrowdSec hub: NAME, DESCRIPTION, VERSION,
+# ENABLED (yes|no, installed on this server) and UPDATE (yes when a newer version exists).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+format=${1-shell}
+
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+source_conf "$HESTIA/conf/hestia.conf"
+
+CSCLI=$(command -v cscli 2> /dev/null || echo /usr/bin/cscli)
+[ -x "$CSCLI" ] || check_result "$E_NOTEXIST" "CrowdSec is not installed"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+"$CSCLI" collections list -a -o json 2> /dev/null | HCP_FORMAT="$format" python3 -I -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(12)
+items = data.get("collections", []) if isinstance(data, dict) else data
+rows = []
+for c in items if isinstance(items, list) else []:
+    if not isinstance(c, dict) or not c.get("name"):
+        continue
+    status = str(c.get("status") or "")
+    rows.append({
+        "NAME": str(c["name"]),
+        "DESCRIPTION": str(c.get("description") or ""),
+        "VERSION": str(c.get("local_version") or ""),
+        "ENABLED": "yes" if "enabled" in status.split(",") else "no",
+        "UPDATE": "yes" if "update-available" in status else "no",
+    })
+rows.sort(key=lambda r: (r["ENABLED"] != "yes", r["NAME"]))
+fmt = os.environ.get("HCP_FORMAT")
+if fmt == "json":
+    print(json.dumps(rows, indent=4))
+else:
+    for r in rows:
+        print("\t".join(r[k].replace("\t", " ") for k in ("NAME", "ENABLED", "VERSION", "UPDATE", "DESCRIPTION")))
+'
+check_result $? "the collections could not be read"
+
+exit

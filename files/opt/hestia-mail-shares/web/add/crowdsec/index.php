@@ -73,6 +73,25 @@ if ($action === "ban") {
 			$_SESSION["ok_msg"] = sprintf(_("%s has been added to the allowlist."), $v_value);
 		}
 	}
+} elseif ($action === "collection") {
+	// Enable (install) or disable (remove) a CrowdSec hub collection
+	$section = "status";
+	$v_name = trim((string) ($_POST["v_collection"] ?? ""));
+	$v_state = ($_POST["v_state"] ?? "") === "yes" ? "yes" : "no";
+	if (!preg_match('#^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$#', $v_name)) {
+		$_SESSION["error_msg"] = _("Pick a collection.");
+	} else {
+		exec(
+			HESTIA_CMD . "v-change-crowdsec-collection " . quoteshellarg($v_name) . " " . $v_state,
+			$output,
+			$return_var,
+		);
+		check_return_code($return_var, $output);
+		unset($output);
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = sprintf($v_state === "yes" ? _("Collection %s has been enabled.") : _("Collection %s has been disabled."), $v_name);
+		}
+	}
 } else {
 	$_SESSION["error_msg"] = _("Unknown action.");
 }

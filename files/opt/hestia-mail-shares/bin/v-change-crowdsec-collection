@@ -1,0 +1,64 @@
+#!/bin/bash
+# info: enable (install) or disable (remove) a CrowdSec collection
+# options: NAME yes|no
+#
+# example: v-change-crowdsec-collection crowdsecurity/wordpress yes
+#
+# This function installs (yes) or removes (no) a collection of the CrowdSec hub, with the
+# parsers and scenarios it brings, and reloads CrowdSec. Only collections listed in the hub
+# are accepted.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+name=$1
+state=$2
+
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+source_conf "$HESTIA/conf/hestia.conf"
+
+CSCLI=$(command -v cscli 2> /dev/null || echo /usr/bin/cscli)
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'NAME yes|no'
+[ -x "$CSCLI" ] || check_result "$E_NOTEXIST" "CrowdSec is not installed"
+if ! [[ "$name" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]]; then
+	check_result "$E_INVALID" "invalid collection name: $name"
+fi
+[ "$state" = 'yes' ] || [ "$state" = 'no' ] || check_result "$E_INVALID" "invalid value: $state (yes or no)"
+check_hestia_demo_mode
+
+current=$($BIN/v-list-crowdsec-collections plain | awk -F'\t' -v n="$name" '$1 == n {print $2}')
+[ -n "$current" ] || check_result "$E_NOTEXIST" "no such collection in the CrowdSec hub: $name"
+if [ "$current" = "$state" ]; then
+	exit 0
+fi
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+if [ "$state" = 'yes' ]; then
+	out=$("$CSCLI" collections install "$name" 2>&1)
+else
+	out=$("$CSCLI" collections remove "$name" 2>&1)
+fi
+check_result $? "cscli failed: $(echo "$out" | tail -1)"
+systemctl reload crowdsec > /dev/null 2>&1 || systemctl restart crowdsec > /dev/null 2>&1
+rm -f /var/cache/hestia-crowdsec/*.out
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+$BIN/v-log-action "system" "Info" "Firewall" "CrowdSec collection $name $([ "$state" = yes ] && echo enabled || echo disabled)."
+log_event "$OK" "$ARGUMENTS"
+
+exit

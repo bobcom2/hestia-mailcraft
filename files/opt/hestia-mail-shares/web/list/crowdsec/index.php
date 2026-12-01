@@ -321,6 +321,7 @@ $status = [];
 $wf_rules = [];
 $wf_domains = [];
 $cs_error = "";
+$cs_collections = [];
 
 // Visitor's own IP, computed server-side only
 $cs_my_ip = get_real_user_ip();
@@ -358,7 +359,7 @@ if ($cs_installed) {
 		"bans" => ["v-list-crowdsec-decisions " . $cs_pre_scope . " json"],
 		"alerts" => ["v-list-crowdsec-alerts " . $cs_pre_scope . " json"],
 		"allowlist" => $cs_admin_view ? ["v-list-crowdsec-allowlist json"] : [],
-		"status" => $cs_admin_view ? ["v-list-crowdsec-status json"] : [],
+		"status" => $cs_admin_view ? ["v-list-crowdsec-status json", "v-list-crowdsec-collections json"] : [],
 	];
 	$cs_pre = array_merge($cs_pre, $cs_pre_tab[$cs_section] ?? []);
 }
@@ -456,6 +457,8 @@ if ($cs_installed) {
 			$status = [];
 			$cs_error = _("Could not read the CrowdSec status.");
 		}
+		// Every collection of the hub, enabled ones first
+		$cs_collections = cs_cmd("v-list-crowdsec-collections json") ?? [];
 	}
 }
 
