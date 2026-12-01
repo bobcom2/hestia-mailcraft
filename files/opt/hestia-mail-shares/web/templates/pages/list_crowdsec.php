@@ -66,7 +66,9 @@
 	.cs-coll[hidden] { display: none; }
 	.cs-coll:hover { border-color: rgb(128 128 128 / 60%); }
 	.cs-coll:has(input:checked) { border-color: var(--color-text-link); }
-	.cs-coll input { margin-top: 3px; flex: none; }
+	/* Hestia draws checkboxes absolutely positioned (for .form-check): keep them inside the card, so they scroll with it */
+	.cs-coll { position: relative; }
+	.cs-coll input.form-check-input { position: static; margin: 3px 0 0 0; flex: none; }
 	.cs-coll-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 	.cs-coll-name { font-weight: 600; overflow-wrap: anywhere; }
 	.cs-coll-desc { font-size: 0.8rem; opacity: 0.8; }
