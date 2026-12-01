@@ -61,6 +61,17 @@
 	.cs-status.is-ok { color: var(--icon-color-green); border-color: currentcolor; }
 	.cs-alert .button { padding: 2px 10px; min-height: 0; font-size: 0.75rem; }
 	.cs-left { font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.cs-catalog-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); max-height: 520px; overflow-y: auto; padding: 2px; }
+	.cs-coll { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid rgb(128 128 128 / 30%); border-radius: 6px; cursor: pointer; margin: 0; }
+	.cs-coll[hidden] { display: none; }
+	.cs-coll:hover { border-color: rgb(128 128 128 / 60%); }
+	.cs-coll:has(input:checked) { border-color: var(--color-text-link); }
+	.cs-coll input { margin-top: 3px; flex: none; }
+	.cs-coll-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+	.cs-coll-name { font-weight: 600; overflow-wrap: anywhere; }
+	.cs-coll-desc { font-size: 0.8rem; opacity: 0.8; }
+	.cs-coll-why { font-size: 0.75rem; font-weight: 600; }
+	.cs-catalog-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgb(128 128 128 / 25%); font-size: 0.85rem; }
 	.cs-left.is-expired { opacity: 0.55; }
 	.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 	.cs-chip { padding: 3px 12px; border-radius: 14px; border: 1px solid rgb(128 128 128 / 40%); background: transparent; color: inherit; font: inherit; font-size: 0.8rem; cursor: pointer; }
@@ -731,32 +742,142 @@ function cs_alert_row($a, $ban_action) {
 		$cs_off = array_values(array_filter($cs_collections, fn($c) => is_array($c) && ($c["ENABLED"] ?? "") !== "yes"));
 		?>
 		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(sprintf(_("Collections (%d enabled)"), count($cs_on))) ?></h2>
-		<details class="cs-details cs-block u-mt10">
-			<summary class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add a Collection")) ?></summary>
-			<form method="post" action="/add/crowdsec/">
+		<?php
+		// The hub's collections by kind (name and description)
+		$cs_cats = [
+			"suggested" => _("Suggested for this server"),
+			"waf" => _("App security (WAF)"),
+			"web" => _("Web servers"),
+			"apps" => _("Web apps & CMS"),
+			"mail" => _("Mail"),
+			"system" => _("SSH, FTP & system"),
+			"db" => _("Databases"),
+			"network" => _("DNS & network"),
+			"other" => _("Other"),
+		];
+		$cs_cat_of = function ($c) {
+			$name = strtolower(cs_str($c["NAME"] ?? ""));
+			$text = strtolower(cs_str($c["DESCRIPTION"] ?? ""));
+			$rules = [
+				"waf" => "/appsec|modsecurity|\bcrs\b|virtual-patching|\bwaf\b/",
+				"mail" => "/exim|postfix|dovecot|smtp|imap|\bmail|spam|sendmail|roundcube|zimbra|mailu|stalwart/",
+				"db" => "/mysql|mariadb|pgsql|postgres|mongo|redis|elastic|mssql|couchdb|influx|cassandra/",
+				"web" => "/nginx|apache|caddy|traefik|haproxy|\biis\b|litespeed|lighttpd|http-cve|base-http|http-dos|tomcat|envoy/",
+				"system" => "/sshd|\bssh|linux|\bpam\b|sudo|auditd|iptables|nftables|ufw|firewall|windows|rdp|\bsmb|samba|vsftpd|proftpd|pure-ftpd|ftp|freebsd|kernel/",
+				"network" => "/bind9|\bdns|unbound|pihole|adguard|mikrotik|pfsense|opnsense|unifi|fortinet|cisco|paloalto|sophos|vpn|wireguard|openvpn|asterisk|freeswitch|\bsip\b/",
+				"apps" => "/wordpress|nextcloud|joomla|drupal|magento|prestashop|ghost|gitea|gitlab|grafana|jellyfin|emby|plex|home-?assistant|vaultwarden|bitwarden|odoo|mediawiki|phpbb|phpmyadmin|teamspeak|minecraft|synapse|matrix|mastodon|immich|paperless|authelia|authentik|keycloak|portainer|proxmox|cpanel|plesk|hestia|webmin|zabbix|meshcentral|sonarr|radarr|overseerr|baikal/",
+			];
+			// The name decides first, then the description
+			foreach ([$name, $text] as $where) {
+				foreach ($rules as $cat => $re) {
+					if (preg_match($re, $where)) {
+						return $cat;
+					}
+				}
+			}
+			return "other";
+		};
+		$cs_cat_count = array_fill_keys(array_keys($cs_cats), 0);
+		foreach ($cs_off as $i => $c) {
+			$cs_off[$i]["CAT"] = $cs_cat_of($c);
+			++$cs_cat_count[$cs_off[$i]["CAT"]];
+			if (cs_str($c["SUGGESTED"] ?? "") !== "") {
+				++$cs_cat_count["suggested"];
+			}
+		}
+		$cs_start = $cs_cat_count["suggested"] > 0 ? "suggested" : "";
+		?>
+		<details class="cs-details cs-block u-mt10" id="cs-coll-add">
+			<summary class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add Collections")) ?></summary>
+			<form method="post" action="/add/crowdsec/" class="cs-catalog">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="collection">
 				<input type="hidden" name="v_state" value="yes">
-				<div class="cs-form-row cs-form-row-2">
-					<div>
-						<label for="v_collection" class="form-label"><?= tohtml(_("Collection")) ?> <span class="optional">(<?= tohtml(sprintf(_("%d available in the CrowdSec hub"), count($cs_off))) ?>)</span></label>
-						<input type="text" class="form-control" name="v_collection" id="v_collection" list="cs-collection-list" placeholder="<?= tohtml(_("Type to search, e.g. wordpress, nginx, postfix")) ?>" autocomplete="off" required>
-						<datalist id="cs-collection-list">
-							<?php foreach ($cs_off as $c) { ?>
-								<option value="<?= tohtml(cs_str($c["NAME"])) ?>"><?= tohtml(cs_str($c["DESCRIPTION"] ?? "")) ?></option>
-							<?php } ?>
-						</datalist>
-					</div>
-					<div>
-						<p class="form-label"><?= tohtml(_("What it detects")) ?></p>
-						<p class="cs-empty js-cs-coll-desc" style="min-height:37px;display:flex;align-items:center;">&mdash;</p>
-					</div>
-					<div>
-						<button type="submit" class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Enable")) ?></button>
-					</div>
+				<div class="cs-filter u-mb10">
+					<input type="search" class="form-control js-cs-cat-q" placeholder="<?= tohtml(sprintf(_("Search %d collections..."), count($cs_off))) ?>" aria-label="<?= tohtml(_("Search collections")) ?>">
+				</div>
+				<div class="cs-chips u-mb10" role="group" aria-label="<?= tohtml(_("Category")) ?>">
+					<button type="button" class="cs-chip js-cs-cat<?= $cs_start === "" ? " is-active" : "" ?>" data-cat="" aria-pressed="<?= $cs_start === "" ? "true" : "false" ?>"><?= tohtml(_("All")) ?><span class="cs-chip-count"><?= count($cs_off) ?></span></button>
+					<?php foreach ($cs_cats as $k => $label) { if ($cs_cat_count[$k] === 0) { continue; } ?>
+						<button type="button" class="cs-chip js-cs-cat<?= $cs_start === $k ? " is-active" : "" ?>" data-cat="<?= $k ?>" aria-pressed="<?= $cs_start === $k ? "true" : "false" ?>"><?php if ($k === "suggested") { ?><i class="fas fa-star icon-orange"></i> <?php } ?><?= tohtml($label) ?><span class="cs-chip-count"><?= $cs_cat_count[$k] ?></span></button>
+					<?php } ?>
+				</div>
+				<div class="cs-catalog-grid">
+					<?php foreach ($cs_off as $c) {
+						$cs_cn = cs_str($c["NAME"]);
+						[$cs_author, $cs_short] = array_pad(explode("/", $cs_cn, 2), 2, "");
+						$cs_sug = cs_str($c["SUGGESTED"] ?? "");
+						$cs_cid = "cs-c-" . md5($cs_cn);
+					?>
+						<label class="cs-coll" for="<?= $cs_cid ?>" data-cat="<?= tohtml($c["CAT"]) ?>" data-suggested="<?= $cs_sug !== "" ? "1" : "" ?>" data-filter="<?= tohtml(strtolower($cs_cn . " " . cs_str($c["DESCRIPTION"] ?? ""))) ?>">
+							<input type="checkbox" class="form-check-input js-cs-pick" name="v_collections[]" value="<?= tohtml($cs_cn) ?>" id="<?= $cs_cid ?>">
+							<span class="cs-coll-body">
+								<span class="cs-coll-name"><?= tohtml($cs_short) ?> <span class="cs-alert-scenario"><?= tohtml($cs_author) ?></span></span>
+								<span class="cs-coll-desc"><?= tohtml(cs_str($c["DESCRIPTION"] ?? "")) ?></span>
+								<?php if ($cs_sug !== "") { ?><span class="cs-coll-why"><i class="fas fa-star icon-orange"></i> <?= tohtml($cs_sug) ?></span><?php } ?>
+							</span>
+						</label>
+					<?php } ?>
+				</div>
+				<p class="cs-empty js-cs-cat-none" hidden><?= tohtml(_("No collection matches.")) ?></p>
+				<div class="cs-catalog-bar">
+					<span class="js-cs-cat-status" aria-live="polite"><?= tohtml(_("Tick the collections to enable.")) ?></span>
+					<button type="submit" class="button js-cs-cat-submit" disabled><i class="fas fa-circle-plus icon-green"></i><span class="js-cs-cat-label"><?= tohtml(_("Enable selected")) ?></span></button>
 				</div>
 			</form>
 		</details>
+		<script>
+			// Collections catalog: category chips, search, and the count of ticked ones
+			(function () {
+				var form = document.querySelector(".cs-catalog");
+				if (!form) { return; }
+				var q = form.querySelector(".js-cs-cat-q");
+				var chips = Array.prototype.slice.call(form.querySelectorAll(".js-cs-cat"));
+				var cards = Array.prototype.slice.call(form.querySelectorAll(".cs-coll"));
+				var none = form.querySelector(".js-cs-cat-none");
+				var status = form.querySelector(".js-cs-cat-status");
+				var submit = form.querySelector(".js-cs-cat-submit");
+				var label = form.querySelector(".js-cs-cat-label");
+				var base = label.textContent;
+				var idle = status.textContent;
+				var active = chips.filter(function (c) { return c.classList.contains("is-active"); })[0];
+				var cat = active ? active.dataset.cat : "";
+				function apply() {
+					var text = q.value.toLowerCase().trim();
+					var shown = 0;
+					cards.forEach(function (card) {
+						var inCat = cat === "" || (cat === "suggested" ? card.dataset.suggested === "1" : card.dataset.cat === cat);
+						// A search looks in every category; ticked ones stay visible
+						var ok = (text !== "" ? card.dataset.filter.indexOf(text) !== -1 : inCat) || card.querySelector("input").checked;
+						card.hidden = !ok;
+						if (ok) { shown++; }
+					});
+					none.hidden = shown !== 0;
+				}
+				function count() {
+					var n = form.querySelectorAll(".js-cs-pick:checked").length;
+					submit.disabled = n === 0;
+					label.textContent = n ? base + " (" + n + ")" : base;
+					status.textContent = n ? n + " selected" : idle;
+				}
+				chips.forEach(function (chip) {
+					chip.addEventListener("click", function () {
+						cat = chip.dataset.cat || "";
+						chips.forEach(function (c) {
+							c.classList.toggle("is-active", c === chip);
+							c.setAttribute("aria-pressed", c === chip ? "true" : "false");
+						});
+						q.value = "";
+						apply();
+					});
+				});
+				q.addEventListener("input", apply);
+				q.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); } });
+				form.addEventListener("change", count);
+				apply();
+				count();
+			})();
+		</script>
 		<div class="cs-alerts cs-block u-mt10">
 			<?php if (empty($cs_on)) { ?>
 				<p class="cs-empty"><?= tohtml(_("No collection is enabled: CrowdSec detects nothing.")) ?></p>

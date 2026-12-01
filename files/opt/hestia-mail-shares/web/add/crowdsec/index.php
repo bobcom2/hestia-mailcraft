@@ -76,20 +76,35 @@ if ($action === "ban") {
 } elseif ($action === "collection") {
 	// Enable (install) or disable (remove) a CrowdSec hub collection
 	$section = "status";
-	$v_name = trim((string) ($_POST["v_collection"] ?? ""));
 	$v_state = ($_POST["v_state"] ?? "") === "yes" ? "yes" : "no";
-	if (!preg_match('#^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$#', $v_name)) {
+	// One (v_collection) or several ticked (v_collections[])
+	$v_names = (array) ($_POST["v_collections"] ?? []);
+	if (isset($_POST["v_collection"])) {
+		$v_names[] = $_POST["v_collection"];
+	}
+	$v_names = array_values(array_unique(array_filter(array_map(fn($n) => trim((string) $n), $v_names),
+		fn($n) => preg_match('#^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$#i', $n))));
+	if (empty($v_names)) {
 		$_SESSION["error_msg"] = _("Pick a collection.");
+	} elseif (count($v_names) > 30) {
+		$_SESSION["error_msg"] = _("Pick at most 30 collections at a time.");
 	} else {
-		exec(
-			HESTIA_CMD . "v-change-crowdsec-collection " . quoteshellarg($v_name) . " " . $v_state,
-			$output,
-			$return_var,
-		);
-		check_return_code($return_var, $output);
-		unset($output);
-		if (empty($_SESSION["error_msg"])) {
-			$_SESSION["ok_msg"] = sprintf($v_state === "yes" ? _("Collection %s has been enabled.") : _("Collection %s has been disabled."), $v_name);
+		$done = [];
+		$failed = [];
+		foreach ($v_names as $v_name) {
+			exec(HESTIA_CMD . "v-change-crowdsec-collection " . quoteshellarg($v_name) . " " . $v_state, $output, $return_var);
+			if ($return_var === 0) {
+				$done[] = $v_name;
+			} else {
+				$failed[] = $v_name . ": " . trim(preg_replace("/^Error: /", "", implode(" ", $output)));
+			}
+			unset($output);
+		}
+		if (!empty($done)) {
+			$_SESSION["ok_msg"] = sprintf($v_state === "yes" ? _("Enabled: %s.") : _("Disabled: %s."), implode(", ", $done));
+		}
+		if (!empty($failed)) {
+			$_SESSION["error_msg"] = implode("; ", $failed);
 		}
 	}
 } else {

@@ -5,7 +5,8 @@
 # example: v-list-crowdsec-collections json
 #
 # This function lists the collections of the CrowdSec hub: NAME, DESCRIPTION, VERSION,
-# ENABLED (yes|no, installed on this server) and UPDATE (yes when a newer version exists).
+# ENABLED (yes|no, installed on this server), UPDATE (yes when a newer version exists) and
+# SUGGESTED (why it fits this server: a service running here or an application found).
 
 #----------------------------------------------------------#
 #                Variables & Functions                     #
@@ -45,7 +46,32 @@ for c in items if isinstance(items, list) else []:
         "ENABLED": "yes" if "enabled" in status.split(",") else "no",
         "UPDATE": "yes" if "update-available" in status else "no",
     })
-rows.sort(key=lambda r: (r["ENABLED"] != "yes", r["NAME"]))
+# What runs here, to suggest the collections that would watch it
+import glob, subprocess
+signals = {}
+try:
+    units = subprocess.run(["systemctl", "list-units", "--type=service", "--state=running", "--no-legend", "--plain"],
+                           capture_output=True, text=True, timeout=15).stdout.split("\n")
+except Exception:
+    units = []
+alias = {"exim4": "exim", "mongod": "mongodb", "named": "bind9", "smbd": "smb", "apache2": "apache2",
+         "postgresql": "pgsql", "mariadb": "mariadb", "mysql": "mysql", "redis-server": "redis"}
+for line in units:
+    unit = line.split(" ")[0].rsplit(".", 1)[0].split("@")[0]
+    if unit:
+        key = alias.get(unit, unit)
+        signals.setdefault(key, "%s is running" % unit)
+if glob.glob("/home/*/web/*/public_html/wp-config.php"):
+    signals["wordpress"] = "WordPress found on %d site(s)" % len(glob.glob("/home/*/web/*/public_html/wp-config.php"))
+if glob.glob("/home/*/web/*/public_html/occ"):
+    signals["nextcloud"] = "Nextcloud found"
+if signals.get("iptables") is None and subprocess.run(["sh", "-c", "command -v iptables"], capture_output=True).returncode == 0:
+    signals["iptables"] = "the firewall uses iptables"
+for r in rows:
+    short = r["NAME"].split("/", 1)[1]
+    reason = signals.get(short, "")
+    r["SUGGESTED"] = reason if r["ENABLED"] != "yes" else ""
+rows.sort(key=lambda r: (r["ENABLED"] != "yes", r["SUGGESTED"] == "", r["NAME"]))
 fmt = os.environ.get("HCP_FORMAT")
 if fmt == "json":
     print(json.dumps(rows, indent=4))

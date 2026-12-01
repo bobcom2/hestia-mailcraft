@@ -29,7 +29,7 @@ CSCLI=$(command -v cscli 2> /dev/null || echo /usr/bin/cscli)
 
 check_args '2' "$#" 'NAME yes|no'
 [ -x "$CSCLI" ] || check_result "$E_NOTEXIST" "CrowdSec is not installed"
-if ! [[ "$name" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]]; then
+if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
 	check_result "$E_INVALID" "invalid collection name: $name"
 fi
 [ "$state" = 'yes' ] || [ "$state" = 'no' ] || check_result "$E_INVALID" "invalid value: $state (yes or no)"
