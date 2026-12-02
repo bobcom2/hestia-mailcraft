@@ -1,0 +1,10 @@
+# HestiaCP kit (crowdsec.sh): ban for these SSH scenarios too. The hub defines them with
+# "remediation: false" (they only report), so CrowdSec's default profiles never ban for them.
+name: hestia_ssh_time_based_bf
+filters:
+ - Alert.GetScope() == "Ip" && Alert.GetScenario() in ["crowdsecurity/ssh-time-based-bf", "crowdsecurity/ssh-time-based-bf_user-enum"]
+decisions:
+ - type: ban
+   duration: 4h
+on_success: break
+---

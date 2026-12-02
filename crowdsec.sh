@@ -11,6 +11,8 @@
 #    it finds.
 #  - The hub: cscli 1.8 and before download from cdn-hub.crowdsec.net, which answers 403 to
 #    everything; they are pointed at the same hub on GitHub (/etc/crowdsec/config.yaml.local).
+#  - Bans for the time-based SSH scenarios (crowdsecurity/ssh-time-based-bf and its _user-enum),
+#    which the hub defines as reports only.
 #  - HestiaCP's logs: panel logins (LearningSpot/hestiacp), the web domains' access logs with the
 #    HTTP collections, and the Dovecot and Exim logs (HestiaCP's own files, not syslog).
 #  - Bans in nginx too (cs-nginx-ban.sh, through the custom bouncer), so that they reach visitors
@@ -140,6 +142,24 @@ if [ -n "$todo" ]; then
 	# shellcheck disable=SC2086
 	cscli collections install $todo > /dev/null 2>&1 || note "(some couldn't be installed: cscli collections install$todo)"
 	restart_crowdsec=yes
+fi
+
+# Bans for the time-based SSH scenarios too: the hub defines them as reports only
+# ("remediation: false"), so the default profiles never ban for them. A profile of ours comes
+# first in profiles.yaml (CrowdSec reads only that one file), checked before CrowdSec restarts.
+profiles=/etc/crowdsec/profiles.yaml
+if [ -f "$profiles" ] && ! grep -q "name: hestia_ssh_time_based_bf" "$profiles"; then
+	cp -p "$profiles" "$backup/crowdsec-profiles.yaml"
+	cat "$FILES/etc/crowdsec/profiles.hestia.yaml" "$backup/crowdsec-profiles.yaml" > "$profiles.new"
+	chmod 644 "$profiles.new"
+	mv -f "$profiles.new" "$profiles"
+	if crowdsec -c /etc/crowdsec/config.yaml -t > /dev/null 2>&1; then
+		note "the time-based SSH scenarios ban too (4 hours)"
+		restart_crowdsec=yes
+	else
+		cp -p "$backup/crowdsec-profiles.yaml" "$profiles"
+		note "(CrowdSec refused the profile for the time-based SSH scenarios: $profiles was put back)"
+	fi
 fi
 
 say "CrowdSec: bans in nginx too (visitors through Cloudflare)"
