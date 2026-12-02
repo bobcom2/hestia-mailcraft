@@ -50,7 +50,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | HestiaCP | `v-*` commands in `/usr/local/hestia/bin`, sections on the mail account pages, a line in `v-delete-mail-account`; `/opt/hestia-mail-shares` with an apt hook and a timer that put these back after HestiaCP updates | remove the hook and the timer first; HestiaCP's own files are in `/root/hestia-mailcraft-backup` |
 | MailCraft | `/opt/mailcraft-web`, mail templates `mailcraft`, `mailcraft` in `WEBMAIL_SYSTEM` | `v-delete-sys-mailcraft` |
 | Exim | two marked blocks in `/etc/exim4/exim4.conf.template` (checked by Exim before use) | `/opt/hestia-mail-shares/exim-internal.py --remove` |
-| CrowdSec (`crowdsec.sh`) | the packages `crowdsec`, `crowdsec-firewall-bouncer-iptables`, `crowdsec-custom-bouncer` from packagecloud.io; `/etc/crowdsec/acquis.d/hestiacp.yaml` (and `hestia-domains.yaml` when no acquisition reads the web domains' logs); collections for HestiaCP, the web server, SSH and HTTP; the hub address in `/etc/crowdsec/config.yaml.local` while cdn-hub.crowdsec.net refuses; `/usr/local/bin/cs-nginx-ban.sh` and `cs-nginx-ban-apply` with `/etc/nginx/conf.d/crowdsec-bans.conf`; `hestia-iptables.service.d/without-crowdsec.conf`; a block in HestiaCP's `data/firewall/custom.sh` | `apt-get purge` the packages, remove the files; the changed configuration is in `/root/hestia-mailcraft-backup` |
+| CrowdSec (`crowdsec.sh`) | the packages `crowdsec`, `crowdsec-firewall-bouncer-iptables`, `crowdsec-custom-bouncer` from packagecloud.io; `/etc/crowdsec/acquis.d/hestiacp.yaml`, `hestia-mail.yaml` (and `hestia-domains.yaml` when no acquisition reads the web domains' logs); collections for HestiaCP, the web server, SSH, HTTP, Dovecot and Exim; the hub address in `/etc/crowdsec/config.yaml.local` while cdn-hub.crowdsec.net refuses; `/usr/local/bin/cs-nginx-ban.sh` and `cs-nginx-ban-apply` with `/etc/nginx/conf.d/crowdsec-bans.conf`; `hestia-iptables.service.d/without-crowdsec.conf`; a block in HestiaCP's `data/firewall/custom.sh` | `apt-get purge` the packages, remove the files; the changed configuration is in `/root/hestia-mailcraft-backup` |
 
 ```
 /opt/hestia-mail-shares/reapply.py --status     # is everything still in place?
@@ -127,6 +127,10 @@ Where CrowdSec is installed (`cscli`; `crowdsec.sh` installs it, and `install.sh
 
 What `crowdsec.sh` sets up besides the packages:
 
+- **Mail logins.** HestiaCP writes Dovecot's and Exim's logs to their own files (`/var/log/dovecot.log`,
+  `/var/log/exim4/mainlog`), not to syslog, where CrowdSec's setup looks for them. They are read with their
+  program as type, which CrowdSec's dovecot and exim parsers take as they are: failed IMAP, POP3 and SMTP
+  logins reach their brute-force scenarios.
 - **Bans in nginx too.** The firewall only sees Cloudflare's addresses for a site behind Cloudflare, so
   CrowdSec's bans (all but the community list) are also written to an nginx deny list, through the
   custom bouncer. Its hook only queues each change; `cs-nginx-ban-apply` makes them about every 10

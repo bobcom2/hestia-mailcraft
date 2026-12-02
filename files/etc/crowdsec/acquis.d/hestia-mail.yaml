@@ -1,0 +1,13 @@
+# HestiaCP writes Dovecot and Exim logs to their own files, not to syslog. Labelled with
+# their program, CrowdSec parses these lines as they are (crowdsecurity/dovecot-logs and
+# exim-logs), and its dovecot and exim scenarios see failed mail logins.
+---
+filenames:
+  - /var/log/dovecot.log
+labels:
+  type: dovecot
+---
+filenames:
+  - /var/log/exim4/mainlog
+labels:
+  type: exim

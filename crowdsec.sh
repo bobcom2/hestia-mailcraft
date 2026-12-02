@@ -11,8 +11,8 @@
 #    it finds.
 #  - The hub: cscli 1.8 and before download from cdn-hub.crowdsec.net, which answers 403 to
 #    everything; they are pointed at the same hub on GitHub (/etc/crowdsec/config.yaml.local).
-#  - HestiaCP's logs: panel logins (LearningSpot/hestiacp) and the web domains' access logs, with
-#    the HTTP collections.
+#  - HestiaCP's logs: panel logins (LearningSpot/hestiacp), the web domains' access logs with the
+#    HTTP collections, and the Dovecot and Exim logs (HestiaCP's own files, not syslog).
 #  - Bans in nginx too (cs-nginx-ban.sh, through the custom bouncer), so that they reach visitors
 #    who come through Cloudflare, whose own addresses are all the firewall sees.
 #  - HestiaCP's firewall: at boot it loads its saved rules without CrowdSec's (their ipsets don't
@@ -120,9 +120,15 @@ if ! grep -rqsF "$domains/" /etc/crowdsec/acquis.yaml /etc/crowdsec/acquis.d/; t
 	note "reading the web domains' logs ($domains)"
 	restart_crowdsec=yes
 fi
+# The mail logs: HestiaCP's own files, which the package's setup doesn't know
+if [ -n "${IMAP_SYSTEM:-}${MAIL_SYSTEM:-}" ]; then
+	put etc/crowdsec/acquis.d/hestia-mail.yaml /etc/crowdsec/acquis.d/hestia-mail.yaml 644 && note "reading the Dovecot and Exim logs" && restart_crowdsec=yes
+fi
 want="crowdsecurity/linux crowdsecurity/sshd LearningSpot/hestiacp crowdsecurity/base-http-scenarios crowdsecurity/http-cve crowdsecurity/whitelist-good-actors crowdsecurity/nginx"
 [ "${WEB_SYSTEM:-}" = 'apache2' ] && want="$want crowdsecurity/apache2"
 [ "${FTP_SYSTEM:-}" = 'vsftpd' ] && want="$want crowdsecurity/vsftpd"
+[[ "${IMAP_SYSTEM:-}" =~ dovecot ]] && want="$want crowdsecurity/dovecot"
+[[ "${MAIL_SYSTEM:-}" =~ exim ]] && want="$want crowdsecurity/exim"
 have=$(cscli collections list -o raw 2> /dev/null | tail -n +2 | cut -d, -f1)
 todo=""
 for c in $want; do
