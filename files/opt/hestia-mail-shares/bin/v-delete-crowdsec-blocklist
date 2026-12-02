@@ -37,7 +37,8 @@ with open(CONF + '.lock', 'w') as lock:
         data = {}
     if name not in data:
         fail(3, 'blocklist %s does not exist' % name)
-    del data[name]
+    entry = data.pop(name)
+    entry = entry if isinstance(entry, dict) else {}
     fd = os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2, sort_keys=True)
@@ -45,8 +46,12 @@ with open(CONF + '.lock', 'w') as lock:
 
 cscli = shutil.which('cscli') or '/usr/bin/cscli'
 if os.path.exists(cscli):
-    subprocess.run([cscli, 'decisions', 'delete', '--origin', 'cscli-import', '--scenario', 'blocklist:' + name],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+    # Its bans, under each reason it gave them (v-update-crowdsec-blocklists numbers its refreshes;
+    # "blocklist:NAME" alone is from before; CrowdSec matches reasons exactly)
+    gens = [g for g in [entry.get('GEN')] + list(entry.get('OLD') or []) if g]
+    for reason in ['blocklist:' + name] + ['blocklist:%s#%s' % (name, g) for g in gens]:
+        subprocess.run([cscli, 'decisions', 'delete', '--origin', 'cscli-import', '--scenario', reason],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
 for f in os.listdir('/var/cache/hestia-crowdsec') if os.path.isdir('/var/cache/hestia-crowdsec') else []:
     if f.endswith('.out'):
         os.unlink(os.path.join('/var/cache/hestia-crowdsec', f))

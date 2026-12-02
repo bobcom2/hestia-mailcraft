@@ -6,10 +6,13 @@
 # example: v-update-crowdsec-blocklists spamhaus-drop
 #
 # This function downloads each blocklist added with v-add-crowdsec-blocklist (or only NAME) and
-# hands its addresses to CrowdSec as bans for 48 hours (reason "blocklist:NAME"), replacing the
-# ones it gave before; the firewall bouncer then blocks them. It runs every 6 hours (cron), so a
-# list that stops downloading keeps its last addresses for 2 days and then ages out. Private,
-# reserved and very wide ranges, and any range holding this server's own addresses, are skipped.
+# hands its addresses to CrowdSec as bans for 48 hours (reason "blocklist:NAME#N", N numbering
+# the refreshes), replacing the ones it gave before; the firewall bouncer then blocks them. The
+# new bans are made before the earlier ones are lifted, so an address still on the list is never
+# without a ban, and the bouncers only hear of the addresses added to or taken off the list. It
+# runs every 6 hours (cron), so a list that stops downloading keeps its last addresses for 2 days
+# and then ages out. Private, reserved and very wide ranges, and any range holding this server's
+# own addresses, are skipped.
 import fcntl
 import ipaddress
 import json
@@ -102,6 +105,13 @@ def cscli(cscli_bin, args):
     return r.returncode, r.stdout.decode('utf-8', 'replace').strip()
 
 
+def reasons(name, entry):
+    """The reasons of the bans a list has now: its last refresh's, any a failed refresh left, and
+    "blocklist:NAME", used before the refreshes were numbered (CrowdSec matches reasons exactly)."""
+    gens = [g for g in [entry.get('GEN')] + list(entry.get('OLD') or []) if g]
+    return ['blocklist:%s#%s' % (name, g) for g in gens] + ([] if entry.get('GEN') else ['blocklist:' + name])
+
+
 def refresh(cscli_bin, name, entry, mine):
     try:
         ips, ranges, skipped = parse(fetch(entry['URL']), mine)
@@ -111,8 +121,12 @@ def refresh(cscli_bin, name, entry, mine):
     if not ips and not ranges:
         entry['ERROR'] = 'the list holds no usable address'
         return False
-    reason = 'blocklist:' + name
-    cscli(cscli_bin, ['decisions', 'delete', '--origin', 'cscli-import', '--scenario', reason])
+    # The new bans first, then the earlier ones go: an address still on the list always has a
+    # ban, so CrowdSec tells the bouncers only of the addresses added to or taken off the list
+    # (lifting one of two bans of an address isn't passed on)
+    before = reasons(name, entry)
+    gen = str(max(int(time.time()), int(entry.get('GEN') or 0) + 1))
+    reason = 'blocklist:%s#%s' % (name, gen)
     for values, scope in ((ips, 'ip'), (ranges, 'range')):
         if not values:
             continue
@@ -124,9 +138,16 @@ def refresh(cscli_bin, name, entry, mine):
         finally:
             os.unlink(f.name)
         if code != 0:
+            # The earlier bans stay; the ones this refresh made go at the next one
+            entry['OLD'] = sorted(set(entry.get('OLD') or []) | {gen})
             entry['ERROR'] = 'cscli import failed: ' + (out.splitlines() or [''])[-1][:200]
             return False
-    entry.update({'IPS': len(ips), 'RANGES': len(ranges), 'SKIPPED': skipped,
+    left = []
+    for old in before:
+        code, out = cscli(cscli_bin, ['decisions', 'delete', '--origin', 'cscli-import', '--scenario', old])
+        if code != 0 and '#' in old:
+            left.append(old.rsplit('#', 1)[1])  # tried again at the next refresh
+    entry.update({'GEN': gen, 'OLD': left, 'IPS': len(ips), 'RANGES': len(ranges), 'SKIPPED': skipped,
                   'UPDATED': int(time.time()), 'ERROR': ''})
     return True
 
