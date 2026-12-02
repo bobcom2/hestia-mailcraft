@@ -1,0 +1,128 @@
+#!/usr/bin/python3
+# Make the changes cs-nginx-ban.sh (CrowdSec's custom bouncer hook) noted to nginx's deny file,
+# all at once: one rewrite of the file, one check of nginx's configuration and one reload, for
+# every ban added or lifted since the last run. Started by the hook 10 seconds after the first
+# change it notes (systemd-run; its output is in the journal: journalctl -t cs-nginx-ban-apply).
+import fcntl
+import ipaddress
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+RUN = os.environ.get('CS_NGINX_BAN_RUN', '/run/cs-nginx-ban')
+BANS = os.environ.get('CS_NGINX_BAN_FILE', '/etc/nginx/conf.d/crowdsec-bans.conf')
+DRY = os.environ.get('CS_NGINX_BAN_DRY') == '1'  # for tests: nginx is not asked
+LINE = re.compile(r'deny (\S+);')
+
+
+def ipv4(text):
+    try:
+        return str(ipaddress.IPv4Address(text))
+    except ValueError:
+        return None
+
+
+def nginx_ok():
+    """Whether nginx accepts its configuration, and its last line of output."""
+    if DRY:
+        return True, ''
+    done = subprocess.run(['nginx', '-t'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    return done.returncode == 0, (done.stdout.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]
+
+
+def take_notes():
+    """The changes noted so far, after any that a run which stopped half way left."""
+    work = os.path.join(RUN, 'queue.work')
+    with open(os.path.join(RUN, 'queue.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Changes noted from now on start a new run
+        try:
+            os.rmdir(os.path.join(RUN, 'pending'))
+        except OSError:
+            pass
+        try:
+            with open(os.path.join(RUN, 'queue')) as f:
+                taken = f.read()
+        except FileNotFoundError:
+            taken = ''
+        if taken:
+            with open(work, 'a') as f:
+                f.write(taken)
+            os.unlink(os.path.join(RUN, 'queue'))
+    try:
+        with open(work) as f:
+            return work, f.read().splitlines()
+    except FileNotFoundError:
+        return work, []
+
+
+def main():
+    if not DRY and os.geteuid() != 0:
+        sys.exit('run as root')
+    os.makedirs(RUN, mode=0o700, exist_ok=True)
+    with open(os.path.join(RUN, 'apply.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # one run at a time
+        work, notes = take_notes()
+        if not notes:
+            return 0
+        try:
+            with open(BANS) as f:
+                before = [line.rstrip('\n') for line in f if line.strip()]
+        except FileNotFoundError:
+            before = []
+        # The file as an ordered set of its lines (a ban already there keeps its place)
+        lines = {}
+        for line in before:
+            m = LINE.fullmatch(line.strip())
+            ip = ipv4(m.group(1)) if m else None
+            lines[f'deny {ip};' if ip else line] = None
+        for note in notes:
+            parts = note.split()
+            ip = ipv4(parts[1]) if len(parts) == 2 else None
+            if ip is None or parts[0] not in ('add', 'del'):
+                continue
+            if parts[0] == 'add':
+                lines[f'deny {ip};'] = None
+            else:
+                lines.pop(f'deny {ip};', None)
+        after = list(lines)
+        if after == before:
+            os.unlink(work)
+            return 0
+        added, removed = len(set(after) - set(before)), len(set(before) - set(after))
+        new = BANS + '.new'  # not *.conf: nginx doesn't read it
+        with open(new, 'w') as f:
+            f.write(''.join(line + '\n' for line in after))
+        os.chmod(new, 0o644)
+        if os.path.exists(BANS):
+            shutil.copy2(BANS, BANS + '.bak')
+        shutil.copy2(new, BANS + '.tmp-new')
+        os.replace(new, BANS)
+        ok, said = nginx_ok()
+        if ok:
+            if not DRY:
+                subprocess.run(['systemctl', 'reload', 'nginx'], timeout=120)
+            print(f'{added} added, {removed} lifted ({len(after)} bans): nginx {"(dry run)" if DRY else "reloaded"}')
+            status = 0
+        else:
+            # Is it these bans, or is nginx's configuration broken elsewhere?
+            shutil.copy2(BANS + '.bak', BANS)
+            if nginx_ok()[0]:
+                print(f'nginx refused the new bans ({said}): the file was put back as it was')
+            else:
+                os.replace(BANS + '.tmp-new', BANS)
+                print(f'nginx\'s configuration is broken elsewhere ({said}): the bans file is up to '
+                      f'date ({added} added, {removed} lifted), nginx was not reloaded')
+            status = 1
+        for leftover in (BANS + '.tmp-new', work):
+            try:
+                os.unlink(leftover)
+            except FileNotFoundError:
+                pass
+        return status
+
+
+if __name__ == '__main__':
+    sys.exit(main())

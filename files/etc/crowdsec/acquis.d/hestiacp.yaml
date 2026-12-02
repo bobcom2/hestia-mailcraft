@@ -1,0 +1,5 @@
+---
+filenames:
+ - /var/log/hestia/auth.log
+labels:
+  type: hestiacp

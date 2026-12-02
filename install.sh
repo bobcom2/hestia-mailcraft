@@ -3,6 +3,7 @@
 # HestiaCP server. Run as root, from the directory this file is in:
 #
 #   ./install.sh webmail-domain.com          install (or install again: it keeps what is there)
+#   ./install.sh --no-crowdsec example.com   the same, without CrowdSec (the SECURITY menu)
 #   ./install.sh --check                     say whether this server can take it, change nothing
 #
 # webmail-domain.com is one of the server's mail domains: webmail.<it> is the address the mail
@@ -30,6 +31,18 @@ fail() {
 [ "$(id -u)" = '0' ] || fail "run as root"
 [ -d "$FILES/opt/jmap-proxy" ] || fail "run from the directory of the kit ($FILES is missing)"
 [ -f "$HESTIA/conf/hestia.conf" ] || fail "HestiaCP isn't installed here ($HESTIA/conf/hestia.conf)"
+
+check=no
+with_crowdsec=yes
+domain=''
+for arg in "$@"; do
+	case $arg in
+		--check) check=yes ;;
+		--no-crowdsec) with_crowdsec=no ;;
+		-*) fail "unknown option $arg" ;;
+		*) domain=$arg ;;
+	esac
+done
 # shellcheck disable=SC1091
 source "$HESTIA/conf/hestia.conf"
 
@@ -56,9 +69,14 @@ command -v doveadm > /dev/null || problems+=("doveadm is missing")
 command -v exim4 > /dev/null || problems+=("exim4 is missing")
 [ -d /etc/fail2ban ] || problems+=("fail2ban isn't installed (wrong passwords at MailCraft's sign-in wouldn't be limited)")
 
-if [ "${1:-}" = '--check' ]; then
+if [ "$check" = yes ]; then
 	if [ "${#problems[@]}" -eq 0 ]; then
 		echo "This server can take it: HestiaCP $(grep -m1 "^VERSION=" "$HESTIA/conf/hestia.conf" | cut -d "'" -f 2), Dovecot $dovecot_version, $(exim4 -bV 2> /dev/null | head -1 | cut -d ' ' -f 1-3)."
+		if command -v cscli > /dev/null; then
+			echo "CrowdSec is installed ($(cscli version 2>&1 | awk '/^version:/ {print $2}')): crowdsec.sh fits it to HestiaCP."
+		else
+			echo "CrowdSec isn't installed: crowdsec.sh installs it from packagecloud.io (skip with --no-crowdsec)."
+		fi
 		exit 0
 	fi
 	printf 'NOT READY: %s\n' "${problems[@]}"
@@ -66,7 +84,6 @@ if [ "${1:-}" = '--check' ]; then
 fi
 [ "${#problems[@]}" -eq 0 ] || fail "$(printf '%s; ' "${problems[@]}")"
 
-domain=${1:-}
 [ -n "$domain" ] || fail "say which mail domain's webmail address the proxy falls back to: ./install.sh example.com"
 [[ "$domain" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || fail "'$domain' isn't a domain name"
 ls -d /home/*/conf/mail/"$domain" > /dev/null 2>&1 || fail "$domain isn't a mail domain of this server"
@@ -195,38 +212,24 @@ else
 	echo "    (Exim's configuration was left as it was: the Internal tag won't show until this is looked at)"
 fi
 
+if [ "$with_crowdsec" = yes ]; then
+	"$HERE/crowdsec.sh" || echo "    (CrowdSec wasn't set up completely: run ./crowdsec.sh again to see why)"
+fi
+
 say "The contact lists and the shares, as they are now"
 "$HESTIA/bin/v-rebuild-mail-directory"
 /opt/hestia-mail-shares/reapply.py
 
 echo
-# CrowdSec's hub: older cscli (1.8 and before) download from cdn-hub.crowdsec.net, which now
-# answers 403 to everything, so collections can't be installed or updated. Point those at the
-# same hub on GitHub (only when the old address fails and nothing else was set).
-if command -v cscli > /dev/null && [ -d /etc/crowdsec ]; then
-	local_conf=/etc/crowdsec/config.yaml.local
-	if ! grep -q "__hub_url_template__" "$local_conf" 2> /dev/null \
-		&& strings "$(command -v cscli)" 2> /dev/null | grep -q "cdn-hub.crowdsec.net" \
-		&& [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://cdn-hub.crowdsec.net/crowdsecurity/master/.index.json)" = "403" ] \
-		&& [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 https://raw.githubusercontent.com/crowdsecurity/hub/master/.index.json)" = "200" ]; then
-		say "CrowdSec's hub moved: downloading collections from its copy on GitHub"
-		[ -f "$local_conf" ] && cp -p "$local_conf" "$backup/crowdsec-config.yaml.local"
-		if grep -q "^cscli:" "$local_conf" 2> /dev/null; then
-			sed -i "/^cscli:/a\  __hub_url_template__: https://raw.githubusercontent.com/crowdsecurity/hub/%s/%s" "$local_conf"
-		else
-			printf 'cscli:\n  __hub_url_template__: https://raw.githubusercontent.com/crowdsecurity/hub/%%s/%%s\n' >> "$local_conf"
-		fi
-		cscli hub update > /dev/null 2>&1 || echo "    (cscli hub update failed: check $local_conf)"
-	fi
-fi
-
 echo "Done. What is left to do in the HestiaCP panel:"
 echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that domain> then opens it."
 echo "  - Mail > edit a mail account: Name, Shared with, Shared folders."
 echo "  - Personal accounts in MailCraft (mailboxes at other providers) are off: Server settings > Mail,"
 echo "    or v-change-mailcraft-accounts yes [USER] [DOMAIN] [ACCOUNT]."
 if command -v cscli > /dev/null; then
-	echo "  - CrowdSec: the SECURITY menu has its bans, alerts and allowlist, and each user's per-domain web firewall."
+	echo "  - CrowdSec: the SECURITY menu has its bans, alerts, allowlist, collections and blocklists, and each"
+	echo "    user's per-domain web firewall. Enroll the server in the CrowdSec Console (cscli console enroll KEY)"
+	echo "    to subscribe to its blocklists."
 fi
 echo "  - Two-factor authentication by email: each user can turn it on under Edit User (codes go to the contact address)."
 echo "  - Email alerts: under Edit User (checked every hour; the main administrator gets them from the start)."

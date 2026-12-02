@@ -22,9 +22,13 @@ cd hestia-mailcraft
 ./install.sh example.com        # example.com: one of the server's mail domains
 ```
 
+CrowdSec (the panel's SECURITY menu) is installed too; add `--no-crowdsec` to leave it out.
+`./crowdsec.sh` does that part alone, on a server that already has the rest.
+
 Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client › MailCraft*.
 
-The server needs to reach pypi.org once, for the mail proxy's Python packages. Running
+The server needs to reach pypi.org once, for the mail proxy's Python packages, and
+packagecloud.io and GitHub for CrowdSec. Running
 `install.sh` again is safe: it puts the same files in place.
 
 ### What it was tested on
@@ -46,6 +50,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | HestiaCP | `v-*` commands in `/usr/local/hestia/bin`, sections on the mail account pages, a line in `v-delete-mail-account`; `/opt/hestia-mail-shares` with an apt hook and a timer that put these back after HestiaCP updates | remove the hook and the timer first; HestiaCP's own files are in `/root/hestia-mailcraft-backup` |
 | MailCraft | `/opt/mailcraft-web`, mail templates `mailcraft`, `mailcraft` in `WEBMAIL_SYSTEM` | `v-delete-sys-mailcraft` |
 | Exim | two marked blocks in `/etc/exim4/exim4.conf.template` (checked by Exim before use) | `/opt/hestia-mail-shares/exim-internal.py --remove` |
+| CrowdSec (`crowdsec.sh`) | the packages `crowdsec`, `crowdsec-firewall-bouncer-iptables`, `crowdsec-custom-bouncer` from packagecloud.io; `/etc/crowdsec/acquis.d/hestiacp.yaml` (and `hestia-domains.yaml` when no acquisition reads the web domains' logs); collections for HestiaCP, the web server, SSH and HTTP; the hub address in `/etc/crowdsec/config.yaml.local` while cdn-hub.crowdsec.net refuses; `/usr/local/bin/cs-nginx-ban.sh` and `cs-nginx-ban-apply` with `/etc/nginx/conf.d/crowdsec-bans.conf`; `hestia-iptables.service.d/without-crowdsec.conf`; a block in HestiaCP's `data/firewall/custom.sh` | `apt-get purge` the packages, remove the files; the changed configuration is in `/root/hestia-mailcraft-backup` |
 
 ```
 /opt/hestia-mail-shares/reapply.py --status     # is everything still in place?
@@ -68,6 +73,9 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-list-crowdsec-decisions`, `v-add-crowdsec-decision`, `v-delete-crowdsec-decision`, `v-list-crowdsec-ip` | CrowdSec bans: list (all, or those on a user's domains), ban, unban, look up one IP |
 | `v-list-crowdsec-alerts`, `v-list-crowdsec-status` | CrowdSec alerts (all, or on a user's domains) and its status |
 | `v-list-crowdsec-allowlist`, `v-add-crowdsec-allowlist`, `v-delete-crowdsec-allowlist` | The server's CrowdSec allowlist (`hestia`) |
+| `v-list-crowdsec-collections`, `v-change-crowdsec-collection` | CrowdSec's collections: list with suggestions, enable or disable |
+| `v-list-crowdsec-blocklists`, `v-add-crowdsec-blocklist`, `v-delete-crowdsec-blocklist`, `v-update-crowdsec-blocklists` | The blocklists the firewall applies, and your own lists (refreshed every 6 hours, cron) |
+| `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
 | `v-list-web-firewall`, `v-add-web-firewall-rule`, `v-delete-web-firewall-rule`, `v-rebuild-web-firewall` | A user's block and allow lists per web domain, applied in nginx |
 | `v-change-mailcraft-accounts`, `v-list-mailcraft-accounts`, `v-rebuild-mailcraft-accounts` | Personal accounts in MailCraft: allowed or not, for the server, a user, a mail domain or a mailbox |
 
@@ -114,11 +122,27 @@ the account's contact email address. A user with an authenticator app too can us
 
 ## CrowdSec in the panel (optional)
 
-Where CrowdSec is installed (`cscli`; the kit doesn't install it), the panel has a **SECURITY** menu (`/list/crowdsec/`) for every user.
+Where CrowdSec is installed (`cscli`; `crowdsec.sh` installs it, and `install.sh` runs that unless told
+`--no-crowdsec`), the panel has a **SECURITY** menu (`/list/crowdsec/`) for every user.
+
+What `crowdsec.sh` sets up besides the packages:
+
+- **Bans in nginx too.** The firewall only sees Cloudflare's addresses for a site behind Cloudflare, so
+  CrowdSec's bans (all but the community list) are also written to an nginx deny list, through the
+  custom bouncer. Its hook only queues each change; `cs-nginx-ban-apply` makes them about every 10
+  seconds with one check and one reload of nginx (`journalctl -t cs-nginx-ban-apply`), as a refreshed
+  blocklist arrives as tens of thousands of changes.
+- **HestiaCP's firewall.** HestiaCP restores its saved rules at boot, CrowdSec's among them, whose
+  ipsets don't exist yet, which made the whole restore fail: it loads them without CrowdSec's lines
+  now, and the bouncer puts its own back. A rebuild of HestiaCP's rules restarts the bouncer, which
+  puts its chain back in INPUT.
+- It restarts CrowdSec only when its configuration changed: each start signs in to CrowdSec's Central
+  API, which refuses servers that sign in too often (403, lifted after a few hours).
 
 - Administrators: CrowdSec's active bans (unban, or ban an IP or range for a time), the alerts of the last
-  7 days with the domain they hit, the server's allowlist, and the status of CrowdSec, its bouncers and
-  collections. Banning the server's own addresses, private ranges or Cloudflare's ranges is refused.
+  7 days with the domain they hit, the server's allowlist, the status of CrowdSec and its bouncers, its
+  collections (enable, disable, add from a catalog), and the blocklists the firewall applies, with your own
+  lists (any https list of IPs and ranges, refreshed every 6 hours). Banning the server's own addresses, private ranges or Cloudflare's ranges is refused.
 - Every user, for their own web domains only: the alerts and bans on them, and a block list and an allow
   list per domain. Those are applied in nginx to that domain alone, with the visitor's real address (behind
   Cloudflare too); an allow entry is an exception within the user's own block ranges and never lifts a
@@ -157,7 +181,7 @@ Mail is not split per domain: all mail domains share the same ports.
 
 | Path | What | Licence |
 | --- | --- | --- |
-| `install.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
+| `install.sh`, `crowdsec.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
 | `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.15.0 (commit `d64ba11`) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
