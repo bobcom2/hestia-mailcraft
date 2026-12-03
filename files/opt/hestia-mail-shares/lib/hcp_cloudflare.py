@@ -15,8 +15,13 @@ A Hestia DNS domain that is a subdomain of another one (android.example.com besi
 has its records in the parent's Cloudflare zone: Cloudflare's plans below Enterprise take whole
 domains only.
 
-Used by v-change-sys-cloudflare, v-list-sys-cloudflare, v-add-cloudflare-zone,
-v-delete-cloudflare-zone, v-list-cloudflare-zones and v-update-cloudflare-zones.
+Each zone is in one Cloudflare account: the server's (the administrator's token, cloudflare.conf)
+or its user's own (a token the user set, data/users/USER/cloudflare.conf). A user's token only
+ever reaches that user's DNS domains; the zone's OWNER says whose token keeps it in step.
+
+Used by v-change-sys-cloudflare, v-list-sys-cloudflare, v-change-user-cloudflare,
+v-list-user-cloudflare, v-add-cloudflare-zone, v-delete-cloudflare-zone, v-list-cloudflare-zones
+and v-update-cloudflare-zones.
 """
 import fcntl
 import glob
@@ -51,21 +56,35 @@ class Fail(Exception):
 
 # ------------------------------------------------------------------ settings and state
 
-def read_conf():
+def conf_path(user=None):
+    """The server's settings, or a user's own (their token: their own Cloudflare account)."""
+    return CONF if not user or user == 'server' else '%s/data/users/%s/cloudflare.conf' % (HESTIA, user)
+
+
+def read_conf(user=None):
     try:
-        with open(CONF, encoding='utf-8') as f:
+        with open(conf_path(user), encoding='utf-8') as f:
             return dict(PAIR.findall(f.read()))
     except OSError:
         return {}
 
 
-def write_conf(conf):
-    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+def write_conf(conf, user=None):
+    path = conf_path(user)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     text = ''.join("%s='%s'\n" % (k, str(v).replace("'", '')) for k, v in sorted(conf.items()))
-    fd = os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(text)
-    os.replace(CONF + '.new', CONF)
+    os.replace(path + '.new', path)
+
+
+def user_exists(user):
+    return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', user or '')) and os.path.isfile('%s/data/users/%s/user.conf' % (HESTIA, user))
+
+
+def users_with_token():
+    return sorted(p.split('/')[-2] for p in glob.glob(HESTIA + '/data/users/*/cloudflare.conf') if read_conf(p.split('/')[-2]).get('TOKEN'))
 
 
 class State:
@@ -146,11 +165,105 @@ def api_all(token, path, params=None):
         params['page'] += 1
 
 
-def token():
-    conf = read_conf()
+def token(user=None):
+    conf = read_conf(user)
     if not conf.get('TOKEN'):
-        raise Fail(E_NOTEXIST, 'no Cloudflare API token is set (Cloudflare tab of the SECURITY page, or v-change-sys-cloudflare)')
+        raise Fail(E_NOTEXIST, 'no Cloudflare API token is set (Cloudflare tab of the SECURITY page)')
     return conf['TOKEN'], conf
+
+
+def entry_token(entry):
+    """The token that keeps a zone in step: its owner's own, or the server's."""
+    owner = entry.get('OWNER') or 'server'
+    conf = read_conf(owner)
+    if not conf.get('TOKEN'):
+        raise Fail(E_NOTEXIST, 'the Cloudflare token of %s was removed: the zone is no longer kept in step' %
+                   ('the server' if owner == 'server' else owner))
+    return conf['TOKEN'], conf
+
+
+def save_settings(user, argv):
+    """Settings of the server (user None) or of a user: TOKEN_FILE|keep|none [AUTO] [ACCOUNT_ID]
+    [NOPROXY] [AUTO_USERS (the server's only)]. The token is read from a file, which is deleted."""
+    if not argv:
+        raise Fail(E_ARGS, 'TOKEN_FILE|keep|none [AUTO] [ACCOUNT_ID] [NOPROXY]')
+    conf = read_conf(user)
+    source, auto = argv[0], (argv[1] if len(argv) > 1 else 'keep')
+    if auto not in ('yes', 'no', 'keep', ''):
+        raise Fail(E_INVALID, 'AUTO is yes or no')
+    if source == 'none':
+        write_conf({}, user)
+        log_action('Cloudflare: API token %sremoved.' % ('of %s ' % user if user else ''))
+        return ''
+    if source != 'keep':
+        try:
+            with open(source, encoding='utf-8') as f:
+                tok = f.read().strip()
+        finally:
+            try:
+                os.unlink(source)
+            except OSError:
+                pass
+        if not tok or len(tok) > 200 or not all(c.isalnum() or c in '-_' for c in tok):
+            raise Fail(E_INVALID, 'that is not a Cloudflare API token')
+        status = api(tok, 'GET', '/user/tokens/verify')['result'].get('status')
+        if status != 'active':
+            raise Fail(E_INVALID, 'Cloudflare says this token is %s' % status)
+        # The accounts the token reaches: listed only for tokens with an account permission, so
+        # also those of the zones it can see (a token with zone permissions alone sees those)
+        accounts = {}
+        try:
+            for a in api_all(tok, '/accounts'):
+                accounts[a['id']] = a.get('name', '')
+        except Fail:
+            pass
+        for z in api(tok, 'GET', '/zones', params={'per_page': 50}).get('result') or []:
+            a = z.get('account') or {}
+            if a.get('id'):
+                accounts.setdefault(a['id'], a.get('name', ''))
+        wanted_id = (argv[2] if len(argv) > 2 and argv[2] else conf.get('ACCOUNT_ID', '')).strip().lower()
+        if wanted_id:
+            if not re.fullmatch(r'[a-f0-9]{32}', wanted_id):
+                raise Fail(E_INVALID, 'an account ID is 32 letters and digits')
+            pick = (wanted_id, accounts.get(wanted_id, ''))
+        elif len(accounts) == 1:
+            pick = list(accounts.items())[0]
+        else:
+            names = ', '.join('%s (%s)' % (n, i) for i, n in accounts.items())
+            raise Fail(E_INVALID, ('the token reaches several Cloudflare accounts: %s. Enter the Account ID' % names) if names else
+                       'Cloudflare doesn\'t say which account this token is for (it has no zones yet). Enter the Account ID: in the Cloudflare dashboard, the account\'s home page > Account ID (also in the address: dash.cloudflare.com/<account id>)')
+        conf.update({'TOKEN': tok, 'ACCOUNT_ID': pick[0], 'ACCOUNT_NAME': pick[1] or pick[0][:8],
+                     'VERIFIED': str(int(time.time()))})
+    if auto == 'yes' and conf.get('AUTO') != 'yes':
+        conf['AUTO'], conf['AUTO_SINCE'] = 'yes', str(int(time.time()))
+    elif auto == 'no':
+        conf['AUTO'] = 'no'
+    if len(argv) > 3:
+        names = [n.strip().lower().rstrip('.') for n in argv[3].replace(' ', ',').split(',') if n.strip() and n.strip() != '-']
+        bad = [n for n in names if not re.fullmatch(r'(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}', n)]
+        if bad:
+            raise Fail(E_INVALID, 'not a domain name: %s' % ', '.join(bad))
+        conf['NOPROXY'] = ','.join(sorted(set(names)))
+    if len(argv) > 4 and not user:
+        users = [u.strip() for u in argv[4].replace(' ', ',').split(',') if u.strip() and u.strip() != '-']
+        unknown = [u for u in users if not user_exists(u)]
+        if unknown:
+            raise Fail(E_NOTEXIST, 'no such user: %s' % ', '.join(unknown))
+        conf['AUTO_USERS'] = ','.join(sorted(set(users)))
+    write_conf(conf, user)
+    log_action('Cloudflare: settings %schanged (account %s, new domains automatically: %s).' %
+               ('of %s ' % user if user else '', conf.get('ACCOUNT_NAME', ''), conf.get('AUTO', 'no')))
+    return conf.get('ACCOUNT_NAME', '')
+
+
+def settings_out(conf, user=None):
+    out = {'TOKEN': 'yes' if conf.get('TOKEN') else 'no', 'ACCOUNT_ID': conf.get('ACCOUNT_ID', ''),
+           'ACCOUNT_NAME': conf.get('ACCOUNT_NAME', ''), 'AUTO': conf.get('AUTO', 'no'),
+           'AUTO_SINCE': conf.get('AUTO_SINCE', ''), 'VERIFIED': conf.get('VERIFIED', ''),
+           'NOPROXY': conf.get('NOPROXY', '')}
+    if not user:
+        out['AUTO_USERS'] = ','.join(sorted(auto_users(conf)))
+    return out
 
 
 # ------------------------------------------------------------------ what Hestia has
@@ -178,13 +291,14 @@ def records_of(user, domain):
         return [dict(PAIR.findall(line)) for line in f if 'RECORD=' in line]
 
 
-def no_proxy():
+def no_proxy(owner=None):
     """Names kept DNS only though they are websites here (a game or other service on the same
-    name, which Cloudflare's proxy wouldn't pass): NOPROXY in cloudflare.conf."""
-    return {n.strip().lower() for n in read_conf().get('NOPROXY', '').split(',') if n.strip()}
+    name, which Cloudflare's proxy wouldn't pass): NOPROXY of the server, and of the zone's owner."""
+    names = read_conf().get('NOPROXY', '') + ',' + (read_conf(owner).get('NOPROXY', '') if owner and owner != 'server' else '')
+    return {n.strip().lower() for n in names.split(',') if n.strip()}
 
 
-def web_names():
+def web_names(owner=None):
     """Every web domain of this server and its aliases (but those kept DNS only): the names
     that may be proxied."""
     names = set()
@@ -200,7 +314,7 @@ def web_names():
                             names.add(name.strip().lower())
         except OSError:
             pass
-    return names - no_proxy()
+    return names - no_proxy(owner)
 
 
 def server_ips():

@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: list a user's own Cloudflare settings (never the token)
+# options: USER [FORMAT]
+#
+# example: v-list-user-cloudflare alice json
+#
+# This function lists a user's own Cloudflare settings, and SERVER: whether the server has a token of
+# its own (its administrator may then put the user's domains in the server's account) and whether
+# the user is among those whose new domains go there by themselves.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+if len(sys.argv) < 2 or not cf.user_exists(sys.argv[1]):
+    print('Error: no such user')
+    sys.exit(cf.E_NOTEXIST)
+user = sys.argv[1]
+out = cf.settings_out(cf.read_conf(user), user)
+server = cf.read_conf()
+out['SERVER_TOKEN'] = 'yes' if server.get('TOKEN') else 'no'
+out['SERVER_AUTO'] = 'yes' if server.get('AUTO') == 'yes' and user in cf.auto_users(server) else 'no'
+if len(sys.argv) > 2 and sys.argv[2] == 'json':
+    print(json.dumps(out, indent=4))
+else:
+    for k, v in out.items():
+        print('%s: %s' % (k, v))

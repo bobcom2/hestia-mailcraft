@@ -1,15 +1,18 @@
 #!/usr/bin/python3
 # info: put a DNS domain of Hestia on Cloudflare
-# options: DOMAIN
+# options: DOMAIN [USER]
 #
 # example: v-add-cloudflare-zone example.com
+# example: v-add-cloudflare-zone example.com alice
 #
 # This function makes (or finds) the Cloudflare zone of a DNS domain of Hestia, copies its records
 # there (websites proxied, the rest DNS only) and keeps them in step from then on
-# (v-update-cloudflare-zones). It prints the two nameservers to set at the domain's registrar; the
-# site goes through Cloudflare once they are. A subdomain that is a DNS domain of its own goes into
-# its parent's zone. A zone that is already on Cloudflare keeps the records that differ from
-# Hestia's, and they are reported.
+# (v-update-cloudflare-zones). Without USER the zone goes in the server's Cloudflare account (the
+# administrator's token); with USER, in that user's own account (v-change-user-cloudflare), and only
+# a DNS domain of that user. It prints the two nameservers to set at the domain's registrar; the site
+# goes through Cloudflare once they are. A subdomain that is a DNS domain of its own goes into its
+# parent's zone. A zone already on Cloudflare keeps the records that differ from Hestia's, and they
+# are reported.
 import sys
 import time
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
@@ -18,31 +21,42 @@ import hcp_cloudflare as cf
 
 def main(argv):
     if not argv:
-        raise cf.Fail(cf.E_ARGS, 'Usage: v-add-cloudflare-zone DOMAIN')
+        raise cf.Fail(cf.E_ARGS, 'Usage: v-add-cloudflare-zone DOMAIN [USER]')
     domain = argv[0].strip().lower().rstrip('.')
-    tok, conf = cf.token()
+    user = argv[1] if len(argv) > 1 and argv[1] else None
     domains = cf.dns_domains()
-    if domain not in domains:
-        raise cf.Fail(cf.E_NOTEXIST, '%s is not a DNS domain of this server' % domain)
+    if domain not in domains or (user and domains[domain]['USER'] != user):
+        raise cf.Fail(cf.E_NOTEXIST, '%s is not a DNS domain of %s' % (domain, user or 'this server'))
+    if user and not cf.read_conf(user).get('TOKEN'):
+        raise cf.Fail(cf.E_NOTEXIST, 'connect your Cloudflare account first (your API token)')
+    tok, conf = cf.token(user)
     zone = cf.zone_of(domain, domains)
+    owner = user or 'server'
     with cf.State() as st:
         entry = st.zones.get(zone)
+        if entry and (entry.get('OWNER') or 'server') != owner:
+            other = entry.get('OWNER') or 'server'
+            raise cf.Fail(cf.E_EXISTS, '%s is already copied to %s Cloudflare account' %
+                          (zone, 'the server\'s' if other == 'server' else other + '\'s'))
         if not entry:
             z, created = cf.find_or_create_zone(tok, conf, zone)
-            entry = {'ZONE_ID': z['id'], 'CREATED': 'yes' if created else 'no', 'ADDED': int(time.time())}
+            entry = {'ZONE_ID': z['id'], 'CREATED': 'yes' if created else 'no', 'ADDED': int(time.time()),
+                     'OWNER': owner, 'ACCOUNT_ID': conf.get('ACCOUNT_ID', '')}
             st.zones[zone] = entry
             st.save()
         cf.refresh_zone(tok, entry)
+        webnames, ips = cf.web_names(owner), cf.server_ips()
         try:
-            done = cf.sync(tok, zone, entry, domains, cf.web_names(), cf.server_ips())
-            entry['FINGERPRINT'] = cf.fingerprint(zone, domains, cf.web_names(), cf.server_ips())
+            done = cf.sync(tok, zone, entry, domains, webnames, ips)
+            entry['FINGERPRINT'] = cf.fingerprint(zone, domains, webnames, ips)
         except cf.Fail as e:
             entry['ERROR'] = str(e)[:300]
             st.save()
             raise
         entry['PUBLIC_NS'] = cf.public_ns(zone)
         st.save()
-    cf.log_action('Cloudflare: %s put on Cloudflare (%d records added, %d taken over).' % (zone, done['added'], done['adopted']))
+    cf.log_action('Cloudflare: %s put on Cloudflare (%s account; %d records added, %d taken over).' %
+                  (zone, 'the server\'s' if owner == 'server' else owner + '\'s', done['added'], done['adopted']))
     print('%s %s %s' % (zone, entry.get('STATUS', ''), ' '.join(entry.get('NS') or [])))
     for c in entry.get('CONFLICTS') or []:
         print('kept Cloudflare\'s: ' + c)

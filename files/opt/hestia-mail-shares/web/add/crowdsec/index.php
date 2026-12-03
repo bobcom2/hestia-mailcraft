@@ -6,8 +6,12 @@ ob_start();
 // Main include
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
-// Administrators only
-if ($_SESSION["userContext"] !== "admin") {
+// Administrators (not acting as a user) for everything here, but Cloudflare: every user has their
+// own settings and zones (their own Cloudflare account), and only those
+$cf_server = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
+$cf_user = (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]);
+$cf_actions = ["cloudflare_settings", "cloudflare_link", "cloudflare_unlink", "cloudflare_sync"];
+if ($_SESSION["userContext"] !== "admin" && !in_array($_POST["action"] ?? "", $cf_actions, true)) {
 	header("Location: /list/crowdsec/");
 	exit();
 }
@@ -159,7 +163,10 @@ if ($action === "ban") {
 	if ($v_account !== "" && !preg_match('/^[a-f0-9]{32}$/', $v_account)) {
 		$_SESSION["error_msg"] = _("The account ID is 32 letters and digits (Cloudflare dashboard, the account's overview).");
 	} else {
-		exec(HESTIA_CMD . "v-change-sys-cloudflare " . quoteshellarg($v_source) . " " . $v_auto . " " . quoteshellarg($v_account) . ($v_source === "none" ? "" : " " . quoteshellarg($v_noproxy) . " " . quoteshellarg($v_auto_users)), $output, $return_var);
+		$cf_settings_cmd = $cf_server
+			? "v-change-sys-cloudflare " . quoteshellarg($v_source) . " " . $v_auto . " " . quoteshellarg($v_account) . ($v_source === "none" ? "" : " " . quoteshellarg($v_noproxy) . " " . quoteshellarg($v_auto_users))
+			: "v-change-user-cloudflare " . quoteshellarg($cf_user) . " " . quoteshellarg($v_source) . " " . $v_auto . " " . quoteshellarg($v_account) . ($v_source === "none" ? "" : " " . quoteshellarg($v_noproxy));
+		exec(HESTIA_CMD . $cf_settings_cmd, $output, $return_var);
 		check_return_code($return_var, $output);
 		unset($output);
 		if (empty($_SESSION["error_msg"])) {
@@ -175,10 +182,11 @@ if ($action === "ban") {
 	if (!preg_match('/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/', $v_zone)) {
 		$_SESSION["error_msg"] = _("Invalid domain.");
 	} else {
+		// A user acts on their own zones, in their own Cloudflare account, only
 		$cf_cmd = [
-			"cloudflare_link" => "v-add-cloudflare-zone " . quoteshellarg($v_zone),
-			"cloudflare_unlink" => "v-delete-cloudflare-zone " . quoteshellarg($v_zone),
-			"cloudflare_sync" => "v-update-cloudflare-zones " . quoteshellarg($v_zone) . " --force",
+			"cloudflare_link" => "v-add-cloudflare-zone " . quoteshellarg($v_zone) . ($cf_server ? "" : " " . quoteshellarg($cf_user)),
+			"cloudflare_unlink" => "v-delete-cloudflare-zone " . quoteshellarg($v_zone) . ($cf_server ? "" : " " . quoteshellarg($cf_user)),
+			"cloudflare_sync" => "v-update-cloudflare-zones " . quoteshellarg($v_zone) . " --force" . ($cf_server ? "" : " " . quoteshellarg("--user=" . $cf_user)),
 		][$action];
 		exec(HESTIA_CMD . $cf_cmd, $output, $return_var);
 		check_return_code($return_var, $output);

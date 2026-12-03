@@ -1,12 +1,13 @@
 #!/usr/bin/python3
 # info: stop copying a zone to Cloudflare
-# options: ZONE
+# options: ZONE [USER]
 #
 # example: v-delete-cloudflare-zone example.com
 #
-# This function stops keeping a Cloudflare zone in step with Hestia. The zone and its records stay
-# at Cloudflare as they are (a domain whose nameservers are Cloudflare's keeps working); delete
-# the zone in Cloudflare's dashboard when it is no longer wanted.
+# This function stops keeping a Cloudflare zone in step with Hestia (with USER: only a zone in that
+# user's own account). The zone and its records stay at Cloudflare as they are (a domain whose
+# nameservers are Cloudflare's keeps working); delete the zone in Cloudflare's dashboard when it is
+# no longer wanted.
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_cloudflare as cf
@@ -14,11 +15,13 @@ import hcp_cloudflare as cf
 
 def main(argv):
     if not argv:
-        raise cf.Fail(cf.E_ARGS, 'Usage: v-delete-cloudflare-zone ZONE')
+        raise cf.Fail(cf.E_ARGS, 'Usage: v-delete-cloudflare-zone ZONE [USER]')
     zone = argv[0].strip().lower().rstrip('.')
+    user = argv[1] if len(argv) > 1 and argv[1] else None
     with cf.State() as st:
-        if zone not in st.zones:
-            raise cf.Fail(cf.E_NOTEXIST, '%s is not copied to Cloudflare' % zone)
+        entry = st.zones.get(zone)
+        if not entry or (user and entry.get('OWNER') != user):
+            raise cf.Fail(cf.E_NOTEXIST, '%s is not copied to %s' % (zone, 'your Cloudflare account' if user else 'Cloudflare'))
         del st.zones[zone]
         st.save()
     cf.log_action('Cloudflare: %s is no longer copied to Cloudflare.' % zone)

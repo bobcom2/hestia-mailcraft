@@ -75,7 +75,8 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-list-crowdsec-allowlist`, `v-add-crowdsec-allowlist`, `v-delete-crowdsec-allowlist` | The server's CrowdSec allowlist (`hestia`) |
 | `v-list-crowdsec-collections`, `v-change-crowdsec-collection` | CrowdSec's collections: list with suggestions, enable or disable |
 | `v-list-crowdsec-blocklists`, `v-add-crowdsec-blocklist`, `v-delete-crowdsec-blocklist`, `v-update-crowdsec-blocklists` | The blocklists the firewall applies, and your own lists (refreshed every 6 hours, cron) |
-| `v-change-sys-cloudflare`, `v-list-sys-cloudflare` | The Cloudflare API token (read from a file, then deleted), automatic mode, its users, names kept DNS only |
+| `v-change-sys-cloudflare`, `v-list-sys-cloudflare` | The server's Cloudflare API token (read from a file, then deleted), automatic mode, its users, names kept DNS only |
+| `v-change-user-cloudflare`, `v-list-user-cloudflare` | A user's own Cloudflare token, for that user's DNS domains only, and their automatic mode |
 | `v-add-cloudflare-zone`, `v-delete-cloudflare-zone`, `v-list-cloudflare-zones`, `v-update-cloudflare-zones` | Put a DNS zone on Cloudflare, stop copying it, list the zones and where their nameservers point, keep them in step (every 5 minutes, cron) |
 | `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
 | `v-list-web-firewall`, `v-add-web-firewall-rule`, `v-delete-web-firewall-rule`, `v-rebuild-web-firewall` | A user's block and allow lists per web domain, applied in nginx |
@@ -165,7 +166,7 @@ Mail is not split per domain: all mail domains share the same ports.
 
 ## Cloudflare (optional)
 
-The SECURITY menu's **Cloudflare** tab (administrators) copies HestiaCP's DNS zones to a Cloudflare
+The SECURITY menu's **Cloudflare** tab copies HestiaCP's DNS zones to a Cloudflare
 account and keeps them in step every 5 minutes; HestiaCP stays where records are made and changed.
 Records that point a live website of this server (its domain and aliases) at this server are proxied
 through Cloudflare, so its DDoS protection covers them and the server's address isn't in their DNS;
@@ -176,6 +177,12 @@ nameservers point now).
 - **Token:** Cloudflare > My Profile > API Tokens > Custom token with Zone > Zone > Edit and
   Zone > DNS > Edit for all zones of the account. It is kept in `/usr/local/hestia/conf/cloudflare.conf`
   (root only) and never shown again.
+- **Whose account:** the administrator connects the server's Cloudflare account; every user may connect
+  their own on the same tab, for their own DNS domains. A user's token only ever reaches that user's
+  domains (the commands check it, whatever the panel sends), is kept root-only in
+  `/usr/local/hestia/data/users/USER/cloudflare.conf`, and the user sees and acts on their own zones only.
+  Each zone remembers whose account it is in and is kept in step with that token; the administrator sees
+  every zone with its owner. The server's automatic mode leaves users with their own account to it.
 - **Only its own records:** records the copy made carry the comment `hestia-sync`; only those are
   changed or deleted. A record already in a Cloudflare zone is taken over when it is the same as
   HestiaCP's; one that differs is kept and reported, and HestiaCP's isn't added beside it.

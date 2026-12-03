@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: keep the zones on Cloudflare in step with Hestia
-# options: [ZONE] [--force]
+# options: [ZONE] [--force] [--user=USER]
 #
 # example: v-update-cloudflare-zones
 # example: v-update-cloudflare-zones example.com --force
@@ -11,7 +11,9 @@
 # (v-change-sys-cloudflare ... yes), a DNS domain added in Hestia since then by one of the users
 # chosen for it is put there too, once its nameservers are this server's (only the domain's owner
 # can do that: a domain someone else added here never reaches the Cloudflare account). A
-# zone whose DNS domain was deleted from Hestia is left at Cloudflare as it is, and listed.
+# zone whose DNS domain was deleted from Hestia is left at Cloudflare as it is, and listed. Each zone
+# is kept in step with its owner's token (the server's, or the user's own). --user=USER: ZONE must be
+# in that user's own account.
 import fcntl
 import os
 import sys
@@ -28,14 +30,48 @@ def added_at(info):
         return 0
 
 
+def auto_pass(domains):
+    """New DNS domains, for users whose new domains go to Cloudflare by themselves: those with a
+    token of their own, to their own account; the server's AUTO_USERS (without one), to the
+    server's. Only once a domain's nameservers are this server's: only its owner can set that."""
+    server = cf.read_conf()
+    own = set(cf.users_with_token())
+    plans = []  # (owner, token conf, users it acts for)
+    if server.get('TOKEN') and server.get('AUTO') == 'yes':
+        plans.append(('server', server, cf.auto_users(server) - own))
+    for u in own:
+        conf = cf.read_conf(u)
+        if conf.get('AUTO') == 'yes':
+            plans.append((u, conf, {u}))
+    linked = set(cf.read_zones())
+    for owner, conf, who in plans:
+        since = int(conf.get('AUTO_SINCE') or 0)
+        for d, info in sorted(domains.items()):
+            zone = cf.zone_of(d, domains)
+            if zone in linked or info['USER'] not in who or added_at(info) < since or info.get('SUSPENDED') == 'yes':
+                continue
+            if cf.delegation(zone, domains) != 'here':
+                continue  # not (yet) pointed at this server by its owner: looked at again next time
+            try:
+                z, created = cf.find_or_create_zone(conf['TOKEN'], conf, zone)
+            except cf.Fail as e:
+                print('%s: %s' % (zone, e), file=sys.stderr)
+                continue
+            with cf.State() as st:
+                st.zones.setdefault(zone, {'ZONE_ID': z['id'], 'CREATED': 'yes' if created else 'no',
+                                           'ADDED': int(time.time()), 'AUTO': 'yes', 'OWNER': owner,
+                                           'ACCOUNT_ID': conf.get('ACCOUNT_ID', '')})
+                st.save()
+            linked.add(zone)
+            cf.log_action('Cloudflare: %s put on Cloudflare (new DNS domain of %s, %s account).' %
+                          (zone, info['USER'], 'the server\'s' if owner == 'server' else owner + '\'s'))
+
+
 def main(argv):
     if os.geteuid() != 0:
         raise cf.Fail(cf.E_FORBIDEN, 'run as root')
-    conf = cf.read_conf()
-    if not conf.get('TOKEN'):
-        return
-    tok = conf['TOKEN']
     only = next((a.lower().rstrip('.') for a in argv if not a.startswith('--')), None)
+    as_user = next((a.split('=', 1)[1] for a in argv if a.startswith('--user=')), None)
     force = '--force' in argv
     os.makedirs(cf.STATE_DIR, mode=0o700, exist_ok=True)
     run_lock = open(cf.STATE_DIR + '/update.lock', 'w')
@@ -44,41 +80,25 @@ def main(argv):
     except OSError:
         return  # the previous run is still going
     domains = cf.dns_domains()
-    webnames, ips = cf.web_names(), cf.server_ips()
-    # New DNS domains, when they go to Cloudflare by themselves
-    if conf.get('AUTO') == 'yes' and not only:
-        since = int(conf.get('AUTO_SINCE') or 0)
-        linked = set(cf.read_zones())
-        who = cf.auto_users(conf)
-        for d, info in sorted(domains.items()):
-            zone = cf.zone_of(d, domains)
-            if zone in linked or added_at(info) < since or info.get('SUSPENDED') == 'yes' or info['USER'] not in who:
-                continue
-            if cf.delegation(zone, domains) != 'here':
-                continue  # not (yet) pointed at this server by its owner: looked at again next time
-            try:
-                z, created = cf.find_or_create_zone(tok, conf, zone)
-            except cf.Fail as e:
-                print('%s: %s' % (zone, e), file=sys.stderr)
-                continue
-            with cf.State() as st:
-                st.zones.setdefault(zone, {'ZONE_ID': z['id'], 'CREATED': 'yes' if created else 'no',
-                                           'ADDED': int(time.time()), 'AUTO': 'yes'})
-                st.save()
-            linked.add(zone)
-            cf.log_action('Cloudflare: %s put on Cloudflare (new DNS domain of %s).' % (zone, info['USER']))
+    ips = cf.server_ips()
+    if not only:
+        auto_pass(domains)
     failed = 0
     with cf.State() as st:
+        if only and (only not in st.zones or (as_user and st.zones[only].get('OWNER') != as_user)):
+            raise cf.Fail(cf.E_NOTEXIST, '%s is not copied to %s' % (only, 'your Cloudflare account' if as_user else 'Cloudflare'))
         for zone, entry in sorted(st.zones.items()):
             if only and zone != only:
                 continue
             try:
+                tok, _ = cf.entry_token(entry)
                 if entry.get('STATUS') != 'active' or force or time.time() - entry.get('CHECKED', 0) > cf.FULL_SYNC:
                     cf.refresh_zone(tok, entry)
                     entry['PUBLIC_NS'] = cf.public_ns(zone)
                 if not cf.members(zone, domains):
                     entry['ERROR'] = 'no longer a DNS domain of Hestia: left at Cloudflare as it is'
                     continue
+                webnames = cf.web_names(entry.get('OWNER'))
                 fp = cf.fingerprint(zone, domains, webnames, ips)
                 if force or fp != entry.get('FINGERPRINT') or time.time() - entry.get('SYNCED', 0) > cf.FULL_SYNC:
                     cf.sync(tok, zone, entry, domains, webnames, ips)

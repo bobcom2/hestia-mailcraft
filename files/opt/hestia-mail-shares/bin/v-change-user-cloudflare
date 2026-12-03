@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: set a user's own Cloudflare API token, for that user's DNS domains
+# options: USER TOKEN_FILE|keep|none [AUTO] [ACCOUNT_ID] [NOPROXY]
+#
+# example: v-change-user-cloudflare alice /tmp/cf-token yes
+# example: v-change-user-cloudflare alice none
+#
+# This function stores a Cloudflare API token of the user's own Cloudflare account (read from
+# TOKEN_FILE, which is then deleted; "keep" leaves the stored one, "none" removes it), after checking
+# it with Cloudflare, in /usr/local/hestia/data/users/USER/cloudflare.conf (root only). The user's
+# DNS domains can then be put in that account (v-add-cloudflare-zone DOMAIN USER), and only theirs:
+# the token never reaches another user's. AUTO yes: the user's DNS domains added from now on go
+# there by themselves, once their nameservers are this server's. NOPROXY as for
+# v-change-sys-cloudflare, for the user's own names.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+try:
+    if os.geteuid() != 0:
+        raise cf.Fail(cf.E_FORBIDEN, 'run as root')
+    if len(sys.argv) < 3:
+        raise cf.Fail(cf.E_ARGS, 'Usage: v-change-user-cloudflare USER TOKEN_FILE|keep|none [AUTO] [ACCOUNT_ID] [NOPROXY]')
+    if not cf.user_exists(sys.argv[1]):
+        raise cf.Fail(cf.E_NOTEXIST, 'no such user: %s' % sys.argv[1])
+    print(cf.save_settings(sys.argv[1], sys.argv[2:6]))
+except cf.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
