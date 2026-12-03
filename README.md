@@ -230,6 +230,9 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
   or a command), run the build command, restart.
 - **Variables:** `NAME=value` lines kept root-only and given to the app by systemd (`PORT`, `HOST`,
   `PATH`, `HOME`, `VIRTUAL_ENV` are the app's own); saving restarts it.
+- **Quick Install:** a web domain's Quick Install App page lists **NodeJS** and **Flask** too: they make the
+  app (with the Node.js or Python version chosen) and, when its folder is empty, put a small working starter
+  app there (a page and `/api/hello`; Flask with gunicorn) and deploy it, ending on the app's page.
 - The update repair keeps the template and every app's service in place, and stops an app whose web
   domain was deleted.
 
@@ -238,6 +241,7 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
 | `v-add-web-app`, `v-change-web-app`, `v-delete-web-app` | Make, change and remove a domain's app |
 | `v-change-web-app-env`, `v-change-web-app-state` | Its variables (from a file); start, stop, restart |
 | `v-deploy-web-app` | Pull, install, build, restart (`--wait` to do it in the foreground) |
+| `v-add-web-app-starter` | A starter app (node or flask) in the app's empty folder |
 | `v-list-web-app`, `v-list-web-apps`, `v-list-web-app-log` | One app with its state, a user's apps, its log |
 | `v-list-sys-runtimes`, `v-add-sys-nodejs`, `v-delete-sys-nodejs` | Node.js and Python versions; install or remove a Node.js version |
 

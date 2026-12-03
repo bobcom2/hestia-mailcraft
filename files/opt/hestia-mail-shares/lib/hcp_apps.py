@@ -469,5 +469,97 @@ def check_env(text):
     return '\n'.join(out).strip() + '\n'
 
 
+STARTERS = {
+    # A small app that works as it is: a page and a JSON endpoint, listening where it must
+    'node': {
+        'start': 'npm start',
+        'files': {
+            'package.json': """{
+  "name": "my-app",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  }
+}
+""",
+            'server.js': """// Your app. It must listen on 127.0.0.1 and the port in $PORT (the panel sets both).
+const http = require("http");
+
+const port = process.env.PORT || 3000;
+const host = process.env.HOST || "127.0.0.1";
+
+http.createServer((req, res) => {
+  if (req.url === "/api/hello") {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ hello: "world", node: process.version }));
+  }
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  res.end(`<!doctype html><title>It works</title>
+<h1>Your Node.js app is running</h1>
+<p>Node.js ${process.version}. Edit <code>server.js</code> (or connect a Git repository) and Deploy.</p>
+<p>Try <a href="/api/hello">/api/hello</a>.</p>`);
+}).listen(port, host, () => console.log(`listening on ${host}:${port}`));
+""",
+        },
+    },
+    'flask': {
+        'start': 'gunicorn app:app --bind 127.0.0.1:$PORT --workers 2',
+        'files': {
+            'requirements.txt': 'flask>=3,<4\ngunicorn>=23,<24\n',
+            'app.py': """# Your app. gunicorn (the start command) serves it on 127.0.0.1 and the port in $PORT.
+import sys
+
+from flask import Flask, jsonify
+
+app = Flask(__name__)
+
+
+@app.route("/")
+def home():
+    return (
+        "<!doctype html><title>It works</title>"
+        "<h1>Your Flask app is running</h1>"
+        f"<p>Python {sys.version.split()[0]}. Edit <code>app.py</code> (or connect a Git repository) and Deploy.</p>"
+        '<p>Try <a href="/api/hello">/api/hello</a>.</p>'
+    )
+
+
+@app.route("/api/hello")
+def hello():
+    return jsonify(hello="world", python=sys.version.split()[0])
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=True)
+""",
+        },
+    },
+}
+
+
+def write_starter(user, domain, app, kind):
+    """A starter app in the app's folder, only when it is empty; files the user owns. Written
+    without following links (the folder is the user's)."""
+    if kind not in STARTERS:
+        raise Fail(E_INVALID, 'no starter %s (%s)' % (kind, ', '.join(STARTERS)))
+    root = check_root(user, app['ROOT'])
+    if not os.path.isdir(root) or os.path.islink(root):
+        raise Fail(E_NOTEXIST, 'the app\'s folder %s is missing' % root)
+    if os.listdir(root):
+        raise Fail(E_EXISTS, 'the app\'s folder is not empty: the starter goes in an empty one only')
+    pw = pwd.getpwnam(user)
+    dirfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name, text in STARTERS[kind]['files'].items():
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dirfd)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(text)
+            os.chown(name, pw.pw_uid, pw.pw_gid, dir_fd=dirfd, follow_symlinks=False)
+    finally:
+        os.close(dirfd)
+    return STARTERS[kind]['start']
+
+
 def log_action(user, text):
     subprocess.run([HESTIA + '/bin/v-log-action', user, 'Info', 'Web', text], capture_output=True)

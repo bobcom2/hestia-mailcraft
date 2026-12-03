@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: put a starter app in a web app's empty folder
+# options: USER DOMAIN node|flask
+#
+# example: v-add-web-app-starter alice example.com node
+#
+# This function writes a small working app (a page and /api/hello) in the app's folder, when it is
+# empty: node (package.json and server.js) or flask (requirements.txt with Flask and gunicorn, and
+# app.py), and sets the matching start command. Deploy (v-deploy-web-app) then installs and starts it.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def main(argv):
+    if len(argv) < 3:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-web-app-starter USER DOMAIN node|flask')
+    user = argv[0]
+    domain, _ = ap.check_domain(user, argv[1])
+    with ap.Lock(user, domain):
+        app = ap.read_app(user, domain)
+        if not app:
+            raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+        want = {'node': 'node', 'flask': 'python'}.get(argv[2])
+        if want and app['RUNTIME'] != want:
+            raise ap.Fail(ap.E_INVALID, 'the %s starter is for a %s app' % (argv[2], want))
+        app['START'] = ap.write_starter(user, domain, app, argv[2])
+        ap.write_app(user, domain, app)
+        ap.write_service(user, domain, app)
+    ap.log_action(user, 'Web app of %s: %s starter added.' % (domain, argv[2]))
+
+
+try:
+    if os.geteuid() != 0:
+        raise ap.Fail(ap.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ap.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
