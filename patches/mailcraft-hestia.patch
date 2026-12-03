@@ -1,6 +1,6 @@
 diff --git a/apps/mailcraft-web/src/directory.rs b/apps/mailcraft-web/src/directory.rs
 new file mode 100644
-index 0000000..a83c44d
+index 000000000..a83c44dc3
 --- /dev/null
 +++ b/apps/mailcraft-web/src/directory.rs
 @@ -0,0 +1,53 @@
@@ -58,7 +58,7 @@ index 0000000..a83c44d
 +    serde_json::from_str::<EwsResolveResult>(&text).map_err(|_| failed())
 +}
 diff --git a/apps/mailcraft-web/src/jmap.rs b/apps/mailcraft-web/src/jmap.rs
-index 6cc4036..192c153 100644
+index 6cc40361c..192c153e2 100644
 --- a/apps/mailcraft-web/src/jmap.rs
 +++ b/apps/mailcraft-web/src/jmap.rs
 @@ -57,7 +57,10 @@ const PAGE_ANSWERS_MS: i32 = 30_000;
@@ -145,7 +145,7 @@ index 6cc4036..192c153 100644
                  params["name"] = json!(p.name);
              }
 diff --git a/apps/mailcraft-web/src/jmap_rules.rs b/apps/mailcraft-web/src/jmap_rules.rs
-index 0a63119..b0e1aae 100644
+index 0a6311955..b0e1aaeb6 100644
 --- a/apps/mailcraft-web/src/jmap_rules.rs
 +++ b/apps/mailcraft-web/src/jmap_rules.rs
 @@ -10,6 +10,7 @@ use mailcraft_jmap::{Error, TransportError};
@@ -157,10 +157,10 @@ index 0a63119..b0e1aae 100644
      pub(crate) email: String,
      pub(crate) session: String,
 diff --git a/apps/mailcraft-web/src/main.rs b/apps/mailcraft-web/src/main.rs
-index d3f1565..446fc98 100644
+index 341bf8d60..cc79c53aa 100644
 --- a/apps/mailcraft-web/src/main.rs
 +++ b/apps/mailcraft-web/src/main.rs
-@@ -28,6 +28,10 @@ mod fetch;
+@@ -31,6 +31,10 @@ mod fetch;
  #[cfg(target_arch = "wasm32")]
  mod jmap;
  #[cfg(target_arch = "wasm32")]
@@ -173,7 +173,7 @@ index d3f1565..446fc98 100644
  #[cfg(target_arch = "wasm32")]
 diff --git a/apps/mailcraft-web/src/pictures.rs b/apps/mailcraft-web/src/pictures.rs
 new file mode 100644
-index 0000000..61f8557
+index 000000000..61f8557f2
 --- /dev/null
 +++ b/apps/mailcraft-web/src/pictures.rs
 @@ -0,0 +1,53 @@
@@ -231,10 +231,10 @@ index 0000000..61f8557
 +    Ok(bytes.to_vec())
 +}
 diff --git a/apps/mailcraft-web/src/web.rs b/apps/mailcraft-web/src/web.rs
-index 25ee8a4..f526dd3 100644
+index 3afadc82f..55118f65a 100644
 --- a/apps/mailcraft-web/src/web.rs
 +++ b/apps/mailcraft-web/src/web.rs
-@@ -60,6 +60,8 @@ pub fn start() {
+@@ -76,6 +76,8 @@ pub fn start() {
                      let build: mailcraft_ui_egui::opening::Build = Box::new(move |arrival| {
                          let mut services = services(build_inbox, ctx.clone());
                          crate::jmap::install(&mut services, &ctx, hook.clone());
@@ -243,8 +243,52 @@ index 25ee8a4..f526dd3 100644
                          let mut session = Session::new(arrival.mailbox);
                          // The browser trusts no certification authority for mail (#30): handed in as
                          // none, so that its signers say so, not that they are still being read.
+@@ -380,9 +382,17 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
+                 as Box<dyn Fn() -> Result<Option<Vec<u8>>, String>>
+         }),
+         stored_present: (!page::is_ephemeral(&query())).then(|| {
+-            // (`key in localStorage`: nothing is copied out of it.)
+-            Box::new(|| storage().is_some_and(|s| js_sys::Reflect::has(&s, &crate::keep::MAILBOX_KEY.into()).unwrap_or(false)))
+-                as Box<dyn Fn() -> bool>
++            // (`key in localStorage`: nothing is copied out of it.) (Hestia build) The page around
++            // MailCraft may keep that entry elsewhere (IndexedDB, its `mailcraft-account.js`), where
++            // `in` doesn't see it: it then says itself whether one is kept.
++            Box::new(|| {
++                let said = web_sys::window()
++                    .and_then(|w| js_sys::Reflect::get(&w, &"mailcraftStoredPresent".into()).ok())
++                    .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
++                    .and_then(|f| f.call0(&wasm_bindgen::JsValue::NULL).ok())
++                    .and_then(|v| v.as_bool());
++                said.unwrap_or_else(|| storage().is_some_and(|s| js_sys::Reflect::has(&s, &crate::keep::MAILBOX_KEY.into()).unwrap_or(false)))
++            }) as Box<dyn Fn() -> bool>
+         }),
+         stored_state: Some(Box::new(stored_state)),
+         // Another mailbox in the window without the copy, or before this tab kept the stored
+diff --git a/crates/engine/src/agent.rs b/crates/engine/src/agent.rs
+index 818cdd86b..743ea54c1 100644
+--- a/crates/engine/src/agent.rs
++++ b/crates/engine/src/agent.rs
+@@ -223,6 +223,8 @@ const SAFE: &[&str] = &[
+     "compose.suggest",
+     "compose.highImportance",
+     "compose.lowImportance",
++    // (Hestia build) The Confidential marking of the message being written, like its importance.
++    "compose.confidential",
+     "compose.saveDraft",
+     "compose.close",
+     // Moves a message being written into a window of its own (#286): nothing of it changes.
+@@ -648,6 +650,9 @@ const SETTINGS: &[&str] = &[
+ ];
+ 
+ const NEVER: &[&str] = &[
++    // (Hestia build) Share Folder: who else may read or manage one of the owner's folders is the
++    // owner's own choice, made in the page's sharing dialog; an agent never opens it.
++    "ui.shareFolder",
+     "ui.signatureFile",
+     "ui.chooseSignatureFile",
+     // The owner's Dismiss and Snooze of a follow-up reminder (#948): an agent never does either
 diff --git a/crates/engine/src/cmd/compose.rs b/crates/engine/src/cmd/compose.rs
-index 481db69..aeec67e 100644
+index 405acd7ca..a2b317df2 100644
 --- a/crates/engine/src/cmd/compose.rs
 +++ b/crates/engine/src/cmd/compose.rs
 @@ -96,6 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
@@ -255,7 +299,7 @@ index 481db69..aeec67e 100644
          CommandSpec::new("compose.lowImportance", "Low Importance", "Message › Tags", low_importance).pure().when_writing(needs_compose),
          CommandSpec::new("compose.send", "Send", "Message", send)
              .key("Mod+Enter / Alt+S")
-@@ -1270,6 +1271,7 @@ fn reopened(s: &Session, m: &Message) -> Compose {
+@@ -1271,6 +1272,7 @@ fn reopened(s: &Session, m: &Message) -> Compose {
          // A reminder kept with a draft is "if nobody replies" for the days it was given as, or the time.
          follow_up: m.follow_up.filter(|f| f.if_no_reply).map(|f| if f.days > 0 { FollowUpPlan::Days(f.days) } else { FollowUpPlan::At(f.at) }),
          read_receipt: asked_receipt(m),
@@ -263,7 +307,7 @@ index 481db69..aeec67e 100644
          send_at: m.send_at,
          in_reply_to: m.in_reply_to.clone(),
          references: m.references.clone(),
-@@ -1809,6 +1811,14 @@ fn toggle_importance(s: &mut Session, level: Importance) -> CmdResult {
+@@ -1810,6 +1812,14 @@ fn toggle_importance(s: &mut Session, level: Importance) -> CmdResult {
      Ok(json!({"importance": c.importance}))
  }
  
@@ -278,7 +322,7 @@ index 481db69..aeec67e 100644
  fn high_importance(s: &mut Session, _: &Value) -> CmdResult {
      toggle_importance(s, Importance::High)
  }
-@@ -1875,6 +1885,7 @@ fn build_as(s: &Session, c: &Compose, strict: bool, message_id: Option<&str>) ->
+@@ -1876,6 +1886,7 @@ fn build_as(s: &Session, c: &Compose, strict: bool, message_id: Option<&str>) ->
          read: true,
          importance: c.importance,
          read_receipt: c.read_receipt,
@@ -287,7 +331,7 @@ index 481db69..aeec67e 100644
              let (at, days) = match plan {
                  FollowUpPlan::Days(d) => (now.saturating_add(i64::from(d).saturating_mul(86_400)), d),
 diff --git a/crates/engine/src/cmd/ews_mail.rs b/crates/engine/src/cmd/ews_mail.rs
-index 57568b0..005950b 100644
+index 61ab006f8..06248917b 100644
 --- a/crates/engine/src/cmd/ews_mail.rs
 +++ b/crates/engine/src/cmd/ews_mail.rs
 @@ -143,7 +143,14 @@ fn named_account(s: &Session, v: &Value) -> Result<Id, CmdError> {
@@ -329,7 +373,7 @@ index 57568b0..005950b 100644
          account,
          email: a.email.clone(),
 diff --git a/crates/engine/src/cmd/folder.rs b/crates/engine/src/cmd/folder.rs
-index b577190..03f2b82 100644
+index b577190c3..03f2b82af 100644
 --- a/crates/engine/src/cmd/folder.rs
 +++ b/crates/engine/src/cmd/folder.rs
 @@ -59,6 +59,30 @@ pub fn favorites_from_server(s: &Session, account: Id) -> bool {
@@ -375,7 +419,7 @@ index b577190..03f2b82 100644
  }
  
 diff --git a/crates/engine/src/sender_warnings.rs b/crates/engine/src/sender_warnings.rs
-index 1ae4284..2653d25 100644
+index 1ae42847c..2653d2521 100644
 --- a/crates/engine/src/sender_warnings.rs
 +++ b/crates/engine/src/sender_warnings.rs
 @@ -320,6 +320,26 @@ impl Session {
@@ -406,10 +450,10 @@ index 1ae4284..2653d25 100644
          let mut checks = std::mem::take(&mut self.sender_checks);
          checks.known.update(self);
 diff --git a/crates/engine/src/session.rs b/crates/engine/src/session.rs
-index 65e0fad..969a1d7 100644
+index 7e9782fd7..7b339d428 100644
 --- a/crates/engine/src/session.rs
 +++ b/crates/engine/src/session.rs
-@@ -779,6 +779,10 @@ pub struct Compose {
+@@ -786,6 +786,10 @@ pub struct Compose {
      /// Request a Read Receipt: the message asks for one, to its sender (`compose.readReceipt`).
      #[serde(skip_serializing_if = "std::ops::Not::not")]
      pub read_receipt: bool,
@@ -421,7 +465,7 @@ index 65e0fad..969a1d7 100644
      /// since 1970). A time that has passed by the time of Send is no delay.
      #[serde(skip_serializing_if = "Option::is_none")]
 diff --git a/crates/engine/src/unified.rs b/crates/engine/src/unified.rs
-index dc53c1c..72b25a4 100644
+index dc53c1ce2..72b25a41c 100644
 --- a/crates/engine/src/unified.rs
 +++ b/crates/engine/src/unified.rs
 @@ -15,7 +15,8 @@ pub const KINDS: [FolderKind; 5] = [FolderKind::Inbox, FolderKind::Drafts, Folde
@@ -434,8 +478,1519 @@ index dc53c1c..72b25a4 100644
  }
  
  /// Whether the folder pane offers All Accounts: two mailboxes at least (accounts, or an account
+diff --git a/crates/i18n/po/cs.po b/crates/i18n/po/cs.po
+index f1d058317..314784edf 100644
+--- a/crates/i18n/po/cs.po
++++ b/crates/i18n/po/cs.po
+@@ -4028,6 +4028,11 @@ msgstr "Dokončeno {date}"
+ msgid "Completed."
+ msgstr "Dokončeno."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9864,6 +9869,11 @@ msgstr "Označit jako nepřečtené"
+ msgid "Mark as verified"
+ msgstr "Označit jako ověřený"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14358,6 +14368,11 @@ msgstr "Zrušit zpoždění"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Odebrat tento účet a poštu, která se pro něj zde uchovává"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16177,11 +16192,23 @@ msgid "Shapes"
+ msgstr "Tvary"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Sdílet"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16676,6 +16703,11 @@ msgstr "Znovu se přihlásit"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Znovu se přihlásit kvůli automatickým odpovědím"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25153,6 +25185,11 @@ msgstr "Doručená pošta tohoto účtu ještě nebyla přečtena"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "klíč OpenPGP je větší, než jaký se uchovává jako veřejný klíč"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/de.po b/crates/i18n/po/de.po
+index 42b54f9c4..b364c063f 100644
+--- a/crates/i18n/po/de.po
++++ b/crates/i18n/po/de.po
+@@ -3832,6 +3832,11 @@ msgstr "Erledigt am {date}"
+ msgid "Completed."
+ msgstr "Erledigt."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ msgid "Confirm Servers"
+@@ -9265,6 +9270,11 @@ msgstr "Als ungelesen markieren"
+ msgid "Mark as verified"
+ msgstr "Als verifiziert kennzeichnen"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -13488,6 +13498,11 @@ msgstr "Verzögerung entfernen"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Dieses Konto und die hier dafür gespeicherten E-Mails entfernen"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ msgid "Remove this account?"
+@@ -15218,11 +15233,23 @@ msgid "Shapes"
+ msgstr "Formen"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Freigeben"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ msgid "Shared Calendars"
+@@ -15697,6 +15724,11 @@ msgstr "Erneut anmelden"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Erneut anmelden, um automatische Antworten einzurichten"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -23687,6 +23719,11 @@ msgstr "der Posteingang dieses Kontos wurde noch nicht gelesen"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "der OpenPGP-Schlüssel ist größer als ein gespeicherter öffentlicher Schlüssel"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/es.po b/crates/i18n/po/es.po
+index 7929a5d3b..9c5a59510 100644
+--- a/crates/i18n/po/es.po
++++ b/crates/i18n/po/es.po
+@@ -4023,6 +4023,11 @@ msgstr "Completada el {date}"
+ msgid "Completed."
+ msgstr "Completada."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9833,6 +9838,11 @@ msgstr "Marcar como no leído"
+ msgid "Mark as verified"
+ msgstr "Marcar como verificado"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14321,6 +14331,11 @@ msgstr "Quitar el retraso"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Quitar esta cuenta y el correo guardado aquí para ella"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16133,11 +16148,23 @@ msgid "Shapes"
+ msgstr "Formas"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Compartir"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16631,6 +16658,11 @@ msgstr "Iniciar sesión de nuevo"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Iniciar sesión de nuevo para las respuestas automáticas"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25068,6 +25100,11 @@ msgstr "aún no se ha leído la Bandeja de entrada de esta cuenta"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "la clave OpenPGP es mayor de lo que se guarda una clave pública"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/fr.po b/crates/i18n/po/fr.po
+index 4caf7a4d1..00cda4857 100644
+--- a/crates/i18n/po/fr.po
++++ b/crates/i18n/po/fr.po
+@@ -4011,6 +4011,11 @@ msgstr "Terminé le {date}"
+ msgid "Completed."
+ msgstr "Terminé."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9793,6 +9798,11 @@ msgstr "Marquer comme non lu"
+ msgid "Mark as verified"
+ msgstr "Marquer comme vérifiée"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14260,6 +14270,11 @@ msgstr "Retirer le délai"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Supprimer ce compte et le courrier conservé ici pour lui"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16059,11 +16074,23 @@ msgid "Shapes"
+ msgstr "Formes"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Partager"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16556,6 +16583,11 @@ msgstr "Se reconnecter"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Se reconnecter pour les réponses automatiques"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -24970,6 +25002,11 @@ msgstr "la Boîte de réception de ce compte n'a pas encore été lue"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "la clé OpenPGP est plus volumineuse que ce qu'une clé publique peut être conservée"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/he.po b/crates/i18n/po/he.po
+index 9d687bd1b..4c157f43c 100644
+--- a/crates/i18n/po/he.po
++++ b/crates/i18n/po/he.po
+@@ -4026,6 +4026,11 @@ msgstr "הושלמה בתאריך {date}"
+ msgid "Completed."
+ msgstr "הושלם."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9846,6 +9851,11 @@ msgstr "סימון כלא נקרא"
+ msgid "Mark as verified"
+ msgstr "סימון כמאומת"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14338,6 +14348,11 @@ msgstr "ביטול ההשהיה"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "הסרת חשבון זה והדואר שנשמר עבורו כאן"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16153,11 +16168,23 @@ msgid "Shapes"
+ msgstr "צורות"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "שיתוף"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16652,6 +16679,11 @@ msgstr "התחברות מחדש"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "התחברות מחדש עבור תשובות אוטומטיות"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25103,6 +25135,11 @@ msgstr "תיבת הדואר הנכנס של חשבון זה עדיין לא נק
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "מפתח ה־OpenPGP גדול מהמגבלה לשמירת מפתח ציבורי"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/hu.po b/crates/i18n/po/hu.po
+index eba6d38fa..5d17c32ab 100644
+--- a/crates/i18n/po/hu.po
++++ b/crates/i18n/po/hu.po
+@@ -4024,6 +4024,11 @@ msgstr "Befejezve: {date}"
+ msgid "Completed."
+ msgstr "Kész."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9828,6 +9833,11 @@ msgstr "Megjelölés olvasatlanként"
+ msgid "Mark as verified"
+ msgstr "A hitelesített jelölés"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14312,6 +14322,11 @@ msgstr "Késleltetés eltávolítása"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "A fiók és a helyben tárolt leveleinek eltávolítása"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16123,11 +16138,23 @@ msgid "Shapes"
+ msgstr "Alakok"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Megosztás"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16620,6 +16647,11 @@ msgstr "Újbóli bejelentkezés"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Automatikus válaszlépések esetén ismét jelentkezzen be"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25063,6 +25095,11 @@ msgstr "A fiókfiókot még nem olvasták el."
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "A OpenPGP kulcs nagyobb, mint egy nyilvános kulcs."
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/it.po b/crates/i18n/po/it.po
+index 05e3ffa54..98012e488 100644
+--- a/crates/i18n/po/it.po
++++ b/crates/i18n/po/it.po
+@@ -4019,6 +4019,11 @@ msgstr "Completata il {date}"
+ msgid "Completed."
+ msgstr "Completata."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9828,6 +9833,11 @@ msgstr "Segna come da leggere"
+ msgid "Mark as verified"
+ msgstr "Contrassegna come verificata"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14306,6 +14316,11 @@ msgstr "Rimuovi il ritardo"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Rimuovi questo account e la posta conservata qui per esso"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16117,11 +16132,23 @@ msgid "Shapes"
+ msgstr "Forme"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Condividi"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16613,6 +16640,11 @@ msgstr "Accedi di nuovo"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Accedi di nuovo per le risposte automatiche"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25043,6 +25075,11 @@ msgstr "la Posta in arrivo di questo account non è ancora stata letta"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "la chiave OpenPGP è più grande di quanto si conservi una chiave pubblica"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/ja.po b/crates/i18n/po/ja.po
+index 053b5e28a..419ada13d 100644
+--- a/crates/i18n/po/ja.po
++++ b/crates/i18n/po/ja.po
+@@ -4024,6 +4024,11 @@ msgstr "{date}に完了"
+ msgid "Completed."
+ msgstr "完了しました。"
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9828,6 +9833,11 @@ msgstr "未読にする"
+ msgid "Mark as verified"
+ msgstr "検証済みにする"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14318,6 +14328,11 @@ msgstr "遅延を解除"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "このアカウントと、ここに保存されているメールを削除"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16129,11 +16144,23 @@ msgid "Shapes"
+ msgstr "図形"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "共有"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16628,6 +16655,11 @@ msgstr "再サインイン"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "自動応答のために再サインイン"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25047,6 +25079,11 @@ msgstr "このアカウントの受信トレイはまだ読み取られていま
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "OpenPGP 鍵が、公開鍵として保存できるサイズを超えています"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/ka.po b/crates/i18n/po/ka.po
+index 871901b37..cc78a7a88 100644
+--- a/crates/i18n/po/ka.po
++++ b/crates/i18n/po/ka.po
+@@ -4027,6 +4027,11 @@ msgstr "დასრულდა {date}"
+ msgid "Completed."
+ msgstr "დასრულებულია."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9847,6 +9852,11 @@ msgstr "წაუკითხავად მონიშვნა"
+ msgid "Mark as verified"
+ msgstr "დადასტურებულად მონიშვნა"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14339,6 +14349,11 @@ msgstr "დაყოვნების მოხსნა"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "ამ ანგარიშისა და მისთვის აქ შენახული ფოსტის წაშლა"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16154,11 +16169,23 @@ msgid "Shapes"
+ msgstr "ფიგურები"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "გაზიარება"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16653,6 +16680,11 @@ msgstr "ხელახლა შესვლა"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "ხელახლა შესვლა ავტომატური პასუხებისთვის"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25104,6 +25136,11 @@ msgstr "ამ ანგარიშის „შემოსულები“
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "OpenPGP გასაღები იმაზე დიდია, რაც საჯარო გასაღებისთვის ინახება"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/messages.pot b/crates/i18n/po/messages.pot
+index 456eebc87..ac1c4dee6 100644
+--- a/crates/i18n/po/messages.pot
++++ b/crates/i18n/po/messages.pot
+@@ -3344,6 +3344,11 @@ msgstr ""
+ msgid "Completed."
+ msgstr ""
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ msgid "Confirm Servers"
+@@ -8162,6 +8167,11 @@ msgstr ""
+ msgid "Mark as verified"
+ msgstr ""
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ msgid "Marked as read"
+@@ -11878,6 +11888,11 @@ msgstr ""
+ msgid "Remove this account and the mail kept for it here"
+ msgstr ""
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ msgid "Remove this account?"
+@@ -13372,10 +13387,22 @@ msgid "Shapes"
+ msgstr ""
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ msgid "Share"
+ msgstr ""
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ msgid "Shared Calendars"
+@@ -13781,6 +13808,11 @@ msgstr ""
+ msgid "Sign In Again for Automatic Replies"
+ msgstr ""
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ msgid "Sign in again"
+@@ -20809,6 +20841,11 @@ msgstr ""
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr ""
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ msgid "the account has no incoming server"
+diff --git a/crates/i18n/po/nl.po b/crates/i18n/po/nl.po
+index 6313af5ad..bbcfcb805 100644
+--- a/crates/i18n/po/nl.po
++++ b/crates/i18n/po/nl.po
+@@ -3899,6 +3899,11 @@ msgstr "Voltooid op {date}"
+ msgid "Completed."
+ msgstr "Voltooid."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ msgid "Confirm Servers"
+@@ -9504,6 +9509,11 @@ msgstr "Als ongelezen markeren"
+ msgid "Mark as verified"
+ msgstr "Als geverifieerd markeren"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -13867,6 +13877,11 @@ msgstr "Uitstel verwijderen"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Dit account en de e-mail die hier voor dit account wordt bewaard, verwijderen"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -15609,10 +15624,22 @@ msgid "Shapes"
+ msgstr "Vormen"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ msgid "Share"
+ msgstr "Delen"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16085,6 +16112,11 @@ msgstr "Opnieuw aanmelden"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Opnieuw aanmelden voor automatische antwoorden"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -24444,6 +24476,11 @@ msgstr "het Postvak IN van dit account is nog niet gelezen"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "de OpenPGP-sleutel is groter dan een openbare sleutel mag zijn om bewaard te worden"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/pl.po b/crates/i18n/po/pl.po
+index 66f8738dd..c9753ad4a 100644
+--- a/crates/i18n/po/pl.po
++++ b/crates/i18n/po/pl.po
+@@ -4030,6 +4030,11 @@ msgstr "Ukończono {date}"
+ msgid "Completed."
+ msgstr "Ukończono."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9866,6 +9871,11 @@ msgstr "Oznacz jako nieprzeczytane"
+ msgid "Mark as verified"
+ msgstr "Oznacz jako zweryfikowane"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14360,6 +14370,11 @@ msgstr "Usuń opóźnienie"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Usuń to konto i przechowywaną tu pocztę"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16179,11 +16194,23 @@ msgid "Shapes"
+ msgstr "Kształty"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Udostępnij"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16678,6 +16705,11 @@ msgstr "Zaloguj się ponownie"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Zaloguj się ponownie dla odpowiedzi automatycznych"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25155,6 +25187,11 @@ msgstr "Skrzynka odbiorcza tego konta nie została jeszcze wczytana"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "klucz OpenPGP jest większy, niż pozwala przechować klucz publiczny"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/pt_BR.po b/crates/i18n/po/pt_BR.po
+index 550fd4d08..1d6cf6742 100644
+--- a/crates/i18n/po/pt_BR.po
++++ b/crates/i18n/po/pt_BR.po
+@@ -4027,6 +4027,11 @@ msgstr "Concluída em {date}"
+ msgid "Completed."
+ msgstr "Concluído."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9845,6 +9850,11 @@ msgstr "Marcar como não lida"
+ msgid "Mark as verified"
+ msgstr "Marcar como verificado"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14337,6 +14347,11 @@ msgstr "Remover o atraso"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Remover esta conta e o email guardado dela aqui"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16152,11 +16167,23 @@ msgid "Shapes"
+ msgstr "Formas"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Compartilhar"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16651,6 +16678,11 @@ msgstr "Entrar de Novo"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Entrar Novamente para Respostas Automáticas"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25100,6 +25132,11 @@ msgstr "a Caixa de Entrada desta conta ainda não foi lida"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "a chave OpenPGP é maior do que uma chave pública guardada"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/pt_PT.po b/crates/i18n/po/pt_PT.po
+index b201dbe7d..6995ec4e5 100644
+--- a/crates/i18n/po/pt_PT.po
++++ b/crates/i18n/po/pt_PT.po
+@@ -4027,6 +4027,11 @@ msgstr "Concluída em {date}"
+ msgid "Completed."
+ msgstr "Concluído."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9845,6 +9850,11 @@ msgstr "Marcar como não lida"
+ msgid "Mark as verified"
+ msgstr "Marcar como verificado"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14337,6 +14347,11 @@ msgstr "Remover o atraso"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Remover esta conta e o e-mail guardado dela aqui"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16152,11 +16167,23 @@ msgid "Shapes"
+ msgstr "Formas"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Partilhar"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16651,6 +16678,11 @@ msgstr "Entrar de Novo"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Entrar Novamente para Respostas Automáticas"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25100,6 +25132,11 @@ msgstr "a Caixa de Entrada desta conta ainda não foi lida"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "a chave OpenPGP é maior do que uma chave pública guardada"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/ro.po b/crates/i18n/po/ro.po
+index 2bb29c4ae..4ee158519 100644
+--- a/crates/i18n/po/ro.po
++++ b/crates/i18n/po/ro.po
+@@ -4028,6 +4028,11 @@ msgstr "Finalizat la {date}"
+ msgid "Completed."
+ msgstr "Finalizat."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9862,6 +9867,11 @@ msgstr "Marcare ca necitit"
+ msgid "Mark as verified"
+ msgstr "Marcare ca verificată"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14356,6 +14366,11 @@ msgstr "Elimină întârzierea"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Eliminați acest cont și e-mailurile păstrate aici pentru el"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16175,11 +16190,23 @@ msgid "Shapes"
+ msgstr "Forme"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Partajare"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16674,6 +16701,11 @@ msgstr "Conectare din nou"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Conectare din nou pentru răspunsuri automate"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25148,6 +25180,11 @@ msgstr "dosarul Mesaje primite al acestui cont nu a fost încă citit"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "cheia OpenPGP este mai mare decât se păstrează o cheie publică"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/sl.po b/crates/i18n/po/sl.po
+index c819580ef..c6bc68de0 100644
+--- a/crates/i18n/po/sl.po
++++ b/crates/i18n/po/sl.po
+@@ -4033,6 +4033,11 @@ msgstr "Dokončano dne {date}"
+ msgid "Completed."
+ msgstr "Dokončano."
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9885,6 +9890,11 @@ msgstr "Označi kot neprebrano"
+ msgid "Mark as verified"
+ msgstr "Označi kot preverjeno"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14381,6 +14391,11 @@ msgstr "Odstrani zakasnitev"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "Odstrani ta račun in tu shranjeno pošto zanj"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16204,11 +16219,23 @@ msgid "Shapes"
+ msgstr "Oblike"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "Skupna raba"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16703,6 +16730,11 @@ msgstr "Prijavi se znova"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "Prijavi se znova za samodejne odgovore"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25206,6 +25238,11 @@ msgstr "mapa Prejeto tega računa še ni bila prebrana"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "ključ OpenPGP je večji, kot sme biti shranjen javni ključ"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
+diff --git a/crates/i18n/po/zh_CN.po b/crates/i18n/po/zh_CN.po
+index 8048cc7e3..6fdac4c3f 100644
+--- a/crates/i18n/po/zh_CN.po
++++ b/crates/i18n/po/zh_CN.po
+@@ -4022,6 +4022,11 @@ msgstr "于 {date} 完成"
+ msgid "Completed."
+ msgstr "已完成。"
+ 
++#. command label, ribbon
++#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/ribbon.rs
++msgid "Confidential"
++msgstr ""
++
+ #. command label, interface
+ #: crates/ui-egui/src/lib.rs crates/ui-egui/src/unconfirmed.rs
+ #, fuzzy
+@@ -9825,6 +9830,11 @@ msgstr "标记为未读"
+ msgid "Mark as verified"
+ msgstr "标记为已验证"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid "Mark the message as confidential"
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
+ #, fuzzy
+@@ -14311,6 +14321,11 @@ msgstr "移除延迟"
+ msgid "Remove this account and the mail kept for it here"
+ msgstr "移除此账户以及本机保存的该账户邮件"
+ 
++#. interface
++#: crates/ui-egui/src/backstage.rs
++msgid "Remove this account from your webmail. Its mail stays with its own provider."
++msgstr ""
++
+ #. android
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountDialogs.kt
+ #, fuzzy
+@@ -16122,11 +16137,23 @@ msgid "Shapes"
+ msgstr "形状"
+ 
+ #. android, ribbon, ribbon location
+-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/ribbon.rs
++#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AttachmentsView.kt crates/engine/src/cmd/calendar/share.rs crates/engine/src/cmd/people.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/ribbon.rs
+ #, fuzzy
+ msgid "Share"
+ msgstr "分享"
+ 
++#. ribbon
++#: crates/ui-egui/src/ribbon.rs
++msgid ""
++"Share\n"
++"Folder"
++msgstr ""
++
++#. command label
++#: crates/ui-egui/src/lib.rs
++msgid "Share Folder"
++msgstr ""
++
+ #. interface
+ #: crates/ui-egui/src/calendar_view.rs
+ #, fuzzy
+@@ -16617,6 +16644,11 @@ msgstr "再次登录"
+ msgid "Sign In Again for Automatic Replies"
+ msgstr "重新登录以使用自动回复"
+ 
++#. name
++#: crates/ui-egui/src/account_panel.rs
++msgid "Sign In with a Different Account"
++msgstr ""
++
+ #. android, interface
+ #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt crates/ui-egui/src/account_setup.rs
+ #, fuzzy
+@@ -25042,6 +25074,11 @@ msgstr "尚未读取此账户的收件箱"
+ msgid "the OpenPGP key is larger than a Public key is kept"
+ msgstr "OpenPGP 密钥超过公钥可保存的大小上限"
+ 
++#. what a command says
++#: crates/engine/src/cmd/ews_mail.rs
++msgid "the account has no address list"
++msgstr ""
++
+ #. why a mail server couldn't be used
+ #: crates/net/src/sync.rs
+ #, fuzzy
 diff --git a/crates/model/src/headers.rs b/crates/model/src/headers.rs
-index f891554..f68f977 100644
+index f8915540d..f68f9775e 100644
 --- a/crates/model/src/headers.rs
 +++ b/crates/model/src/headers.rs
 @@ -53,6 +53,9 @@ pub const WORKING: &[&str] = &[
@@ -450,10 +2005,10 @@ index f891554..f68f977 100644
      "Auto-Submitted",
 diff --git a/crates/ui-egui/src/account_panel.rs b/crates/ui-egui/src/account_panel.rs
 new file mode 100644
-index 0000000..32cf90e
+index 000000000..524733d69
 --- /dev/null
 +++ b/crates/ui-egui/src/account_panel.rs
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,477 @@
 +// SPDX-FileCopyrightText: MailCraft contributors
 +// SPDX-License-Identifier: MIT OR Apache-2.0
 +//! The account panel (Hestia build): what a click on the account's picture in the title bar
@@ -703,7 +2258,10 @@ index 0000000..32cf90e
 +    // A click anywhere else, or Escape, puts it away
 +    let panel = area.response.rect;
 +    let elsewhere = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p) && !anchor.contains(p)));
-+    if elsewhere || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
++    // (Escape through the key gate: the main window's, as for Advanced Search, or the panel's own
++    // once it was clicked in)
++    let escape = crate::keys::take_escape_any(ctx, crate::keys::main_layer()) || crate::keys::take_escape_any(ctx, area.response.layer_id);
++    if elsewhere || escape {
 +        close();
 +    }
 +    if let Some(address) = switch_to {
@@ -929,7 +2487,7 @@ index 0000000..32cf90e
 +    }
 +}
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 5ed3524..4365bdf 100644
+index f1f2264d7..549cd09c6 100644
 --- a/crates/ui-egui/src/backstage.rs
 +++ b/crates/ui-egui/src/backstage.rs
 @@ -273,6 +273,17 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
@@ -961,7 +2519,7 @@ index 5ed3524..4365bdf 100644
          "account",
          tl!("Add Account"),
 diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
-index d9d9cb0..07729b0 100644
+index d9d9cb0e2..07729b021 100644
 --- a/crates/ui-egui/src/chrome.rs
 +++ b/crates/ui-egui/src/chrome.rs
 @@ -392,8 +392,16 @@ pub fn title_bar(app: &mut MailApp, ui: &mut Ui) {
@@ -983,7 +2541,7 @@ index d9d9cb0..07729b0 100644
                      diagnostics_pill(ui, app, avatar_h.min(PILL));
                      ui.add_space(4.0);
 diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
-index 97a67bf..fa78817 100644
+index 5f3b1372f..23884ff79 100644
 --- a/crates/ui-egui/src/dialogs.rs
 +++ b/crates/ui-egui/src/dialogs.rs
 @@ -41,6 +41,10 @@ pub enum Dialog {
@@ -1006,7 +2564,7 @@ index 97a67bf..fa78817 100644
              Dialog::AddReminder(d) => d.name(),
              Dialog::ReplyTo { .. } => "replyTo",
              Dialog::SendLater(d) => d.name(),
-@@ -2501,6 +2507,23 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
+@@ -2512,6 +2518,23 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
              let open = window(ctx, d.title(), 400.0, |ui| outcome = d.ui(ui, app, &t, enter));
              close |= !open || matches!(outcome, crate::move_items::Outcome::Close);
          }
@@ -1031,7 +2589,7 @@ index 97a67bf..fa78817 100644
              let mut outcome = crate::reminder_dialog::Outcome::Open;
              let title = if d.target == crate::reminder_dialog::Target::Composing { tl!("Follow Up") } else { tl!("Add Reminder") };
 diff --git a/crates/ui-egui/src/ews_mail.rs b/crates/ui-egui/src/ews_mail.rs
-index 379bd07..1ab2e4f 100644
+index 25e6c958c..af0fa29ee 100644
 --- a/crates/ui-egui/src/ews_mail.rs
 +++ b/crates/ui-egui/src/ews_mail.rs
 @@ -64,6 +64,11 @@ impl MailApp {
@@ -1047,7 +2605,7 @@ index 379bd07..1ab2e4f 100644
          if let Some(typed) = self.passwords.get(&account) {
              return Some(typed.clone());
 diff --git a/crates/ui-egui/src/forms.rs b/crates/ui-egui/src/forms.rs
-index 8bb4933..a29f525 100644
+index 8bb493320..a29f52557 100644
 --- a/crates/ui-egui/src/forms.rs
 +++ b/crates/ui-egui/src/forms.rs
 @@ -46,6 +46,8 @@ impl Form {
@@ -1060,7 +2618,7 @@ index 8bb4933..a29f525 100644
              "categories" => Form::Categories(Box::new(categories::CategoriesForm::new(s, params)?)),
              "rules" => Form::Rules(Box::new(rules::RulesForm::new(s, params))),
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 377b8a7..5206afa 100644
+index 269eda71f..48dbead49 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -202,6 +202,8 @@ pub mod motion;
@@ -1072,7 +2630,7 @@ index 377b8a7..5206afa 100644
  #[cfg(test)]
  mod move_items_tests;
  pub mod nav;
-@@ -1211,6 +1213,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
+@@ -1231,6 +1233,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
          r#"{"name": string (signature; or "account": number for its default)} — desktop owner only; opens the system file picker"#,
      ),
      ("ui.tab", "Show Ribbon Tab", "Ribbon", r#"{"tab": "Home"|"Send / Receive"|"Folder"|"View"|"Help"}"#),
@@ -1080,7 +2638,7 @@ index 377b8a7..5206afa 100644
      ("ui.backstage", "File", "Ribbon", r#"{"value"?: bool, "page"?: "info"|"open"|"options"|"about"}"#),
      ("ui.collapseRibbon", "Collapse the Ribbon", "Ribbon", r#"{"value"?: bool}"#),
      ("ui.ribbonMode", "Ribbon Layout", "View › Layout", r#"{"value": "simplified"|"classic"}"#),
-@@ -2495,6 +2498,37 @@ impl MailApp {
+@@ -2539,6 +2542,37 @@ impl MailApp {
          }
      }
  
@@ -1118,7 +2676,7 @@ index 377b8a7..5206afa 100644
      /// Put `next` in place of the dialog that is open. A dialog a compose window opened stays
      /// that window's only until the dialog is replaced: the window that opened this one claims it
      /// afterwards ([`windows::compose_window`]), and any other replacement is the main window's,
-@@ -2975,6 +3009,7 @@ impl MailApp {
+@@ -3043,6 +3077,7 @@ impl MailApp {
              "ui.confirmServers" => self.confirm_servers(),
              "ui.dismissSettingsNotice" => settings_notice::dismiss(self),
              "ui.dismissSoftwareNotice" => software::dismiss(self),
@@ -1126,7 +2684,7 @@ index 377b8a7..5206afa 100644
              "ui.tab" => {
                  let Some(tab) = s("tab") else { return Some(Err("missing `tab`".into())) };
                  if tab == "File" {
-@@ -3063,6 +3098,14 @@ impl MailApp {
+@@ -3131,6 +3166,14 @@ impl MailApp {
                  {
                      return Some(Err(e.to_string()));
                  }
@@ -1142,7 +2700,7 @@ index 377b8a7..5206afa 100644
                      Some(d) => {
                          self.set_dialog(Some(d));
 diff --git a/crates/ui-egui/src/nav.rs b/crates/ui-egui/src/nav.rs
-index 867e892..251e3e7 100644
+index 867e892aa..251e3e7e8 100644
 --- a/crates/ui-egui/src/nav.rs
 +++ b/crates/ui-egui/src/nav.rs
 @@ -296,7 +296,15 @@ fn visible(mailbox: &Mailbox, folded: &[Id], account: Id) -> Vec<(Folder, usize,
@@ -1162,7 +2720,7 @@ index 867e892..251e3e7 100644
      }
      for tree in trees.values_mut() {
 diff --git a/crates/ui-egui/src/reading.rs b/crates/ui-egui/src/reading.rs
-index d58ccac..742804e 100644
+index d58ccacfd..742804e9c 100644
 --- a/crates/ui-egui/src/reading.rs
 +++ b/crates/ui-egui/src/reading.rs
 @@ -564,7 +564,13 @@ fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictur
@@ -1196,7 +2754,7 @@ index d58ccac..742804e 100644
  
                      if address_on_own_line {
 diff --git a/crates/ui-egui/src/reading/warnings.rs b/crates/ui-egui/src/reading/warnings.rs
-index 527de88..23ebef2 100644
+index 527de8830..23ebef223 100644
 --- a/crates/ui-egui/src/reading/warnings.rs
 +++ b/crates/ui-egui/src/reading/warnings.rs
 @@ -272,6 +272,37 @@ pub(super) fn external_tag(ui: &mut Ui, t: &Tokens) -> egui::Response {
@@ -1238,7 +2796,7 @@ index 527de88..23ebef2 100644
  /// says its checks failed, its name hides another address, or it names a brand whose domains
  /// the sender's isn't one of). Worked out for the rows on screen, without reading bodies.
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 4bf08ed..3b4dd1a 100644
+index 4bf08ed49..3b4dd1a1c 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
 @@ -927,6 +927,7 @@ pub(crate) const FONT_SIZES: [u8; 12] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 2
@@ -1298,7 +2856,7 @@ index 4bf08ed..3b4dd1a 100644
              vec![
 diff --git a/crates/ui-egui/src/share_folder.rs b/crates/ui-egui/src/share_folder.rs
 new file mode 100644
-index 0000000..8ebc24d
+index 000000000..8ebc24d7e
 --- /dev/null
 +++ b/crates/ui-egui/src/share_folder.rs
 @@ -0,0 +1,186 @@

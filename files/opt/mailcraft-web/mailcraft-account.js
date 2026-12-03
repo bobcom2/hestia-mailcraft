@@ -106,6 +106,9 @@
 						mem = null;
 						changed();
 					};
+					// Whether a copy is kept, for MailCraft (0.16 asks `key in localStorage`, which
+					// doesn't see it here; src/web.rs `stored_present` asks this instead)
+					window.mailcraftStoredPresent = function () { return mem !== null; };
 					function left() { leaving = true; if (timer !== null) { clearTimeout(timer); save(); } }
 					window.addEventListener("beforeunload", left);
 					window.addEventListener("pagehide", left);

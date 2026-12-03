@@ -2,7 +2,7 @@
 
 > **Not an official HestiaCP or MailCraft project.** This kit holds modified versions of
 > [HestiaCP](https://github.com/hestiacp/hestiacp) 1.10.10 files, of
-> [MailCraft](https://github.com/UCSLabs/mailcraft) 0.15.0 (built) and of a JMAP-to-IMAP proxy, changed
+> [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (built) and of a JMAP-to-IMAP proxy, changed
 > since 29 November 2026 (each change is dated in the commit history). The kit is released, like
 > HestiaCP, under the GNU General Public License version 3 (`LICENSE`); MailCraft and the proxy keep
 > their own licences (MIT or Apache-2.0, and MIT). See [What is in here, and whose it is](#what-is-in-here-and-whose-it-is).
@@ -292,7 +292,7 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
 | Path | What | Licence |
 | --- | --- | --- |
 | `install.sh`, `crowdsec.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
-| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.15.0 (commit `d64ba11`) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
+| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 
