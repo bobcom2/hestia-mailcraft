@@ -77,6 +77,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-list-crowdsec-blocklists`, `v-add-crowdsec-blocklist`, `v-delete-crowdsec-blocklist`, `v-update-crowdsec-blocklists` | The blocklists the firewall applies, and your own lists (refreshed every 6 hours, cron) |
 | `v-change-sys-cloudflare`, `v-list-sys-cloudflare` | The server's Cloudflare API token (read from a file, then deleted), automatic mode, its users, names kept DNS only |
 | `v-change-user-cloudflare`, `v-list-user-cloudflare` | A user's own Cloudflare token, for that user's DNS domains only, and their automatic mode |
+| `v-list-cloudflare-domains` | A user's DNS domains and their state at Cloudflare, with how many records are proxied (the DNS list's Cloudflare column) |
 | `v-list-cloudflare-proxy`, `v-change-cloudflare-proxy` | Whether each A, AAAA and CNAME record of a domain on Cloudflare is proxied, and set it (yes, no or auto); the cloud switch of the DNS records page |
 | `v-add-cloudflare-zone`, `v-delete-cloudflare-zone`, `v-list-cloudflare-zones`, `v-update-cloudflare-zones` | Put a DNS zone on Cloudflare, stop copying it, list the zones and where their nameservers point, keep them in step (every 5 minutes, cron) |
 | `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
@@ -198,7 +199,8 @@ nameservers point now).
   name and type, so it stays when the value is edited, and is kept only where it differs from the
   automatic rule (and dropped when the record is deleted). The Edit and Add DNS Record pages have the same
   choice (automatic, proxied, DNS only), applied when the record is saved; a new record is copied to
-  Cloudflare at once. Addresses Cloudflare can't proxy
+  Cloudflare at once. The DNS domains list gets a Cloudflare column (through Cloudflare with the proxied
+  records, pending, or not on Cloudflare) for users with a domain there. Addresses Cloudflare can't proxy
   (private ones) get no switch.
 - **Keep DNS only:** names that are websites here but also serve something Cloudflare's proxy won't pass
   (a game server, say).

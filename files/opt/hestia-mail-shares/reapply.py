@@ -79,6 +79,9 @@ STEPS = [
     ('13-dns-add-cloudflare.py', 'web/add/dns/index.php', 'cf_zone_info',
      ['web/add/dns/index.php', 'web/templates/pages/add_dns_rec.php'],
      'the Cloudflare proxy choice of the Add DNS Record page', None),
+    ('14-dns-list-cloudflare.py', 'web/templates/pages/list_dns.php', 'cf_domains',
+     ['web/list/dns/index.php', 'web/templates/pages/list_dns.php'],
+     'the Cloudflare column of the DNS domains list', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it

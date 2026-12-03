@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+# info: list a user's DNS domains and whether they are on Cloudflare
+# options: USER [FORMAT]
+#
+# example: v-list-cloudflare-domains alice json
+#
+# This function lists each DNS domain of USER with its Cloudflare zone, whether it is copied there
+# (LINKED), the zone's STATUS (active: through Cloudflare; pending: waiting for the registrar's
+# nameservers), whose account it is in (OWNER) and how many of its A, AAAA and CNAME records are
+# proxied (PROXIED, of PROXIABLE). It reads local files only (no DNS lookups), for the DNS list page.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+if len(sys.argv) < 2:
+    print('Usage: v-list-cloudflare-domains USER [FORMAT]')
+    sys.exit(cf.E_ARGS)
+user = sys.argv[1]
+domains = cf.dns_domains()
+zones = cf.read_zones()
+ips, overrides = cf.server_ips(), cf.read_proxy()
+names = {}
+out = {}
+for d in sorted(x for x, info in domains.items() if info['USER'] == user):
+    zone = cf.zone_of(d, domains)
+    entry = zones.get(zone)
+    row = {'ZONE': zone, 'LINKED': 'yes' if entry else 'no', 'STATUS': (entry or {}).get('STATUS', ''),
+           'OWNER': ((entry or {}).get('OWNER') or 'server') if entry else '', 'PROXIED': 0, 'PROXIABLE': 0}
+    if entry:
+        owner = entry.get('OWNER')
+        if owner not in names:
+            names[owner] = cf.web_names(owner)
+        try:
+            recs = cf.records_of(user, d)
+        except OSError:
+            recs = []
+        for r in recs:
+            rtype = r.get('TYPE', '').upper()
+            if r.get('SUSPENDED') == 'yes' or rtype not in ('A', 'AAAA', 'CNAME'):
+                continue
+            name = d if r.get('RECORD') in ('@', '') else ('%s.%s' % (r['RECORD'], d)).lower()
+            proxied, _, can = cf.proxy_state(d, name, rtype, r.get('VALUE', ''), names[owner], ips, overrides)
+            row['PROXIABLE'] += 1 if can else 0
+            row['PROXIED'] += 1 if proxied else 0
+    out[d] = row
+if len(sys.argv) > 2 and sys.argv[2] == 'json':
+    print(json.dumps(out, indent=4))
+else:
+    for d, r in out.items():
+        print('%-30s %-4s %-8s %d/%d' % (d, r['LINKED'], r['STATUS'] or '-', r['PROXIED'], r['PROXIABLE']))
