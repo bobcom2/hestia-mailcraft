@@ -549,14 +549,42 @@ def refresh_zone(tok, entry):
                   'CHECKED': int(time.time())})
 
 
-def public_ns(zone):
-    """The nameservers the world sees for the zone now."""
+def _dig(args):
     try:
-        out = subprocess.run(['dig', '+short', '+time=3', '+tries=1', '@1.1.1.1', zone, 'NS'],
-                             capture_output=True, text=True, timeout=15).stdout
-        return sorted(n.rstrip('.').lower() for n in out.split() if n.strip())
+        return subprocess.run(['dig', '+time=3', '+tries=1'] + args, capture_output=True, text=True, timeout=15).stdout
     except (OSError, subprocess.SubprocessError):
-        return []
+        return ''
+
+
+def public_ns(zone):
+    """The nameservers the zone is delegated to now, as its registry says (asked directly: a
+    resolver may keep the old ones for up to 2 days after a change at the registrar), or as a
+    public resolver says when the registry can't be asked."""
+    parent = zone.split('.', 1)[1] if '.' in zone else ''
+    for server in _dig(['+short', '@1.1.1.1', parent, 'NS']).split()[:2] if parent else []:
+        out = _dig(['+norec', '+noall', '+authority', '+answer', '@' + server.rstrip('.'), zone, 'NS'])
+        ns = sorted({f[4].rstrip('.').lower() for f in (l.split() for l in out.splitlines())
+                     if len(f) >= 5 and f[3] == 'NS' and f[0].rstrip('.').lower() == zone})
+        if ns:
+            return ns
+    return sorted(n.rstrip('.').lower() for n in _dig(['+short', '@1.1.1.1', zone, 'NS']).split() if n.strip())
+
+
+def check_status(tok, zone, entry, domains, activate=False):
+    """The zone's nameservers and its state at Cloudflare, now. With activate, a zone still pending
+    whose nameservers are Cloudflare's already is checked again by Cloudflare at once (it does so by
+    itself only every few hours)."""
+    entry['PUBLIC_NS'] = public_ns(zone)
+    refresh_zone(tok, entry)
+    if activate and entry.get('STATUS') == 'pending' and delegation(zone, domains, entry['PUBLIC_NS'], entry.get('NS')) == 'cloudflare':
+        try:
+            api(tok, 'PUT', '/zones/%s/activation_check' % entry['ZONE_ID'])
+            entry['ACTIVATION_CHECK'] = int(time.time())
+            entry.pop('ACTIVATION_NOTE', None)
+            time.sleep(3)
+            refresh_zone(tok, entry)
+        except CloudflareError as e:
+            entry['ACTIVATION_NOTE'] = str(e)[12:200]
 
 
 def hestia_ns(zone, domains):

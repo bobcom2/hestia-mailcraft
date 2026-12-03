@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: keep the zones on Cloudflare in step with Hestia
-# options: [ZONE] [--force] [--user=USER]
+# options: [ZONE] [--force] [--check] [--user=USER]
 #
 # example: v-update-cloudflare-zones
 # example: v-update-cloudflare-zones example.com --force
@@ -13,7 +13,10 @@
 # can do that: a domain someone else added here never reaches the Cloudflare account). A
 # zone whose DNS domain was deleted from Hestia is left at Cloudflare as it is, and listed. Each zone
 # is kept in step with its owner's token (the server's, or the user's own). --user=USER: ZONE must be
-# in that user's own account.
+# in that user's own account (without ZONE: only that user's zones). --check: only read where the
+# nameservers point and the zones' state at Cloudflare now, and have Cloudflare check a pending zone
+# whose nameservers are already Cloudflare's (the panel's Update buttons); the 5-minute run does that
+# too, at most once an hour per zone.
 import fcntl
 import os
 import sys
@@ -73,6 +76,7 @@ def main(argv):
     only = next((a.lower().rstrip('.') for a in argv if not a.startswith('--')), None)
     as_user = next((a.split('=', 1)[1] for a in argv if a.startswith('--user=')), None)
     force = '--force' in argv
+    check_only = '--check' in argv
     os.makedirs(cf.STATE_DIR, mode=0o700, exist_ok=True)
     run_lock = open(cf.STATE_DIR + '/update.lock', 'w')
     try:
@@ -81,7 +85,7 @@ def main(argv):
         return  # the previous run is still going
     domains = cf.dns_domains()
     ips = cf.server_ips()
-    if not only:
+    if not only and not check_only:
         auto_pass(domains)
     failed = 0
     with cf.State() as st:
@@ -90,11 +94,15 @@ def main(argv):
         for zone, entry in sorted(st.zones.items()):
             if only and zone != only:
                 continue
+            if as_user and entry.get('OWNER') != as_user:
+                continue
             try:
                 tok, _ = cf.entry_token(entry)
-                if entry.get('STATUS') != 'active' or force or time.time() - entry.get('CHECKED', 0) > cf.FULL_SYNC:
-                    cf.refresh_zone(tok, entry)
-                    entry['PUBLIC_NS'] = cf.public_ns(zone)
+                if check_only or entry.get('STATUS') != 'active' or force or time.time() - entry.get('CHECKED', 0) > cf.FULL_SYNC:
+                    cf.check_status(tok, zone, entry, domains, activate=check_only or force or
+                                    time.time() - entry.get('ACTIVATION_CHECK', 0) > 3600)
+                if check_only:
+                    continue
                 if not cf.members(zone, domains):
                     entry['ERROR'] = 'no longer a DNS domain of Hestia: left at Cloudflare as it is'
                     continue
@@ -106,7 +114,8 @@ def main(argv):
             except cf.Fail as e:
                 entry['ERROR'] = str(e)[:300]
                 failed += 1
-            st.save()
+            finally:
+                st.save()  # also after a check only, or a zone no longer in Hestia
     if only and failed:
         raise cf.Fail(cf.E_CONNECT, st.zones.get(only, {}).get('ERROR', 'the copy failed'))
 

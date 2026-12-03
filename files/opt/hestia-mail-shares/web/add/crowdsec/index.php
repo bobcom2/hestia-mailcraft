@@ -10,7 +10,7 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // own settings and zones (their own Cloudflare account), and only those
 $cf_server = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
 $cf_user = (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]);
-$cf_actions = ["cloudflare_settings", "cloudflare_link", "cloudflare_unlink", "cloudflare_sync"];
+$cf_actions = ["cloudflare_settings", "cloudflare_link", "cloudflare_unlink", "cloudflare_sync", "cloudflare_check"];
 if ($_SESSION["userContext"] !== "admin" && !in_array($_POST["action"] ?? "", $cf_actions, true)) {
 	header("Location: /list/crowdsec/");
 	exit();
@@ -175,6 +175,20 @@ if ($action === "ban") {
 	}
 	if ($v_source !== "none" && $v_source !== "keep" && file_exists($v_source)) {
 		@unlink($v_source);
+	}
+} elseif ($action === "cloudflare_check") {
+	// Where the nameservers point and the state at Cloudflare, now (one zone, or all of one's own)
+	$section = "cloudflare";
+	$v_zone = strtolower(trim((string) ($_POST["v_zone"] ?? "")));
+	if ($v_zone !== "" && !preg_match('/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/', $v_zone)) {
+		$_SESSION["error_msg"] = _("Invalid domain.");
+	} else {
+		exec(HESTIA_CMD . "v-update-cloudflare-zones " . ($v_zone !== "" ? quoteshellarg($v_zone) . " " : "") . "--check" . ($cf_server ? "" : " " . quoteshellarg("--user=" . $cf_user)), $output, $return_var);
+		check_return_code($return_var, $output);
+		unset($output);
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = $v_zone !== "" ? sprintf(_("%s has been checked."), $v_zone) : _("The zones have been checked.");
+		}
 	}
 } elseif (in_array($action, ["cloudflare_link", "cloudflare_unlink", "cloudflare_sync"], true)) {
 	$section = "cloudflare";

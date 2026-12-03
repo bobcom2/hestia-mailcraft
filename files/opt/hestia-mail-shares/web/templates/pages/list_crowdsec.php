@@ -1171,7 +1171,12 @@ function cs_alert_row($a, $ban_action) {
 			<?php } ?>
 		</details>
 
-		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("DNS zones")) ?></h2>
+		<div class="u-mt20 u-mb10 u-pl30" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+			<h2 style="margin:0"><?= tohtml(_("DNS zones")) ?></h2>
+			<?php if ($cf_has_token || !empty(array_filter($cf_list, fn($z) => cs_str($z["LINKED"] ?? "") === "yes"))) { ?>
+				<?= $cf_post("cloudflare_check", "", _("Update all"), "fa-arrows-rotate icon-blue") ?>
+			<?php } ?>
+		</div>
 		<div class="cs-alerts cs-block">
 			<?php foreach ($cf_list as $cf_zone => $z) {
 				$cf_linked = cs_str($z["LINKED"] ?? "") === "yes";
@@ -1214,6 +1219,7 @@ function cs_alert_row($a, $ban_action) {
 								<span style="white-space:normal"><i class="fas fa-globe icon-dim"></i><?= tohtml(_("Now:")) ?> <?= tohtml(implode(", ", $cf_pub) ?: "?") ?></span>
 							<?php } ?>
 							<span><i class="fas fa-list icon-dim"></i><?= tohtml(sprintf(_("%d records, %d proxied"), (int) ($z["RECORDS"] ?? 0), (int) ($z["PROXIED"] ?? 0))) ?></span>
+							<?php if (cs_str($z["ACTIVATION_NOTE"] ?? "") !== "") { ?><span class="icon-orange" style="white-space:normal"><i class="fas fa-circle-info"></i><?= tohtml(sprintf(_("Cloudflare's check: %s"), cs_str($z["ACTIVATION_NOTE"]))) ?></span><?php } ?>
 							<?php if ((int) ($z["SYNCED"] ?? 0) > 0) { ?><span><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Copied %s"), date("Y-m-d H:i", (int) $z["SYNCED"]))) ?></span><?php } ?>
 							<?php if ($cf_err !== "") { ?><span class="icon-red" style="white-space:normal"><i class="fas fa-triangle-exclamation"></i><?= tohtml($cf_err) ?></span><?php } ?>
 							<?php foreach (array_slice($cf_conf, 0, 5) as $c) { ?><span class="icon-orange" style="white-space:normal"><i class="fas fa-code-compare"></i><?= tohtml(sprintf(_("Kept Cloudflare's: %s"), $c)) ?></span><?php } ?>
@@ -1228,6 +1234,7 @@ function cs_alert_row($a, $ban_action) {
 						<?php } else { ?>
 							<span class="cs-status <?= $cf_status === "active" ? "is-ok" : "" ?>"><i class="fas <?= $cf_status === "active" ? "fa-circle-check" : "fa-hourglass-half" ?>"></i> <?= tohtml($cf_status === "active" ? _("Through Cloudflare") : _("Waiting for nameservers")) ?></span>
 							<?php if ($cf_mine) { ?>
+							<?= $cf_post("cloudflare_check", (string) $cf_zone, _("Update status"), "fa-arrows-rotate icon-blue") ?>
 							<?= $cf_post("cloudflare_sync", (string) $cf_zone, _("Copy now"), "fa-rotate icon-blue") ?>
 							<?= $cf_post("cloudflare_unlink", (string) $cf_zone, _("Stop"), "fa-link-slash icon-red", sprintf(_("Stop copying %s to Cloudflare? The zone stays there as it is now."), (string) $cf_zone)) ?>
 							<?php } ?>
