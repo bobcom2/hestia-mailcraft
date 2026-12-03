@@ -23,6 +23,8 @@ cd hestia-mailcraft
 ```
 
 CrowdSec (the panel's SECURITY menu) is installed too; add `--no-crowdsec` to leave it out.
+For web apps (WEB › Apps) it installs git when missing and, when the server has no Node.js, Node.js 22
+(LTS) from nodejs.org; add `--no-apps` to leave Node.js out.
 `./crowdsec.sh` does that part alone, on a server that already has the rest.
 
 Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client › MailCraft*.
@@ -215,6 +217,7 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
 - **Runtimes:** Node.js (the system's, or LTS versions the administrator installs from nodejs.org on the
   same page, checked against its SHA-256 sums, in `/opt/hestia-runtimes/node`), Python (a `.venv` in the
   app's folder, with the system's Python or any `python3.X` installed with venv), or any other command.
+  Node.js versions installed this way come with yarn and pnpm (corepack, fetched on first use).
 - **As a service:** each app runs as its user, as its own systemd service (`hestia-app-USER-DOMAIN`):
   started at boot, restarted when it stops, logging to the journal (the page shows it), with a memory
   limit; it can write to its own folder and a private `/tmp` only (the home folder is read-only for it).

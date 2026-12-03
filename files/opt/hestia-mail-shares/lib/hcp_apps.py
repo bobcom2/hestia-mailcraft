@@ -231,7 +231,9 @@ def env_lines(app, user, domain):
         path.append(rb)
     path += ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']
     env = {'PORT': app['PORT'], 'HOST': '127.0.0.1', 'NODE_ENV': 'production', 'PATH': ':'.join(path),
-           'HOME': home(user), 'APP_DOMAIN': domain}
+           'HOME': home(user), 'APP_DOMAIN': domain,
+           # yarn and pnpm through corepack: fetched without asking (nobody is there to answer)
+           'COREPACK_ENABLE_DOWNLOAD_PROMPT': '0'}
     if app['RUNTIME'] == 'python':
         env['VIRTUAL_ENV'] = os.path.join(app['ROOT'], '.venv')
         env['PYTHONUNBUFFERED'] = '1'

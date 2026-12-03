@@ -6,7 +6,8 @@
 #
 # This function installs the newest Node.js MAJOR.x (for this server's processor) from nodejs.org in
 # /opt/hestia-runtimes/node/MAJOR, checked against nodejs.org's SHA-256 sums; installing again
-# updates it. Web apps choose it as their VERSION. The system's own Node.js is left as it is.
+# updates it, with yarn and pnpm (corepack) where the version has them. Web apps choose it as their
+# VERSION. The system's own Node.js is left as it is.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
@@ -89,6 +90,12 @@ def main(argv):
     os.rename(new, target)
     ap.shutil.rmtree(tmp, ignore_errors=True)
     ap.shutil.rmtree(old, ignore_errors=True)
+    # yarn and pnpm, through Node.js's own corepack (which fetches them on first use), where this
+    # version still ships it (it left Node.js with version 25)
+    corepack = os.path.join(target, 'bin', 'corepack')
+    if os.path.exists(corepack):
+        ap.subprocess.run([os.path.join(target, 'bin', 'node'), corepack, 'enable', '--install-directory', os.path.join(target, 'bin')],
+                          capture_output=True, env={'PATH': os.path.join(target, 'bin') + ':/usr/bin:/bin', 'HOME': '/root'})
     # Apps on this version: restarted on the new one
     for u, d, app in ap.all_apps():
         if app.get('RUNTIME') == 'node' and app.get('VERSION') == major and ap.status(u, d)['STATE'] == 'active':

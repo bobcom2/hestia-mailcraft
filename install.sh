@@ -4,6 +4,7 @@
 #
 #   ./install.sh webmail-domain.com          install (or install again: it keeps what is there)
 #   ./install.sh --no-crowdsec example.com   the same, without CrowdSec (the SECURITY menu)
+#   ./install.sh --no-apps example.com       the same, without installing Node.js for web apps
 #   ./install.sh --check                     say whether this server can take it, change nothing
 #
 # webmail-domain.com is one of the server's mail domains: webmail.<it> is the address the mail
@@ -34,11 +35,13 @@ fail() {
 
 check=no
 with_crowdsec=yes
+with_apps=yes
 domain=''
 for arg in "$@"; do
 	case $arg in
 		--check) check=yes ;;
 		--no-crowdsec) with_crowdsec=no ;;
+		--no-apps) with_apps=no ;;
 		-*) fail "unknown option $arg" ;;
 		*) domain=$arg ;;
 	esac
@@ -72,6 +75,12 @@ command -v exim4 > /dev/null || problems+=("exim4 is missing")
 if [ "$check" = yes ]; then
 	if [ "${#problems[@]}" -eq 0 ]; then
 		echo "This server can take it: HestiaCP $(grep -m1 "^VERSION=" "$HESTIA/conf/hestia.conf" | cut -d "'" -f 2), Dovecot $dovecot_version, $(exim4 -bV 2> /dev/null | head -1 | cut -d ' ' -f 1-3)."
+		if command -v node > /dev/null || ls /opt/hestia-runtimes/node/*/bin/node > /dev/null 2>&1; then
+			echo "Web apps: Node.js $(node --version 2> /dev/null || ls /opt/hestia-runtimes/node | tr '
+' ' ') and Python $(python3 --version 2>&1 | cut -d ' ' -f 2) are here."
+		else
+			echo "Web apps: no Node.js here: Node.js 22 (LTS) is installed from nodejs.org (skip with --no-apps). Python $(python3 --version 2>&1 | cut -d ' ' -f 2) is here."
+		fi
 		if command -v cscli > /dev/null; then
 			echo "CrowdSec is installed ($(cscli version 2>&1 | awk '/^version:/ {print $2}')): crowdsec.sh fits it to HestiaCP."
 		else
@@ -216,6 +225,18 @@ if [ "$with_crowdsec" = yes ]; then
 	"$HERE/crowdsec.sh" || echo "    (CrowdSec wasn't set up completely: run ./crowdsec.sh again to see why)"
 fi
 
+say "Web apps: Node.js, Python and other apps behind web domains (WEB > Apps)"
+# git: Deploy clones and pulls with it
+if ! command -v git > /dev/null; then
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git > /dev/null || echo "    (git couldn't be installed: Deploy needs it for apps with a Git repository)"
+fi
+# A Node.js for Node.js apps, when the server has none (the system's is used when there is one)
+if [ "$with_apps" = yes ] && ! command -v node > /dev/null && ! ls /opt/hestia-runtimes/node/*/bin/node > /dev/null 2>&1; then
+	echo "    Node.js 22 (LTS) from nodejs.org"
+	"$HESTIA/bin/v-add-sys-nodejs" 22 > /dev/null || echo "    (Node.js couldn't be installed now: WEB > Apps > Runtimes, or v-add-sys-nodejs 22, later)"
+fi
+echo "    runtimes: $("$HESTIA/bin/v-list-sys-runtimes" | awk '{printf "%s %s (%s)  ", $1, $2, $3}')"
+
 say "The contact lists and the shares, as they are now"
 "$HESTIA/bin/v-rebuild-mail-directory"
 /opt/hestia-mail-shares/reapply.py
@@ -231,6 +252,7 @@ if command -v cscli > /dev/null; then
 	echo "    user's per-domain web firewall. Enroll the server in the CrowdSec Console (cscli console enroll KEY)"
 	echo "    to subscribe to its blocklists."
 fi
+echo "  - Web apps: WEB > Apps runs a Node.js, Python or other app behind a web domain (more Node.js versions there too)."
 echo "  - Two-factor authentication by email: each user can turn it on under Edit User (codes go to the contact address)."
 echo "  - Email alerts: under Edit User (checked every hour; the main administrator gets them from the start)."
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"
