@@ -61,6 +61,7 @@ def main(argv):
         ap.write_service(user, domain, app)
         ap.systemctl('enable', ap.unit_name(user, domain))
         ap.write_include(user, domain, app['PORT'])
+        ap.sync_firewall()
         ap.proxy_template(user, domain, ap.TEMPLATE)
     ap.log_action(user, 'Web app added to %s (%s, port %s).' % (domain, runtime, app['PORT']))
     print(app['PORT'])

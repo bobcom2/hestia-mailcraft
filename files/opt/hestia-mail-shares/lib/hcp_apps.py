@@ -327,6 +327,48 @@ def status(user, domain):
             'RESULT': s.get('Result', '')}
 
 
+CHAIN = 'HESTIA-APPS'
+
+
+def sync_firewall():
+    """Each app's port answers only nginx (www-data: the domain's visitors), the app's own user
+    and root: another user of the server can't reach someone's app past its domain. The rules are
+    in the chain HESTIA-APPS (iptables and ip6tables, OUTPUT, loopback, the apps' port range),
+    written again whole from the apps' settings."""
+    try:
+        nginx_uid = pwd.getpwnam('www-data').pw_uid
+    except KeyError:
+        nginx_uid = None
+    apps = sorted((int(a.get('PORT') or 0), u) for u, _, a in all_apps() if (a.get('PORT') or '').isdigit())
+    for tool in ('iptables', 'ip6tables'):
+        if not shutil.which(tool):
+            continue
+        run = lambda *a: subprocess.run([tool, '-w'] + list(a), capture_output=True, text=True)
+        if run('-n', '-L', CHAIN).returncode != 0:
+            run('-N', CHAIN)
+        jump = ['OUTPUT', '-o', 'lo', '-p', 'tcp', '--dport', '%d:%d' % (PORTS[0], PORTS[-1]), '-j', CHAIN]
+        if run('-C', *jump).returncode != 0:
+            run('-I', *jump)
+        run('-F', CHAIN)
+        for port, user in apps:
+            try:
+                uid = pwd.getpwnam(user).pw_uid
+            except KeyError:
+                continue
+            for owner in [0, uid] + ([nginx_uid] if nginx_uid is not None else []):
+                run('-A', CHAIN, '-p', 'tcp', '--dport', str(port), '-m', 'owner', '--uid-owner', str(owner), '-j', 'ACCEPT')
+            run('-A', CHAIN, '-p', 'tcp', '--dport', str(port), '-j', 'REJECT', '--reject-with', 'tcp-reset')
+        # A port of the range no app has: nobody's
+        run('-A', CHAIN, '-p', 'tcp', '-m', 'owner', '!', '--uid-owner', '0', '-j', 'REJECT', '--reject-with', 'tcp-reset')
+
+
+def firewall_ok():
+    """Whether the chain is there and jumped to (the update repair checks it)."""
+    r = subprocess.run(['iptables', '-w', '-C', 'OUTPUT', '-o', 'lo', '-p', 'tcp', '--dport', '%d:%d' % (PORTS[0], PORTS[-1]), '-j', CHAIN],
+                       capture_output=True)
+    return r.returncode == 0
+
+
 def listening(port):
     with socket.socket() as s:
         s.settimeout(1)
@@ -503,6 +545,64 @@ http.createServer((req, res) => {
 """,
         },
     },
+    'next': {
+        'start': 'npm start',
+        'build': 'npm run build',
+        'memory': '1024',
+        'env': 'NEXT_TELEMETRY_DISABLED=1\n',
+        'files': {
+            'package.json': """{
+  "name": "my-next-app",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1 -p ${PORT:-3000}"
+  },
+  "dependencies": {
+    "next": "^16",
+    "react": "^19",
+    "react-dom": "^19"
+  }
+}
+""",
+            'next.config.mjs': """/** @type {import('next').NextConfig} */
+const nextConfig = {};
+
+export default nextConfig;
+""",
+            'app/layout.js': """export const metadata = { title: "It works" };
+
+export default function RootLayout({ children }) {
+  return (
+    <html lang="en">
+      <body style={{ fontFamily: "system-ui, sans-serif", margin: "3rem" }}>{children}</body>
+    </html>
+  );
+}
+""",
+            'app/page.js': """export default function Home() {
+  return (
+    <main>
+      <h1>Your Next.js app is running</h1>
+      <p>
+        Edit <code>app/page.js</code> (or connect a Git repository) and Deploy: it installs, builds
+        and restarts.
+      </p>
+      <p>
+        Try <a href="/api/hello">/api/hello</a>.
+      </p>
+    </main>
+  );
+}
+""",
+            'app/api/hello/route.js': """export function GET() {
+  return Response.json({ hello: "world", node: process.version });
+}
+""",
+        },
+    },
     'flask': {
         'start': 'gunicorn app:app --bind 127.0.0.1:$PORT --workers 2',
         'files': {
@@ -549,16 +649,27 @@ def write_starter(user, domain, app, kind):
     if os.listdir(root):
         raise Fail(E_EXISTS, 'the app\'s folder is not empty: the starter goes in an empty one only')
     pw = pwd.getpwnam(user)
-    dirfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for name, text in STARTERS[kind]['files'].items():
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dirfd)
+    for name, text in STARTERS[kind]['files'].items():
+        # Each folder on the way: made here (the folder was empty), never through a link
+        dirfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in name.split('/')[:-1]:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=dirfd)
+                    os.chown(part, pw.pw_uid, pw.pw_gid, dir_fd=dirfd, follow_symlinks=False)
+                except FileExistsError:
+                    pass
+                sub = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dirfd)
+                os.close(dirfd)
+                dirfd = sub
+            leaf = name.split('/')[-1]
+            fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dirfd)
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.write(text)
-            os.chown(name, pw.pw_uid, pw.pw_gid, dir_fd=dirfd, follow_symlinks=False)
-    finally:
-        os.close(dirfd)
-    return STARTERS[kind]['start']
+            os.chown(leaf, pw.pw_uid, pw.pw_gid, dir_fd=dirfd, follow_symlinks=False)
+        finally:
+            os.close(dirfd)
+    return STARTERS[kind]
 
 
 def log_action(user, text):

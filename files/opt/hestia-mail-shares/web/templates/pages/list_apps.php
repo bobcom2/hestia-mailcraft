@@ -202,6 +202,7 @@
 				<span class="ap-name"><?= tohtml($ap_domain) ?></span>
 				<?= $ap_state_badge($ap_app["STATE"] ?? "") ?>
 				<?php if ($ap_deploying) { ?><span class="ap-badge is-busy"><i class="fas fa-spinner fa-spin"></i> <?= tohtml(_("Deploying")) ?></span><?php } ?>
+				<?php if (($ap_app["SUSPENDED"] ?? "") === "yes") { ?><span class="ap-badge is-bad" title="<?= tohtml(_("Stopped while the web domain is suspended; started again when it is unsuspended, if it was running.")) ?>"><i class="fas fa-pause"></i> <?= tohtml(_("Domain suspended")) ?></span><?php } ?>
 				<?php if (($ap_app["STATE"] ?? "") === "active" && ($ap_app["LISTENING"] ?? "") !== "yes") { ?>
 					<span class="ap-badge is-bad" title="<?= tohtml(_("The app runs but doesn't listen on 127.0.0.1 and its \$PORT: visitors get an error.")) ?>"><i class="fas fa-plug-circle-xmark"></i> <?= tohtml(sprintf(_("not listening on %s"), $ap_app["PORT"])) ?></span>
 				<?php } ?>

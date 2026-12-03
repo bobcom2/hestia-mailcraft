@@ -29,6 +29,8 @@ def run(main):
 
 def deploy(user, domain):
     app = ap.read_app(user, domain)
+    if app.get('SUSPENDED') == 'yes':
+        raise ap.Fail(ap.E_FORBIDEN, 'the web domain %s is suspended' % domain)
     root = app['ROOT']
     with open(ap.deploy_log(user, domain), 'w', encoding='utf-8') as log:
         os.chmod(ap.deploy_log(user, domain), 0o600)

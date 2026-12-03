@@ -1,11 +1,13 @@
 #!/usr/bin/python3
 # info: start, stop or restart a web app
-# options: USER DOMAIN start|stop|restart
+# options: USER DOMAIN start|stop|restart|suspend|unsuspend
 #
 # example: v-change-web-app-state alice example.com restart
 #
 # This function starts, stops or restarts a web domain's app. A stopped app stays stopped across
-# reboots until it is started again; a started one starts at boot.
+# reboots until it is started again; a started one starts at boot. suspend and unsuspend are for the
+# web domain's own suspension (v-suspend-web-domain): a running app is stopped, and started again on
+# unsuspending; one that was stopped stays so.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
@@ -24,13 +26,34 @@ def run(main):
 
 
 def main(argv):
-    if len(argv) < 3 or argv[2] not in ('start', 'stop', 'restart'):
-        raise ap.Fail(ap.E_ARGS, 'Usage: v-change-web-app-state USER DOMAIN start|stop|restart')
+    if len(argv) < 3 or argv[2] not in ('start', 'stop', 'restart', 'suspend', 'unsuspend'):
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-change-web-app-state USER DOMAIN start|stop|restart|suspend|unsuspend')
     user = argv[0]
     domain, _ = ap.check_domain(user, argv[1])
     if not ap.read_app(user, domain):
         raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
     unit = ap.unit_name(user, domain)
+    if argv[2] in ('suspend', 'unsuspend'):
+        with ap.Lock(user, domain):
+            app = ap.read_app(user, domain)
+            if argv[2] == 'suspend':
+                running = ap.status(user, domain)['STATE'] in ('active', 'activating')
+                ap.systemctl('disable', '--now', unit)
+                app['SUSPENDED'] = 'yes'
+                app['RUN_AFTER_SUSPEND'] = 'yes' if running else 'no'
+            else:
+                if app.get('RUN_AFTER_SUSPEND') == 'yes':
+                    ap.systemctl('enable', unit)
+                    ap.systemctl('reset-failed', unit)
+                    ap.systemctl('start', unit)
+                app.pop('SUSPENDED', None)
+                app.pop('RUN_AFTER_SUSPEND', None)
+            ap.write_app(user, domain, app)
+        ap.log_action(user, 'Web app of %s: %sed with its web domain.' % (domain, argv[2]))
+        print(ap.status(user, domain)['STATE'])
+        return
+    if ap.read_app(user, domain).get('SUSPENDED') == 'yes' and argv[2] != 'stop':
+        raise ap.Fail(ap.E_FORBIDEN, 'the web domain %s is suspended: its app starts again when it is unsuspended' % domain)
     if argv[2] == 'stop':
         ap.systemctl('disable', '--now', unit, check=True)
     else:

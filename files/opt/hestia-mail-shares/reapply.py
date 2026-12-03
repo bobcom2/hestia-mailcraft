@@ -423,6 +423,53 @@ def cloudflare():
         once('cloudflare' + done.stderr, 'the Cloudflare DNS copy could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+# Web apps follow their web domain (v-add-web-app): deleted with it, stopped while it is suspended
+WEB_HOOK = '''# Its web app (HestiaCP kit: v-add-web-app): {what}
+if [ -x "$BIN/{cmd}" ] && [ -e "$HESTIA/data/users/$user/apps/$domain.conf" ]; then
+	$BIN/{cmd} "$user" "$domain"{arg} > /dev/null 2>&1
+fi
+
+'''
+WEB_HOOKS = [
+    ('v-delete-web-domain', 'v-delete-web-app', '',
+     '# Logging\n$BIN/v-log-action "$user" "Info" "Web" "Deleted web domain',
+     "removed with the domain (its files went with it)"),
+    ('v-suspend-web-domain', 'v-change-web-app-state', ' suspend',
+     '# Logging\n$BIN/v-log-action "system" "Info" "Web" "Suspended web domain',
+     "stopped while the domain is suspended"),
+    ('v-unsuspend-web-domain', 'v-change-web-app-state', ' unsuspend',
+     '# Logging\n$BIN/v-log-action "system" "Info" "Web" "Unsuspended web domain',
+     "started again when it ran before the suspension"),
+]
+
+
+def web_hooks():
+    """The web apps' lines in HestiaCP's web domain commands (an update of HestiaCP puts its own
+    commands back without them; the plural commands, used for a whole user, go through these)."""
+    for name, cmd, arg, before, what in WEB_HOOKS:
+        path = os.path.join(HESTIA, 'bin', name)
+        try:
+            text = read(path)
+        except OSError:
+            continue
+        if 'HestiaCP kit: v-add-web-app' in text:
+            continue
+        if STATUS:
+            say(f'MISSING  the web apps hook in {path}')
+            continue
+        if text.count(before) != 1:
+            once('webhook' + name + hashlib.sha256(text.encode()).hexdigest(),
+                 f'{path} has changed in this Hestia: the web apps hook was not put back (the timer still stops the apps of deleted domains)')
+            continue
+        hook = WEB_HOOK.replace('{what}', what).replace('{cmd}', cmd).replace('{arg}', arg)
+        mode = os.stat(path).st_mode
+        with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+            f.write(text.replace(before, hook + before))
+        os.chmod(path + '.new', mode)
+        os.replace(path + '.new', path)
+        say(f'put the web apps hook into {path}')
+
+
 def app_templates():
     """The nginx proxy template of web apps (hestia-app), in HestiaCP's templates."""
     target = os.path.join(HESTIA, 'data', 'templates', 'web', 'nginx')
@@ -451,25 +498,39 @@ def apps():
         return
     sys.path.insert(0, lib)
     import hcp_apps as ap
+    if not ap.firewall_ok():
+        if STATUS:
+            say("MISSING  the firewall rules of the web apps' ports (HESTIA-APPS)")
+        else:
+            ap.sync_firewall()
+            say("put back the firewall rules of the web apps' ports (HESTIA-APPS)")
     for user, domain, app in list(ap.all_apps()):
         unit = os.path.join(ap.UNIT_DIR, ap.unit_name(user, domain) + '.service')
         try:
             gone = domain not in ap.web_domains(user)
         except Exception:  # noqa: BLE001 - a user being deleted
             gone = True
-        if gone:
+        # A web domain being deleted is gone from HestiaCP's list some seconds before its hook removes
+        # the app: an app counts as left behind only when its domain has been gone for 2 minutes
+        mark = os.path.join(STATE, f'app-gone-{user}-{domain}')
+        if not gone:
+            if os.path.exists(mark):
+                os.unlink(mark)
+        else:
             if STATUS:
                 say(f'ORPHAN   the web app of {domain} ({user}): its domain is gone')
                 continue
-            subprocess.run(['systemctl', 'disable', '--now', ap.unit_name(user, domain)], capture_output=True)
-            for p in (unit, os.path.join(ap.LAUNCH_DIR, f'{user}-{domain}.sh')):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
-            subprocess.run(['systemctl', 'daemon-reload'], capture_output=True)
-            os.rename(ap.conf_path(user, domain), ap.conf_path(user, domain) + '.orphan')
-            say(f'the web app of {domain} ({user}) was stopped: its web domain is gone (settings kept as .orphan)')
+            if not os.path.exists(mark):
+                open(mark, 'w').close()
+                continue
+            if time.time() - os.path.getmtime(mark) < 120:
+                continue
+            done = subprocess.run([os.path.join(HESTIA, 'bin', 'v-delete-web-app'), user, domain], capture_output=True, text=True)
+            os.unlink(mark)
+            if done.returncode == 0:
+                say(f'the web app of {domain} ({user}) was removed: its web domain is gone')
+            else:
+                once('appgone' + user + domain, f'the web app of {domain} ({user}) could not be removed: {(done.stdout + done.stderr).strip()[:200]}')
             continue
         if not os.path.exists(unit):
             if STATUS:
@@ -586,7 +647,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, apps):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, apps, web_hooks):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

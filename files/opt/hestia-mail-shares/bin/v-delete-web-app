@@ -55,6 +55,7 @@ def main(argv):
             except OSError:
                 pass
         os.unlink(ap.conf_path(user, domain))
+        ap.sync_firewall()
     try:
         os.unlink('%s/%s.lock' % (ap.conf_dir(user), domain))
     except OSError:
