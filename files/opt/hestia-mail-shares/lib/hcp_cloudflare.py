@@ -371,9 +371,49 @@ def _txt(content):
     return ''.join(parts) if parts else (content or '')
 
 
+PROXY = STATE_DIR + '/proxy.json'
+
+
+def read_proxy():
+    """Proxy settings made by hand (the DNS records page): {domain: {"NAME TYPE": "yes"|"no"}}."""
+    try:
+        with open(PROXY, encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_proxy(data):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    fd = os.open(PROXY + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+    os.replace(PROXY + '.new', PROXY)
+
+
+def proxy_state(domain, name, rtype, value, webnames, ips, overrides):
+    """Whether a record is proxied: (proxied, mode, can). Only A, AAAA and CNAME can be, and an A or
+    AAAA only to a public address. mode: "yes" or "no" set by hand, or "auto": a website of this
+    server pointing at this server is proxied, the rest isn't."""
+    if rtype not in ('A', 'AAAA', 'CNAME'):
+        return False, '', False
+    can = True
+    if rtype != 'CNAME':
+        try:
+            can = ipaddress.ip_address(value.strip()).is_global
+        except ValueError:
+            can = False
+    auto = name in webnames and (rtype == 'CNAME' or value.strip() in ips)
+    mode = (overrides.get(domain) or {}).get('%s %s' % (name, rtype), 'auto')
+    proxied = (mode == 'yes') if mode in ('yes', 'no') else auto
+    return bool(proxied and can), mode, can
+
+
 def wanted(zone, domains, webnames, ips):
     """The records Cloudflare's zone should have, from Hestia: (records, skipped)."""
     out, skipped, seen = [], [], set()
+    overrides = read_proxy()
     for domain in members(zone, domains):
         info = domains[domain]
         if info.get('SUSPENDED') == 'yes':
@@ -393,10 +433,10 @@ def wanted(zone, domains, webnames, ips):
                     continue  # Cloudflare answers for the zone itself; a subdomain zone's would delegate it away
                 if rtype in ('A', 'AAAA'):
                     rec['content'] = value.strip()
-                    rec['proxied'] = name in webnames and value.strip() in ips
+                    rec['proxied'] = proxy_state(domain, name, rtype, value, webnames, ips, overrides)[0]
                 elif rtype == 'CNAME':
                     rec['content'] = _fq(value, domain)
-                    rec['proxied'] = name in webnames
+                    rec['proxied'] = proxy_state(domain, name, rtype, value, webnames, ips, overrides)[0]
                 elif rtype in ('MX', 'NS', 'PTR'):
                     rec['content'] = _fq(value, domain)
                     if rtype == 'MX':
@@ -487,6 +527,8 @@ def fingerprint(zone, domains, webnames, ips):
         h.update(domains[d].get('SUSPENDED', '').encode())
     h.update(','.join(sorted(n for n in webnames if n == zone or n.endswith('.' + zone))).encode())
     h.update(','.join(sorted(ips)).encode())
+    overrides = read_proxy()
+    h.update(json.dumps({d: overrides.get(d) for d in members(zone, domains)}, sort_keys=True).encode())
     return h.hexdigest()
 
 

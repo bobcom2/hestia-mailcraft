@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: list whether each DNS record of a domain is proxied through Cloudflare
+# options: USER DOMAIN [FORMAT]
+#
+# example: v-list-cloudflare-proxy alice example.com json
+#
+# This function lists, for a DNS domain of USER whose zone is copied to Cloudflare, each A, AAAA and
+# CNAME record by its ID: PROXIED (yes or no, as Cloudflare gets it), MODE (yes or no set by hand on
+# the DNS records page, or auto: a website of this server pointing at this server is proxied) and CAN
+# (no for an address Cloudflare can't proxy, a private one). Nothing when the zone isn't copied there.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+if len(sys.argv) < 3:
+    print('Usage: v-list-cloudflare-proxy USER DOMAIN [FORMAT]')
+    sys.exit(cf.E_ARGS)
+user, domain = sys.argv[1], sys.argv[2].strip().lower().rstrip('.')
+domains = cf.dns_domains()
+out = {}
+if domain in domains and domains[domain]['USER'] == user:
+    zone = cf.zone_of(domain, domains)
+    entry = cf.read_zones().get(zone)
+    if entry:
+        webnames, ips, overrides = cf.web_names(entry.get('OWNER')), cf.server_ips(), cf.read_proxy()
+        for r in cf.records_of(user, domain):
+            rtype = r.get('TYPE', '').upper()
+            if rtype not in ('A', 'AAAA', 'CNAME'):
+                continue
+            name = domain if r.get('RECORD') in ('@', '') else ('%s.%s' % (r['RECORD'], domain)).lower()
+            proxied, mode, can = cf.proxy_state(domain, name, rtype, r.get('VALUE', ''), webnames, ips, overrides)
+            out[r.get('ID')] = {'PROXIED': 'yes' if proxied else 'no', 'MODE': mode, 'CAN': 'yes' if can else 'no',
+                                'ZONE': zone, 'STATUS': entry.get('STATUS', '')}
+if len(sys.argv) > 3 and sys.argv[3] == 'json':
+    print(json.dumps(out, indent=4))
+else:
+    for k, v in out.items():
+        print('%s %s %s' % (k, v['PROXIED'], v['MODE']))

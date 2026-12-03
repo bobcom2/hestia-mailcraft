@@ -70,6 +70,9 @@ STEPS = [
     ('10-user-alerts.py', 'web/edit/user/index.php', 'v-change-user-alerts ',
      ['web/edit/user/index.php', 'web/templates/pages/edit_user.php'],
      'the Email alerts settings of the Edit User page', None),
+    ('11-dns-cloudflare.py', 'web/templates/pages/list_dns_rec.php', 'cf_proxy',
+     ['web/list/dns/index.php', 'web/templates/pages/list_dns_rec.php'],
+     'the Cloudflare proxy switch of the DNS records page', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it

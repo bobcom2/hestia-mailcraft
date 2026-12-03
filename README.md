@@ -77,6 +77,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-list-crowdsec-blocklists`, `v-add-crowdsec-blocklist`, `v-delete-crowdsec-blocklist`, `v-update-crowdsec-blocklists` | The blocklists the firewall applies, and your own lists (refreshed every 6 hours, cron) |
 | `v-change-sys-cloudflare`, `v-list-sys-cloudflare` | The server's Cloudflare API token (read from a file, then deleted), automatic mode, its users, names kept DNS only |
 | `v-change-user-cloudflare`, `v-list-user-cloudflare` | A user's own Cloudflare token, for that user's DNS domains only, and their automatic mode |
+| `v-list-cloudflare-proxy`, `v-change-cloudflare-proxy` | Whether each A, AAAA and CNAME record of a domain on Cloudflare is proxied, and set it (yes, no or auto); the cloud switch of the DNS records page |
 | `v-add-cloudflare-zone`, `v-delete-cloudflare-zone`, `v-list-cloudflare-zones`, `v-update-cloudflare-zones` | Put a DNS zone on Cloudflare, stop copying it, list the zones and where their nameservers point, keep them in step (every 5 minutes, cron) |
 | `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
 | `v-list-web-firewall`, `v-add-web-firewall-rule`, `v-delete-web-firewall-rule`, `v-rebuild-web-firewall` | A user's block and allow lists per web domain, applied in nginx |
@@ -191,6 +192,11 @@ nameservers point now).
   someone adds here without owning it never reaches the account.
 - **Subdomains** that are DNS domains of their own go into their parent's zone (Cloudflare's plans below
   Enterprise take whole domains), and only when the same user owns both.
+- **Proxy per record:** on HestiaCP's DNS records page, each A, AAAA and CNAME record of a domain on
+  Cloudflare has a cloud switch (orange: proxied, grey: DNS only) and proxied records show a cloud beside
+  their value. A click sets it and copies the zone to Cloudflare at once; the setting follows the record's
+  name and type, so it stays when the value is edited, and is kept only where it differs from the
+  automatic rule. Addresses Cloudflare can't proxy (private ones) get no switch.
 - **Keep DNS only:** names that are websites here but also serve something Cloudflare's proxy won't pass
   (a game server, say).
 - A zone whose DNS domain is deleted from HestiaCP, or that is no longer copied, stays at Cloudflare as

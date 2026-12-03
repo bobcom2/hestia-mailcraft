@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+# info: proxy a DNS record through Cloudflare, or not
+# options: USER DOMAIN RECORD_ID yes|no|auto
+#
+# example: v-change-cloudflare-proxy alice example.com 10 no
+#
+# This function sets whether an A, AAAA or CNAME record of USER's DNS domain is proxied through
+# Cloudflare (yes), DNS only (no), or as by default (auto: a website of this server pointing at this
+# server is proxied), and copies the zone to Cloudflare at once. The setting follows the record's
+# name and type, so it stays when the record's value is edited. Only for a domain whose zone is
+# copied to Cloudflare.
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+
+def main(argv):
+    if len(argv) < 4 or argv[3] not in ('yes', 'no', 'auto'):
+        raise cf.Fail(cf.E_ARGS, 'Usage: v-change-cloudflare-proxy USER DOMAIN RECORD_ID yes|no|auto')
+    user, domain, rid, mode = argv[0], argv[1].strip().lower().rstrip('.'), argv[2], argv[3]
+    domains = cf.dns_domains()
+    if domain not in domains or domains[domain]['USER'] != user:
+        raise cf.Fail(cf.E_NOTEXIST, '%s is not a DNS domain of %s' % (domain, user))
+    rec = next((r for r in cf.records_of(user, domain) if r.get('ID') == rid), None)
+    if not rec:
+        raise cf.Fail(cf.E_NOTEXIST, 'record %s does not exist' % rid)
+    rtype = rec.get('TYPE', '').upper()
+    if rtype not in ('A', 'AAAA', 'CNAME'):
+        raise cf.Fail(cf.E_INVALID, 'only A, AAAA and CNAME records can go through Cloudflare\'s proxy')
+    zone = cf.zone_of(domain, domains)
+    name = domain if rec.get('RECORD') in ('@', '') else ('%s.%s' % (rec['RECORD'], domain)).lower()
+    with cf.State() as st:
+        entry = st.zones.get(zone)
+        if not entry:
+            raise cf.Fail(cf.E_NOTEXIST, '%s is not on Cloudflare' % zone)
+        webnames, ips = cf.web_names(entry.get('OWNER')), cf.server_ips()
+        overrides = cf.read_proxy()
+        # "yes" or "no" is kept only where it differs from what auto would give
+        auto = cf.proxy_state(domain, name, rtype, rec.get('VALUE', ''), webnames, ips, {})[0]
+        keyname = '%s %s' % (name, rtype)
+        mine = overrides.setdefault(domain, {})
+        if mode == 'auto' or (mode == 'yes') == auto:
+            mine.pop(keyname, None)
+        else:
+            mine[keyname] = mode
+        if not mine:
+            overrides.pop(domain, None)
+        proxied, _, can = cf.proxy_state(domain, name, rtype, rec.get('VALUE', ''), webnames, ips, overrides)
+        if mode == 'yes' and not can:
+            raise cf.Fail(cf.E_INVALID, '%s points at a private address: Cloudflare can\'t proxy it' % name)
+        cf.write_proxy(overrides)
+        tok, _ = cf.entry_token(entry)
+        try:
+            cf.sync(tok, zone, entry, domains, webnames, ips)
+            entry['FINGERPRINT'] = cf.fingerprint(zone, domains, webnames, ips)
+        except cf.Fail as e:
+            entry['ERROR'] = str(e)[:300]
+            st.save()
+            raise
+        st.save()
+    cf.log_action('Cloudflare: %s %s %s.' % (name, rtype, 'proxied' if proxied else 'DNS only'))
+    print('proxied' if proxied else 'dns-only')
+
+
+try:
+    main(sys.argv[1:])
+except cf.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
