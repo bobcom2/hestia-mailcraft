@@ -459,8 +459,9 @@ def hestia_ns(zone, domains):
 
 def delegation(zone, domains, public=None, cf_ns=None):
     """Where the zone's nameservers point now: "here" (this server's, as Hestia's zone names
-    them), "cloudflare" (the ones Cloudflare gave this zone, or any of Cloudflare's), "elsewhere"
-    or "none". Only a domain's owner can point it here: a domain that isn't (someone else's,
+    them), "cloudflare" (the ones Cloudflare gave this zone, or any of Cloudflare's), "mixed"
+    (Cloudflare's beside others: resolvers then ask either, and get different answers),
+    "elsewhere" or "none". Only a domain's owner can point it here: a domain that isn't (someone else's,
     added on this server) is never put on Cloudflare by itself."""
     public = public_ns(zone) if public is None else public
     if not public:
@@ -468,8 +469,11 @@ def delegation(zone, domains, public=None, cf_ns=None):
     ours = set(hestia_ns(zone, domains))
     if ours and set(public) <= ours:
         return 'here'
-    if (cf_ns and set(public) <= {n.lower() for n in cf_ns}) or all(n.endswith('.ns.cloudflare.com') for n in public):
+    is_cf = [n.endswith('.ns.cloudflare.com') or n in {x.lower() for x in (cf_ns or [])} for n in public]
+    if all(is_cf):
         return 'cloudflare'
+    if any(is_cf):
+        return 'mixed'
     return 'elsewhere'
 
 

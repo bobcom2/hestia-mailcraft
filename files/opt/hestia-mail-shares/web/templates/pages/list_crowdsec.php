@@ -1177,6 +1177,7 @@ function cs_alert_row($a, $ban_action) {
 				$cf_points_text = [
 					"here" => _("Nameservers: this server"),
 					"cloudflare" => _("Nameservers: Cloudflare"),
+					"mixed" => sprintf(_("Nameservers: Cloudflare's, and also %s: remove that at the registrar, or visitors get either answer"), implode(", ", array_filter($cf_now_ns, fn($n) => !str_ends_with($n, ".ns.cloudflare.com")))),
 					"elsewhere" => sprintf(_("Nameservers elsewhere (%s): maybe not hosted here"), implode(", ", array_slice($cf_now_ns, 0, 2))),
 					"none" => _("No nameservers answer for it"),
 				][$cf_points] ?? "";
@@ -1190,7 +1191,7 @@ function cs_alert_row($a, $ban_action) {
 					</div>
 					<div class="cs-alert-meta">
 						<?php if ($cf_points_text !== "") { ?>
-							<span<?= in_array($cf_points, ["elsewhere", "none"], true) ? ' class="icon-orange"' : "" ?> style="white-space:normal"><i class="fas fa-server icon-dim"></i><?= tohtml($cf_points_text) ?></span>
+							<span<?= in_array($cf_points, ["elsewhere", "none", "mixed"], true) ? ' class="icon-orange"' : "" ?> style="white-space:normal"><i class="fas fa-server icon-dim"></i><?= tohtml($cf_points_text) ?></span>
 						<?php } ?>
 						<?php if ($cf_linked) { ?>
 							<?php if ($cf_status !== "active" && !empty($cf_ns)) { ?>
@@ -1207,7 +1208,7 @@ function cs_alert_row($a, $ban_action) {
 						<?php if (!$cf_linked) { ?>
 							<span class="cs-status"><?= tohtml(_("Not on Cloudflare")) ?></span>
 							<?php if ($cf_has_token && cs_str($z["IN_HESTIA"] ?? "") === "yes") { ?>
-								<?= $cf_post("cloudflare_link", (string) $cf_zone, _("Put on Cloudflare"), "fa-cloud-arrow-up icon-orange", ($cf_points === "here" || $cf_points === "cloudflare" ? "" : sprintf(_("%s doesn't point at this server: it may be someone else's domain. "), (string) $cf_zone)) . sprintf(_("Copy %s to your Cloudflare account? Nothing changes for visitors until its nameservers at the registrar are Cloudflare's (records already in a zone there that differ are kept)."), (string) $cf_zone)) ?>
+								<?= $cf_post("cloudflare_link", (string) $cf_zone, _("Put on Cloudflare"), "fa-cloud-arrow-up icon-orange", (in_array($cf_points, ["here", "cloudflare", "mixed"], true) ? "" : sprintf(_("%s doesn't point at this server: it may be someone else's domain. "), (string) $cf_zone)) . sprintf(_("Copy %s to your Cloudflare account? Nothing changes for visitors until its nameservers at the registrar are Cloudflare's (records already in a zone there that differ are kept)."), (string) $cf_zone)) ?>
 							<?php } ?>
 						<?php } else { ?>
 							<span class="cs-status <?= $cf_status === "active" ? "is-ok" : "" ?>"><i class="fas <?= $cf_status === "active" ? "fa-circle-check" : "fa-hourglass-half" ?>"></i> <?= tohtml($cf_status === "active" ? _("Through Cloudflare") : _("Waiting for nameservers")) ?></span>
