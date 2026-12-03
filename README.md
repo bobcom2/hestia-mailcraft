@@ -1,5 +1,12 @@
 # MailCraft webmail and mailbox sharing for HestiaCP: install kit
 
+> **Not an official HestiaCP or MailCraft project.** This kit holds modified versions of
+> [HestiaCP](https://github.com/hestiacp/hestiacp) 1.10.10 files, of
+> [MailCraft](https://github.com/UCSLabs/mailcraft) 0.15.0 (built) and of a JMAP-to-IMAP proxy, changed
+> since 29 November 2026 (each change is dated in the commit history). The kit is released, like
+> HestiaCP, under the GNU General Public License version 3 (`LICENSE`); MailCraft and the proxy keep
+> their own licences (MIT or Apache-2.0, and MIT). See [What is in here, and whose it is](#what-is-in-here-and-whose-it-is).
+
 Everything needed to put this on a HestiaCP mail server, ready to copy over and install:
 
 - **MailCraft as a webmail client** of the panel: pick it for a mail domain and `webmail.<domain>`
