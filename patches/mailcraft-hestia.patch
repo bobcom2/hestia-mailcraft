@@ -478,6 +478,92 @@ index dc53c1ce2..72b25a41c 100644
  }
  
  /// Whether the folder pane offers All Accounts: two mailboxes at least (accounts, or an account
+diff --git a/crates/html/src/blocks.rs b/crates/html/src/blocks.rs
+index 48ece5b58..efc7ce6ec 100644
+--- a/crates/html/src/blocks.rs
++++ b/crates/html/src/blocks.rs
+@@ -2053,9 +2053,10 @@ impl Builder {
+     }
+ 
+     /// Text or a picture outside every cell of a table that only a stray `<tr>` or `<td>` started
+-    /// ends that table: it comes after it, not before.
++    /// ends that table: it comes after it, not before. Never under hidden content: closing the
++    /// table there would close what hides it too, and show what it hides.
+     fn settle(&mut self) {
+-        if self.implied == 0 {
++        if self.implied == 0 || self.hidden > 0 || self.template > 0 {
+             return;
+         }
+         let mut target = None;
+@@ -2605,6 +2606,8 @@ impl Builder {
+         let source = if self.frames.len() < MAX_TABLE_DEPTH { self.bg_source(tag, &css, true) } else { None };
+         // (Decoded when the table is made, if it stays: [`Builder::end_table`].)
+         let bg_picture = Self::bg_pending(source, &css);
++        // (A table after a stray cell ends the table that cell started, as text there does.)
++        self.settle();
+         let build = TableBuild {
+             rows: Vec::new(),
+             row_group_start: 0,
+@@ -3291,6 +3294,11 @@ impl Builder {
+                 bg_picture,
+             }),
+         };
++        // (A box after a stray cell ends the table that cell started, as text there does: it
++        // comes after that table, not before it.)
++        if boxed {
++            self.settle();
++        }
+         if margin_above {
+             self.want_space(1);
+         }
+diff --git a/crates/html/src/quote/shown_tests.rs b/crates/html/src/quote/shown_tests.rs
+index f38c31657..d9044d04b 100644
+--- a/crates/html/src/quote/shown_tests.rs
++++ b/crates/html/src/quote/shown_tests.rs
+@@ -488,6 +488,43 @@ fn only_the_pictures_the_pane_drew_are_carried() {
+     assert!(!carried.contains("SUMMARY") && !carried.contains("ABBR"), "{carried}");
+ }
+ 
++/// A picture in a stray cell, then one in a box or a table after it: the pane draws them in the
++/// order they were written, as the quote carries them; a box or a table there ends the table the
++/// stray cell started, as text does (the first case is one proptest found).
++#[test]
++fn a_quote_keeps_the_order_the_pane_drew_its_pictures_in() {
++    let (e, f) = ("<img src=\"https://p.example/e.png\" alt=\"E\">", "<img src=\"https://p.example/f.png\" alt=\"F\">");
++    for html in [
++        format!("<td>{e}</td><div style=\"background-image:url(data:image/png;base64,AAAA)\"><img class=t{}", &f[4..]),
++        format!("<td>{e}</td><div style=\"background:#f00\">{f}</div>"),
++        format!("<td>{e}</td><table><tr><td>{f}</td></tr></table>"),
++        format!("<table><tr><td>{e}</td></tr><div style=\"background:#f00\">{f}</div></table>"),
++    ] {
++        assert_pictures_within(&html, &[Env::for_pane(1.0, false)]);
++        assert_pictures_within(&html, &[]);
++    }
++}
++
++/// What is hidden after a stray cell stays hidden: a table, a box, text or a picture inside it
++/// doesn't end the hidden element along with the table the stray cell started.
++#[test]
++fn hidden_content_after_a_stray_cell_stays_hidden() {
++    for hide in ["<div hidden>", "<div style=\"display:none\">"] {
++        for inner in [
++            "<table><tr><td>SECRET</td></tr></table>",
++            "<div style=\"background:#f00\">SECRET</div>",
++            "SECRET",
++            "<img src=\"https://img.example/x.png\" alt=\"SECRET\">",
++        ] {
++            let html = format!("<td>A</td>{hide}{inner}</div><p>B</p>");
++            assert_eq!(shown(&html), "AB", "{html}");
++            for q in quoted(&html) {
++                assert!(!q.contains("SECRET") && !q.contains('S'), "{html}: {q}");
++            }
++        }
++    }
++}
++
+ /// Text of a size the reading pane shows (a percentage under a large parent) is quoted.
+ #[test]
+ fn text_the_pane_shows_at_its_largest_size_is_quoted() {
 diff --git a/crates/i18n/po/cs.po b/crates/i18n/po/cs.po
 index f1d058317..314784edf 100644
 --- a/crates/i18n/po/cs.po
@@ -3046,3 +3132,10 @@ index 000000000..8ebc24d7e
 +        json!({"status": "error", "message": "Folders are shared from MailCraft in the browser, on a server that offers it"})
 +    }
 +}
+diff --git a/packaging/release-notes.d/fixes/2291.md b/packaging/release-notes.d/fixes/2291.md
+new file mode 100644
+index 000000000..231e9c891
+--- /dev/null
++++ b/packaging/release-notes.d/fixes/2291.md
+@@ -0,0 +1 @@
++- A message whose HTML has a table cell outside any table, then a shaded block or a table, now shows in the order it was written; the block used to appear above the cell ([#2291](https://github.com/UCSLabs/mailcraft/pull/2291)).

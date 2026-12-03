@@ -292,7 +292,7 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
 | Path | What | Licence |
 | --- | --- | --- |
 | `install.sh`, `crowdsec.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
-| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
+| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`, plus its later SEC-1 display fix) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 

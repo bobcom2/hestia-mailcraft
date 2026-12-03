@@ -14,7 +14,7 @@
 import init, * as bindings from './mailcraft-web-4affc4373817a2aa.js';
 await window.mailcraftSignedIn;
 
-const wasm = await init({ module_or_path: './mailcraft-web-67227d63a6789fb2_bg.wasm' });
+const wasm = await init({ module_or_path: './mailcraft-web-d2ab2c5e23b3b693_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -35,7 +35,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       #mailcraft_loading { color: #aaa; }
     }
   </style>
-<link rel="modulepreload" href="./mailcraft-web-4affc4373817a2aa.js" crossorigin="anonymous" integrity="sha384-khCYZWpI2pLurUnwzEgGMG5bLUoFs9jbCY0g3HK8599I2JsenibUBZ8urMp6syAP"><link rel="preload" href="./mailcraft-web-67227d63a6789fb2_bg.wasm" crossorigin="anonymous" integrity="sha384-46Bpq+M9BU1YdhC3anyTgSWPW5Yl2gajV9YFf4WJF0zEvlstMQMbGBtAeh/jixZi" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./mailcraft-web-4affc4373817a2aa.js" crossorigin="anonymous" integrity="sha384-khCYZWpI2pLurUnwzEgGMG5bLUoFs9jbCY0g3HK8599I2JsenibUBZ8urMp6syAP"><link rel="preload" href="./mailcraft-web-d2ab2c5e23b3b693_bg.wasm" crossorigin="anonymous" integrity="sha384-X02z7xb9vkRrbjnbZaSZ27RvFObq+OdZQILQ8EwIPJAGQS/j3DY8XjOYLbKnXchY" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="mailcraft_canvas"></canvas>
   <div id="mailcraft_loading">Loading MailCraft&hellip;</div>
