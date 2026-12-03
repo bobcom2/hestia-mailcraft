@@ -7,7 +7,7 @@
 # This function lists, for a DNS domain of USER whose zone is copied to Cloudflare, each A, AAAA and
 # CNAME record by its ID: PROXIED (yes or no, as Cloudflare gets it), MODE (yes or no set by hand on
 # the DNS records page, or auto: a website of this server pointing at this server is proxied) and CAN
-# (no for an address Cloudflare can't proxy, a private one). Nothing when the zone isn't copied there.
+# (no for an address Cloudflare can't proxy, a private one) and AUTO (what auto would give). Nothing when the zone isn't copied there.
 import json
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
@@ -30,7 +30,9 @@ if domain in domains and domains[domain]['USER'] == user:
                 continue
             name = domain if r.get('RECORD') in ('@', '') else ('%s.%s' % (r['RECORD'], domain)).lower()
             proxied, mode, can = cf.proxy_state(domain, name, rtype, r.get('VALUE', ''), webnames, ips, overrides)
+            auto = cf.proxy_state(domain, name, rtype, r.get('VALUE', ''), webnames, ips, {})[0]
             out[r.get('ID')] = {'PROXIED': 'yes' if proxied else 'no', 'MODE': mode, 'CAN': 'yes' if can else 'no',
+                                'AUTO': 'yes' if auto else 'no',
                                 'ZONE': zone, 'STATUS': entry.get('STATUS', '')}
 if len(sys.argv) > 3 and sys.argv[3] == 'json':
     print(json.dumps(out, indent=4))

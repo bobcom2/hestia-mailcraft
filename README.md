@@ -196,7 +196,9 @@ nameservers point now).
   Cloudflare has a cloud switch (orange: proxied, grey: DNS only) and proxied records show a cloud beside
   their value. A click sets it and copies the zone to Cloudflare at once; the setting follows the record's
   name and type, so it stays when the value is edited, and is kept only where it differs from the
-  automatic rule. Addresses Cloudflare can't proxy (private ones) get no switch.
+  automatic rule (and dropped when the record is deleted). The Edit DNS Record page has the same choice
+  (automatic, proxied, DNS only), applied when the record is saved. Addresses Cloudflare can't proxy
+  (private ones) get no switch.
 - **Keep DNS only:** names that are websites here but also serve something Cloudflare's proxy won't pass
   (a game server, say).
 - A zone whose DNS domain is deleted from HestiaCP, or that is no longer copied, stays at Cloudflare as

@@ -532,8 +532,32 @@ def fingerprint(zone, domains, webnames, ips):
     return h.hexdigest()
 
 
+def prune_proxy(zone, domains):
+    """Drop proxy settings of records that are gone (a new record of the same name and type
+    would take them on otherwise)."""
+    overrides = read_proxy()
+    changed = False
+    for d in members(zone, domains):
+        if d not in overrides:
+            continue
+        try:
+            recs = records_of(domains[d]['USER'], d)
+        except OSError:
+            continue
+        have = {'%s %s' % (d if r.get('RECORD') in ('@', '') else ('%s.%s' % (r['RECORD'], d)).lower(), r.get('TYPE', '').upper()) for r in recs}
+        for k in [k for k in overrides[d] if k not in have]:
+            del overrides[d][k]
+            changed = True
+        if not overrides[d]:
+            del overrides[d]
+            changed = True
+    if changed:
+        write_proxy(overrides)
+
+
 def sync(tok, zone, entry, domains, webnames, ips):
     """Make Cloudflare's zone hold Hestia's records. Updates entry; says what it did."""
+    prune_proxy(zone, domains)
     want, skipped = wanted(zone, domains, webnames, ips)
     have = api_all(tok, '/zones/%s/dns_records' % entry['ZONE_ID'])
     mine = [r for r in have if (r.get('comment') or '') == TAG]
