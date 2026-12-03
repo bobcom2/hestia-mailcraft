@@ -55,6 +55,10 @@ def main(argv):
             except OSError:
                 pass
         os.unlink(ap.conf_path(user, domain))
+    try:
+        os.unlink('%s/%s.lock' % (ap.conf_dir(user), domain))
+    except OSError:
+        pass
     ap.log_action(user, 'Web app of %s deleted (its files are kept).' % domain)
 
 
