@@ -538,10 +538,21 @@ def apps():
                 continue
             try:
                 ap.write_service(user, domain, app)
-                ap.write_include(user, domain, app['PORT'])
                 say(f'put back the service of the web app of {domain} ({user})')
             except Exception as e:  # noqa: BLE001 - one app failing doesn't stop the others
                 once('app' + user + domain + str(e), f'the web app of {domain} ({user}) could not be put back: {e}')
+        # Its routing: the port include (the whole domain) or the paths' locations (ROUTE paths)
+        wanted = ap.route_paths(user, domain) if app.get('ROUTE') == 'paths' else [ap.include_path(user, domain)]
+        if not all(os.path.exists(p) for p in wanted):
+            if STATUS:
+                say(f'MISSING  the routing of the web app of {domain} ({user})')
+                continue
+            try:
+                ap.write_routes(user, domain, app)
+                ap.reload_proxy()
+                say(f'put back the routing of the web app of {domain} ({user})')
+            except Exception as e:  # noqa: BLE001
+                once('route' + user + domain + str(e), f'the routing of the web app of {domain} ({user}) could not be put back: {e}')
 
 
 def crowdsec_blocklists():

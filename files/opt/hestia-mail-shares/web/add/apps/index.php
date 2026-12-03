@@ -41,7 +41,7 @@ if (in_array($action, ["create", "settings", "env", "state", "deploy", "delete"]
 		sprintf(_("The app of %s has been made. Put its files in its folder (or set its Git repository), then Deploy."), $v_domain));
 } elseif ($action === "settings") {
 	$kv = [];
-	foreach (["VERSION", "ROOT", "START", "INSTALL", "BUILD", "MEMORY", "GIT_URL", "GIT_BRANCH"] as $k) {
+	foreach (["VERSION", "ROOT", "START", "INSTALL", "BUILD", "MEMORY", "GIT_URL", "GIT_BRANCH", "ROUTE", "PATHS"] as $k) {
 		if (isset($_POST["v_" . strtolower($k)])) {
 			$val = trim((string) $_POST["v_" . strtolower($k)]);
 			if ($k === "INSTALL" && $val === "custom") {

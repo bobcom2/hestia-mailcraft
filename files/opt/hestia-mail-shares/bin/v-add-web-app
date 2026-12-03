@@ -1,17 +1,20 @@
 #!/usr/bin/python3
 # info: run a Node.js, Python or other app behind a web domain
-# options: USER DOMAIN RUNTIME [VERSION] [ROOT] [START]
+# options: USER DOMAIN RUNTIME [VERSION] [ROOT] [START] [PATHS]
 #
 # example: v-add-web-app alice example.com node 22
 # example: v-add-web-app alice api.example.com python 3.11 /home/alice/web/api.example.com/app 'uvicorn main:app --host 127.0.0.1 --port $PORT'
+# example: v-add-web-app alice example.com python system /home/alice/web/example.com/private/api 'uvicorn server:app --port $PORT' '/api/ =/sitemap.xml'
 #
 # This function makes the app of a web domain: RUNTIME node, python or custom; VERSION of Node.js or
 # Python (system by default; v-list-sys-runtimes); ROOT, its folder (default
 # /home/USER/web/DOMAIN/app, made when missing); START, the command that starts it (default
 # "npm start", "python app.py", or for custom what must be given). The app gets a free local port
 # ($PORT, with HOST=127.0.0.1), runs as USER as its own service (hestia-app-USER-DOMAIN), and the
-# domain's proxy template becomes hestia-app, which sends visitors to it. It is not started until it
-# is deployed (v-deploy-web-app) or started (v-change-web-app-state).
+# domain's proxy template becomes hestia-app, which sends visitors to it. With PATHS (prefixes like
+# /api/ and exact paths like =/sellers.json) only those go to the app, and the domain keeps its
+# template and site for the rest (ROUTE paths). It is not started until it is deployed
+# (v-deploy-web-app) or started (v-change-web-app-state).
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
@@ -33,7 +36,7 @@ DEFAULT_START = {'node': 'npm start', 'python': 'python app.py'}
 
 def main(argv):
     if len(argv) < 3:
-        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-web-app USER DOMAIN RUNTIME [VERSION] [ROOT] [START]')
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-web-app USER DOMAIN RUNTIME [VERSION] [ROOT] [START] [PATHS]')
     user, runtime = argv[0], argv[2]
     domain, info = ap.check_domain(user, argv[1])
     if runtime not in ('node', 'python', 'custom'):
@@ -45,6 +48,7 @@ def main(argv):
     if not start:
         raise ap.Fail(ap.E_INVALID, 'say the command that starts the app')
     start = ap.check_setting(user, 'START', start)
+    paths = ap.check_setting(user, 'PATHS', argv[6]) if len(argv) > 6 and argv[6].strip() else ''
     if ap.read_app(user, domain):
         raise ap.Fail(ap.E_EXISTS, '%s has an app already' % domain)
     with ap.Lock(user, domain):
@@ -54,15 +58,16 @@ def main(argv):
             os.chown(root, uid, uid)
         app = {'RUNTIME': runtime, 'VERSION': version, 'ROOT': root, 'START': start, 'INSTALL': 'auto', 'BUILD': '',
                'MEMORY': '512', 'GIT_URL': '', 'GIT_BRANCH': 'main', 'PORT': str(ap.free_port()),
-               'PROXY_BEFORE': info.get('PROXY', 'default') or 'default', 'CREATED': str(int(ap.time.time()))}
+               'PROXY_BEFORE': info.get('PROXY', 'default') or 'default', 'CREATED': str(int(ap.time.time())),
+               'ROUTE': 'paths' if paths else 'all', 'PATHS': paths}
         ap.write_app(user, domain, app)
         if not os.path.exists(ap.env_path(user, domain)):
             ap._write(ap.env_path(user, domain), '', 0o600)
         ap.write_service(user, domain, app)
         ap.systemctl('enable', ap.unit_name(user, domain))
-        ap.write_include(user, domain, app['PORT'])
         ap.sync_firewall()
-        ap.proxy_template(user, domain, ap.TEMPLATE)
+        ap.apply_route(user, domain, app)
+        ap.write_app(user, domain, app)
     ap.log_action(user, 'Web app added to %s (%s, port %s).' % (domain, runtime, app['PORT']))
     print(app['PORT'])
 

@@ -50,10 +50,13 @@ def main(argv):
                     ap.proxy_template(user, domain, before if before != ap.TEMPLATE else 'default')
                 except ap.Fail:
                     ap.proxy_template(user, domain, 'default')
-            try:
-                os.unlink(ap.include_path(user, domain))
-            except OSError:
-                pass
+            for p in [ap.include_path(user, domain)] + ap.route_paths(user, domain):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+            if app.get('ROUTE') == 'paths':
+                ap.reload_proxy()
         os.unlink(ap.conf_path(user, domain))
         ap.sync_firewall()
     try:

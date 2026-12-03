@@ -7,7 +7,9 @@
 # This function changes settings of a web domain's app: VERSION (of its runtime), ROOT (its folder),
 # START (the command that starts it), INSTALL (auto, none, or a command), BUILD (a command run after
 # installing, when deploying; empty for none), MEMORY (MB), GIT_URL and GIT_BRANCH (what deploying
-# pulls). The service is written again, and restarted when it was running.
+# pulls), ROUTE (all: the whole domain goes to the app; paths: only PATHS do, the rest stays the
+# domain's own site) and PATHS (prefixes like /api/, exact paths like =/sellers.json, separated by
+# spaces). The service is written again, and restarted when it was running.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
@@ -34,6 +36,7 @@ def main(argv):
         app = ap.read_app(user, domain)
         if not app:
             raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+        route_before = (app.get('ROUTE', 'all'), app.get('PATHS', ''))
         for kv in argv[2:]:
             if '=' not in kv:
                 raise ap.Fail(ap.E_INVALID, 'not KEY=VALUE: %s' % kv)
@@ -44,6 +47,11 @@ def main(argv):
                 v = v or 'system'
                 ap.check_version(app['RUNTIME'], v)
             app[k] = ap.check_setting(user, k, v)
+        app.setdefault('ROUTE', 'all')
+        if app['ROUTE'] == 'paths' and not app.get('PATHS'):
+            raise ap.Fail(ap.E_INVALID, 'ROUTE paths needs PATHS (like PATHS="/api/ =/sellers.json")')
+        if (app['ROUTE'], app.get('PATHS', '')) != route_before:
+            ap.apply_route(user, domain, app)
         ap.write_app(user, domain, app)
         ap.write_service(user, domain, app)
         if ap.status(user, domain)['STATE'] in ('active', 'activating', 'reloading'):

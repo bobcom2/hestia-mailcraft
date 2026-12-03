@@ -303,11 +303,18 @@ def _unit_path(path):
 
 
 def _write(path, text, mode):
-    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    # Some of these files are in a folder the user owns (conf/web/DOMAIN): never through a link
+    # planted there, and the file itself replaced, not followed
+    tmp = path + '.new'
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    os.fchmod(fd, mode)
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(text)
-    os.chmod(path + '.new', mode)
-    os.replace(path + '.new', path)
+    os.replace(tmp, path)
 
 
 def systemctl(*args, check=False):
@@ -390,6 +397,109 @@ def proxy_template(user, domain, name):
         raise Fail(E_CONNECT, 'the proxy template %s could not be set: %s' % (name, (r.stdout + r.stderr).strip()[:200]))
 
 
+# Routing: the whole domain to the app (ROUTE all: the hestia-app template), or only listed paths
+# (ROUTE paths: the domain keeps its template and site; these nginx includes send the paths on)
+ROUTE_FILES = ('nginx.conf_hestia-app', 'nginx.ssl.conf_hestia-app')
+
+
+def check_paths(text):
+    """PATHS: prefixes (/api/) and exact paths (=/sellers.json), separated by spaces, commas or
+    new lines; at most 50. '/' alone is the whole domain (ROUTE all)."""
+    entries = [e for e in re.split(r'[\s,]+', text or '') if e]
+    if not entries:
+        raise Fail(E_INVALID, 'list at least one path (like /api/)')
+    if len(entries) > 50:
+        raise Fail(E_INVALID, 'at most 50 paths')
+    for e in entries:
+        if not re.fullmatch(r'=?/[A-Za-z0-9._~@+/-]*', e) or '//' in e or '/../' in e + '/':
+            raise Fail(E_INVALID, 'not a path: %s (a prefix like /api/, or =/exact/path)' % e)
+        if e == '/':
+            raise Fail(E_INVALID, '/ is the whole domain: route the whole domain to the app instead')
+    return ' '.join(dict.fromkeys(entries))
+
+
+def route_text(app):
+    lines = ['# HestiaCP web app (v-change-web-app ROUTE=paths): these paths go to the app on port %s;' % app['PORT'],
+             '# the rest of the domain is its own site. Written again from the app\'s settings.']
+    for e in app['PATHS'].split():
+        exact = e.startswith('=')
+        lines += ['location %s %s {' % ('=' if exact else '^~', e[1:] if exact else e),
+                  '\tproxy_pass         http://127.0.0.1:%d;' % int(app['PORT']),
+                  '\tproxy_http_version 1.1;',
+                  '\tproxy_set_header   Host              $host;',
+                  '\tproxy_set_header   X-Real-IP         $remote_addr;',
+                  '\tproxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;',
+                  '\tproxy_set_header   X-Forwarded-Proto $scheme;',
+                  '\tproxy_set_header   X-Forwarded-Host  $host;',
+                  '\tproxy_set_header   Upgrade           $http_upgrade;',
+                  '\tproxy_set_header   Connection        $http_connection;',
+                  '\tproxy_read_timeout 3600s;',
+                  '\tproxy_send_timeout 300s;',
+                  '}']
+    return '\n'.join(lines) + '\n'
+
+
+def route_paths(user, domain):
+    return [os.path.join(home(user), 'conf', 'web', domain, f) for f in ROUTE_FILES]
+
+
+def write_routes(user, domain, app):
+    """The app's routing files, as its settings say; nginx checked, put back as it was on refusal."""
+    paths_mode = app.get('ROUTE') == 'paths'
+    keep = {}
+    for p in route_paths(user, domain) + [include_path(user, domain)]:
+        try:
+            with open(p, encoding='utf-8') as f:
+                keep[p] = f.read()
+        except OSError:
+            keep[p] = None
+    if paths_mode:
+        for p in route_paths(user, domain):
+            _write(p, route_text(app), 0o644)
+            os.chown(p, 0, 0, follow_symlinks=False)
+        _remove(include_path(user, domain))
+    else:
+        write_include(user, domain, app['PORT'])
+        for p in route_paths(user, domain):
+            _remove(p)
+    r = subprocess.run(['nginx', '-t'], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        for p, text in keep.items():
+            if text is None:
+                _remove(p)
+            else:
+                _write(p, text, 0o644)
+        raise Fail(E_INVALID, 'nginx refused the routes, put back as they were: %s' % (r.stderr.strip().splitlines() or [''])[-1][:200])
+
+
+def _remove(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def reload_proxy():
+    subprocess.run([HESTIA + '/bin/v-restart-proxy', 'yes'], capture_output=True, timeout=120)
+
+
+def apply_route(user, domain, app):
+    """Routing, files and template, as the app's settings say (after it was made or changed)."""
+    write_routes(user, domain, app)
+    current = web_domains(user).get(domain, {}).get('PROXY', '')
+    if app.get('ROUTE') == 'paths':
+        if current == TEMPLATE:
+            before = app.get('PROXY_BEFORE') or 'default'
+            proxy_template(user, domain, before if before != TEMPLATE else 'default')
+        else:
+            reload_proxy()
+    elif current != TEMPLATE:
+        app['PROXY_BEFORE'] = current or 'default'
+        proxy_template(user, domain, TEMPLATE)
+    else:
+        reload_proxy()
+
+
 # ------------------------------------------------------------------ running as the user
 
 def as_user(user, app, argv, log, timeout=1800):
@@ -455,12 +565,17 @@ def check_root(user, root):
     return root
 
 
-SETTINGS = ('VERSION', 'ROOT', 'START', 'INSTALL', 'BUILD', 'MEMORY', 'GIT_URL', 'GIT_BRANCH')
+SETTINGS = ('VERSION', 'ROOT', 'START', 'INSTALL', 'BUILD', 'MEMORY', 'GIT_URL', 'GIT_BRANCH', 'ROUTE', 'PATHS')
 
 
 def check_setting(user, key, value):
     """A setting as given (the panel's form or the command line), checked; returns it as kept."""
     value = (value or '').strip()
+    if key == 'PATHS':
+        # (a list: one path a line is fine here)
+        if '\0' in value or len(value) > 4000:
+            raise Fail(E_INVALID, 'PATHS: at most 4000 characters')
+        return check_paths(value) if value else ''
     if '\n' in value or '\r' in value or '\0' in value or len(value) > 500:
         raise Fail(E_INVALID, '%s: one line, at most 500 characters' % key)
     if key == 'ROOT':
@@ -480,6 +595,10 @@ def check_setting(user, key, value):
     if key == 'GIT_BRANCH':
         if value and not re.fullmatch(r'[\w./-]{1,100}', value):
             raise Fail(E_INVALID, 'not a branch name: %s' % value)
+        return value
+    if key == 'ROUTE':
+        if value not in ('all', 'paths'):
+            raise Fail(E_INVALID, 'ROUTE is all (the whole domain) or paths (only the listed ones)')
         return value
     return value
 

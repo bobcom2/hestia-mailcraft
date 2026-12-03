@@ -167,7 +167,7 @@
 					</div>
 				</div>
 				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add app")) ?></button></div>
-				<p class="ap-hint"><?= tohtml(_("The domain's proxy template becomes hestia-app, which sends its visitors to the app (SSL and Let's Encrypt keep working). Removing the app gives the domain its template back.")) ?></p>
+				<p class="ap-hint"><?= tohtml(_("The domain's proxy template becomes hestia-app, which sends its visitors to the app (SSL and Let's Encrypt keep working). Removing the app gives the domain its template back. To send it only some paths (like /api/) and keep the site, choose that in the app's settings.")) ?></p>
 			</form>
 		</div>
 		<script>
@@ -284,6 +284,18 @@
 					<div>
 						<label class="form-label" for="ap_gb"><?= tohtml(_("Branch")) ?></label>
 						<input class="form-control" name="v_git_branch" id="ap_gb" value="<?= tohtml($ap_app["GIT_BRANCH"] ?? "main") ?>">
+					</div>
+					<div>
+						<?php $ap_route = ($ap_app["ROUTE"] ?? "all") === "paths" ? "paths" : "all"; ?>
+						<label class="form-label" for="ap_rt"><?= tohtml(_("What goes to the app")) ?></label>
+						<select class="form-select" name="v_route" id="ap_rt" onchange="document.getElementById('ap_pw').style.display=this.value==='paths'?'':'none'">
+							<option value="all"<?= $ap_route === "all" ? " selected" : "" ?>><?= tohtml(_("The whole domain")) ?></option>
+							<option value="paths"<?= $ap_route === "paths" ? " selected" : "" ?>><?= tohtml(_("Only the paths listed")) ?></option>
+						</select>
+						<div id="ap_pw" style="margin-top:6px;<?= $ap_route === "paths" ? "" : "display:none" ?>">
+							<textarea class="form-control" name="v_paths" id="ap_p" rows="4" spellcheck="false" placeholder="/api/&#10;=/sitemap.xml"><?= tohtml(str_replace(" ", "\n", $ap_app["PATHS"] ?? "")) ?></textarea>
+							<div class="ap-hint"><?= tohtml(_("One a line: /api/ is everything under it, =/file.json that path only. The rest stays the domain's own site and template.")) ?></div>
+						</div>
 					</div>
 				</div>
 				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>

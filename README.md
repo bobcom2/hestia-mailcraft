@@ -226,6 +226,11 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
   reachable from outside); the domain's proxy template becomes `hestia-app`, which sends its visitors
   there with SSL, Let's Encrypt, WebSockets and the domain's own nginx includes kept. Removing the app
   gives the domain its template back (its files stay).
+- **Only some paths** (the app's settings, or `ROUTE=paths PATHS="/api/ =/sellers.json"`): for a site
+  whose pages are static files and whose API is the app. The domain keeps its template and site; nginx
+  includes (`nginx.conf_hestia-app`, `nginx.ssl.conf_hestia-app`) send the listed prefixes (`/api/`) and
+  exact paths (`=/sellers.json`) to the app, WebSockets included. They are checked with `nginx -t` and put
+  back as they were if nginx refuses them.
 - **Deploy** (in the background, as the user, its output on the page): clone or pull the Git repository
   when one is set, install the dependencies (`npm ci`, `yarn` or `pnpm` by lockfile; `pip` in `.venv`;
   or a command), run the build command, restart.
