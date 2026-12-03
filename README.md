@@ -23,8 +23,9 @@ cd hestia-mailcraft
 ```
 
 CrowdSec (the panel's SECURITY menu) is installed too; add `--no-crowdsec` to leave it out.
-For web apps (WEB › Apps) it installs git when missing and, when the server has no Node.js, Node.js 22
-(LTS) from nodejs.org; add `--no-apps` to leave Node.js out.
+For web apps (WEB › Apps, and NodeJS, NextJS and Flask on Quick Install) it installs git when missing and,
+when the server has no Node.js 20 or newer (Next.js needs it), Node.js 22 (LTS) from nodejs.org beside the
+system's; add `--no-apps` to leave Node.js out.
 `./crowdsec.sh` does that part alone, on a server that already has the rest.
 
 Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client › MailCraft*.

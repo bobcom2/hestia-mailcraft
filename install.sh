@@ -72,14 +72,25 @@ command -v doveadm > /dev/null || problems+=("doveadm is missing")
 command -v exim4 > /dev/null || problems+=("exim4 is missing")
 [ -d /etc/fail2ban ] || problems+=("fail2ban isn't installed (wrong passwords at MailCraft's sign-in wouldn't be limited)")
 
+# A Node.js 20 or newer here (the system's, or one installed for web apps): Next.js needs it
+node20() {
+	local n v
+	for n in $(command -v node 2> /dev/null) /opt/hestia-runtimes/node/*/bin/node; do
+		[ -x "$n" ] || continue
+		v=$("$n" --version 2> /dev/null | sed 's/^v//; s/\..*//')
+		[ "${v:-0}" -ge 20 ] 2> /dev/null && return 0
+	done
+	return 1
+}
+
 if [ "$check" = yes ]; then
 	if [ "${#problems[@]}" -eq 0 ]; then
 		echo "This server can take it: HestiaCP $(grep -m1 "^VERSION=" "$HESTIA/conf/hestia.conf" | cut -d "'" -f 2), Dovecot $dovecot_version, $(exim4 -bV 2> /dev/null | head -1 | cut -d ' ' -f 1-3)."
-		if command -v node > /dev/null || ls /opt/hestia-runtimes/node/*/bin/node > /dev/null 2>&1; then
-			echo "Web apps: Node.js $(node --version 2> /dev/null || ls /opt/hestia-runtimes/node | tr '
-' ' ') and Python $(python3 --version 2>&1 | cut -d ' ' -f 2) are here."
+		nodes=$( { command -v node > /dev/null && node --version; ls /opt/hestia-runtimes/node 2> /dev/null | sed 's/^/v/; s/$/ (apps)/'; } | tr '\n' ' ')
+		if node20; then
+			echo "Web apps (NodeJS, NextJS, Flask): Node.js ${nodes}and Python $(python3 --version 2>&1 | cut -d ' ' -f 2) are here."
 		else
-			echo "Web apps: no Node.js here: Node.js 22 (LTS) is installed from nodejs.org (skip with --no-apps). Python $(python3 --version 2>&1 | cut -d ' ' -f 2) is here."
+			echo "Web apps (NodeJS, NextJS, Flask): no Node.js 20 or newer here (${nodes:-none}): Node.js 22 (LTS) is installed from nodejs.org (skip with --no-apps). Python $(python3 --version 2>&1 | cut -d ' ' -f 2) is here."
 		fi
 		if command -v cscli > /dev/null; then
 			echo "CrowdSec is installed ($(cscli version 2>&1 | awk '/^version:/ {print $2}')): crowdsec.sh fits it to HestiaCP."
@@ -230,8 +241,9 @@ say "Web apps: Node.js, Python and other apps behind web domains (WEB > Apps)"
 if ! command -v git > /dev/null; then
 	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git > /dev/null || echo "    (git couldn't be installed: Deploy needs it for apps with a Git repository)"
 fi
-# A Node.js for Node.js apps, when the server has none (the system's is used when there is one)
-if [ "$with_apps" = yes ] && ! command -v node > /dev/null && ! ls /opt/hestia-runtimes/node/*/bin/node > /dev/null 2>&1; then
+# A Node.js for Node.js and Next.js apps, when the server has none of version 20 or newer (Next.js
+# needs it; the system's is used when it is new enough, and stays as it is)
+if [ "$with_apps" = yes ] && ! node20; then
 	echo "    Node.js 22 (LTS) from nodejs.org"
 	"$HESTIA/bin/v-add-sys-nodejs" 22 > /dev/null || echo "    (Node.js couldn't be installed now: WEB > Apps > Runtimes, or v-add-sys-nodejs 22, later)"
 fi
@@ -252,7 +264,8 @@ if command -v cscli > /dev/null; then
 	echo "    user's per-domain web firewall. Enroll the server in the CrowdSec Console (cscli console enroll KEY)"
 	echo "    to subscribe to its blocklists."
 fi
-echo "  - Web apps: WEB > Apps runs a Node.js, Python or other app behind a web domain (more Node.js versions there too)."
+echo "  - Web apps: WEB > Apps runs a Node.js, Next.js, Python or other app behind a web domain; a domain's"
+echo "    Quick Install App page has NodeJS, NextJS and Flask with a starter app (more Node.js versions: WEB > Apps)."
 echo "  - Two-factor authentication by email: each user can turn it on under Edit User (codes go to the contact address)."
 echo "  - Email alerts: under Edit User (checked every hour; the main administrator gets them from the start)."
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"
