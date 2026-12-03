@@ -162,6 +162,19 @@ class User(BaseUser):
             self.primary_account_id = account.id
             await account.ainit()
 
+    def broken(self) -> bool:
+        """Whether an IMAP connection of this sign-in is gone (closed by the server, or after a
+        protocol error): it is signed in again then, instead of failing every request."""
+        for account in self.accounts.values():
+            imap = getattr(account, 'imap', None)
+            if imap is None or not hasattr(imap, 'protocol'):
+                continue  # no IMAP connection of its own (a personal account's relay)
+            protocol = getattr(imap, 'protocol', None)
+            transport = getattr(protocol, 'transport', None)
+            if protocol is None or transport is None or transport.is_closing():
+                return True
+        return False
+
     async def close(self):
         for account in self.accounts.values():
             try:
@@ -222,7 +235,7 @@ class BasicAuthBackend(AuthenticationBackend):
         cached = self.users.get(key)
         # (A change to the shares takes effect at once, not when the sign-in is next checked)
         if cached and time.monotonic() - cached[1] < 600 and cached[0].shares_as_of == shares_changed() \
-                and (not cached[0].relay_of or cached[0].relay_as_of == relay.stamp()):
+                and (not cached[0].relay_of or cached[0].relay_as_of == relay.stamp()) and not cached[0].broken():
             return AuthCredentials(["authenticated"]), cached[0]
         if cached:
             self.users.pop(key, None)

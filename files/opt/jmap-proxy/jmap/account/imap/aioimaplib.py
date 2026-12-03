@@ -717,7 +717,10 @@ class IMAP4ClientProtocol(asyncio.Protocol):
         else:
             cmds = self._find_pending_async_cmd_by_tag(tag)
             if len(cmds) == 0:
-                raise Abort('unexpected tagged (%s) response: %s' % (tag, response))
+                # The answer to a command given up on (its time ran out): dropped. Raising here
+                # closed the connection, and every later request of the mailbox failed with it.
+                log.warning('ignored a tagged response for no pending command (%s): %s' % (tag, response[:200]))
+                return
             elif len(cmds) > 1 and cmds[0] is not cmds[1]:
                 # LIST-STATUS and FETCH VANISHED is 2 times in pending_async_commands
                 raise Error('inconsistent state : two commands have the same tag (%s)' % cmds)

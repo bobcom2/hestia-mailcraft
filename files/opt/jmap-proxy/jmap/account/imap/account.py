@@ -53,7 +53,9 @@ class ImapAccount:
         self.emails = {}
         self.blobs = {}
 
-        self.imap = IMAP4(host, port, timeout=600, loop=loop)
+        # 90 s: an answer that doesn't come is an error MailCraft can retry, before a proxy in front
+        # (Cloudflare: 100 s) ends the request itself
+        self.imap = IMAP4(host, port, timeout=90, loop=loop)
         self.imapname_all = 'virtual/All'
         # Another account's mailbox opened with this sign-in: its folders are under
         # shared/<its address> (Dovecot's shared namespace); None for one's own mailbox
