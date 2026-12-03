@@ -208,6 +208,36 @@ nameservers point now).
   it is: delete it in Cloudflare's dashboard.
 - Mail can't go through Cloudflare: MX records keep showing the server's address.
 
+## Web apps: Node.js, Python and others
+
+WEB › **Apps** (and an app icon on each web domain) runs a program behind a web domain:
+
+- **Runtimes:** Node.js (the system's, or LTS versions the administrator installs from nodejs.org on the
+  same page, checked against its SHA-256 sums, in `/opt/hestia-runtimes/node`), Python (a `.venv` in the
+  app's folder, with the system's Python or any `python3.X` installed with venv), or any other command.
+- **As a service:** each app runs as its user, as its own systemd service (`hestia-app-USER-DOMAIN`):
+  started at boot, restarted when it stops, logging to the journal (the page shows it), with a memory
+  limit; it can write to its own folder and a private `/tmp` only (the home folder is read-only for it).
+- **Port and proxy:** it gets a free local port (`$PORT`, 31000 and up, with `HOST=127.0.0.1`; not
+  reachable from outside); the domain's proxy template becomes `hestia-app`, which sends its visitors
+  there with SSL, Let's Encrypt, WebSockets and the domain's own nginx includes kept. Removing the app
+  gives the domain its template back (its files stay).
+- **Deploy** (in the background, as the user, its output on the page): clone or pull the Git repository
+  when one is set, install the dependencies (`npm ci`, `yarn` or `pnpm` by lockfile; `pip` in `.venv`;
+  or a command), run the build command, restart.
+- **Variables:** `NAME=value` lines kept root-only and given to the app by systemd (`PORT`, `HOST`,
+  `PATH`, `HOME`, `VIRTUAL_ENV` are the app's own); saving restarts it.
+- The update repair keeps the template and every app's service in place, and stops an app whose web
+  domain was deleted.
+
+| Command | Does |
+| --- | --- |
+| `v-add-web-app`, `v-change-web-app`, `v-delete-web-app` | Make, change and remove a domain's app |
+| `v-change-web-app-env`, `v-change-web-app-state` | Its variables (from a file); start, stop, restart |
+| `v-deploy-web-app` | Pull, install, build, restart (`--wait` to do it in the foreground) |
+| `v-list-web-app`, `v-list-web-apps`, `v-list-web-app-log` | One app with its state, a user's apps, its log |
+| `v-list-sys-runtimes`, `v-add-sys-nodejs`, `v-delete-sys-nodejs` | Node.js and Python versions; install or remove a Node.js version |
+
 ## Limits to know
 
 - When incremental (restic) backups are set up (`v-add-backup-host-restic`), the update repair also

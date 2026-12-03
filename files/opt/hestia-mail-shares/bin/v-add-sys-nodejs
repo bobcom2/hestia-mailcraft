@@ -1,0 +1,100 @@
+#!/usr/bin/python3
+# info: install a Node.js version for web apps
+# options: MAJOR
+#
+# example: v-add-sys-nodejs 22
+#
+# This function installs the newest Node.js MAJOR.x (for this server's processor) from nodejs.org in
+# /opt/hestia-runtimes/node/MAJOR, checked against nodejs.org's SHA-256 sums; installing again
+# updates it. Web apps choose it as their VERSION. The system's own Node.js is left as it is.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+import glob
+import hashlib
+import json
+import platform
+import tempfile
+import urllib.request
+
+DIST = 'https://nodejs.org/dist/'
+
+
+def get(url, binary=False):
+    req = urllib.request.Request(url, headers={'User-Agent': 'hestia-web-apps/1.0'})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = r.read()
+    return data if binary else data.decode()
+
+
+def main(argv):
+    if not argv or not argv[0].isdigit() or not 14 <= int(argv[0]) <= 99:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-sys-nodejs MAJOR (a number, like 22)')
+    major = argv[0]
+    arch = {'x86_64': 'x64', 'aarch64': 'arm64'}.get(platform.machine())
+    if not arch:
+        raise ap.Fail(ap.E_INVALID, 'no Node.js build for this processor (%s)' % platform.machine())
+    index = json.loads(get(DIST + 'index.json'))
+    rel = next((r for r in index if r['version'].startswith('v%s.' % major)), None)
+    if not rel:
+        raise ap.Fail(ap.E_NOTEXIST, 'nodejs.org has no Node.js %s' % major)
+    name = 'node-%s-linux-%s.tar.xz' % (rel['version'], arch)
+    sums = get(DIST + rel['version'] + '/SHASUMS256.txt')
+    want = next((l.split()[0] for l in sums.splitlines() if l.endswith('  ' + name)), None)
+    if not want:
+        raise ap.Fail(ap.E_NOTEXIST, 'nodejs.org lists no %s' % name)
+    data = get(DIST + rel['version'] + '/' + name, binary=True)
+    if hashlib.sha256(data).hexdigest() != want:
+        raise ap.Fail(ap.E_INVALID, 'the download does not match nodejs.org\'s SHA-256 sum: not installed')
+    target = '%s/node/%s' % (ap.RUNTIMES_DIR, major)
+    os.makedirs(ap.RUNTIMES_DIR + '/node', mode=0o755, exist_ok=True)
+    # What an earlier install that stopped half way left
+    for stale in glob.glob(ap.RUNTIMES_DIR + '/node/tmp*'):
+        ap.shutil.rmtree(stale, ignore_errors=True)
+    tmp = tempfile.mkdtemp(dir=ap.RUNTIMES_DIR + '/node')
+    top = name[:-len('.tar.xz')]
+    with tempfile.NamedTemporaryFile(suffix='.tar.xz', dir=tmp) as f:
+        f.write(data)
+        f.flush()
+        # tar: the archive's links are relative, inside it (Python 3.10's tarfile filter refuses them)
+        r = ap.subprocess.run(['tar', '-xJf', f.name, '-C', tmp, '--no-same-owner', '--no-same-permissions', top],
+                              capture_output=True, text=True)
+    if r.returncode != 0:
+        ap.shutil.rmtree(tmp, ignore_errors=True)
+        raise ap.Fail(ap.E_INVALID, 'the archive could not be unpacked: %s' % r.stderr.strip()[:200])
+    new = os.path.join(tmp, top)
+    for dirpath, dirs, files in os.walk(new):
+        os.chown(dirpath, 0, 0)
+        for x in files:
+            try:
+                os.lchown(os.path.join(dirpath, x), 0, 0)
+            except OSError:
+                pass
+    os.chmod(tmp, 0o755)
+    old = target + '.old'
+    if os.path.exists(target):
+        os.rename(target, old)
+    os.rename(new, target)
+    ap.shutil.rmtree(tmp, ignore_errors=True)
+    ap.shutil.rmtree(old, ignore_errors=True)
+    # Apps on this version: restarted on the new one
+    for u, d, app in ap.all_apps():
+        if app.get('RUNTIME') == 'node' and app.get('VERSION') == major and ap.status(u, d)['STATE'] == 'active':
+            ap.systemctl('restart', ap.unit_name(u, d))
+    ap.log_action('admin', 'Node.js %s installed for web apps (%s).' % (major, rel['version']))
+    print(rel['version'])
+
+
+run(main)

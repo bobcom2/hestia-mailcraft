@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+# info: deploy a web app: pull, install, build, restart
+# options: USER DOMAIN [--wait]
+#
+# example: v-deploy-web-app alice example.com
+#
+# This function deploys a web domain's app in the background (its own service,
+# hestia-app-deploy-USER-DOMAIN): it clones the Git repository into the app's empty folder, or
+# pulls it (fast-forward only), when GIT_URL is set; installs the dependencies (npm ci, yarn, pnpm,
+# a Python venv and pip, or the INSTALL command); runs BUILD; and restarts the app. Every step runs
+# as USER. Its output is in /usr/local/hestia/data/users/USER/apps/DOMAIN.deploy.log (and
+# v-list-web-app). --wait does it here and now.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+
+def deploy(user, domain):
+    app = ap.read_app(user, domain)
+    root = app['ROOT']
+    with open(ap.deploy_log(user, domain), 'w', encoding='utf-8') as log:
+        os.chmod(ap.deploy_log(user, domain), 0o600)
+        log.write('Deploy of %s, %s\n\n' % (domain, ap.time.strftime('%Y-%m-%d %H:%M:%S')))
+        ok = True
+        if app.get('GIT_URL'):
+            branch = app.get('GIT_BRANCH') or 'main'
+            if os.path.isdir(os.path.join(root, '.git')):
+                ok = ap.as_user(user, app, ['git', 'pull', '--ff-only', 'origin', branch], log, 600)
+            elif not os.listdir(root):
+                ok = ap.as_user(user, app, ['git', 'clone', '--branch', branch, '--', app['GIT_URL'], '.'], log, 600)
+            else:
+                log.write('The folder %s has files but no Git repository: empty it to clone %s into it.\n' % (root, app['GIT_URL']))
+                ok = False
+        if ok:
+            for step in ap.install_steps(app):
+                if not ap.as_user(user, app, step, log):
+                    ok = False
+                    break
+        if ok and app.get('BUILD'):
+            ok = ap.as_user(user, app, ['/bin/sh', '-c', app['BUILD']], log)
+        if ok:
+            ap.systemctl('enable', ap.unit_name(user, domain))
+            ap.systemctl('reset-failed', ap.unit_name(user, domain))
+            r = ap.systemctl('restart', ap.unit_name(user, domain))
+            ap.time.sleep(3)
+            st = ap.status(user, domain)
+            log.write('\n$ systemctl restart %s\n%s' % (ap.unit_name(user, domain), r.stderr))
+            ok = st['STATE'] == 'active'
+            log.write('The app is %s.%s\n' % (st['STATE'], '' if ok else ' Its log says why (Logs).'))
+        log.write('\n%s\n' % ('DEPLOYED' if ok else 'FAILED'))
+    app = ap.read_app(user, domain)
+    app.update({'DEPLOYED': str(int(ap.time.time())), 'DEPLOY_RESULT': 'ok' if ok else 'failed'})
+    ap.write_app(user, domain, app)
+    ap.log_action(user, 'Web app of %s: deploy %s.' % (domain, 'done' if ok else 'failed'))
+    return ok
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-deploy-web-app USER DOMAIN [--wait]')
+    user = argv[0]
+    domain, _ = ap.check_domain(user, argv[1])
+    if not ap.read_app(user, domain):
+        raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+    job = 'hestia-app-deploy-%s-%s' % (user, domain)
+    if '--wait' in argv or '--run' in argv:
+        if not deploy(user, domain):
+            if '--wait' in argv:
+                raise ap.Fail(ap.E_CONNECT, 'the deploy failed: see its log')
+        return
+    if ap.systemctl('is-active', '--quiet', job).returncode == 0:
+        raise ap.Fail(ap.E_EXISTS, 'a deploy of %s is running already' % domain)
+    ap.systemctl('reset-failed', job)
+    app = ap.read_app(user, domain)
+    app['DEPLOY_RESULT'] = 'running'
+    ap.write_app(user, domain, app)
+    r = ap.subprocess.run(['systemd-run', '--quiet', '--collect', '--unit', job, '-p', 'TimeoutStartSec=3600',
+                           os.path.abspath(__file__), user, domain, '--run'], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ap.Fail(ap.E_CONNECT, 'the deploy could not start: %s' % (r.stderr or r.stdout).strip()[:200])
+    print('started')
+
+
+run(main)

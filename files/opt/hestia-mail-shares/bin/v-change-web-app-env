@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# info: set a web app's environment variables
+# options: USER DOMAIN ENV_FILE
+#
+# example: v-change-web-app-env alice example.com /tmp/app-env
+#
+# This function sets the app's own variables from ENV_FILE (NAME=value lines; the file is deleted
+# after, so secrets never show in the list of processes). They are kept root-only and given to the
+# app by systemd; PORT, HOST, PATH, HOME and VIRTUAL_ENV are the app's own and can't be set. The app is
+# restarted when it was running.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+
+def main(argv):
+    if len(argv) < 3:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-change-web-app-env USER DOMAIN ENV_FILE')
+    user = argv[0]
+    try:
+        with open(argv[2], encoding='utf-8') as f:
+            text = f.read(70000)
+    except OSError as e:
+        raise ap.Fail(ap.E_NOTEXIST, 'the variables could not be read: %s' % e.strerror)
+    finally:
+        try:
+            os.unlink(argv[2])
+        except OSError:
+            pass
+    domain, _ = ap.check_domain(user, argv[1])
+    text = ap.check_env(text)
+    with ap.Lock(user, domain):
+        if not ap.read_app(user, domain):
+            raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+        ap._write(ap.env_path(user, domain), text, 0o600)
+        if ap.status(user, domain)['STATE'] in ('active', 'activating'):
+            ap.systemctl('restart', ap.unit_name(user, domain))
+    ap.log_action(user, 'Web app of %s: environment variables changed.' % domain)
+
+
+run(main)

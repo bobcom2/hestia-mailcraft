@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+# info: start, stop or restart a web app
+# options: USER DOMAIN start|stop|restart
+#
+# example: v-change-web-app-state alice example.com restart
+#
+# This function starts, stops or restarts a web domain's app. A stopped app stays stopped across
+# reboots until it is started again; a started one starts at boot.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+
+def main(argv):
+    if len(argv) < 3 or argv[2] not in ('start', 'stop', 'restart'):
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-change-web-app-state USER DOMAIN start|stop|restart')
+    user = argv[0]
+    domain, _ = ap.check_domain(user, argv[1])
+    if not ap.read_app(user, domain):
+        raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+    unit = ap.unit_name(user, domain)
+    if argv[2] == 'stop':
+        ap.systemctl('disable', '--now', unit, check=True)
+    else:
+        ap.systemctl('enable', unit)
+        ap.systemctl('reset-failed', unit)
+        ap.systemctl(argv[2], unit, check=True)
+        for _ in range(10):  # a moment to fail on a bad start command or a missing file
+            ap.time.sleep(0.5)
+            if ap.status(user, domain)['STATE'] != 'activating':
+                break
+    st = ap.status(user, domain)
+    ap.log_action(user, 'Web app of %s: %s (%s).' % (domain, argv[2], st['STATE']))
+    print(st['STATE'])
+
+
+run(main)

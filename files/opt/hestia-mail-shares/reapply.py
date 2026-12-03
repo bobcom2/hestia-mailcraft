@@ -82,6 +82,9 @@ STEPS = [
     ('14-dns-list-cloudflare.py', 'web/templates/pages/list_dns.php', 'cf_domains',
      ['web/list/dns/index.php', 'web/templates/pages/list_dns.php'],
      'the Cloudflare column of the DNS domains list', None),
+    ('15-web-apps.py', 'web/templates/pages/list_web.php', '/list/apps/',
+     ['web/templates/pages/list_web.php'],
+     'the Apps button and app links of the web domains list', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -420,6 +423,66 @@ def cloudflare():
         once('cloudflare' + done.stderr, 'the Cloudflare DNS copy could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+def app_templates():
+    """The nginx proxy template of web apps (hestia-app), in HestiaCP's templates."""
+    target = os.path.join(HESTIA, 'data', 'templates', 'web', 'nginx')
+    if not os.path.isdir(target):
+        return
+    for name in ('hestia-app.tpl', 'hestia-app.stpl'):
+        source = os.path.join(HERE, 'templates', 'nginx', name)
+        dest = os.path.join(target, name)
+        if not os.path.exists(source) or (os.path.exists(dest) and filecmp.cmp(source, dest, shallow=False)):
+            continue
+        if STATUS:
+            say(f'MISSING  {dest}')
+            continue
+        shutil.copyfile(source, dest + '.new')
+        os.chmod(dest + '.new', 0o644)
+        os.replace(dest + '.new', dest)
+        say(f'restored {dest}')
+
+
+def apps():
+    """Each web app's service, as its settings say (after a reinstall, or a HestiaCP restore); an app
+    whose web domain or user is gone is stopped and its service removed (its files stay)."""
+    tool = os.path.join(HESTIA, 'bin', 'v-change-web-app')
+    lib = os.path.join(HERE, 'lib')
+    if not os.path.exists(tool) or not glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'apps', '*.conf')):
+        return
+    sys.path.insert(0, lib)
+    import hcp_apps as ap
+    for user, domain, app in list(ap.all_apps()):
+        unit = os.path.join(ap.UNIT_DIR, ap.unit_name(user, domain) + '.service')
+        try:
+            gone = domain not in ap.web_domains(user)
+        except Exception:  # noqa: BLE001 - a user being deleted
+            gone = True
+        if gone:
+            if STATUS:
+                say(f'ORPHAN   the web app of {domain} ({user}): its domain is gone')
+                continue
+            subprocess.run(['systemctl', 'disable', '--now', ap.unit_name(user, domain)], capture_output=True)
+            for p in (unit, os.path.join(ap.LAUNCH_DIR, f'{user}-{domain}.sh')):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+            subprocess.run(['systemctl', 'daemon-reload'], capture_output=True)
+            os.rename(ap.conf_path(user, domain), ap.conf_path(user, domain) + '.orphan')
+            say(f'the web app of {domain} ({user}) was stopped: its web domain is gone (settings kept as .orphan)')
+            continue
+        if not os.path.exists(unit):
+            if STATUS:
+                say(f'MISSING  the service of the web app of {domain} ({user})')
+                continue
+            try:
+                ap.write_service(user, domain, app)
+                ap.write_include(user, domain, app['PORT'])
+                say(f'put back the service of the web app of {domain} ({user})')
+            except Exception as e:  # noqa: BLE001 - one app failing doesn't stop the others
+                once('app' + user + domain + str(e), f'the web app of {domain} ({user}) could not be put back: {e}')
+
+
 def crowdsec_blocklists():
     """The 6-hourly refresh of the blocklists added in the panel (v-update-crowdsec-blocklists)."""
     if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-crowdsec-blocklists')) or not os.path.exists('/usr/bin/cscli'):
@@ -523,7 +586,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, apps):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

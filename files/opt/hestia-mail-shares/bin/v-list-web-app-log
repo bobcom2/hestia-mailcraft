@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: list a web app's log (what it writes, from the journal)
+# options: USER DOMAIN [LINES]
+#
+# example: v-list-web-app-log alice example.com 200
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-list-web-app-log USER DOMAIN [LINES]')
+    user = argv[0]
+    domain, _ = ap.check_domain(user, argv[1])
+    if not ap.read_app(user, domain):
+        raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+    lines = argv[2] if len(argv) > 2 and argv[2].isdigit() else '200'
+    r = ap.subprocess.run(['journalctl', '-u', ap.unit_name(user, domain), '-n', str(min(int(lines), 5000)), '--no-pager', '-o', 'short-iso'],
+                          capture_output=True, text=True, timeout=60)
+    print(r.stdout, end='')
+
+
+run(main)

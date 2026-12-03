@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+# info: delete a web domain's app (not its files)
+# options: USER DOMAIN
+#
+# example: v-delete-web-app alice example.com
+#
+# This function stops and removes a web domain's app: its service, settings, variables and logs of
+# deploys. The domain gets back the proxy template it had before. The app's folder and files stay.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-delete-web-app USER DOMAIN')
+    user = argv[0]
+    ap.check_user(user)
+    domain = argv[1].strip().lower().rstrip('.')
+    app = ap.read_app(user, domain)
+    if not app:
+        raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+    unit = ap.unit_name(user, domain)
+    with ap.Lock(user, domain):
+        ap.systemctl('disable', '--now', unit)
+        for p in ('%s/%s.service' % (ap.UNIT_DIR, unit), '%s/%s-%s.sh' % (ap.LAUNCH_DIR, user, domain),
+                  ap.env_path(user, domain), ap.deploy_log(user, domain)):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        ap.systemctl('daemon-reload')
+        ap.systemctl('reset-failed', unit)
+        if domain in ap.web_domains(user):
+            if ap.web_domains(user)[domain].get('PROXY') == ap.TEMPLATE:
+                before = app.get('PROXY_BEFORE') or 'default'
+                try:
+                    ap.proxy_template(user, domain, before if before != ap.TEMPLATE else 'default')
+                except ap.Fail:
+                    ap.proxy_template(user, domain, 'default')
+            try:
+                os.unlink(ap.include_path(user, domain))
+            except OSError:
+                pass
+        os.unlink(ap.conf_path(user, domain))
+    ap.log_action(user, 'Web app of %s deleted (its files are kept).' % domain)
+
+
+run(main)

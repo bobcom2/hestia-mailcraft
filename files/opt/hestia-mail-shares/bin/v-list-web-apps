@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# info: list the web apps of a user (or of everyone)
+# options: [USER] [FORMAT]
+#
+# example: v-list-web-apps alice json
+# example: v-list-web-apps '' json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+import json
+
+
+def main(argv):
+    user = argv[0] if argv and argv[0] not in ('', 'json') else None
+    if user:
+        ap.check_user(user)
+    out = {}
+    for u, d, app in sorted(ap.all_apps()):
+        if user and u != user:
+            continue
+        row = {k: app.get(k, '') for k in ('RUNTIME', 'VERSION', 'ROOT', 'START', 'PORT', 'MEMORY', 'GIT_URL', 'DEPLOYED', 'DEPLOY_RESULT')}
+        row.update(ap.status(u, d))
+        row.update({'USER': u, 'DOMAIN': d})
+        out['%s/%s' % (u, d)] = row
+    if 'json' in argv:
+        print(json.dumps(out, indent=4))
+    else:
+        for k, r in out.items():
+            print('%-40s %-7s %-6s %-8s port %s' % (k, r['RUNTIME'], r['VERSION'], r['STATE'], r['PORT']))
+
+
+run(main)

@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# info: list a web app: its settings, state, variables and last deploy
+# options: USER DOMAIN [FORMAT]
+#
+# example: v-list-web-app alice example.com json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+import json
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-list-web-app USER DOMAIN [FORMAT]')
+    user = argv[0]
+    domain, info = ap.check_domain(user, argv[1])
+    app = ap.read_app(user, domain)
+    if not app:
+        raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+    out = dict(app)
+    out.update(ap.status(user, domain))
+    out['LISTENING'] = 'yes' if ap.listening(app['PORT']) else 'no'
+    out['UNIT'] = ap.unit_name(user, domain)
+    out['PROXY'] = info.get('PROXY', '')
+    out['SSL'] = info.get('SSL', 'no')
+    out['ENV'] = ap.read_env(user, domain)
+    try:
+        with open(ap.deploy_log(user, domain), encoding='utf-8', errors='replace') as f:
+            out['DEPLOY_LOG'] = f.read()[-20000:]
+    except OSError:
+        out['DEPLOY_LOG'] = ''
+    out['DEPLOYING'] = 'yes' if ap.systemctl('is-active', '--quiet', 'hestia-app-deploy-%s-%s' % (user, domain)).returncode == 0 else 'no'
+    if len(argv) > 2 and argv[2] == 'json':
+        print(json.dumps({domain: out}, indent=4))
+    else:
+        for k, v in out.items():
+            if k not in ('ENV', 'DEPLOY_LOG'):
+                print('%s: %s' % (k, v))
+
+
+run(main)

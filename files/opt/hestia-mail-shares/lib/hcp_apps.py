@@ -1,0 +1,471 @@
+"""Web apps for HestiaCP: a Node.js, Python or other program behind a web domain.
+
+Each app belongs to one web domain of one user. It runs as that user, as its own systemd service
+(hestia-app-USER-DOMAIN): started at boot, restarted when it stops, logging to the journal, with a
+memory limit, and unable to write outside its own folder. It is given a free local port (PORT, with
+HOST=127.0.0.1); the domain's nginx proxy template "hestia-app" sends its visitors there (SSL, Let's
+Encrypt, WebSockets, and the domain's own nginx includes kept).
+
+Runtimes: node (the system's Node.js, or a version installed under /opt/hestia-runtimes/node),
+python (a .venv in the app's folder, made with the system's Python or another python3.X) and custom
+(any command). Deploying (in the background): pull or clone the Git repository when one is set,
+install the dependencies (npm ci, yarn, pnpm, pip, or a command), run the build command, restart.
+
+Settings: /usr/local/hestia/data/users/USER/apps/DOMAIN.conf (and .env: the app's environment,
+root-only, read by systemd). Used by the v-*-web-app commands.
+"""
+import fcntl
+import glob
+import json
+import os
+import pwd
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import time
+
+HESTIA = '/usr/local/hestia'
+RUNTIMES_DIR = '/opt/hestia-runtimes'
+LAUNCH_DIR = '/etc/hestia-apps'
+UNIT_DIR = '/etc/systemd/system'
+PORTS = range(31000, 32000)
+TEMPLATE = 'hestia-app'
+PAIR = re.compile(r"([A-Z0-9_]+)='([^']*)'")
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_EXISTS, E_FORBIDEN, E_CONNECT = 1, 2, 3, 4, 8, 15
+
+
+class Fail(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# ------------------------------------------------------------------ names and places
+
+def check_user(user):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', user or '') or not os.path.isfile('%s/data/users/%s/user.conf' % (HESTIA, user)):
+        raise Fail(E_NOTEXIST, 'no such user: %s' % user)
+
+
+def web_domains(user):
+    out = {}
+    try:
+        with open('%s/data/users/%s/web.conf' % (HESTIA, user), encoding='utf-8') as f:
+            for line in f:
+                rec = dict(PAIR.findall(line))
+                if rec.get('DOMAIN'):
+                    out[rec['DOMAIN'].lower()] = rec
+    except OSError:
+        pass
+    return out
+
+
+def check_domain(user, domain):
+    check_user(user)
+    domain = (domain or '').strip().lower().rstrip('.')
+    info = web_domains(user).get(domain)
+    if not info:
+        raise Fail(E_NOTEXIST, '%s is not a web domain of %s' % (domain, user))
+    return domain, info
+
+
+def unit_name(user, domain):
+    return 'hestia-app-%s-%s' % (user, domain)
+
+
+def conf_dir(user):
+    return '%s/data/users/%s/apps' % (HESTIA, user)
+
+
+def conf_path(user, domain):
+    return '%s/%s.conf' % (conf_dir(user), domain)
+
+
+def env_path(user, domain):
+    return '%s/%s.env' % (conf_dir(user), domain)
+
+
+def deploy_log(user, domain):
+    return '%s/%s.deploy.log' % (conf_dir(user), domain)
+
+
+def home(user):
+    return pwd.getpwnam(user).pw_dir
+
+
+def include_path(user, domain):
+    """The nginx include the template reads the app's port from."""
+    return '%s/conf/web/%s/hestia-app.conf' % (home(user), domain)
+
+
+def read_app(user, domain):
+    try:
+        with open(conf_path(user, domain), encoding='utf-8') as f:
+            return dict(PAIR.findall(f.read()))
+    except OSError:
+        return None
+
+
+def write_app(user, domain, app):
+    os.makedirs(conf_dir(user), mode=0o700, exist_ok=True)
+    text = ''.join("%s='%s'\n" % (k, str(v).replace("'", '')) for k, v in sorted(app.items()))
+    fd = os.open(conf_path(user, domain) + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(conf_path(user, domain) + '.new', conf_path(user, domain))
+
+
+def all_apps():
+    for path in glob.glob('%s/data/users/*/apps/*.conf' % HESTIA):
+        user = path.split('/')[-3]
+        domain = os.path.basename(path)[:-5]
+        app = read_app(user, domain)
+        if app:
+            yield user, domain, app
+
+
+class Lock:
+    def __init__(self, user, domain):
+        os.makedirs(conf_dir(user), mode=0o700, exist_ok=True)
+        self.path = '%s/%s.lock' % (conf_dir(user), domain)
+
+    def __enter__(self):
+        self.f = open(self.path, 'w')
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
+# ------------------------------------------------------------------ runtimes
+
+def node_versions():
+    """{'system': '25.2.0', '22': '22.x.y', ...}: the system's Node.js and those installed here."""
+    out = {}
+    if os.path.exists('/usr/bin/node'):
+        out['system'] = _version(['/usr/bin/node', '--version'])
+    for d in sorted(glob.glob(RUNTIMES_DIR + '/node/*/bin/node')):
+        major = d.split('/')[-3]
+        out[major] = _version([d, '--version'])
+    return out
+
+
+def python_versions():
+    """{'system': '3.10.12', '3.11': '3.11.x', ...}: the Pythons here that can make a venv."""
+    out = {}
+    if os.path.exists('/usr/bin/python3'):
+        out['system'] = _version(['/usr/bin/python3', '--version'])
+    for p in sorted(glob.glob('/usr/bin/python3.[0-9]*')):
+        name = os.path.basename(p)[len('python'):]
+        if re.fullmatch(r'3\.\d+', name):
+            ok = subprocess.run([p, '-c', 'import venv, ensurepip'], capture_output=True).returncode == 0
+            if ok:
+                out[name] = _version([p, '--version'])
+    return out
+
+
+def _version(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip().split()[-1].lstrip('v')
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return '?'
+
+
+def runtime_bin(runtime, version):
+    """The folder the runtime's programs are in, for PATH."""
+    if runtime == 'node' and version not in ('', 'system'):
+        path = '%s/node/%s/bin' % (RUNTIMES_DIR, version)
+        if not os.path.isdir(path):
+            raise Fail(E_NOTEXIST, 'Node.js %s is not installed here' % version)
+        return path
+    return ''
+
+
+def python_bin(version):
+    if version in ('', 'system'):
+        return '/usr/bin/python3'
+    path = '/usr/bin/python%s' % version
+    if not re.fullmatch(r'3\.\d+', version) or not os.path.exists(path):
+        raise Fail(E_NOTEXIST, 'Python %s is not installed here' % version)
+    return path
+
+
+def check_version(runtime, version):
+    if runtime == 'node':
+        if version not in node_versions():
+            raise Fail(E_NOTEXIST, 'Node.js %s is not installed here (installed: %s)' % (version, ', '.join(node_versions()) or 'none'))
+    elif runtime == 'python':
+        if version not in python_versions():
+            raise Fail(E_NOTEXIST, 'Python %s is not installed here (installed: %s)' % (version, ', '.join(python_versions()) or 'none'))
+
+
+# ------------------------------------------------------------------ ports
+
+def free_port():
+    used = {int(a.get('PORT') or 0) for _, _, a in all_apps()}
+    for port in PORTS:
+        if port in used:
+            continue
+        with socket.socket() as s:
+            try:
+                s.bind(('127.0.0.1', port))
+            except OSError:
+                continue
+        return port
+    raise Fail(E_EXISTS, 'no free port left for apps (%d-%d)' % (PORTS[0], PORTS[-1]))
+
+
+# ------------------------------------------------------------------ the service
+
+def env_lines(app, user, domain):
+    """What the app gets in its environment besides the user's own variables."""
+    path = []
+    if app['RUNTIME'] == 'python':
+        path.append(os.path.join(app['ROOT'], '.venv', 'bin'))
+    rb = runtime_bin(app['RUNTIME'], app.get('VERSION', 'system'))
+    if rb:
+        path.append(rb)
+    path += ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']
+    env = {'PORT': app['PORT'], 'HOST': '127.0.0.1', 'NODE_ENV': 'production', 'PATH': ':'.join(path),
+           'HOME': home(user), 'APP_DOMAIN': domain}
+    if app['RUNTIME'] == 'python':
+        env['VIRTUAL_ENV'] = os.path.join(app['ROOT'], '.venv')
+        env['PYTHONUNBUFFERED'] = '1'
+    return env
+
+
+def write_service(user, domain, app):
+    """The launcher and the unit, from the app's settings."""
+    os.makedirs(LAUNCH_DIR, mode=0o755, exist_ok=True)
+    launcher = '%s/%s-%s.sh' % (LAUNCH_DIR, user, domain)
+    env = env_lines(app, user, domain)
+    script = '#!/bin/sh\n# %s (HestiaCP web app: v-change-web-app writes this)\n' % domain
+    # PORT, HOST, PATH and the like are the app's; NODE_ENV and PYTHONUNBUFFERED are defaults the
+    # user's own variables (the panel's, through systemd's EnvironmentFile) may change
+    defaults = ('NODE_ENV', 'PYTHONUNBUFFERED')
+    script += ''.join('export %s=%s\n' % (k, shlex.quote(v)) for k, v in env.items() if k not in defaults)
+    script += ''.join(': "${%s:=%s}"; export %s\n' % (k, v, k) for k, v in env.items() if k in defaults)
+    # The home folder is read-only for the app: caches (npm's, pip's, Next.js's...) go to its
+    # private /tmp instead
+    script += ': "${XDG_CACHE_HOME:=/tmp/.cache}"; : "${npm_config_cache:=/tmp/.npm}"; export XDG_CACHE_HOME npm_config_cache\n'
+    script += 'cd %s || exit 1\nexec %s\n' % (shlex.quote(app['ROOT']), app['START'])
+    _write(launcher, script, 0o755)
+    unit = '''[Unit]
+Description=Web app of {domain} ({user}, {runtime})
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User={user}
+Group={user}
+WorkingDirectory={root}
+EnvironmentFile=-{envfile}
+Environment=PORT={port} HOST=127.0.0.1
+ExecStart={launcher}
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+SyslogIdentifier=app-{domain}
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths={root}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax={memory}M
+
+[Install]
+WantedBy=multi-user.target
+'''.format(domain=domain, user=user, runtime=app['RUNTIME'], root=_unit_path(app['ROOT']),
+           envfile=_unit_path(env_path(user, domain)), port=app['PORT'], launcher=_unit_path(launcher),
+           memory=int(app.get('MEMORY') or 512))
+    _write('%s/%s.service' % (UNIT_DIR, unit_name(user, domain)), unit, 0o644)
+    systemctl('daemon-reload')
+
+
+def _unit_path(path):
+    if re.search(r'[\s"\'\\%$]', path):
+        raise Fail(E_INVALID, 'the path %s has characters a service can\'t take (spaces, quotes, %%, $)' % path)
+    return path
+
+
+def _write(path, text, mode):
+    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+
+
+def systemctl(*args, check=False):
+    r = subprocess.run(['systemctl'] + list(args), capture_output=True, text=True, timeout=120)
+    if check and r.returncode != 0:
+        raise Fail(E_CONNECT, 'systemctl %s: %s' % (' '.join(args), (r.stderr or r.stdout).strip()[:200]))
+    return r
+
+
+def status(user, domain):
+    r = systemctl('show', unit_name(user, domain), '-p', 'ActiveState,SubState,MainPID,ActiveEnterTimestamp,MemoryCurrent,NRestarts,UnitFileState,Result')
+    s = dict(line.split('=', 1) for line in r.stdout.splitlines() if '=' in line)
+    mem = s.get('MemoryCurrent', '')
+    return {'STATE': s.get('ActiveState', ''), 'SUB': s.get('SubState', ''), 'PID': s.get('MainPID', '0'),
+            'SINCE': s.get('ActiveEnterTimestamp', ''), 'MEMORY_MB': str(int(mem) // 1048576) if mem.isdigit() else '',
+            'RESTARTS': s.get('NRestarts', '0'), 'BOOT': 'yes' if s.get('UnitFileState') == 'enabled' else 'no',
+            'RESULT': s.get('Result', '')}
+
+
+def listening(port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(('127.0.0.1', int(port))) == 0
+
+
+# ------------------------------------------------------------------ nginx
+
+def write_include(user, domain, port):
+    path = include_path(user, domain)
+    text = '# HestiaCP web app (v-add-web-app): the local port the "hestia-app" template proxies to\nset $hestia_app_port %d;\n' % int(port)
+    _write(path, text, 0o644)
+    os.chown(path, 0, 0)
+
+
+def proxy_template(user, domain, name):
+    r = subprocess.run([HESTIA + '/bin/v-change-web-domain-proxy-tpl', user, domain, name, '', 'yes'], capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise Fail(E_CONNECT, 'the proxy template %s could not be set: %s' % (name, (r.stdout + r.stderr).strip()[:200]))
+
+
+# ------------------------------------------------------------------ running as the user
+
+def as_user(user, app, argv, log, timeout=1800):
+    """Run argv as the user, in the app's folder, with the app's runtime first in PATH; output
+    goes to the deploy log. True when it worked."""
+    env = env_lines(app, user, '')
+    env.pop('APP_DOMAIN', None)
+    env['LANG'] = 'C.UTF-8'
+    cmd = ['runuser', '-u', user, '--', 'env', '-i'] + ['%s=%s' % kv for kv in env.items()] + argv
+    log.write('$ %s\n' % ' '.join(shlex.quote(a) for a in argv))
+    log.flush()
+    try:
+        r = subprocess.run(cmd, cwd=app['ROOT'] if os.path.isdir(app['ROOT']) else home(user), stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log.write('(stopped after %d minutes)\n' % (timeout // 60))
+        return False
+    if r.returncode != 0:
+        log.write('(exit code %d)\n' % r.returncode)
+    return r.returncode == 0
+
+
+def install_steps(app):
+    """The commands that install the app's dependencies, as the user, from the folder's files."""
+    root, runtime, how = app['ROOT'], app['RUNTIME'], app.get('INSTALL', 'auto')
+    if how == 'none':
+        return []
+    if how not in ('', 'auto'):
+        return [['/bin/sh', '-c', how]]
+    has = lambda f: os.path.exists(os.path.join(root, f))
+    if runtime == 'node':
+        if not has('package.json'):
+            return []
+        if has('pnpm-lock.yaml'):
+            return [['pnpm', 'install', '--frozen-lockfile']]
+        if has('yarn.lock'):
+            return [['yarn', 'install', '--frozen-lockfile']]
+        if has('package-lock.json') or has('npm-shrinkwrap.json'):
+            return [['npm', 'ci']]
+        return [['npm', 'install']]
+    if runtime == 'python':
+        steps = []
+        if not has('.venv/bin/python'):
+            steps.append([python_bin(app.get('VERSION', 'system')), '-m', 'venv', '.venv'])
+        steps.append(['.venv/bin/python', '-m', 'pip', 'install', '--upgrade', 'pip'])
+        if has('requirements.txt'):
+            steps.append(['.venv/bin/python', '-m', 'pip', 'install', '-r', 'requirements.txt'])
+        elif has('pyproject.toml') or has('setup.py'):
+            steps.append(['.venv/bin/python', '-m', 'pip', 'install', '.'])
+        return steps
+    return []
+
+
+def check_root(user, root):
+    """The app's folder: inside the user's home, not through a link out of it."""
+    h = home(user)
+    root = os.path.normpath(root or '')
+    if not root.startswith(h + '/') or '..' in root.split('/'):
+        raise Fail(E_INVALID, 'the app\'s folder must be inside %s' % h)
+    real = os.path.realpath(root) if os.path.exists(root) else os.path.realpath(os.path.dirname(root))
+    if not (real + '/').startswith(os.path.realpath(h) + '/'):
+        raise Fail(E_INVALID, 'the app\'s folder leads out of %s' % h)
+    _unit_path(root)
+    return root
+
+
+SETTINGS = ('VERSION', 'ROOT', 'START', 'INSTALL', 'BUILD', 'MEMORY', 'GIT_URL', 'GIT_BRANCH')
+
+
+def check_setting(user, key, value):
+    """A setting as given (the panel's form or the command line), checked; returns it as kept."""
+    value = (value or '').strip()
+    if '\n' in value or '\r' in value or '\0' in value or len(value) > 500:
+        raise Fail(E_INVALID, '%s: one line, at most 500 characters' % key)
+    if key == 'ROOT':
+        return check_root(user, value)
+    if key == 'START':
+        if not value:
+            raise Fail(E_INVALID, 'the start command is empty')
+        return value
+    if key == 'MEMORY':
+        if not value.isdigit() or not 64 <= int(value) <= 16384:
+            raise Fail(E_INVALID, 'MEMORY is in MB, from 64 to 16384')
+        return value
+    if key == 'GIT_URL':
+        if value and not re.fullmatch(r'(https://[\w.@:/~+-]+|git@[\w.-]+:[\w./~+-]+|ssh://[\w.@:/~+-]+)', value):
+            raise Fail(E_INVALID, 'the Git address is an https://, ssh:// or git@host:path one')
+        return value
+    if key == 'GIT_BRANCH':
+        if value and not re.fullmatch(r'[\w./-]{1,100}', value):
+            raise Fail(E_INVALID, 'not a branch name: %s' % value)
+        return value
+    return value
+
+
+def read_env(user, domain):
+    try:
+        with open(env_path(user, domain), encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return ''
+
+
+def check_env(text):
+    """The app's variables: KEY=value lines (comments and empty lines kept), as systemd reads them."""
+    out = []
+    for n, line in enumerate(text.replace('\r\n', '\n').split('\n'), 1):
+        s = line.strip()
+        if not s or s.startswith('#'):
+            out.append(s)
+            continue
+        m = re.fullmatch(r'(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)', s)
+        if not m:
+            raise Fail(E_INVALID, 'line %d is not NAME=value' % n)
+        if m.group(1) in ('PORT', 'HOST', 'PATH', 'HOME', 'VIRTUAL_ENV'):
+            raise Fail(E_INVALID, '%s is set for the app and can\'t be changed (line %d)' % (m.group(1), n))
+        out.append('%s=%s' % (m.group(1), m.group(2)))
+    if len('\n'.join(out)) > 65536:
+        raise Fail(E_INVALID, 'the variables are too long (64 KB at most)')
+    return '\n'.join(out).strip() + '\n'
+
+
+def log_action(user, text):
+    subprocess.run([HESTIA + '/bin/v-log-action', user, 'Info', 'Web', text], capture_output=True)
