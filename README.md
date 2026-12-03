@@ -75,6 +75,8 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-list-crowdsec-allowlist`, `v-add-crowdsec-allowlist`, `v-delete-crowdsec-allowlist` | The server's CrowdSec allowlist (`hestia`) |
 | `v-list-crowdsec-collections`, `v-change-crowdsec-collection` | CrowdSec's collections: list with suggestions, enable or disable |
 | `v-list-crowdsec-blocklists`, `v-add-crowdsec-blocklist`, `v-delete-crowdsec-blocklist`, `v-update-crowdsec-blocklists` | The blocklists the firewall applies, and your own lists (refreshed every 6 hours, cron) |
+| `v-change-sys-cloudflare`, `v-list-sys-cloudflare` | The Cloudflare API token (read from a file, then deleted), automatic mode, its users, names kept DNS only |
+| `v-add-cloudflare-zone`, `v-delete-cloudflare-zone`, `v-list-cloudflare-zones`, `v-update-cloudflare-zones` | Put a DNS zone on Cloudflare, stop copying it, list the zones and where their nameservers point, keep them in step (every 5 minutes, cron) |
 | `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
 | `v-list-web-firewall`, `v-add-web-firewall-rule`, `v-delete-web-firewall-rule`, `v-rebuild-web-firewall` | A user's block and allow lists per web domain, applied in nginx |
 | `v-change-mailcraft-accounts`, `v-list-mailcraft-accounts`, `v-rebuild-mailcraft-accounts` | Personal accounts in MailCraft: allowed or not, for the server, a user, a mail domain or a mailbox |
@@ -160,6 +162,33 @@ The per-domain lists are `geo` variables in `/etc/nginx/conf.d/hestia-web-firewa
 `if (...) { return 403; }` in each domain's `nginx.conf_hcpfirewall.conf`: no `allow`/`deny` at server
 level, which would stop the http-level deny list of CrowdSec's nginx bouncer from applying to that domain.
 Mail is not split per domain: all mail domains share the same ports.
+
+## Cloudflare (optional)
+
+The SECURITY menu's **Cloudflare** tab (administrators) copies HestiaCP's DNS zones to a Cloudflare
+account and keeps them in step every 5 minutes; HestiaCP stays where records are made and changed.
+Records that point a live website of this server (its domain and aliases) at this server are proxied
+through Cloudflare, so its DDoS protection covers them and the server's address isn't in their DNS;
+mail, FTP, SRV and every other record are DNS only. A domain goes through Cloudflare once its
+nameservers at the registrar are the two Cloudflare gave its zone (the tab shows them, and where the
+nameservers point now).
+
+- **Token:** Cloudflare > My Profile > API Tokens > Custom token with Zone > Zone > Edit and
+  Zone > DNS > Edit for all zones of the account. It is kept in `/usr/local/hestia/conf/cloudflare.conf`
+  (root only) and never shown again.
+- **Only its own records:** records the copy made carry the comment `hestia-sync`; only those are
+  changed or deleted. A record already in a Cloudflare zone is taken over when it is the same as
+  HestiaCP's; one that differs is kept and reported, and HestiaCP's isn't added beside it.
+- **Automatic mode:** DNS domains added from then on, by the users ticked for it, are put on Cloudflare,
+  but only once their nameservers are this server's: only a domain's owner can set that, so a domain
+  someone adds here without owning it never reaches the account.
+- **Subdomains** that are DNS domains of their own go into their parent's zone (Cloudflare's plans below
+  Enterprise take whole domains), and only when the same user owns both.
+- **Keep DNS only:** names that are websites here but also serve something Cloudflare's proxy won't pass
+  (a game server, say).
+- A zone whose DNS domain is deleted from HestiaCP, or that is no longer copied, stays at Cloudflare as
+  it is: delete it in Cloudflare's dashboard.
+- Mail can't go through Cloudflare: MX records keep showing the server's address.
 
 ## Limits to know
 

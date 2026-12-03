@@ -1070,6 +1070,160 @@ function cs_alert_row($a, $ban_action) {
 		<!-- End status -->
 	<?php } ?>
 
+	<?php if ($cs_section === "cloudflare" && $cs_admin_view) { ?>
+		<!-- Begin cloudflare -->
+		<?php
+			$cf_has_token = cs_str($cf_settings["TOKEN"] ?? "") === "yes";
+			$cf_auto = cs_str($cf_settings["AUTO"] ?? "") === "yes";
+			$cf_list = array_filter((array) $cf_zones, "is_array");
+			$cf_counts = ["active" => 0, "pending" => 0, "off" => 0];
+			foreach ($cf_list as $cf_z) {
+				$cf_k = cs_str($cf_z["LINKED"] ?? "") !== "yes" ? "off" : (cs_str($cf_z["STATUS"] ?? "") === "active" ? "active" : "pending");
+				$cf_counts[$cf_k]++;
+			}
+			$cf_post = function ($action, $zone, $label, $icon, $confirm = "") {
+				$c = $confirm !== "" ? ' onsubmit="return confirm(this.dataset.confirm)" data-confirm="' . tohtml($confirm) . '"' : "";
+				return '<form method="post" action="/add/crowdsec/"' . $c . '>'
+					. '<input type="hidden" name="token" value="' . tohtml($_SESSION["token"]) . '">'
+					. '<input type="hidden" name="action" value="' . tohtml($action) . '">'
+					. '<input type="hidden" name="v_zone" value="' . tohtml($zone) . '">'
+					. '<button type="submit" class="button button-secondary"><i class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
+			};
+		?>
+		<div class="cs-block u-mt20">
+			<div class="cs-alert">
+				<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-cloud <?= $cf_has_token ? "icon-orange" : "icon-dim" ?>"></i></div>
+				<div class="cs-alert-title">
+					<span class="cs-alert-name"><?= tohtml($cf_has_token ? sprintf(_("Cloudflare account: %s"), cs_str($cf_settings["ACCOUNT_NAME"] ?? "")) : _("Cloudflare isn't connected")) ?></span>
+				</div>
+				<div class="cs-alert-meta">
+					<span style="white-space:normal"><?= tohtml(_("Hestia's DNS zones are copied to Cloudflare and kept in step every 5 minutes. Websites on this server are proxied through Cloudflare (DDoS protection, its address hidden); mail and other records are DNS only. A domain goes through Cloudflare once its nameservers at the registrar are the two Cloudflare gives it.")) ?></span>
+					<?php if ($cf_has_token) { ?>
+						<span><i class="fas fa-circle-check icon-green"></i><?= tohtml(sprintf(_("%d through Cloudflare"), $cf_counts["active"])) ?></span>
+						<span><i class="fas fa-hourglass-half icon-orange"></i><?= tohtml(sprintf(_("%d waiting for nameservers"), $cf_counts["pending"])) ?></span>
+						<span><i class="fas fa-circle icon-dim"></i><?= tohtml(sprintf(_("%d not on Cloudflare"), $cf_counts["off"])) ?></span>
+					<?php } ?>
+				</div>
+				<div class="cs-alert-side">
+					<?php if ($cf_has_token) { ?>
+						<span class="cs-status <?= $cf_auto ? "is-ok" : "" ?>"><i class="fas <?= $cf_auto ? "fa-bolt" : "fa-hand" ?>"></i> <?= tohtml($cf_auto ? _("New domains: automatic") : _("New domains: by hand")) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-banned"><i class="fas fa-plug-circle-xmark"></i> <?= tohtml(_("Not connected")) ?></span>
+					<?php } ?>
+				</div>
+			</div>
+		</div>
+
+		<details class="cs-details cs-block u-mt20"<?= $cf_has_token ? "" : " open" ?>>
+			<summary class="button"><i class="fas fa-key icon-orange"></i><?= tohtml($cf_has_token ? _("Cloudflare settings") : _("Connect Cloudflare")) ?></summary>
+			<p class="cs-empty" style="white-space:normal"><?= tohtml(_("Make an API token in Cloudflare: My Profile > API Tokens > Create Token > Custom token. Permissions: Zone > Zone > Edit, and Zone > DNS > Edit. Zone Resources: Include > All zones from an account > your account. The token is kept on this server for root only, and never shown again.")) ?></p>
+			<form method="post" action="/add/crowdsec/">
+				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+				<input type="hidden" name="action" value="cloudflare_settings">
+				<div class="cs-form-row cs-form-row-2">
+					<div>
+						<label for="v_cf_token" class="form-label"><?= tohtml(_("API token")) ?><?php if ($cf_has_token) { ?> <span class="optional">(<?= tohtml(_("empty: keep the one saved")) ?>)</span><?php } ?></label>
+						<input type="password" class="form-control" name="v_token" id="v_cf_token" maxlength="200" autocomplete="off"<?= $cf_has_token ? "" : " required" ?>>
+					</div>
+					<div>
+						<label for="v_cf_account" class="form-label"><?= tohtml(_("Account ID")) ?> <span class="optional">(<?= tohtml(_("only when the token reaches several accounts")) ?>)</span></label>
+						<input type="text" class="form-control" name="v_account" id="v_cf_account" maxlength="32" value="<?= tohtml(cs_str($cf_settings["ACCOUNT_ID"] ?? "")) ?>">
+					</div>
+					<div>
+						<button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button>
+					</div>
+				</div>
+				<div class="u-mt10">
+					<label for="v_cf_noproxy" class="form-label"><?= tohtml(_("Keep DNS only")) ?> <span class="optional">(<?= tohtml(_("websites here whose name also serves something else, a game server say: comma separated")) ?>)</span></label>
+					<input type="text" class="form-control" name="v_noproxy" id="v_cf_noproxy" maxlength="1000" value="<?= tohtml(str_replace(",", ", ", cs_str($cf_settings["NOPROXY"] ?? ""))) ?>" placeholder="mc.example.com">
+				</div>
+				<label class="u-mt10" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
+					<input type="checkbox" class="form-check-input" style="position:static;margin:3px 0 0" name="v_auto" value="yes"<?= $cf_auto || !$cf_has_token ? " checked" : "" ?>>
+					<span><?= tohtml(_("Put DNS domains added from now on on Cloudflare by themselves, for the users ticked below. A domain goes once its nameservers are this server's, which only its owner can set: a domain someone adds here without owning it never reaches your Cloudflare account. Domains that are here already are put there one by one, below.")) ?></span>
+				</label>
+				<?php $cf_auto_users = array_filter(explode(",", cs_str($cf_settings["AUTO_USERS"] ?? "admin"))); ?>
+				<div class="u-mt10 cs-chips" style="flex-wrap:wrap">
+					<span class="form-label" style="margin:0 6px 0 0"><?= tohtml(_("Users:")) ?></span>
+					<?php foreach ($cf_users as $cf_u) { $cf_u = (string) $cf_u; ?>
+						<label class="cs-chip" style="cursor:pointer;gap:6px">
+							<input type="checkbox" class="form-check-input" style="position:static;margin:0" name="v_auto_users[]" value="<?= tohtml($cf_u) ?>"<?= in_array($cf_u, $cf_auto_users, true) ? " checked" : "" ?>>
+							<?= tohtml($cf_u) ?>
+						</label>
+					<?php } ?>
+				</div>
+			</form>
+			<?php if ($cf_has_token) { ?>
+				<form method="post" action="/add/crowdsec/" class="u-mt10" onsubmit="return confirm(this.dataset.confirm)" data-confirm="<?= tohtml(_("Remove the Cloudflare token? Zones stop being kept in step; they stay at Cloudflare as they are.")) ?>">
+					<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+					<input type="hidden" name="action" value="cloudflare_settings">
+					<input type="hidden" name="v_remove" value="yes">
+					<button type="submit" class="button button-secondary"><i class="fas fa-trash icon-red"></i><?= tohtml(_("Remove token")) ?></button>
+				</form>
+			<?php } ?>
+		</details>
+
+		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("DNS zones")) ?></h2>
+		<div class="cs-alerts cs-block">
+			<?php foreach ($cf_list as $cf_zone => $z) {
+				$cf_linked = cs_str($z["LINKED"] ?? "") === "yes";
+				$cf_status = cs_str($z["STATUS"] ?? "");
+				$cf_err = cs_str($z["ERROR"] ?? "");
+				$cf_ns = array_map("cs_str", (array) ($z["NS"] ?? []));
+				$cf_pub = array_map("cs_str", (array) ($z["PUBLIC_NS"] ?? []));
+				$cf_doms = array_map("cs_str", (array) ($z["DOMAINS"] ?? []));
+				$cf_conf = array_map("cs_str", (array) ($z["CONFLICTS"] ?? []));
+				$cf_points = cs_str($z["POINTS"] ?? "");
+				$cf_now_ns = array_map("cs_str", (array) ($z["NOW_NS"] ?? []));
+				$cf_points_text = [
+					"here" => _("Nameservers: this server"),
+					"cloudflare" => _("Nameservers: Cloudflare"),
+					"elsewhere" => sprintf(_("Nameservers elsewhere (%s): maybe not hosted here"), implode(", ", array_slice($cf_now_ns, 0, 2))),
+					"none" => _("No nameservers answer for it"),
+				][$cf_points] ?? "";
+				$cf_icon = !$cf_linked ? "fa-cloud icon-dim" : ($cf_err !== "" ? "fa-triangle-exclamation icon-red" : ($cf_status === "active" ? "fa-cloud icon-green" : "fa-cloud icon-orange"));
+			?>
+				<div class="cs-alert">
+					<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= $cf_icon ?>"></i></div>
+					<div class="cs-alert-title">
+						<span class="cs-alert-name"><?= tohtml((string) $cf_zone) ?></span>
+						<span class="cs-alert-scenario"><?= tohtml(cs_str($z["USER"] ?? "")) ?><?= count($cf_doms) > 1 ? " · " . tohtml(sprintf(_("with %s"), implode(", ", array_diff($cf_doms, [(string) $cf_zone])))) : "" ?></span>
+					</div>
+					<div class="cs-alert-meta">
+						<?php if ($cf_points_text !== "") { ?>
+							<span<?= in_array($cf_points, ["elsewhere", "none"], true) ? ' class="icon-orange"' : "" ?> style="white-space:normal"><i class="fas fa-server icon-dim"></i><?= tohtml($cf_points_text) ?></span>
+						<?php } ?>
+						<?php if ($cf_linked) { ?>
+							<?php if ($cf_status !== "active" && !empty($cf_ns)) { ?>
+								<span style="white-space:normal"><i class="fas fa-arrow-right icon-orange"></i><?= tohtml(_("Set at the registrar:")) ?> <strong><?= tohtml(implode(", ", $cf_ns)) ?></strong></span>
+								<span style="white-space:normal"><i class="fas fa-globe icon-dim"></i><?= tohtml(_("Now:")) ?> <?= tohtml(implode(", ", $cf_pub) ?: "?") ?></span>
+							<?php } ?>
+							<span><i class="fas fa-list icon-dim"></i><?= tohtml(sprintf(_("%d records, %d proxied"), (int) ($z["RECORDS"] ?? 0), (int) ($z["PROXIED"] ?? 0))) ?></span>
+							<?php if ((int) ($z["SYNCED"] ?? 0) > 0) { ?><span><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Copied %s"), date("Y-m-d H:i", (int) $z["SYNCED"]))) ?></span><?php } ?>
+							<?php if ($cf_err !== "") { ?><span class="icon-red" style="white-space:normal"><i class="fas fa-triangle-exclamation"></i><?= tohtml($cf_err) ?></span><?php } ?>
+							<?php foreach (array_slice($cf_conf, 0, 5) as $c) { ?><span class="icon-orange" style="white-space:normal"><i class="fas fa-code-compare"></i><?= tohtml(sprintf(_("Kept Cloudflare's: %s"), $c)) ?></span><?php } ?>
+						<?php } ?>
+					</div>
+					<div class="cs-alert-side">
+						<?php if (!$cf_linked) { ?>
+							<span class="cs-status"><?= tohtml(_("Not on Cloudflare")) ?></span>
+							<?php if ($cf_has_token && cs_str($z["IN_HESTIA"] ?? "") === "yes") { ?>
+								<?= $cf_post("cloudflare_link", (string) $cf_zone, _("Put on Cloudflare"), "fa-cloud-arrow-up icon-orange", ($cf_points === "here" || $cf_points === "cloudflare" ? "" : sprintf(_("%s doesn't point at this server: it may be someone else's domain. "), (string) $cf_zone)) . sprintf(_("Copy %s to your Cloudflare account? Nothing changes for visitors until its nameservers at the registrar are Cloudflare's (records already in a zone there that differ are kept)."), (string) $cf_zone)) ?>
+							<?php } ?>
+						<?php } else { ?>
+							<span class="cs-status <?= $cf_status === "active" ? "is-ok" : "" ?>"><i class="fas <?= $cf_status === "active" ? "fa-circle-check" : "fa-hourglass-half" ?>"></i> <?= tohtml($cf_status === "active" ? _("Through Cloudflare") : _("Waiting for nameservers")) ?></span>
+							<?= $cf_post("cloudflare_sync", (string) $cf_zone, _("Copy now"), "fa-rotate icon-blue") ?>
+							<?= $cf_post("cloudflare_unlink", (string) $cf_zone, _("Stop"), "fa-link-slash icon-red", sprintf(_("Stop copying %s to Cloudflare? The zone stays there as it is now."), (string) $cf_zone)) ?>
+						<?php } ?>
+					</div>
+				</div>
+			<?php } ?>
+			<?php if (empty($cf_list)) { ?>
+				<p class="cs-empty"><?= tohtml(_("This server has no DNS domains.")) ?></p>
+			<?php } ?>
+		</div>
+		<!-- End cloudflare -->
+	<?php } ?>
+
 	<?php if ($cs_section === "firewall") { ?>
 		<!-- Begin my domains (web firewall) -->
 		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("My Domains")) ?></h2>

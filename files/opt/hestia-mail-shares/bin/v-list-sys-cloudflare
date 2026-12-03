@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# info: list the Cloudflare settings (never the token)
+# options: [FORMAT]
+#
+# example: v-list-sys-cloudflare json
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+conf = cf.read_conf()
+out = {'TOKEN': 'yes' if conf.get('TOKEN') else 'no', 'ACCOUNT_ID': conf.get('ACCOUNT_ID', ''),
+       'ACCOUNT_NAME': conf.get('ACCOUNT_NAME', ''), 'AUTO': conf.get('AUTO', 'no'),
+       'AUTO_SINCE': conf.get('AUTO_SINCE', ''), 'VERIFIED': conf.get('VERIFIED', ''),
+       'NOPROXY': conf.get('NOPROXY', ''), 'AUTO_USERS': ','.join(sorted(cf.auto_users(conf)))}
+if len(sys.argv) > 1 and sys.argv[1] == 'json':
+    print(json.dumps(out, indent=4))
+else:
+    for k, v in out.items():
+        print('%s: %s' % (k, v))

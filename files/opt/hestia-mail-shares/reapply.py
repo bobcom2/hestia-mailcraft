@@ -386,6 +386,26 @@ RESTIC_CRON = '40 05 * * * sudo /usr/local/hestia/bin/v-backup-users-restic'
 ALERTS_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-check-alerts'
 CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-cache'
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
+CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
+
+
+def cloudflare():
+    """The 5-minute copy of the DNS zones put on Cloudflare (v-update-cloudflare-zones; it does
+    nothing until a Cloudflare token is set)."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-cloudflare-zones')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-update-cloudflare-zones' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the Cloudflare DNS copy (v-update-cloudflare-zones) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + CLOUDFLARE_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the Cloudflare DNS copy (v-update-cloudflare-zones) back into the crontab of hestiaweb')
+    else:
+        once('cloudflare' + done.stderr, 'the Cloudflare DNS copy could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 def crowdsec_blocklists():
@@ -491,7 +511,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

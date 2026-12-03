@@ -137,6 +137,60 @@ if ($action === "ban") {
 			$_SESSION["ok_msg"] = sprintf(_("Blocklist %s has been added."), $v_name);
 		}
 	}
+} elseif ($action === "cloudflare_settings") {
+	// The Cloudflare API token (through a file: never in the list of processes) and automatic mode
+	$section = "cloudflare";
+	$v_auto = ($_POST["v_auto"] ?? "") === "yes" ? "yes" : "no";
+	$v_token = trim((string) ($_POST["v_token"] ?? ""));
+	$v_account = trim((string) ($_POST["v_account"] ?? ""));
+	$v_noproxy = trim((string) ($_POST["v_noproxy"] ?? ""));
+	$v_noproxy = $v_noproxy === "" ? "-" : substr($v_noproxy, 0, 1000);
+	$v_auto_users = array_values(array_filter(array_map("strval", (array) ($_POST["v_auto_users"] ?? [])), fn($u) => preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/', $u)));
+	$v_auto_users = empty($v_auto_users) ? "-" : implode(",", array_slice($v_auto_users, 0, 200));
+	if (($_POST["v_remove"] ?? "") === "yes") {
+		$v_source = "none";
+	} elseif ($v_token !== "") {
+		$v_source = tempnam("/tmp", "hcf");
+		chmod($v_source, 0600);
+		file_put_contents($v_source, $v_token);
+	} else {
+		$v_source = "keep";
+	}
+	if ($v_account !== "" && !preg_match('/^[a-f0-9]{32}$/', $v_account)) {
+		$_SESSION["error_msg"] = _("The account ID is 32 letters and digits (Cloudflare dashboard, the account's overview).");
+	} else {
+		exec(HESTIA_CMD . "v-change-sys-cloudflare " . quoteshellarg($v_source) . " " . $v_auto . " " . quoteshellarg($v_account) . ($v_source === "none" ? "" : " " . quoteshellarg($v_noproxy) . " " . quoteshellarg($v_auto_users)), $output, $return_var);
+		check_return_code($return_var, $output);
+		unset($output);
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = $v_source === "none" ? _("The Cloudflare token has been removed.") : _("The Cloudflare settings have been saved.");
+		}
+	}
+	if ($v_source !== "none" && $v_source !== "keep" && file_exists($v_source)) {
+		@unlink($v_source);
+	}
+} elseif (in_array($action, ["cloudflare_link", "cloudflare_unlink", "cloudflare_sync"], true)) {
+	$section = "cloudflare";
+	$v_zone = strtolower(trim((string) ($_POST["v_zone"] ?? "")));
+	if (!preg_match('/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/', $v_zone)) {
+		$_SESSION["error_msg"] = _("Invalid domain.");
+	} else {
+		$cf_cmd = [
+			"cloudflare_link" => "v-add-cloudflare-zone " . quoteshellarg($v_zone),
+			"cloudflare_unlink" => "v-delete-cloudflare-zone " . quoteshellarg($v_zone),
+			"cloudflare_sync" => "v-update-cloudflare-zones " . quoteshellarg($v_zone) . " --force",
+		][$action];
+		exec(HESTIA_CMD . $cf_cmd, $output, $return_var);
+		check_return_code($return_var, $output);
+		unset($output);
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = [
+				"cloudflare_link" => sprintf(_("%s is on Cloudflare: set its nameservers at the registrar (below)."), $v_zone),
+				"cloudflare_unlink" => sprintf(_("%s is no longer copied to Cloudflare (the zone stays there)."), $v_zone),
+				"cloudflare_sync" => sprintf(_("%s has been copied to Cloudflare again."), $v_zone),
+			][$action];
+		}
+	}
 } else {
 	$_SESSION["error_msg"] = _("Unknown action.");
 }

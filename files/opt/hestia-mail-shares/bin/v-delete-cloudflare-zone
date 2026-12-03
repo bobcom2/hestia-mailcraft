@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: stop copying a zone to Cloudflare
+# options: ZONE
+#
+# example: v-delete-cloudflare-zone example.com
+#
+# This function stops keeping a Cloudflare zone in step with Hestia. The zone and its records stay
+# at Cloudflare as they are (a domain whose nameservers are Cloudflare's keeps working); delete
+# the zone in Cloudflare's dashboard when it is no longer wanted.
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+
+def main(argv):
+    if not argv:
+        raise cf.Fail(cf.E_ARGS, 'Usage: v-delete-cloudflare-zone ZONE')
+    zone = argv[0].strip().lower().rstrip('.')
+    with cf.State() as st:
+        if zone not in st.zones:
+            raise cf.Fail(cf.E_NOTEXIST, '%s is not copied to Cloudflare' % zone)
+        del st.zones[zone]
+        st.save()
+    cf.log_action('Cloudflare: %s is no longer copied to Cloudflare.' % zone)
+
+
+try:
+    main(sys.argv[1:])
+except cf.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

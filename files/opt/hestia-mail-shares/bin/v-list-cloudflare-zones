@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: list Hestia's DNS zones and their state at Cloudflare
+# options: [FORMAT]
+#
+# example: v-list-cloudflare-zones json
+#
+# This function lists each zone Hestia could put on Cloudflare (a DNS domain, with the subdomains
+# that are DNS domains of their own), with its state: not on Cloudflare, pending (the registrar's
+# nameservers aren't Cloudflare's yet; NS says which to set, PUBLIC_NS what they are now) or
+# active, and the last copy (records, proxied ones, conflicts, errors). POINTS says where its
+# nameservers point now: here (this server), cloudflare, elsewhere or none.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloudflare as cf
+
+domains = cf.dns_domains()
+zones = cf.read_zones()
+out = {}
+for zone in sorted({cf.zone_of(d, domains) for d in domains} | set(zones)):
+    e = zones.get(zone, {})
+    pub = e.get('PUBLIC_NS') if e else cf.public_ns(zone)
+    users = sorted({domains[d]['USER'] for d in cf.members(zone, domains)})
+    out[zone] = {'USER': ','.join(users), 'DOMAINS': cf.members(zone, domains),
+                 'LINKED': 'yes' if e else 'no', 'IN_HESTIA': 'yes' if zone in domains else 'no',
+                 'STATUS': e.get('STATUS', ''), 'NS': e.get('NS', []), 'PUBLIC_NS': e.get('PUBLIC_NS', []),
+                 'SYNCED': e.get('SYNCED', 0), 'RECORDS': e.get('RECORDS', 0), 'PROXIED': e.get('PROXIED', 0),
+                 'CONFLICTS': e.get('CONFLICTS', []), 'SKIPPED': e.get('SKIPPED', []), 'ERROR': e.get('ERROR', ''),
+                 'CREATED': e.get('CREATED', ''), 'POINTS': cf.delegation(zone, domains, pub or [], e.get('NS')),
+                 'NOW_NS': pub or []}
+if len(sys.argv) > 1 and sys.argv[1] == 'json':
+    print(json.dumps(out, indent=4))
+else:
+    for zone, z in out.items():
+        print('%-30s %-8s %-8s %s' % (zone, z['LINKED'], z['STATUS'] or '-', z['ERROR']))

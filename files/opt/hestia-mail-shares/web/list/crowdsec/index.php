@@ -294,6 +294,7 @@ if ($cs_admin_view) {
 		"alerts" => _("Alerts"),
 		"allowlist" => _("Allowlist"),
 		"blocklists" => _("Blocklists"),
+		"cloudflare" => _("Cloudflare"),
 		"status" => _("Status"),
 		"firewall" => _("My Domains"),
 	];
@@ -324,6 +325,9 @@ $wf_domains = [];
 $cs_error = "";
 $cs_collections = [];
 $cs_blocklists = [];
+$cf_settings = [];
+$cf_zones = [];
+$cf_users = [];
 
 // Visitor's own IP, computed server-side only
 $cs_my_ip = get_real_user_ip();
@@ -369,6 +373,11 @@ if ($cs_installed) {
 if ($cs_section === "firewall") {
 	$cs_pre[] = "v-list-web-firewall " . $user . " '' json";
 }
+if ($cs_section === "cloudflare" && $cs_admin_view) {
+	$cs_pre[] = "v-list-sys-cloudflare json";
+	$cs_pre[] = "v-list-cloudflare-zones json";
+	$cs_pre[] = "v-list-users json";
+}
 cs_prefetch($cs_pre);
 
 if ($cs_installed) {
@@ -394,6 +403,16 @@ if ($cs_installed) {
 				$cs_my_ip_range = $value;
 			}
 		}
+	}
+}
+// Cloudflare (Hestia's DNS zones copied there): doesn't need CrowdSec
+if ($cs_section === "cloudflare" && $cs_admin_view) {
+	$cf_settings = cs_cmd("v-list-sys-cloudflare json") ?? [];
+	$cf_users = array_keys(array_filter((array) (cs_cmd("v-list-users json") ?? []), "is_array"));
+	$cf_zones = cs_cmd("v-list-cloudflare-zones json");
+	if ($cf_zones === null) {
+		$cf_zones = [];
+		$cs_error = _("Could not read the Cloudflare zones.");
 	}
 }
 $cs_my_ip_problem = $cs_my_ip_banned || $cs_my_ip_admin_ban || $cs_my_ip_range !== "";
