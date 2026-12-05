@@ -1,4 +1,4 @@
-"""Web apps for HestiaCP: a Node.js, Python or other program behind a web domain.
+"""Web apps for HestiaCP: a Node.js, Python, Go or other program behind a web domain.
 
 Each app belongs to one web domain of one user. It runs as that user, as its own systemd service
 (hestia-app-USER-DOMAIN): started at boot, restarted when it stops, logging to the journal, with a
@@ -7,9 +7,11 @@ HOST=127.0.0.1); the domain's nginx proxy template "hestia-app" sends its visito
 Encrypt, WebSockets, and the domain's own nginx includes kept).
 
 Runtimes: node (the system's Node.js, or a version installed under /opt/hestia-runtimes/node),
-python (a .venv in the app's folder, made with the system's Python or another python3.X) and custom
-(any command). Deploying (in the background): pull or clone the Git repository when one is set,
-install the dependencies (npm ci, yarn, pnpm, pip, or a command), run the build command, restart.
+python (a .venv in the app's folder, made with the system's Python or another python3.X), go (the
+system's Go, or a version installed under /opt/hestia-runtimes/go; the app is built into one program,
+by default "go build -o server ." and started as ./server) and custom (any command). Deploying (in the
+background): pull or clone the Git repository when one is set, install the dependencies (npm ci, yarn,
+pnpm, pip, go mod download, or a command), run the build command, restart.
 
 Settings: /usr/local/hestia/data/users/USER/apps/DOMAIN.conf (and .env: the app's environment,
 root-only, read by systemd). Used by the v-*-web-app commands.
@@ -168,6 +170,34 @@ def python_versions():
     return out
 
 
+def go_versions():
+    """{'system': '1.22.2', '1.25': '1.25.4', ...}: the system's Go and those installed here."""
+    out = {}
+    if os.path.exists('/usr/bin/go'):
+        out['system'] = _go_version('/usr/bin/go')
+    for d in sorted(glob.glob(RUNTIMES_DIR + '/go/*/bin/go'), key=lambda p: [int(x) for x in re.findall(r'\d+', p.split('/')[-3])]):
+        name = d.split('/')[-3]
+        if re.fullmatch(r'1\.\d+', name):
+            out[name] = _go_version(d)
+    return out
+
+
+def _go_version(go):
+    """go1.25.4 from the toolchain's VERSION file (or "go version": go version go1.25.4 linux/amd64)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(go))), 'VERSION'), encoding='utf-8') as f:
+            first = f.readline().strip()
+        if first.startswith('go'):
+            return first[2:]
+    except OSError:
+        pass
+    try:
+        words = subprocess.run([go, 'version'], capture_output=True, text=True, timeout=10).stdout.split()
+        return words[2][2:] if len(words) > 2 and words[2].startswith('go') else '?'
+    except (OSError, subprocess.SubprocessError):
+        return '?'
+
+
 def _version(cmd):
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip().split()[-1].lstrip('v')
@@ -181,6 +211,11 @@ def runtime_bin(runtime, version):
         path = '%s/node/%s/bin' % (RUNTIMES_DIR, version)
         if not os.path.isdir(path):
             raise Fail(E_NOTEXIST, 'Node.js %s is not installed here' % version)
+        return path
+    if runtime == 'go' and version not in ('', 'system'):
+        path = '%s/go/%s/bin' % (RUNTIMES_DIR, version)
+        if not re.fullmatch(r'1\.\d+', version) or not os.path.isdir(path):
+            raise Fail(E_NOTEXIST, 'Go %s is not installed here' % version)
         return path
     return ''
 
@@ -201,6 +236,9 @@ def check_version(runtime, version):
     elif runtime == 'python':
         if version not in python_versions():
             raise Fail(E_NOTEXIST, 'Python %s is not installed here (installed: %s)' % (version, ', '.join(python_versions()) or 'none'))
+    elif runtime == 'go':
+        if version not in go_versions():
+            raise Fail(E_NOTEXIST, 'Go %s is not installed here (installed: %s; v-add-sys-go)' % (version, ', '.join(go_versions()) or 'none'))
 
 
 # ------------------------------------------------------------------ ports
@@ -549,6 +587,9 @@ def install_steps(app):
         elif has('pyproject.toml') or has('setup.py'):
             steps.append(['.venv/bin/python', '-m', 'pip', 'install', '.'])
         return steps
+    if runtime == 'go':
+        # The modules, fetched before the build (which is the BUILD command: go build -o server .)
+        return [['go', 'mod', 'download']] if has('go.mod') else []
     return []
 
 
@@ -718,6 +759,58 @@ export default function RootLayout({ children }) {
 """,
             'app/api/hello/route.js': """export function GET() {
   return Response.json({ hello: "world", node: process.version });
+}
+""",
+        },
+    },
+    'go': {
+        'start': './server',
+        'build': 'go build -o server .',
+        'files': {
+            'go.mod': 'module my-app\n\ngo 1.21\n',
+            '.gitignore': '/server\n',
+            'main.go': """// Your app. It must listen on 127.0.0.1 and the port in $PORT (the panel sets both).
+// Deploy builds it (go build -o server .) and starts ./server.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+)
+
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	host := os.Getenv("HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
+
+	http.HandleFunc("/api/hello", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"hello": "world", "go": runtime.Version()})
+	})
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><title>It works</title>
+<h1>Your Go app is running</h1>
+<p>%s. Edit <code>main.go</code> (or connect a Git repository) and Deploy: it builds and restarts.</p>
+<p>Try <a href="/api/hello">/api/hello</a>.</p>`, runtime.Version())
+	})
+
+	addr := host + ":" + port
+	log.Printf("listening on %s", addr)
+	log.Fatal(http.ListenAndServe(addr, nil))
 }
 """,
         },

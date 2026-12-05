@@ -1,0 +1,21 @@
+#!/usr/bin/python3
+# info: remove a server that users could be moved to
+# options: HOST
+#
+# example: v-delete-migration-host new.example.com
+#
+# This function forgets a migration server (its pinned host key too). Users already moved there
+# are not touched; remove this server's key from /root/.ssh/authorized_keys there yourself.
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    if not argv:
+        raise mg.Fail(mg.E_ARGS, 'Usage: v-delete-migration-host HOST')
+    mg.delete_host(argv[0])
+    mg.log_action('admin', 'Migration server %s removed.' % mg.check_host(argv[0]))
+
+mg.run_main(main)

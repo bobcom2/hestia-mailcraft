@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# info: list the Node.js and Python versions web apps can use
+# info: list the Node.js, Python and Go versions web apps can use
 # options: [FORMAT]
 #
 # example: v-list-sys-runtimes json
@@ -22,7 +22,7 @@ import json
 
 
 def main(argv):
-    out = {'node': ap.node_versions(), 'python': ap.python_versions()}
+    out = {'node': ap.node_versions(), 'python': ap.python_versions(), 'go': ap.go_versions()}
     if argv and argv[0] == 'json':
         print(json.dumps(out, indent=4))
     else:

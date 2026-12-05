@@ -17,9 +17,9 @@ use function Hestiacp\quoteshellarg\quoteshellarg;
  */
 abstract class HestiaAppsSetup extends BaseSetup
 {
-    /** node or python */
+    /** node, python or go */
     protected string $runtime;
-    /** the starter (v-add-web-app-starter): node or flask */
+    /** the starter (v-add-web-app-starter): node, next, flask or go */
     protected string $starter;
 
     public function __construct(protected HestiaApp $appcontext)
@@ -35,7 +35,7 @@ abstract class HestiaAppsSetup extends BaseSetup
         $this->config['form'] = [
             'version' => [
                 'type' => 'select',
-                'label' => $this->runtime === 'node' ? _('Node.js version') : _('Python version'),
+                'label' => ['node' => _('Node.js version'), 'go' => _('Go version')][$this->runtime] ?? _('Python version'),
                 'options' => $versions,
                 'value' => $this->defaultVersion(array_keys($versions)),
             ],
@@ -53,6 +53,13 @@ abstract class HestiaAppsSetup extends BaseSetup
         foreach (['v24', 'v22', 'v20'] as $k) {
             if ($this->runtime === 'node' && in_array($k, $keys, true)) {
                 return $k;
+            }
+        }
+        // The newest Go installed here (listed oldest first), else the system's
+        if ($this->runtime === 'go') {
+            $installed = array_values(array_diff($keys, ['vsystem']));
+            if ($installed) {
+                return (string) end($installed);
             }
         }
         return in_array('vsystem', $keys, true) ? 'vsystem' : (string) ($keys[0] ?? '');

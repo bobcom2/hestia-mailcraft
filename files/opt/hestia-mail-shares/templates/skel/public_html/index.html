@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="robots" content="noindex" />
+		<!-- HestiaCP kit placeholder: the page reloads itself once this marker is gone -->
+		<meta name="hestia-placeholder" content="1" />
+		<meta name="color-scheme" content="dark light" />
+		<title>Be right back · %domain%</title>
+		<style>
+			:root {
+				--bg: #0b0d17;
+				--card: rgba(255, 255, 255, 0.06);
+				--line: rgba(255, 255, 255, 0.12);
+				--text: #eef0f8;
+				--muted: #a3a8c3;
+				--a: #7c5cff;
+				--b: #00d4ff;
+				--c: #ff4fa3;
+				--ok: #3ddc97;
+			}
+			@media (prefers-color-scheme: light) {
+				:root {
+					--bg: #f4f5fb;
+					--card: rgba(255, 255, 255, 0.7);
+					--line: rgba(20, 24, 60, 0.1);
+					--text: #14183c;
+					--muted: #5b6185;
+				}
+			}
+			* {
+				box-sizing: border-box;
+			}
+			html,
+			body {
+				height: 100%;
+				margin: 0;
+			}
+			body {
+				display: grid;
+				place-items: center;
+				padding: 24px;
+				background: var(--bg);
+				color: var(--text);
+				font-family:
+					ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+					Arial, sans-serif;
+				overflow: hidden;
+			}
+
+			/* Drifting colour glows behind everything */
+			.glow {
+				position: fixed;
+				width: 46vmax;
+				height: 46vmax;
+				border-radius: 50%;
+				filter: blur(90px);
+				opacity: 0.35;
+				animation: drift 18s ease-in-out infinite alternate;
+				pointer-events: none;
+			}
+			.glow.a {
+				background: var(--a);
+				top: -14vmax;
+				left: -10vmax;
+			}
+			.glow.b {
+				background: var(--b);
+				bottom: -18vmax;
+				right: -12vmax;
+				animation-delay: -6s;
+			}
+			.glow.c {
+				background: var(--c);
+				top: 40%;
+				left: 55%;
+				width: 30vmax;
+				height: 30vmax;
+				opacity: 0.18;
+				animation-delay: -12s;
+			}
+			@keyframes drift {
+				to {
+					transform: translate(6vmax, 4vmax) scale(1.12);
+				}
+			}
+
+			/* Faint grid, fading out at the edges */
+			.grid {
+				position: fixed;
+				inset: 0;
+				background-image:
+					linear-gradient(var(--line) 1px, transparent 1px),
+					linear-gradient(90deg, var(--line) 1px, transparent 1px);
+				background-size: 48px 48px;
+				mask-image: radial-gradient(ellipse at center, #000 20%, transparent 70%);
+				-webkit-mask-image: radial-gradient(ellipse at center, #000 20%, transparent 70%);
+				opacity: 0.5;
+				pointer-events: none;
+			}
+
+			.card {
+				position: relative;
+				width: min(560px, 100%);
+				padding: 44px 40px 34px;
+				border: 1px solid var(--line);
+				border-radius: 24px;
+				background: var(--card);
+				backdrop-filter: blur(18px) saturate(140%);
+				-webkit-backdrop-filter: blur(18px) saturate(140%);
+				box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35);
+				text-align: center;
+				animation: rise 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+			}
+			@keyframes rise {
+				from {
+					opacity: 0;
+					transform: translateY(18px) scale(0.98);
+				}
+			}
+
+			.status {
+				display: inline-flex;
+				align-items: center;
+				gap: 8px;
+				padding: 6px 14px;
+				border: 1px solid var(--line);
+				border-radius: 999px;
+				font-size: 0.78rem;
+				font-weight: 600;
+				letter-spacing: 0.08em;
+				text-transform: uppercase;
+				color: var(--muted);
+			}
+			.dot {
+				width: 8px;
+				height: 8px;
+				border-radius: 50%;
+				background: #ffb547;
+				box-shadow: 0 0 0 0 rgba(255, 181, 71, 0.7);
+				animation: pulse 1.8s infinite;
+			}
+			.ready .dot {
+				background: var(--ok);
+				animation: none;
+			}
+			@keyframes pulse {
+				70% {
+					box-shadow: 0 0 0 10px rgba(255, 181, 71, 0);
+				}
+				100% {
+					box-shadow: 0 0 0 0 rgba(255, 181, 71, 0);
+				}
+			}
+
+			/* Two gears turning against each other */
+			.gears {
+				position: relative;
+				width: 120px;
+				height: 96px;
+				margin: 26px auto 8px;
+			}
+			.gears svg {
+				position: absolute;
+				fill: url(#g);
+			}
+			.gears .big {
+				width: 76px;
+				left: 4px;
+				top: 0;
+				animation: spin 7s linear infinite;
+			}
+			.gears .small {
+				width: 48px;
+				right: 6px;
+				bottom: 2px;
+				animation: spin 4.6s linear infinite reverse;
+			}
+			@keyframes spin {
+				to {
+					transform: rotate(360deg);
+				}
+			}
+
+			h1 {
+				margin: 10px 0 12px;
+				font-size: clamp(1.9rem, 5vw, 2.6rem);
+				line-height: 1.1;
+				letter-spacing: -0.03em;
+				background: linear-gradient(100deg, var(--text) 30%, var(--b) 65%, var(--a));
+				-webkit-background-clip: text;
+				background-clip: text;
+				color: transparent;
+			}
+			p {
+				margin: 0 auto;
+				max-width: 40ch;
+				color: var(--muted);
+				line-height: 1.6;
+				font-size: 1.02rem;
+			}
+
+			.bar {
+				position: relative;
+				height: 4px;
+				margin: 28px 0 22px;
+				border-radius: 4px;
+				background: var(--line);
+				overflow: hidden;
+			}
+			.bar::after {
+				content: "";
+				position: absolute;
+				inset: 0;
+				width: 40%;
+				border-radius: 4px;
+				background: linear-gradient(90deg, var(--a), var(--b), var(--c));
+				animation: slide 2.2s ease-in-out infinite;
+			}
+			@keyframes slide {
+				from {
+					transform: translateX(-100%);
+				}
+				to {
+					transform: translateX(250%);
+				}
+			}
+
+			.foot {
+				display: flex;
+				justify-content: space-between;
+				gap: 12px;
+				flex-wrap: wrap;
+				font-size: 0.82rem;
+				color: var(--muted);
+			}
+			.foot b {
+				color: var(--text);
+				font-weight: 600;
+			}
+
+			@media (prefers-reduced-motion: reduce) {
+				*,
+				*::before,
+				*::after {
+					animation: none !important;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<div class="glow a"></div>
+		<div class="glow b"></div>
+		<div class="glow c"></div>
+		<div class="grid"></div>
+
+		<main class="card">
+			<span class="status" id="status"><span class="dot"></span><span id="state">Maintenance in progress</span></span>
+
+			<div class="gears" aria-hidden="true">
+				<svg width="0" height="0" style="position: absolute">
+					<defs>
+						<linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+							<stop offset="0" stop-color="#7c5cff" />
+							<stop offset="1" stop-color="#00d4ff" />
+						</linearGradient>
+					</defs>
+				</svg>
+				<svg class="big" viewBox="0 0 24 24">
+					<path
+						d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"
+						transform="translate(-1 0)"
+					/>
+				</svg>
+				<svg class="small" viewBox="0 0 24 24">
+					<path
+						d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"
+						transform="translate(-1 0)"
+					/>
+				</svg>
+			</div>
+
+			<h1>We'll be right back.</h1>
+			<p>This site is getting some work done behind the scenes. It won't be long, and this page reloads by itself as soon as it's ready.</p>
+
+			<div class="bar" aria-hidden="true"></div>
+
+			<div class="foot">
+				<span><b>%domain%</b></span>
+				<span id="checked">Checking for updates…</span>
+			</div>
+		</main>
+
+		<script>
+			// Look again every so often (a little longer each time); once the page served here is no
+			// longer this placeholder, the site is back: reload into it.
+			(function () {
+				var wait = 10,
+					checked = document.getElementById("checked");
+				function check() {
+					fetch(location.href, { cache: "no-store", credentials: "same-origin" })
+						.then(function (r) {
+							return r.ok ? r.text() : "hestia-placeholder";
+						})
+						.then(function (html) {
+							if (html.indexOf("hestia-placeholder") === -1) {
+								document.getElementById("status").classList.add("ready");
+								document.getElementById("state").textContent = "Back online";
+								checked.textContent = "Loading…";
+								setTimeout(function () {
+									location.reload();
+								}, 600);
+								return;
+							}
+							checked.textContent = "Last checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+							wait = Math.min(wait * 1.5, 120);
+							setTimeout(check, wait * 1000);
+						})
+						.catch(function () {
+							setTimeout(check, wait * 1000);
+						});
+				}
+				setTimeout(check, wait * 1000);
+			})();
+		</script>
+	</body>
+</html>

@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: add a server that users can be moved to
+# options: HOST [PORT]
+#
+# example: v-add-migration-host new.example.com
+# example: v-add-migration-host 203.0.113.7 2222
+#
+# This function adds another HestiaCP server as a place to move users to (v-migrate-user). It makes
+# this server's migration key (once) and reads the other server's SSH host key, which is pinned:
+# compare the fingerprints it prints with those of the other server
+# (for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done). Then add the public key it
+# prints to /root/.ssh/authorized_keys there (the other server needs this kit too). Adding a server
+# again reads its host key again (after it was reinstalled).
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    if not argv:
+        raise mg.Fail(mg.E_ARGS, 'Usage: v-add-migration-host HOST [PORT]')
+    pub, info = mg.add_host(argv[0], argv[1] if len(argv) > 1 else 22)
+    print("Host key fingerprints of %s (compare them with the server's own):" % mg.check_host(argv[0]))
+    for f in info['FINGERPRINTS']:
+        print('  ' + f)
+    print()
+    print('Add this line to /root/.ssh/authorized_keys on %s:' % mg.check_host(argv[0]))
+    print(pub)
+    mg.log_action('admin', 'Migration server %s added.' % mg.check_host(argv[0]))
+
+mg.run_main(main)

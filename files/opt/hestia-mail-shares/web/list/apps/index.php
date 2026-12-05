@@ -16,7 +16,7 @@ function ap_json($cmd) {
 	return $rv === 0 ? json_decode(implode("", $out), true) : null;
 }
 
-$ap_runtimes = ap_json("v-list-sys-runtimes json") ?? ["node" => [], "python" => []];
+$ap_runtimes = ap_json("v-list-sys-runtimes json") ?? ["node" => [], "python" => [], "go" => []];
 $ap_webs = ap_json("v-list-web-domains " . quoteshellarg($ap_user) . " json") ?? [];
 ksort($ap_webs);
 $ap_list = [];

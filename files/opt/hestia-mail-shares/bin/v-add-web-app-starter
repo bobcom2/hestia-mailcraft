@@ -1,13 +1,13 @@
 #!/usr/bin/python3
 # info: put a starter app in a web app's empty folder
-# options: USER DOMAIN node|next|flask
+# options: USER DOMAIN node|next|flask|go
 #
 # example: v-add-web-app-starter alice example.com node
 #
 # This function writes a small working app (a page and /api/hello) in the app's folder, when it is
 # empty: node (package.json and server.js), next (a Next.js app: app/page.js, an API route; with its
 # build command, 1 GB of memory and NEXT_TELEMETRY_DISABLED) or flask (requirements.txt with Flask and
-# gunicorn, and app.py), and sets the matching start command. Deploy (v-deploy-web-app) then installs and starts it.
+# gunicorn, and app.py) or go (go.mod and main.go, built into ./server), and sets the matching start command. Deploy (v-deploy-web-app) then installs and starts it.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
@@ -16,14 +16,14 @@ import hcp_apps as ap
 
 def main(argv):
     if len(argv) < 3:
-        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-web-app-starter USER DOMAIN node|next|flask')
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-web-app-starter USER DOMAIN node|next|flask|go')
     user = argv[0]
     domain, _ = ap.check_domain(user, argv[1])
     with ap.Lock(user, domain):
         app = ap.read_app(user, domain)
         if not app:
             raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
-        want = {'node': 'node', 'next': 'node', 'flask': 'python'}.get(argv[2])
+        want = {'node': 'node', 'next': 'node', 'flask': 'python', 'go': 'go'}.get(argv[2])
         if want and app['RUNTIME'] != want:
             raise ap.Fail(ap.E_INVALID, 'the %s starter is for a %s app' % (argv[2], want))
         starter = ap.write_starter(user, domain, app, argv[2])

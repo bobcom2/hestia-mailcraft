@@ -1,0 +1,21 @@
+#!/usr/bin/python3
+# info: show the log of a user's migration
+# options: USER [LINES]
+#
+# example: v-list-migration-log alice 200
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    if not argv:
+        raise mg.Fail(mg.E_ARGS, 'Usage: v-list-migration-log USER [LINES]')
+    if not mg.USER_RE.fullmatch(argv[0]):
+        raise mg.Fail(mg.E_INVALID, 'bad user name')
+    lines = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 200
+    text = mg.read_text(mg.log_path(argv[0]))
+    print('\n'.join(text.splitlines()[-lines:]))
+
+mg.run_main(main)

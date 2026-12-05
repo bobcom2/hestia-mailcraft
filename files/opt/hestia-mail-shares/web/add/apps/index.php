@@ -94,6 +94,21 @@ if (in_array($action, ["create", "settings", "env", "state", "deploy", "delete"]
 		ap_run("v-delete-sys-nodejs " . $major, sprintf(_("Node.js %s has been removed."), $major));
 	}
 	$back = "/list/apps/";
+} elseif ($action === "go_add" || $action === "go_delete") {
+	$ver = (string) ($_POST["v_major"] ?? "");
+	if (!$ap_admin) {
+		$_SESSION["error_msg"] = _("Only administrators can do this.");
+	} elseif (!preg_match('/^1\.\d{1,3}$/', $ver)) {
+		$_SESSION["error_msg"] = _("Invalid version.");
+	} elseif ($action === "go_add") {
+		$out = ap_run("v-add-sys-go " . $ver, "");
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = sprintf(_("Go %s has been installed (%s)."), $ver, trim(implode("", $out)));
+		}
+	} else {
+		ap_run("v-delete-sys-go " . $ver, sprintf(_("Go %s has been removed."), $ver));
+	}
+	$back = "/list/apps/";
 } else {
 	$_SESSION["error_msg"] = _("Unknown action.");
 }

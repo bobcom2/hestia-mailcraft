@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# info: move a user to another HestiaCP server, with this kit's additions
+# options: USER HOST check|copy|sync|finish|rollback|cancel [--keep-dns] [--background]
+#
+# example: v-migrate-user alice new.example.com check
+# example: v-migrate-user alice new.example.com copy --background
+# example: v-migrate-user alice new.example.com finish
+#
+# This function moves USER to HOST (v-add-migration-host), in stages:
+#   check     reads both servers, changes nothing (every stage checks again first)
+#   copy      backup here, restore there, this kit's additions put in place there; there the
+#             cron jobs stay suspended and the web apps stopped, and Cloudflare stays here
+#   sync      copies again what changed here (files, mail, databases, additions); after finish,
+#             only the mail that still arrived here
+#   finish    the cut-over: the web domains and cron jobs are suspended here, everything copied a
+#             last time, the user started there, Cloudflare zones handed over, and the DNS zones
+#             here pointed at the addresses there (not with --keep-dns)
+#   rollback  undoes finish here and suspends the user there again
+#   cancel    before finish: deletes the copy there (only one this migration made)
+# The user here is never deleted: do that yourself once the move is known to be good. With
+# --background it returns at once (the panel); the progress is in v-list-migrations and
+# v-list-migration-log. The full policy: /opt/hestia-mail-shares/MIGRATION.md.
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    flags = [a for a in argv if a.startswith('--')]
+    args = [a for a in argv if not a.startswith('--')]
+    if len(args) != 3 or any(f not in ('--keep-dns', '--background') for f in flags):
+        raise mg.Fail(mg.E_ARGS, 'Usage: v-migrate-user USER HOST check|copy|sync|finish|rollback|cancel [--keep-dns] [--background]')
+    user, host, action = args
+    mg.check_user(user)
+    host = mg.check_host(host)
+    if '--background' in flags:
+        if action == 'check':
+            raise mg.Fail(mg.E_INVALID, 'check runs in the foreground')
+        job = mg.read_job(user) or {}
+        if job.get('STAGE') in ('copying', 'syncing', 'finishing', 'rolling-back', 'cancelling'):
+            raise mg.Fail(mg.E_EXISTS, 'a migration of %s is running now (%s)' % (user, job['STAGE']))
+        mg.background([a for a in argv if a != '--background'])
+        print('started: v-list-migration-log %s' % user)
+        return
+    out = mg.migrate(user, host, action, keep_dns='--keep-dns' in flags)
+    if action == 'check' or not sys.stdout.isatty():
+        for level, text in out:
+            print('[%s] %s' % (level, text))
+    if action == 'check' and any(level == 'fail' for level, _ in out):
+        sys.exit(mg.E_INVALID)
+
+mg.run_main(main)

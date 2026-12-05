@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+# info: add the DNS records of a new web (sub)domain to the user's parent zone
+# options: USER DOMAIN [RESTART]
+#
+# example: v-add-dns-on-web-domain alice blog.example.com
+#
+# This function adds, for a web domain and each of its aliases that lies under one of the user's
+# own DNS zones (the longest one: a.b.example.com goes in b.example.com when the user has it, else in
+# example.com), an A record with the web domain's IP (its public NAT address when it has one), and
+# an AAAA record when the domain has an IPv6 address. A name that already has an A, AAAA or CNAME
+# record is left as it is, and nothing is added for a name that is a zone itself, for wildcard
+# names, or for names under no zone of the user. HestiaCP's v-add-web-domain runs it (HestiaCP kit
+# hook), so a subdomain added in the panel, from the command line or through the API resolves at
+# once (Cloudflare sync copies the records on).
+import os
+import re
+import subprocess
+import sys
+
+HESTIA = '/usr/local/hestia'
+PAIR = re.compile(r"([A-Z0-9_]+)='([^']*)'")
+E_ARGS, E_NOTEXIST, E_FORBIDEN = 1, 3, 8
+
+
+class Fail(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def records(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return [dict(PAIR.findall(line)) for line in f if '=' in line]
+    except OSError:
+        return []
+
+
+def public_ip(ip):
+    """The address the world reaches ip at: its NAT address, when the server is behind NAT."""
+    for rec in records('%s/data/ips/%s' % (HESTIA, ip)):
+        if rec.get('NAT'):
+            return rec['NAT']
+    return ip
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise Fail(E_ARGS, 'Usage: v-add-dns-on-web-domain USER DOMAIN [RESTART]')
+    user, domain = argv[0], argv[1].strip().lower().rstrip('.')
+    restart = argv[2] if len(argv) > 2 and argv[2] else 'yes'
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', user) or not os.path.isfile('%s/data/users/%s/user.conf' % (HESTIA, user)):
+        raise Fail(E_NOTEXIST, 'no such user: %s' % user)
+    try:
+        with open(HESTIA + '/conf/hestia.conf', encoding='utf-8') as f:
+            conf = dict(PAIR.findall(f.read()))
+    except OSError:
+        conf = {}
+    if not conf.get('DNS_SYSTEM'):
+        return  # no DNS on this server
+    users = '%s/data/users/%s' % (HESTIA, user)
+    web = next((r for r in records(users + '/web.conf') if r.get('DOMAIN', '').lower() == domain), None)
+    if not web:
+        raise Fail(E_NOTEXIST, '%s is not a web domain of %s' % (domain, user))
+    zones = {r['DOMAIN'].lower(): r for r in records(users + '/dns.conf') if r.get('DOMAIN')}
+    want = []
+    if web.get('IP'):
+        want.append(('A', public_ip(web['IP'])))
+    if web.get('IP6'):
+        want.append(('AAAA', web['IP6']))
+    if not want or not zones:
+        return
+    names = [domain] + [a.strip().lower() for a in (web.get('ALIAS') or '').split(',') if a.strip()]
+    added = []
+    for name in dict.fromkeys(names):
+        if '*' in name or name in zones:
+            continue
+        parents = [z for z in zones if name.endswith('.' + z)]
+        if not parents:
+            continue
+        zone = max(parents, key=len)
+        if zones[zone].get('SUSPENDED') == 'yes':
+            continue
+        record = name[:-len(zone) - 1]
+        have = {r.get('TYPE') for r in records('%s/dns/%s.conf' % (users, zone)) if r.get('RECORD', '').lower() == record}
+        if have & {'A', 'AAAA', 'CNAME'}:
+            continue
+        for rtype, value in want:
+            r = subprocess.run([HESTIA + '/bin/v-add-dns-record', user, zone, record, rtype, value, '', '', 'no'],
+                               capture_output=True, text=True, timeout=120)
+            if r.returncode == 0:
+                added.append('%s %s %s in %s' % (record, rtype, value, zone))
+            else:
+                print('%s %s in %s not added: %s' % (record, rtype, zone, (r.stdout + r.stderr).strip()[:200]))
+    if added:
+        if restart != 'no':
+            subprocess.run([HESTIA + '/bin/v-restart-dns'], capture_output=True, timeout=120)
+        subprocess.run([HESTIA + '/bin/v-log-action', user, 'Info', 'DNS',
+                        'DNS records added for the web domain %s: %s.' % (domain, '; '.join(added))], capture_output=True)
+        print('\n'.join(added))
+
+
+try:
+    if os.geteuid() != 0:
+        raise Fail(E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

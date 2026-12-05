@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: put a migrated user's additions of this kit in place (run by v-migrate-user)
+# options: USER FILE copy|finish|release
+#
+# example: v-import-migration-addons alice /usr/local/hestia/data/migration/incoming/alice.addons.tar copy
+#
+# This function runs on the server a user is moved to, for a user that a migration made here
+# (data/migration/incoming/USER.json). copy: the additions put in place, the web apps' services
+# made but stopped, the Cloudflare zones kept aside. finish: the web apps started and the
+# Cloudflare zones taken over. release (rollback; FILE is ignored): the web apps stopped and the
+# Cloudflare zones let go again.
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    if len(argv) != 3 or argv[2] not in ('copy', 'finish', 'release'):
+        raise mg.Fail(mg.E_ARGS, 'Usage: v-import-migration-addons USER FILE copy|finish|release')
+    user, path, action = argv
+    if action != 'release' and not os.path.isfile(path):
+        raise mg.Fail(mg.E_NOTEXIST, 'no such file: %s' % path)
+    mg.import_addons(user, path, action)
+    if action != 'release':
+        os.unlink(path)
+    mg.log_action(user, 'Migration: additions of this kit put in place (%s).' % action)
+
+mg.run_main(main)

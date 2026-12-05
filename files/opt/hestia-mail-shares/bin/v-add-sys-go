@@ -1,0 +1,110 @@
+#!/usr/bin/python3
+# info: install a Go version for web apps
+# options: VERSION
+#
+# example: v-add-sys-go 1.25
+#
+# This function installs the newest Go VERSION (1.MINOR, like 1.25, for this server's processor) from
+# go.dev in /opt/hestia-runtimes/go/VERSION, checked against go.dev's SHA-256 sum; installing again
+# updates it to the newest patch release. Web apps choose it as their VERSION; it is used when they
+# are built (deploy), so running apps keep the program they were built into until the next deploy.
+# The system's own Go is left as it is.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+import glob
+import hashlib
+import json
+import platform
+import re
+import tempfile
+import urllib.request
+
+DL = 'https://go.dev/dl/'
+
+
+def get(url, binary=False):
+    req = urllib.request.Request(url, headers={'User-Agent': 'hestia-web-apps/1.0'})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        data = r.read()
+    return data if binary else data.decode()
+
+
+def patch(version):
+    """go1.25.4 -> (1, 25, 4); go1.25 -> (1, 25, 0)"""
+    nums = [int(x) for x in re.findall(r'\d+', version.split('rc')[0].split('beta')[0])]
+    return tuple((nums + [0, 0, 0])[:3])
+
+
+def main(argv):
+    if not argv or not re.fullmatch(r'1\.\d{1,3}', argv[0]):
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-add-sys-go VERSION (like 1.25)')
+    want_version = argv[0]
+    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
+    if not arch:
+        raise ap.Fail(ap.E_INVALID, 'no Go build for this processor (%s)' % platform.machine())
+    try:
+        releases = json.loads(get(DL + '?mode=json&include=all'))
+    except (OSError, ValueError) as e:
+        raise ap.Fail(ap.E_CONNECT, 'go.dev could not be read: %s' % e)
+    # The newest stable release of that version (go1.25, go1.25.1, ...: not rc or beta)
+    rels = [r for r in releases if r.get('stable') and re.fullmatch(r'go%s(\.\d+)?' % re.escape(want_version), r.get('version', ''))]
+    if not rels:
+        raise ap.Fail(ap.E_NOTEXIST, 'go.dev has no stable Go %s' % want_version)
+    rel = max(rels, key=lambda r: patch(r['version']))
+    f = next((x for x in rel.get('files', []) if x.get('os') == 'linux' and x.get('arch') == arch and x.get('kind') == 'archive'), None)
+    if not f or not re.fullmatch(r'[0-9a-f]{64}', f.get('sha256', '')) or not re.fullmatch(r'go[\w.-]+\.tar\.gz', f.get('filename', '')):
+        raise ap.Fail(ap.E_NOTEXIST, 'go.dev lists no linux-%s archive of %s' % (arch, rel['version']))
+    data = get(DL + f['filename'], binary=True)
+    if hashlib.sha256(data).hexdigest() != f['sha256']:
+        raise ap.Fail(ap.E_INVALID, 'the download does not match go.dev\'s SHA-256 sum: not installed')
+    base = ap.RUNTIMES_DIR + '/go'
+    target = '%s/%s' % (base, want_version)
+    os.makedirs(base, mode=0o755, exist_ok=True)
+    os.chmod(ap.RUNTIMES_DIR, 0o755)
+    # What an earlier install that stopped half way left
+    for stale in glob.glob(base + '/tmp*'):
+        ap.shutil.rmtree(stale, ignore_errors=True)
+    tmp = tempfile.mkdtemp(dir=base)
+    with tempfile.NamedTemporaryFile(suffix='.tar.gz', dir=tmp) as t:
+        t.write(data)
+        t.flush()
+        # Everything in the archive is under go/
+        r = ap.subprocess.run(['tar', '-xzf', t.name, '-C', tmp, '--no-same-owner', '--no-same-permissions', 'go'],
+                              capture_output=True, text=True)
+    if r.returncode != 0:
+        ap.shutil.rmtree(tmp, ignore_errors=True)
+        raise ap.Fail(ap.E_INVALID, 'the archive could not be unpacked: %s' % r.stderr.strip()[:200])
+    new = os.path.join(tmp, 'go')
+    for dirpath, dirs, files in os.walk(new):
+        os.chown(dirpath, 0, 0)
+        os.chmod(dirpath, 0o755)
+        for x in files:
+            try:
+                os.lchown(os.path.join(dirpath, x), 0, 0)
+            except OSError:
+                pass
+    old = target + '.old'
+    ap.shutil.rmtree(old, ignore_errors=True)
+    if os.path.exists(target):
+        os.rename(target, old)
+    os.rename(new, target)
+    ap.shutil.rmtree(tmp, ignore_errors=True)
+    ap.shutil.rmtree(old, ignore_errors=True)
+    ap.log_action('admin', 'Go %s installed for web apps (%s).' % (want_version, rel['version']))
+    print(rel['version'][2:])
+
+
+run(main)

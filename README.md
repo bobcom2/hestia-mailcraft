@@ -218,14 +218,17 @@ nameservers point now).
   it is: delete it in Cloudflare's dashboard.
 - Mail can't go through Cloudflare: MX records keep showing the server's address.
 
-## Web apps: Node.js, Python and others
+## Web apps: Node.js, Python, Go and others
 
 WEB › **Apps** (and an app icon on each web domain) runs a program behind a web domain:
 
 - **Runtimes:** Node.js (the system's, or LTS versions the administrator installs from nodejs.org on the
   same page, checked against its SHA-256 sums, in `/opt/hestia-runtimes/node`), Python (a `.venv` in the
-  app's folder, with the system's Python or any `python3.X` installed with venv), or any other command.
-  Node.js versions installed this way come with yarn and pnpm (corepack, fetched on first use).
+  app's folder, with the system's Python or any `python3.X` installed with venv), Go (the system's, or
+  versions the administrator installs from go.dev on the same page, checked against its SHA-256 sum, in
+  `/opt/hestia-runtimes/go`; the app is built with `go build -o server .` and started as `./server`), or
+  any other command. Node.js versions installed this way come with yarn and pnpm (corepack, fetched on
+  first use).
 - **As a service:** each app runs as its user, as its own systemd service (`hestia-app-USER-DOMAIN`):
   started at boot, restarted when it stops, logging to the journal (the page shows it), with a memory
   limit; it can write to its own folder and a private `/tmp` only (the home folder is read-only for it).
@@ -233,6 +236,8 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
   reachable from outside); the domain's proxy template becomes `hestia-app`, which sends its visitors
   there with SSL, Let's Encrypt, WebSockets and the domain's own nginx includes kept. Removing the app
   gives the domain its template back (its files stay).
+- **When the app is stopped** (or doesn't answer), visitors get the domain's own site instead of an
+  error: `public_html` through the web server, PHP included. Errors the app sends itself pass through.
 - **Only some paths** (the app's settings, or `ROUTE=paths PATHS="/api/ =/sellers.json"`): for a site
   whose pages are static files and whose API is the app. The domain keeps its template and site; nginx
   includes (`nginx.conf_hestia-app`, `nginx.ssl.conf_hestia-app`) send the listed prefixes (`/api/`) and
@@ -240,13 +245,13 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
   back as they were if nginx refuses them.
 - **Deploy** (in the background, as the user, its output on the page): clone or pull the Git repository
   when one is set, install the dependencies (`npm ci`, `yarn` or `pnpm` by lockfile; `pip` in `.venv`;
-  or a command), run the build command, restart.
+  `go mod download`; or a command), run the build command, restart.
 - **Variables:** `NAME=value` lines kept root-only and given to the app by systemd (`PORT`, `HOST`,
   `PATH`, `HOME`, `VIRTUAL_ENV` are the app's own); saving restarts it.
-- **Quick Install:** a web domain's Quick Install App page lists **NodeJS**, **NextJS** and **Flask** too: they
-  make the app (with the Node.js or Python version chosen) and, when its folder is empty, put a small working
+- **Quick Install:** a web domain's Quick Install App page lists **NodeJS**, **NextJS**, **Flask** and **Go**
+  too: they make the app (with the Node.js, Python or Go version chosen) and, when its folder is empty, put a small working
   starter app there (a page and `/api/hello`; Next.js with its build command, 1 GB of memory and telemetry
-  off; Flask with gunicorn) and deploy it, ending on the app's page.
+  off; Flask with gunicorn; Go with net/http) and deploy it, ending on the app's page.
 - **Bound to its domain:** the app's port answers only nginx (its domain's visitors), its own user and root
   (firewall chain `HESTIA-APPS`: another user of the server can't reach it past its domain). Deleting the web
   domain removes its app; suspending it stops the app, and unsuspending starts it again if it was running
@@ -260,9 +265,31 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
 | `v-add-web-app`, `v-change-web-app`, `v-delete-web-app` | Make, change and remove a domain's app |
 | `v-change-web-app-env`, `v-change-web-app-state` | Its variables (from a file); start, stop, restart |
 | `v-deploy-web-app` | Pull, install, build, restart (`--wait` to do it in the foreground) |
-| `v-add-web-app-starter` | A starter app (node, next or flask) in the app's empty folder |
+| `v-add-web-app-starter` | A starter app (node, next, flask or go) in the app's empty folder |
 | `v-list-web-app`, `v-list-web-apps`, `v-list-web-app-log` | One app with its state, a user's apps, its log |
-| `v-list-sys-runtimes`, `v-add-sys-nodejs`, `v-delete-sys-nodejs` | Node.js and Python versions; install or remove a Node.js version |
+| `v-list-sys-runtimes`, `v-add-sys-nodejs`, `v-delete-sys-nodejs` | Node.js, Python and Go versions; install or remove a Node.js version |
+| `v-add-sys-go`, `v-delete-sys-go` | Install (or update to the newest patch release) or remove a Go version, like `1.25` |
+
+## New web domains: DNS records and placeholder page
+
+- **Subdomains get their DNS records.** Stock HestiaCP adds no record for a web domain like
+  `blog.example.com`, and its "DNS Support" box makes a zone of its own for it, which nobody asks for. Here
+  `v-add-web-domain` (a hook the update repair keeps in place) adds an A record, and AAAA when the domain
+  has IPv6, for the domain and its aliases to the user's zone of the parent domain (the longest one), with
+  the server's public NAT address when it has one. Names that already have an A, AAAA or CNAME record are
+  left alone; Cloudflare sync copies the records on. The panel no longer makes the extra zone.
+  `v-add-dns-on-web-domain USER DOMAIN` does the same by hand, for domains added before.
+- **A maintenance page.** New web domains start with a modern placeholder page (light and dark, no
+  outside files, not indexed) instead of HestiaCP's "Coming Soon". It checks now and then and reloads
+  itself once the real site, or a web app that was stopped, is back.
+
+## Moving users to another server
+
+`v-migrate-user USER HOST check|copy|sync|finish|rollback|cancel`, also under Users › **Migrate**
+(administrators), moves a user with everything this kit keeps beside HestiaCP's own backup: mailbox
+shares, MailCraft personal accounts, web apps, web firewall, alerts, login codes by email and Cloudflare.
+The source user is never deleted. The rules, stages and commands are in
+[`files/opt/hestia-mail-shares/MIGRATION.md`](files/opt/hestia-mail-shares/MIGRATION.md).
 
 ## Limits to know
 

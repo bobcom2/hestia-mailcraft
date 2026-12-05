@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+# info: write this kit's additions of a user to a file (for v-migrate-user)
+# options: USER FILE
+#
+# example: v-export-migration-addons alice /root/alice.addons.tar
+#
+# This function writes a tar of what this kit keeps for USER and HestiaCP's backups don't carry:
+# mail shares, shared folders and names, MailCraft personal accounts and their policy, web apps,
+# web firewall, alerts, login codes by email and the user's Cloudflare settings and zones.
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    if len(argv) != 2:
+        raise mg.Fail(mg.E_ARGS, 'Usage: v-export-migration-addons USER FILE')
+    m = mg.export_addons(argv[0], argv[1])
+    print(json.dumps(m, indent=4))
+
+mg.run_main(main)

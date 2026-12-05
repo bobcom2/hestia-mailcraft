@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+# info: list the migrations of users to other servers
+# options: [FORMAT]
+#
+# example: v-list-migrations json
+#
+# This function lists each user's migration (v-migrate-user): the server, the stage
+# (checked, copying, copied, syncing, finishing, finished, rolling-back, cancelling, cancelled,
+# failed), the step running now, the last error and the last check.
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    jobs = {j['USER']: j for j in mg.all_jobs()}
+    if argv and argv[0] == 'json':
+        print(json.dumps(jobs, indent=4))
+        return
+    for u, j in sorted(jobs.items()):
+        print('%-20s %-30s %-12s %s' % (u, j.get('HOST', ''), j.get('STAGE', ''), j.get('ERROR') or j.get('STEP') or ''))
+
+mg.run_main(main)

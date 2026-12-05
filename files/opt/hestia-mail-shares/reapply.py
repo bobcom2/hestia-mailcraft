@@ -85,6 +85,12 @@ STEPS = [
     ('15-web-apps.py', 'web/templates/pages/list_web.php', '/list/apps/',
      ['web/templates/pages/list_web.php'],
      'the Apps button and app links of the web domains list', None),
+    ('16-migrate-button.py', 'web/templates/pages/list_user.php', '/list/migrate/',
+     ['web/templates/pages/list_user.php'],
+     'the Migrate button of the users list', None),
+    ('17-web-subdomain-dns.py', 'web/add/web/index.php', 'hcp_parent_zone',
+     ['web/add/web/index.php'],
+     'no zone of its own for a subdomain whose parent zone the user has (adding a web domain)', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -443,6 +449,41 @@ WEB_HOOKS = [
 ]
 
 
+DNS_HOOK = '''# Its DNS records (HestiaCP kit: v-add-dns-on-web-domain): A/AAAA in the user's zone of the parent
+# domain, when the domain is a subdomain of one
+if [ -x "$BIN/v-add-dns-on-web-domain" ]; then
+	$BIN/v-add-dns-on-web-domain "$user" "$domain" "$restart" > /dev/null 2>&1
+fi
+
+'''
+DNS_BEFORE = '# Logging\n$BIN/v-log-action "$user" "Info" "Web" "Added new web domain'
+
+
+def web_dns_hook():
+    """The subdomain DNS records hook in v-add-web-domain (an update of HestiaCP puts its own
+    command back without it)."""
+    path = os.path.join(HESTIA, 'bin', 'v-add-web-domain')
+    try:
+        text = read(path)
+    except OSError:
+        return
+    if 'HestiaCP kit: v-add-dns-on-web-domain' in text:
+        return
+    if STATUS:
+        say(f'MISSING  the subdomain DNS hook in {path}')
+        return
+    if text.count(DNS_BEFORE) != 1:
+        once('dnshook' + hashlib.sha256(text.encode()).hexdigest(),
+             f'{path} has changed in this Hestia: the subdomain DNS hook was not put back (v-add-dns-on-web-domain USER DOMAIN still works by hand)')
+        return
+    mode = os.stat(path).st_mode
+    with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+        f.write(text.replace(DNS_BEFORE, DNS_HOOK + DNS_BEFORE))
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+    say(f'put the subdomain DNS hook into {path}')
+
+
 def web_hooks():
     """The web apps' lines in HestiaCP's web domain commands (an update of HestiaCP puts its own
     commands back without them; the plural commands, used for a whole user, go through these)."""
@@ -470,11 +511,30 @@ def web_hooks():
         say(f'put the web apps hook into {path}')
 
 
+def skel_page():
+    """The placeholder page new web domains start with (public_html/index.html in HestiaCP's web
+    skeleton): the kit's maintenance page, which reloads itself once the real site is there."""
+    source = os.path.join(HERE, 'templates', 'skel', 'public_html', 'index.html')
+    dest = os.path.join(HESTIA, 'data', 'templates', 'web', 'skel', 'public_html', 'index.html')
+    if not os.path.exists(source) or not os.path.isdir(os.path.dirname(dest)):
+        return
+    if os.path.exists(dest) and filecmp.cmp(source, dest, shallow=False):
+        return
+    if STATUS:
+        say(f'MISSING  {dest}')
+        return
+    shutil.copyfile(source, dest + '.new')
+    os.chmod(dest + '.new', 0o644)
+    os.replace(dest + '.new', dest)
+    say(f'restored {dest}')
+
+
 def app_templates():
     """The nginx proxy template of web apps (hestia-app), in HestiaCP's templates."""
     target = os.path.join(HESTIA, 'data', 'templates', 'web', 'nginx')
     if not os.path.isdir(target):
         return
+    changed = False
     for name in ('hestia-app.tpl', 'hestia-app.stpl'):
         source = os.path.join(HERE, 'templates', 'nginx', name)
         dest = os.path.join(target, name)
@@ -487,6 +547,21 @@ def app_templates():
         os.chmod(dest + '.new', 0o644)
         os.replace(dest + '.new', dest)
         say(f'restored {dest}')
+        changed = True
+    if STATUS or not changed:
+        return
+    # The domains on the template: their nginx configuration written again from the new one
+    rebuilt = []
+    for conf in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'web.conf')):
+        user = conf.split(os.sep)[-2]
+        for line in read(conf).splitlines():
+            if "PROXY='hestia-app'" in line and "DOMAIN='" in line:
+                domain = line.split("DOMAIN='", 1)[1].split("'", 1)[0]
+                if subprocess.run([os.path.join(HESTIA, 'bin', 'v-rebuild-web-domain'), user, domain, 'no'], capture_output=True).returncode == 0:
+                    rebuilt.append(domain)
+    if rebuilt:
+        subprocess.run([os.path.join(HESTIA, 'bin', 'v-restart-proxy')], capture_output=True)
+        say('hestia-app template changed: rebuilt ' + ', '.join(rebuilt))
 
 
 def apps():
@@ -658,7 +733,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, apps, web_hooks):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

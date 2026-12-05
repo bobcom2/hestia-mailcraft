@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: list the servers that users can be moved to
+# options: [FORMAT]
+#
+# example: v-list-migration-hosts json
+#
+# This function lists the migration servers (v-add-migration-host), their pinned host key
+# fingerprints, and this server's public migration key (KEY) to put on them.
+import json
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_migrate as mg
+
+def main(argv):
+    pub = mg.read_text(mg.KEY + '.pub').strip()
+    hosts = mg.hosts()
+    if argv and argv[0] == 'json':
+        print(json.dumps({'KEY': pub, 'HOSTS': hosts}, indent=4))
+        return
+    for h, i in sorted(hosts.items()):
+        print('%-40s port %-5s %s' % (h, i.get('PORT', 22), ', '.join(i.get('FINGERPRINTS', []))))
+    if pub:
+        print()
+        print('KEY: ' + pub)
+
+mg.run_main(main)

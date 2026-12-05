@@ -1,15 +1,17 @@
 #!/usr/bin/python3
-# info: run a Node.js, Python or other app behind a web domain
+# info: run a Node.js, Python, Go or other app behind a web domain
 # options: USER DOMAIN RUNTIME [VERSION] [ROOT] [START] [PATHS]
 #
 # example: v-add-web-app alice example.com node 22
+# example: v-add-web-app alice api.example.com go 1.25
 # example: v-add-web-app alice api.example.com python 3.11 /home/alice/web/api.example.com/app 'uvicorn main:app --host 127.0.0.1 --port $PORT'
 # example: v-add-web-app alice example.com python system /home/alice/web/example.com/private/api 'uvicorn server:app --port $PORT' '/api/ =/sitemap.xml'
 #
-# This function makes the app of a web domain: RUNTIME node, python or custom; VERSION of Node.js or
-# Python (system by default; v-list-sys-runtimes); ROOT, its folder (default
+# This function makes the app of a web domain: RUNTIME node, python, go or custom; VERSION of Node.js,
+# Python or Go (system by default; v-list-sys-runtimes); ROOT, its folder (default
 # /home/USER/web/DOMAIN/app, made when missing); START, the command that starts it (default
-# "npm start", "python app.py", or for custom what must be given). The app gets a free local port
+# "npm start", "python app.py", "./server" for go, which is built by "go build -o server .", or for
+# custom what must be given). The app gets a free local port
 # ($PORT, with HOST=127.0.0.1), runs as USER as its own service (hestia-app-USER-DOMAIN), and the
 # domain's proxy template becomes hestia-app, which sends visitors to it. With PATHS (prefixes like
 # /api/ and exact paths like =/sellers.json) only those go to the app, and the domain keeps its
@@ -31,7 +33,8 @@ def run(main):
         sys.exit(e.code)
 
 
-DEFAULT_START = {'node': 'npm start', 'python': 'python app.py'}
+DEFAULT_START = {'node': 'npm start', 'python': 'python app.py', 'go': './server'}
+DEFAULT_BUILD = {'go': 'go build -o server .'}
 
 
 def main(argv):
@@ -39,8 +42,8 @@ def main(argv):
         raise ap.Fail(ap.E_ARGS, 'Usage: v-add-web-app USER DOMAIN RUNTIME [VERSION] [ROOT] [START] [PATHS]')
     user, runtime = argv[0], argv[2]
     domain, info = ap.check_domain(user, argv[1])
-    if runtime not in ('node', 'python', 'custom'):
-        raise ap.Fail(ap.E_INVALID, 'RUNTIME is node, python or custom')
+    if runtime not in ('node', 'python', 'go', 'custom'):
+        raise ap.Fail(ap.E_INVALID, 'RUNTIME is node, python, go or custom')
     version = (argv[3] if len(argv) > 3 and argv[3] else 'system')
     ap.check_version(runtime, version)
     root = ap.check_setting(user, 'ROOT', argv[4] if len(argv) > 4 and argv[4] else '%s/web/%s/app' % (ap.home(user), domain))
@@ -56,7 +59,7 @@ def main(argv):
             os.makedirs(root, mode=0o750)
             uid = ap.pwd.getpwnam(user).pw_uid
             os.chown(root, uid, uid)
-        app = {'RUNTIME': runtime, 'VERSION': version, 'ROOT': root, 'START': start, 'INSTALL': 'auto', 'BUILD': '',
+        app = {'RUNTIME': runtime, 'VERSION': version, 'ROOT': root, 'START': start, 'INSTALL': 'auto', 'BUILD': DEFAULT_BUILD.get(runtime, ''),
                'MEMORY': '512', 'GIT_URL': '', 'GIT_BRANCH': 'main', 'PORT': str(ap.free_port()),
                'PROXY_BEFORE': info.get('PROXY', 'default') or 'default', 'CREATED': str(int(ap.time.time())),
                'ROUTE': 'paths' if paths else 'all', 'PATHS': paths}

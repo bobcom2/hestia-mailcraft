@@ -28,6 +28,15 @@ server {
 		proxy_set_header   Connection        $http_connection;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
+		# The app is stopped (or doesn't answer): the domain's own site instead, public_html
+		# through the web server. Errors the app itself sends go to the visitor as they are.
+		error_page 502 504 = @hestia_site;
+		access_log /var/log/%web_system%/domains/%domain%.log combined;
+		access_log /var/log/%web_system%/domains/%domain%.bytes bytes;
+	}
+
+	location @hestia_site {
+		proxy_pass http://%ip%:%web_port%;
 		access_log /var/log/%web_system%/domains/%domain%.log combined;
 		access_log /var/log/%web_system%/domains/%domain%.bytes bytes;
 	}
