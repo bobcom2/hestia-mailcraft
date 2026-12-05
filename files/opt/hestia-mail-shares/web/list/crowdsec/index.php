@@ -325,6 +325,7 @@ $wf_rules = [];
 $wf_domains = [];
 $cs_error = "";
 $cs_collections = [];
+$cs_map = null;
 $cs_blocklists = [];
 $cf_settings = [];
 $cf_zones = [];
@@ -366,7 +367,7 @@ if ($cs_installed) {
 		"bans" => ["v-list-crowdsec-decisions " . $cs_pre_scope . " json"],
 		"alerts" => ["v-list-crowdsec-alerts " . $cs_pre_scope . " json"],
 		"allowlist" => $cs_admin_view ? ["v-list-crowdsec-allowlist json"] : [],
-		"status" => $cs_admin_view ? ["v-list-crowdsec-status json", "v-list-crowdsec-collections json"] : [],
+		"status" => $cs_admin_view ? ["v-list-crowdsec-status json", "v-list-crowdsec-collections json", "v-list-crowdsec-map json"] : [],
 		"blocklists" => $cs_admin_view ? ["v-list-crowdsec-blocklists json"] : [],
 	];
 	$cs_pre = array_merge($cs_pre, $cs_pre_tab[$cs_section] ?? []);
@@ -499,6 +500,9 @@ if ($cs_installed) {
 		}
 		// Every collection of the hub, enabled ones first
 		$cs_collections = cs_cmd("v-list-crowdsec-collections json") ?? [];
+		// Threat map: where the alerts of the last 7 days came from
+		$cs_map = cs_cmd("v-list-crowdsec-map json");
+		require_once $_SERVER["DOCUMENT_ROOT"] . "/templates/includes/crowdsec_world.php";
 	}
 }
 

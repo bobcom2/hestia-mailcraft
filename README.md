@@ -82,6 +82,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-send-user-2fa-email-code`, `v-check-user-2fa-email` | Email a one-time login code to the user's contact address, and check it (used by the login page) |
 | `v-list-crowdsec-decisions`, `v-add-crowdsec-decision`, `v-delete-crowdsec-decision`, `v-list-crowdsec-ip` | CrowdSec bans: list (all, or those on a user's domains), ban, unban, look up one IP |
 | `v-list-crowdsec-alerts`, `v-list-crowdsec-status` | CrowdSec alerts (all, or on a user's domains) and its status |
+| `v-list-crowdsec-map` | Where the alerts of the last 7 days came from (places, countries, kinds of attack) and where this server is, for the threat map |
 | `v-list-crowdsec-allowlist`, `v-add-crowdsec-allowlist`, `v-delete-crowdsec-allowlist` | The server's CrowdSec allowlist (`hestia`) |
 | `v-list-crowdsec-collections`, `v-change-crowdsec-collection` | CrowdSec's collections: list with suggestions, enable or disable |
 | `v-list-crowdsec-blocklists`, `v-add-crowdsec-blocklist`, `v-delete-crowdsec-blocklist`, `v-update-crowdsec-blocklists` | The blocklists the firewall applies, and your own lists (refreshed every 6 hours, cron) |
@@ -138,7 +139,9 @@ the account's contact email address. A user with an authenticator app too can us
 ## CrowdSec in the panel (optional)
 
 Where CrowdSec is installed (`cscli`; `crowdsec.sh` installs it, and `install.sh` runs that unless told
-`--no-crowdsec`), the panel has a **SECURITY** menu (`/list/crowdsec/`) for every user.
+`--no-crowdsec`), the panel has a **SECURITY** menu (`/list/crowdsec/`) for every user. Its Status tab
+(administrators) opens with a threat map: a dark world map where an arc flies from each place attacks came
+from (the last 24 hours or 7 days, placed by CrowdSec's own GeoLite2 data) to this server.
 
 What `crowdsec.sh` sets up besides the packages:
 
@@ -332,6 +335,7 @@ The source user is never deleted. The rules, stages and commands are in
 | `install.sh`, `crowdsec.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
 | `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`, plus its later SEC-1 display fix) for the browser, with a phone layout under 700 points wide, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
+| `files/opt/hestia-mail-shares/web/templates/includes/crowdsec_world.php` | The threat map's land outline: [Natural Earth](https://www.naturalearthdata.com/) 1:110m land via [world-atlas](https://github.com/topojson/world-atlas) 2.0.2, redrawn in the Equal Earth projection | Public domain (Natural Earth); world-atlas ISC |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 
 The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing) (HestiaCP, branch `mailcraft-sharing`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia) (MailCraft, branch `hestia`).

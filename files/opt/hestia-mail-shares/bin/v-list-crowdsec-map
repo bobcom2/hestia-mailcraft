@@ -1,0 +1,438 @@
+#!/bin/bash
+# info: list where the CrowdSec alerts of the last 7 days came from, for a map
+# options: [FORMAT]
+#
+# example: v-list-crowdsec-map json
+#
+# This function groups the CrowdSec alerts of the last 7 days raised on this server (the
+# community blocklist updates left out) by the place their IP address is in, as CrowdSec's own
+# GeoLite2 lookup gives it: latitude and longitude, how many alerts and addresses, how many of
+# those addresses are banned now, the most common attack and network, and the last time. It
+# also counts the alerts per country and kind of attack, and says where this server itself is. Alerts whose address has no known place are counted too.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+format=${1-shell}
+
+# Finding cscli and python3
+crowdsec_find() {
+	CSCLI=$(command -v cscli 2> /dev/null)
+	if [ -z "$CSCLI" ] && [ -x /usr/bin/cscli ]; then
+		CSCLI='/usr/bin/cscli'
+	fi
+	if [ -z "$CSCLI" ]; then
+		check_result "$E_NOTEXIST" "CrowdSec is not installed"
+	fi
+	if ! command -v python3 > /dev/null 2>&1; then
+		check_result "$E_NOTEXIST" "python3 is not installed"
+	fi
+}
+
+IFS= read -r -d '' PY << 'PYEOF' || true
+import collections
+import datetime
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+E_INVALID, E_NOTEXIST, E_EXISTS, E_PARSING, E_CONNECT = 2, 3, 4, 12, 15
+
+
+def fail(code, message):
+	print(message)
+	sys.exit(code)
+
+
+def text(value):
+	return '' if value is None else str(value)
+
+
+CACHE_DIR = '/var/cache/hestia-crowdsec'
+
+
+def cache_read(args, maxage=120):
+	"""What v-update-crowdsec-cache saved for these cscli arguments, when it is recent
+	(None otherwise: then cscli is asked directly)."""
+	import hashlib
+	import time
+	path = os.path.join(CACHE_DIR, hashlib.sha1(' '.join(args).encode()).hexdigest()[:20] + '.out')
+	try:
+		st = os.stat(path)
+		if st.st_uid != 0 or time.time() - st.st_mtime > maxage:
+			return None
+		with open(path, encoding='utf-8', errors='replace') as f:
+			return f.read()
+	except OSError:
+		return None
+
+
+def cscli(args, parse=True, timeout=120, strict=True):
+	saved = cache_read(args)
+	if saved is not None:
+		out = saved.strip()
+		if not parse:
+			return out
+		if out in ('', 'null'):
+			return None
+		try:
+			return json.loads(out)
+		except ValueError:
+			pass
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI']] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+	except (OSError, subprocess.SubprocessError) as e:
+		if not strict:
+			return None
+		fail(E_CONNECT, 'cscli could not be run: %s' % e)
+	if r.returncode != 0:
+		if not strict:
+			return None
+		lines = (r.stderr.decode('utf-8', 'replace') or r.stdout.decode('utf-8', 'replace')).strip().splitlines()
+		fail(E_CONNECT, 'cscli %s failed: %s' % (' '.join(args[:2]), lines[-1] if lines else 'exit code %d' % r.returncode))
+	out = r.stdout.decode('utf-8', 'replace').strip()
+	if not parse:
+		return out
+	if out in ('', 'null'):
+		return None
+	try:
+		return json.loads(out)
+	except ValueError:
+		if not strict:
+			return None
+		fail(E_PARSING, 'cscli %s returned no valid JSON' % ' '.join(args[:2]))
+
+
+def metas(alert):
+	for m in alert.get('meta') or []:
+		yield m
+	for event in alert.get('events') or []:
+		if isinstance(event, dict):
+			for m in event.get('meta') or []:
+				yield m
+
+
+def meta_value(alert, key):
+	for m in metas(alert):
+		if isinstance(m, dict) and m.get('key') == key and text(m.get('value')):
+			return text(m.get('value'))
+	return ''
+
+
+def is_local(origin):
+	return text(origin).lower() not in ('capi', 'lists', 'cscli-import')
+
+
+def number(value):
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return 0
+
+
+def network(value):
+	try:
+		return ipaddress.ip_network(text(value).strip(), strict=False)
+	except ValueError:
+		return None
+
+
+
+def when(value):
+	try:
+		return datetime.datetime.fromisoformat(text(value).replace('Z', '+00:00')).timestamp()
+	except ValueError:
+		return 0
+
+
+def country_names():
+	try:
+		with open('/usr/share/iso-codes/json/iso_3166-1.json', encoding='utf-8') as f:
+			rows = json.load(f).get('3166-1') or []
+	except (OSError, ValueError):
+		return {}
+	return {r['alpha_2']: r.get('common_name') or r.get('name') or r['alpha_2'] for r in rows if r.get('alpha_2')}
+
+
+def mmdb_lookup(path, ip):
+	"""Latitude, longitude, city and country of ip in a MaxMind DB file (GeoLite2-City, which
+	CrowdSec keeps for its own lookups), or None. A small reader of the documented format."""
+	try:
+		with open(path, 'rb') as f:
+			buf = f.read()
+		addr = ipaddress.ip_address(ip)
+	except (OSError, ValueError):
+		return None
+	mark = buf.rfind(b'\xab\xcd\xefMaxMind.com')
+	if mark < 0:
+		return None
+
+	def decode(pos, base):
+		ctrl = buf[pos]; pos += 1
+		kind = ctrl >> 5
+		if kind == 1:  # pointer
+			ss, v = (ctrl >> 3) & 3, ctrl & 7
+			if ss == 0:
+				ptr = (v << 8) | buf[pos]; pos += 1
+			elif ss == 1:
+				ptr = ((v << 16) | int.from_bytes(buf[pos:pos + 2], 'big')) + 2048; pos += 2
+			elif ss == 2:
+				ptr = ((v << 24) | int.from_bytes(buf[pos:pos + 3], 'big')) + 526336; pos += 3
+			else:
+				ptr = int.from_bytes(buf[pos:pos + 4], 'big'); pos += 4
+			return decode(base + ptr, base)[0], pos
+		if kind == 0:
+			kind = 7 + buf[pos]; pos += 1
+		size = ctrl & 0x1f
+		if size == 29:
+			size = 29 + buf[pos]; pos += 1
+		elif size == 30:
+			size = 285 + int.from_bytes(buf[pos:pos + 2], 'big'); pos += 2
+		elif size == 31:
+			size = 65821 + int.from_bytes(buf[pos:pos + 3], 'big'); pos += 3
+		if kind == 2:
+			return buf[pos:pos + size].decode('utf-8', 'replace'), pos + size
+		if kind == 3:
+			import struct
+			return struct.unpack('>d', buf[pos:pos + 8])[0], pos + 8
+		if kind == 15:
+			import struct
+			return struct.unpack('>f', buf[pos:pos + 4])[0], pos + 4
+		if kind in (4, 5, 6, 9, 10):
+			return int.from_bytes(buf[pos:pos + size], 'big'), pos + size
+		if kind == 8:
+			return int.from_bytes(buf[pos:pos + size], 'big', signed=True), pos + size
+		if kind == 14:
+			return bool(size), pos
+		if kind == 7:
+			out = {}
+			for _ in range(size):
+				k, pos = decode(pos, base)
+				out[k], pos = decode(pos, base)
+			return out, pos
+		if kind == 11:
+			out = []
+			for _ in range(size):
+				v, pos = decode(pos, base)
+				out.append(v)
+			return out, pos
+		raise ValueError('unknown type %d' % kind)
+
+	try:
+		meta, _ = decode(mark + 14, mark + 14)
+		nodes, rsize = meta['node_count'], meta['record_size']
+		tree = rsize * 2 // 8 * nodes
+		data = tree + 16
+
+		def record(node, bit):
+			o = node * rsize * 2 // 8
+			if rsize == 24:
+				return int.from_bytes(buf[o + bit * 3:o + bit * 3 + 3], 'big')
+			if rsize == 32:
+				return int.from_bytes(buf[o + bit * 4:o + bit * 4 + 4], 'big')
+			mid = buf[o + 3]
+			if bit == 0:
+				return ((mid & 0xf0) << 20) | int.from_bytes(buf[o:o + 3], 'big')
+			return ((mid & 0x0f) << 24) | int.from_bytes(buf[o + 4:o + 7], 'big')
+
+		packed = addr.packed
+		node = 0
+		if meta['ip_version'] == 6 and addr.version == 4:
+			for _ in range(96):
+				node = record(node, 0)
+				if node >= nodes:
+					break
+		for i in range(len(packed) * 8):
+			if node >= nodes:
+				break
+			node = record(node, (packed[i // 8] >> (7 - i % 8)) & 1)
+		if node <= nodes:
+			return None
+		rec, _ = decode(data + node - nodes - 16, data)
+		loc = rec.get('location') or {}
+		return {'LAT': loc.get('latitude'), 'LON': loc.get('longitude'),
+		        'CITY': ((rec.get('city') or {}).get('names') or {}).get('en', ''),
+		        'COUNTRY': (rec.get('country') or {}).get('iso_code', '')}
+	except (KeyError, IndexError, ValueError, TypeError, RecursionError):
+		return None
+
+
+def server_place():
+	"""Where this server is: its public address (a NAT address of Hestia's, else a public one)
+	looked up in CrowdSec's GeoLite2-City."""
+	candidates = []
+	folder = os.environ.get('HCP_IPS_DIR', '')
+	try:
+		names = sorted(os.listdir(folder)) if folder else []
+	except OSError:
+		names = []
+	for name in names:
+		try:
+			with open(os.path.join(folder, name), encoding='utf-8') as f:
+				m = re.search(r"NAT='([^']+)'", f.read())
+		except OSError:
+			m = None
+		candidates += [m.group(1)] if m else []
+		candidates.append(name)
+	for ip in candidates:
+		try:
+			if not ipaddress.ip_address(ip).is_global:
+				continue
+		except ValueError:
+			continue
+		for db in ('/var/lib/crowdsec/data/GeoLite2-City.mmdb', '/usr/share/GeoIP/GeoLite2-City.mmdb'):
+			place = mmdb_lookup(db, ip)
+			if place and place.get('LAT') is not None:
+				return place
+	return None
+
+
+def kind(alert):
+	"""The kind of attack, as the Alerts tab groups them."""
+	t = (meta_value(alert, 'service') + ' ' + text(alert.get('scenario'))).lower()
+	if 'ssh' in t:
+		return 'ssh'
+	if re.search(r'postfix|dovecot|exim|smtp|imap|pop3|mail|jmap|sasl', t):
+		return 'mail'
+	if re.search(r'http|nginx|apache|web|wordpress|wp-|cve|php|crawl|probing|xss|sqli|traversal|user-agent', t):
+		return 'web'
+	return 'other'
+
+
+# The same list as the Alerts tab (and the same saved copy of it)
+alerts = cscli(['alerts', 'list', '-o', 'json', '--limit', '3000', '--since', '168h']) or []
+if not isinstance(alerts, list):
+	alerts = []
+
+banned = []
+for alert in cscli(['decisions', 'list', '-o', 'json', '--limit', '0']) or []:
+	if not isinstance(alert, dict):
+		continue
+	for d in alert.get('decisions') or []:
+		if isinstance(d, dict) and is_local(d.get('origin')) and text(d.get('type')).lower() == 'ban':
+			net = network(d.get('value'))
+			if net is not None:
+				banned.append(net)
+
+
+def is_banned(value):
+	net = network(value)
+	if net is None:
+		return False
+	return any(b.version == net.version and net.subnet_of(b) for b in banned)
+
+
+day_ago = datetime.datetime.now(datetime.timezone.utc).timestamp() - 86400
+places = {}
+countries = collections.Counter()
+countries_24h = collections.Counter()
+total = located = 0
+for alert in alerts:
+	if not isinstance(alert, dict):
+		continue
+	source = alert.get('source') or {}
+	if text(source.get('scope')).lower() not in ('ip', 'range'):
+		continue
+	if any(isinstance(d, dict) and not is_local(d.get('origin')) for d in alert.get('decisions') or []):
+		continue
+	total += 1
+	t = when(alert.get('created_at'))
+	recent = t >= day_ago
+	cn = text(source.get('cn')).upper()
+	if cn:
+		countries[cn] += 1
+		if recent:
+			countries_24h[cn] += 1
+	try:
+		lat, lon = float(source.get('latitude')), float(source.get('longitude'))
+	except (TypeError, ValueError):
+		continue
+	if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+		continue
+	located += 1
+	key = (round(lat, 1), round(lon, 1))
+	p = places.setdefault(key, {'count': 0, 'count_24h': 0, 'ips': set(), 'cn': collections.Counter(),
+	                            'as': collections.Counter(), 'scenario': collections.Counter(), 'kind': collections.Counter(), 'last': 0})
+	ip = text(source.get('ip') or source.get('value') or source.get('range'))
+	p['count'] += 1
+	p['count_24h'] += 1 if recent else 0
+	p['ips'].add(ip)
+	p['cn'][cn] += 1
+	if text(source.get('as_name')):
+		p['as'][text(source.get('as_name'))] += 1
+	p['scenario'][text(alert.get('scenario'))] += 1
+	p['kind'][kind(alert)] += 1
+	p['last'] = max(p['last'], t)
+
+names = country_names()
+points = []
+for (lat, lon), p in places.items():
+	cn = p['cn'].most_common(1)[0][0] if p['cn'] else ''
+	points.append({
+		'LAT': lat,
+		'LON': lon,
+		'COUNT': p['count'],
+		'COUNT_24H': p['count_24h'],
+		'IPS': len(p['ips']),
+		'BANNED': sum(1 for ip in p['ips'] if is_banned(ip)),
+		'COUNTRY': cn,
+		'COUNTRY_NAME': names.get(cn, cn),
+		'AS': p['as'].most_common(1)[0][0] if p['as'] else '',
+		'SCENARIO': p['scenario'].most_common(1)[0][0] if p['scenario'] else '',
+		'KINDS': dict(p['kind']),
+		'LAST': datetime.datetime.fromtimestamp(p['last'], datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') if p['last'] else '',
+	})
+points.sort(key=lambda r: r['COUNT'], reverse=True)
+by_country = [{'COUNTRY': cn, 'NAME': names.get(cn, cn), 'COUNT': n, 'COUNT_24H': countries_24h.get(cn, 0)}
+              for cn, n in countries.most_common()]
+
+fmt = os.environ['HCP_FORMAT']
+if fmt == 'json':
+	print(json.dumps({'TOTAL': total, 'LOCATED': located, 'SERVER': server_place(), 'POINTS': points[:2000], 'COUNTRIES': by_country}, indent=1))
+else:
+	lines = ['COUNTRY\tNAME\tALERTS\tLAST_24H', '-------\t----\t------\t--------'] if fmt == 'shell' else []
+	lines += ['%s\t%s\t%d\t%d' % (c['COUNTRY'], c['NAME'], c['COUNT'], c['COUNT_24H']) for c in by_country]
+	if lines:
+		print('\n'.join(lines))
+PYEOF
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+if [ "$format" != 'json' ] && [ "$format" != 'plain' ] && [ "$format" != 'shell' ]; then
+	check_result "$E_INVALID" "invalid format :: $format (json, plain or shell)"
+fi
+crowdsec_find
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+out=$(HCP_CSCLI="$CSCLI" HCP_FORMAT="$format" HCP_IPS_DIR="$HESTIA/data/ips" python3 -I -c "$PY")
+rc=$?
+check_result "$rc" "$out"
+
+if [ "$format" = 'shell' ]; then
+	printf '%s\n' "$out" | column -t -s $'\t'
+elif [ -n "$out" ]; then
+	printf '%s\n' "$out"
+fi
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+exit

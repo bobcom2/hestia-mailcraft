@@ -90,6 +90,57 @@
 	@media (min-width: 1024px) {
 		.cs-cards, .cs-block { padding-left: 0; padding-right: 0; }
 	}
+	/* Threat map (Status): a dark screen in either theme, an arc from each source to this server */
+	.cs-map { position: relative; overflow: hidden; border-radius: 8px; border: 1px solid #143640; background: radial-gradient(ellipse at 50% 40%, #0b1c23 0%, #060e12 75%); color: #cfe6ec; font-size: 0.8rem; }
+	.cs-map .k-ssh { --k: #ff4d6d; }
+	.cs-map .k-web { --k: #ffb020; }
+	.cs-map .k-mail { --k: #3fbcff; }
+	.cs-map .k-other { --k: #b58cff; }
+	.cs-map-svg { display: block; width: 100%; height: auto; }
+	.cs-map-gridline { stroke: #12303a; stroke-width: 0.5; }
+	.cs-map-land { fill: #0c1e25; stroke: #2a8696; stroke-width: 0.55; stroke-linejoin: round; }
+	.cs-map-trail { fill: none; stroke: var(--k); stroke-width: 0.5; opacity: 0.13; }
+	.cs-map-shot { fill: none; stroke: var(--k); stroke-width: 1.3; stroke-linecap: round; filter: drop-shadow(0 0 2px var(--k)); }
+	.cs-map-hit { fill: none; stroke: var(--k); stroke-width: 0.15; transform-box: fill-box; transform-origin: center; }
+	.cs-map-dot { fill: var(--k); fill-opacity: 0.7; stroke: var(--k); stroke-width: 0.6; cursor: pointer; outline: none; }
+	.cs-map-dot:hover, .cs-map-dot:focus, .cs-map-dot.is-on { fill-opacity: 1; stroke: #fff; stroke-width: 1.2; }
+	.cs-map[data-range="24h"] .cs-map-trail:not(.is-24h), .cs-map[data-range="24h"] .cs-map-dot:not(.is-24h) { display: none; }
+	.cs-map-server-dot { fill: #e9fbff; }
+	.cs-map-server-ring { fill: none; stroke: #5ee7ff; stroke-width: 1; transform-box: fill-box; transform-origin: center; animation: cs-map-ring 2.4s ease-out infinite; }
+	@keyframes cs-map-ring { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(3.2); opacity: 0; } }
+	.cs-map-legend { position: absolute; left: 14px; top: 14px; padding: 10px 12px; border: 1px solid #17404b; border-radius: 6px; background: rgb(6 14 18 / 78%); min-width: 150px; }
+	.cs-map-legend-title { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #5ee7ff; margin-bottom: 6px; }
+	.cs-map-legend-row { display: flex; align-items: center; gap: 8px; line-height: 1.9; }
+	.cs-map-legend-n { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; color: #8fb4bd; }
+	.cs-map-legend-server { border-top: 1px solid #17404b; margin-top: 4px; padding-top: 4px; }
+	.cs-map-swatch { width: 9px; height: 9px; border-radius: 50%; background: var(--k); box-shadow: 0 0 6px var(--k); flex: none; }
+	.cs-map-swatch.is-server { background: #e9fbff; box-shadow: 0 0 0 2px #0b1c23, 0 0 0 3px #5ee7ff; }
+	.cs-map-top { position: absolute; right: 14px; top: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+	.cs-map-range { display: inline-flex; border: 1px solid #17404b; border-radius: 6px; overflow: hidden; background: rgb(6 14 18 / 78%); }
+	.cs-map-range button { border: 0; background: transparent; color: #8fb4bd; font: inherit; font-size: 0.75rem; padding: 4px 12px; cursor: pointer; }
+	.cs-map-range button.is-active { background: #12353f; color: #e9fbff; font-weight: 600; }
+	.cs-map-range button:focus-visible { outline: 2px solid #5ee7ff; outline-offset: -2px; }
+	.cs-map-total { text-align: right; padding: 6px 10px; border-radius: 6px; background: rgb(6 14 18 / 78%); color: #8fb4bd; }
+	.cs-map-total-n { display: block; font-size: 1.6rem; font-weight: 700; line-height: 1.1; color: #e9fbff; font-variant-numeric: tabular-nums; }
+	.cs-map-tip { position: absolute; z-index: 2; max-width: 260px; padding: 9px 11px; border: 1px solid #1f5361; border-radius: 6px; background: rgb(5 12 16 / 94%); color: #cfe6ec; pointer-events: none; box-shadow: 0 6px 20px rgb(0 0 0 / 45%); }
+	.cs-map-tip[hidden] { display: none; }
+	.cs-map-tip b { display: block; color: #fff; font-size: 0.85rem; margin-bottom: 2px; }
+	.cs-map-tip span { display: block; line-height: 1.5; }
+	.cs-map-tip .cs-map-tip-kind { color: var(--k); font-weight: 600; }
+	.cs-map-tip .is-dim { color: #8fb4bd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	@media (max-width: 767px) {
+		.cs-map { display: flex; flex-direction: column; }
+		.cs-map-legend, .cs-map-top { position: static; margin: 0 10px 10px; }
+		.cs-map-top { order: -1; flex-direction: row; justify-content: space-between; align-items: center; margin-top: 10px; }
+		.cs-map-total { padding: 0; background: none; }
+		.cs-map-total-n { font-size: 1.2rem; }
+		.cs-map-legend { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
+		.cs-map-legend-title { grid-column: 1 / -1; }
+		.cs-map-legend-server { grid-column: 1 / -1; }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.cs-map-server-ring { animation: none; transform: scale(1.6); opacity: 0.6; }
+	}
 </style>
 <?php
 // Alerts: what kind of service was attacked (for the icon and the filter chips)
@@ -829,6 +880,152 @@ function cs_alert_row($a, $ban_action) {
 			</p>
 		</div>
 
+		<?php if (is_array($cs_map) && function_exists("cs_world_xy")) {
+			// Threat map: each place attacks came from, an arc from it to this server
+			$cs_kinds = [
+				"ssh" => _("SSH"),
+				"web" => _("Web"),
+				"mail" => _("Mail"),
+				"other" => _("Other"),
+			];
+			$cs_server = is_array($cs_map["SERVER"] ?? null) && is_numeric($cs_map["SERVER"]["LAT"] ?? null) && is_numeric($cs_map["SERVER"]["LON"] ?? null)
+				? cs_world_xy((float) $cs_map["SERVER"]["LAT"], (float) $cs_map["SERVER"]["LON"])
+				: null;
+			$cs_points = [];
+			$cs_kind_totals = array_fill_keys(array_keys($cs_kinds), 0);
+			$cs_kind_totals_24h = $cs_kind_totals;
+			$cs_count_7d = 0;
+			$cs_count_24h = 0;
+			$cs_countries_24h = [];
+			foreach ((array) ($cs_map["POINTS"] ?? []) as $p) {
+				if (!is_array($p) || !is_numeric($p["LAT"] ?? null) || !is_numeric($p["LON"] ?? null)) {
+					continue;
+				}
+				$kinds = array_intersect_key(array_map("intval", (array) ($p["KINDS"] ?? [])), $cs_kinds);
+				arsort($kinds);
+				$kind = (string) (array_key_first($kinds) ?? "other");
+				$n = (int) ($p["COUNT"] ?? 0);
+				$n24 = (int) ($p["COUNT_24H"] ?? 0);
+				foreach ($kinds as $k => $kn) {
+					$cs_kind_totals[$k] += $kn;
+				}
+				// Last 24 hours by kind: the place's share (its alerts are of one kind almost always)
+				$cs_kind_totals_24h[$kind] += $n24;
+				$cs_count_7d += $n;
+				$cs_count_24h += $n24;
+				if ($n24 > 0) {
+					$cs_countries_24h[cs_str($p["COUNTRY"] ?? "")] = true;
+				}
+				[$x, $y] = cs_world_xy((float) $p["LAT"], (float) $p["LON"]);
+				$arc = "";
+				if ($cs_server !== null) {
+					[$sx, $sy] = $cs_server;
+					$dist = hypot($sx - $x, $sy - $y);
+					if ($dist > 4) {
+						// A curve that rises toward the middle, higher for a longer way
+						$cx = ($x + $sx) / 2;
+						$cy = ($y + $sy) / 2 - $dist * 0.32;
+						$arc = sprintf("M%.1f %.1fQ%.1f %.1f %.1f %.1f", $x, $y, $cx, $cy, $sx, $sy);
+					}
+				}
+				$cs_points[] = [
+					"x" => $x,
+					"y" => $y,
+					"arc" => $arc,
+					"kind" => $kind,
+					"n" => $n,
+					"n24" => $n24,
+					"r" => round(min(7.5, 1.6 + sqrt($n) * 0.45), 1),
+					"tip" => [
+						"place" => cs_str($p["COUNTRY_NAME"] ?? "") ?: cs_str($p["COUNTRY"] ?? ""),
+						"n" => $n,
+						"n24" => $n24,
+						"ips" => (int) ($p["IPS"] ?? 0),
+						"banned" => (int) ($p["BANNED"] ?? 0),
+						"as" => cs_str($p["AS"] ?? ""),
+						"attack" => cs_alert_label(cs_str($p["SCENARIO"] ?? "")),
+						"kind" => $cs_kinds[$kind],
+						"last" => cs_alert_time($p["LAST"] ?? "")[0],
+					],
+				];
+			}
+			// Small places on top, so that none hides under a big one
+			usort($cs_points, fn($a, $b) => $b["n"] <=> $a["n"]);
+			$cs_n_countries = count(array_filter((array) ($cs_map["COUNTRIES"] ?? []), "is_array"));
+			$cs_unplaced = max(0, (int) ($cs_map["TOTAL"] ?? 0) - (int) ($cs_map["LOCATED"] ?? 0));
+		?>
+			<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Threat Map")) ?></h2>
+			<div class="cs-block">
+				<div class="cs-map js-cs-map" data-range="7d">
+					<svg class="cs-map-svg" viewBox="0 0 <?= CS_WORLD_W ?> <?= CS_WORLD_H ?>" role="img" aria-labelledby="cs-map-title">
+						<title id="cs-map-title"><?= tohtml(sprintf(_("Attacks on this server in the last 7 days, from %d places in %d countries"), count($cs_points), $cs_n_countries)) ?></title>
+						<defs>
+							<pattern id="cs-map-grid" width="25" height="25" patternUnits="userSpaceOnUse">
+								<path d="M25 0H0V25" fill="none" class="cs-map-gridline"/>
+							</pattern>
+							<radialGradient id="cs-map-glow">
+								<stop offset="0" stop-color="#5ee7ff" stop-opacity="0.55"/>
+								<stop offset="1" stop-color="#5ee7ff" stop-opacity="0"/>
+							</radialGradient>
+						</defs>
+						<rect width="100%" height="100%" fill="url(#cs-map-grid)"/>
+						<path class="cs-map-land" d="<?= CS_WORLD_LAND ?>"/>
+						<g class="cs-map-trails" aria-hidden="true">
+							<?php foreach ($cs_points as $i => $cp) { if ($cp["arc"] === "") { continue; } ?>
+								<path class="cs-map-trail k-<?= $cp["kind"] ?><?= $cp["n24"] > 0 ? " is-24h" : "" ?>" d="<?= $cp["arc"] ?>"/>
+							<?php } ?>
+						</g>
+						<g class="cs-map-fly" aria-hidden="true"></g>
+						<?php if ($cs_server !== null) { ?>
+							<g class="cs-map-server" transform="translate(<?= $cs_server[0] ?> <?= $cs_server[1] ?>)">
+								<circle r="16" fill="url(#cs-map-glow)"/>
+								<circle class="cs-map-server-ring" r="5"/>
+								<circle class="cs-map-server-dot" r="2.6"/>
+							</g>
+						<?php } ?>
+						<g class="cs-map-dots">
+							<?php foreach ($cs_points as $i => $cp) { ?>
+								<circle class="cs-map-dot k-<?= $cp["kind"] ?><?= $cp["n24"] > 0 ? " is-24h" : "" ?>" cx="<?= $cp["x"] ?>" cy="<?= $cp["y"] ?>" r="<?= $cp["r"] ?>"
+									data-n="<?= $cp["n"] ?>" data-n24="<?= $cp["n24"] ?>" data-arc="<?= $cp["arc"] ?>" data-tip="<?= tohtml(json_encode($cp["tip"])) ?>" tabindex="-1"/>
+							<?php } ?>
+						</g>
+					</svg>
+
+					<div class="cs-map-legend">
+						<div class="cs-map-legend-title"><?= tohtml(_("Attack types")) ?></div>
+						<?php foreach ($cs_kinds as $k => $label) { ?>
+							<div class="cs-map-legend-row">
+								<span class="cs-map-swatch k-<?= $k ?>"></span><?= tohtml($label) ?>
+								<span class="cs-map-legend-n" data-n="<?= (int) $cs_kind_totals[$k] ?>" data-n24="<?= (int) $cs_kind_totals_24h[$k] ?>"><?= number_format((int) $cs_kind_totals[$k]) ?></span>
+							</div>
+						<?php } ?>
+						<?php if ($cs_server !== null) { ?>
+							<div class="cs-map-legend-row cs-map-legend-server"><span class="cs-map-swatch is-server"></span><?= tohtml(_("This server")) ?></div>
+						<?php } ?>
+					</div>
+
+					<div class="cs-map-top">
+						<div class="cs-map-range" role="group" aria-label="<?= tohtml(_("Period")) ?>">
+							<button type="button" class="js-cs-map-range" data-range="24h" aria-pressed="false"><?= tohtml(_("24 hours")) ?></button>
+							<button type="button" class="js-cs-map-range is-active" data-range="7d" aria-pressed="true"><?= tohtml(_("7 days")) ?></button>
+						</div>
+						<div class="cs-map-total">
+							<span class="cs-map-total-n js-cs-map-total" data-n="<?= $cs_count_7d ?>" data-n24="<?= $cs_count_24h ?>"><?= number_format($cs_count_7d) ?></span>
+							<span class="js-cs-map-sub" data-n="<?= tohtml(sprintf(_("attacks from %d countries"), $cs_n_countries)) ?>" data-n24="<?= tohtml(sprintf(_("attacks from %d countries"), count($cs_countries_24h))) ?>"><?= tohtml(sprintf(_("attacks from %d countries"), $cs_n_countries)) ?></span>
+						</div>
+					</div>
+
+					<div class="cs-map-tip" role="status" hidden></div>
+				</div>
+				<p class="cs-empty u-mt10">
+					<?= tohtml(_("Where the attacks CrowdSec caught came from (by the place of the address, from GeoLite2). Point at a dot for details.")) ?>
+					<?php if ($cs_unplaced > 0) { ?>
+						<?= tohtml(sprintf(_("%d more had no known place."), $cs_unplaced)) ?>
+					<?php } ?>
+				</p>
+			</div>
+		<?php } ?>
+
 		<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Bouncers")) ?></h2>
 		<div class="cs-alerts cs-block">
 			<?php foreach ((array) ($status["BOUNCERS"] ?? []) as $b) {
@@ -1472,5 +1669,165 @@ function cs_alert_row($a, $ban_action) {
 			input.addEventListener("input", apply);
 			apply();
 		});
+	})();
+</script>
+
+<script>
+	// Threat map: arcs fly from the places attacks came from to this server, as often as each
+	// place attacked (in the period picked); a dot shows its details when pointed at or tapped
+	(function () {
+		var map = document.querySelector(".js-cs-map");
+		if (!map) {
+			return;
+		}
+		var svg = map.querySelector(".cs-map-svg");
+		var fly = map.querySelector(".cs-map-fly");
+		var tip = map.querySelector(".cs-map-tip");
+		var dots = Array.prototype.slice.call(map.querySelectorAll(".cs-map-dot"));
+		var NS = "http://www.w3.org/2000/svg";
+		var still = window.matchMedia("(prefers-reduced-motion: reduce)");
+		var range = "7d";
+		var seen = true;
+		var flying = 0;
+
+		function weight(d) {
+			return Number(range === "24h" ? d.dataset.n24 : d.dataset.n) || 0;
+		}
+
+		// One random place, more often the more it attacked
+		function pick() {
+			var total = 0;
+			var pool = dots.filter(function (d) { return d.dataset.arc && weight(d) > 0; });
+			pool.forEach(function (d) { total += weight(d); });
+			var at = Math.random() * total;
+			for (var i = 0; i < pool.length; i++) {
+				at -= weight(pool[i]);
+				if (at <= 0) {
+					return pool[i];
+				}
+			}
+			return null;
+		}
+
+		function shoot() {
+			var dot = pick();
+			if (!dot || flying > 24) {
+				return;
+			}
+			var kind = (dot.getAttribute("class").match(/k-(\w+)/) || [])[1] || "other";
+			var path = document.createElementNS(NS, "path");
+			path.setAttribute("d", dot.dataset.arc);
+			path.setAttribute("class", "cs-map-shot k-" + kind);
+			fly.appendChild(path);
+			var length = path.getTotalLength();
+			var head = Math.min(60, length * 0.35);
+			path.style.strokeDasharray = head + " " + (length + head);
+			flying++;
+			var time = 900 + length * 2.2;
+			var trip = path.animate([{ strokeDashoffset: head }, { strokeDashoffset: -length }], { duration: time, easing: "cubic-bezier(.3,.1,.4,1)" });
+			trip.onfinish = function () {
+				path.remove();
+				flying--;
+				var end = path.getPointAtLength(length);
+				var hit = document.createElementNS(NS, "circle");
+				hit.setAttribute("cx", end.x);
+				hit.setAttribute("cy", end.y);
+				hit.setAttribute("r", 1);
+				hit.setAttribute("class", "cs-map-hit k-" + kind);
+				fly.appendChild(hit);
+				hit.animate([{ transform: "scale(1)", opacity: 0.9 }, { transform: "scale(11)", opacity: 0 }], { duration: 700, easing: "ease-out" }).onfinish = function () { hit.remove(); };
+			};
+			dot.animate([{ fillOpacity: 1 }, { fillOpacity: 0.7 }], { duration: 600 });
+		}
+
+		// About three a second while the map is on screen and the page is open
+		var last = 0;
+		function frame(now) {
+			if (seen && !document.hidden && !still.matches && now - last > 320) {
+				last = now;
+				shoot();
+			}
+			requestAnimationFrame(frame);
+		}
+		if ("IntersectionObserver" in window) {
+			new IntersectionObserver(function (entries) { seen = entries[0].isIntersecting; }).observe(map);
+		}
+		if (typeof fly.animate === "function") {
+			requestAnimationFrame(frame);
+		}
+
+		// 24 hours / 7 days
+		map.querySelectorAll(".js-cs-map-range").forEach(function (button) {
+			button.addEventListener("click", function () {
+				range = button.dataset.range;
+				map.dataset.range = range;
+				map.querySelectorAll(".js-cs-map-range").forEach(function (b) {
+					b.classList.toggle("is-active", b === button);
+					b.setAttribute("aria-pressed", b === button ? "true" : "false");
+				});
+				map.querySelectorAll(".cs-map-legend-n, .js-cs-map-total").forEach(function (el) {
+					el.textContent = Number(range === "24h" ? el.dataset.n24 : el.dataset.n).toLocaleString();
+				});
+				var sub = map.querySelector(".js-cs-map-sub");
+				sub.textContent = range === "24h" ? sub.dataset.n24 : sub.dataset.n;
+				fly.textContent = "";
+				flying = 0;
+				hide();
+			});
+		});
+
+		// Details of a place
+		var on = null;
+		function line(text, cls) {
+			var el = document.createElement(cls === "b" ? "b" : "span");
+			if (cls && cls !== "b") {
+				el.className = cls;
+			}
+			el.textContent = text;
+			tip.appendChild(el);
+		}
+		function show(dot) {
+			var t = JSON.parse(dot.dataset.tip || "{}");
+			if (on) {
+				on.classList.remove("is-on");
+			}
+			on = dot;
+			dot.classList.add("is-on");
+			tip.textContent = "";
+			tip.className = "cs-map-tip k-" + ((dot.getAttribute("class").match(/k-(\w+)/) || [])[1] || "other");
+			line(t.place, "b");
+			line(t.kind + " · " + t.attack, "cs-map-tip-kind");
+			var n = range === "24h" ? t.n24 : t.n;
+			line(<?= json_encode(_("%n attacks from %a addresses")) ?>.replace("%n", n.toLocaleString()).replace("%a", t.ips) +
+				(t.banned ? " · " + <?= json_encode(_("%b banned now")) ?>.replace("%b", t.banned) : ""));
+			if (t.as) {
+				line(t.as, "is-dim");
+			}
+			if (t.last) {
+				line(<?= json_encode(_("Last %s")) ?>.replace("%s", t.last), "is-dim");
+			}
+			tip.hidden = false;
+			var box = map.getBoundingClientRect();
+			var at = dot.getBoundingClientRect();
+			var x = at.left + at.width / 2 - box.left;
+			var y = at.top - box.top;
+			var left = Math.max(8, Math.min(x + 12, box.width - tip.offsetWidth - 8));
+			var top = y - tip.offsetHeight - 8 < 8 ? y + at.height + 8 : y - tip.offsetHeight - 8;
+			tip.style.left = left + "px";
+			tip.style.top = top + "px";
+		}
+		function hide() {
+			tip.hidden = true;
+			if (on) {
+				on.classList.remove("is-on");
+				on = null;
+			}
+		}
+		dots.forEach(function (dot) {
+			dot.addEventListener("pointerenter", function () { show(dot); });
+			dot.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") { hide(); } });
+			dot.addEventListener("click", function (e) { e.stopPropagation(); on === dot && e.pointerType !== "mouse" ? hide() : show(dot); });
+		});
+		svg.addEventListener("click", hide);
 	})();
 </script>
