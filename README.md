@@ -281,7 +281,18 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
   `v-add-dns-on-web-domain USER DOMAIN` does the same by hand, for domains added before.
 - **A maintenance page.** New web domains start with a modern placeholder page (light and dark, no
   outside files, not indexed) instead of HestiaCP's "Coming Soon". It checks now and then and reloads
-  itself once the real site, or a web app that was stopped, is back.
+  itself once the real site, or a web app that was stopped, is back; its bar fills up to the next check.
+- **HTTPS by itself.** Every 5 minutes `v-update-web-ssl-auto` looks at the web domains that have no
+  certificate yet. Once public DNS (Cloudflare's and Google's resolvers) has an A or an AAAA record for
+  the name, whichever comes first, it serves a one-time token for a moment and fetches it at that
+  address, as Let's Encrypt will: only a name that really reaches this server (straight, or through
+  Cloudflare) is sent to Let's Encrypt, with each of its aliases that does too, and the domain is then
+  redirected to HTTPS. A name that points elsewhere, or a request that fails, is looked at again after
+  1 hour, then 2, 4… up to once a day, so Let's Encrypt's limits are never reached. `--dry-run` shows
+  what it would do, `--domain NAME --now` tries one domain at once; domains listed in
+  `/usr/local/hestia/conf/ssl-auto-skip` are left alone, and the file `/usr/local/hestia/conf/ssl-auto-off`
+  turns it off. Without it, a new domain behind Cloudflare loops between HTTP and HTTPS until someone
+  adds a certificate.
 
 ## Moving users to another server
 
@@ -319,7 +330,7 @@ The source user is never deleted. The rules, stages and commands are in
 | Path | What | Licence |
 | --- | --- | --- |
 | `install.sh`, `crowdsec.sh`, `files/opt/hestia-mail-shares`, `files/usr`, `files/etc` | This kit: the installer, the HestiaCP commands and panel additions, the configuration | GPL-3.0, as HestiaCP (`LICENSE`) |
-| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`, plus its later SEC-1 display fix) for the browser, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
+| `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`, plus its later SEC-1 display fix) for the browser, with a phone layout under 700 points wide, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 

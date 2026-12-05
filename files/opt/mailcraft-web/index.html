@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+  <!-- The phone's own bars take the window's colour. -->
+  <meta name="theme-color" content="#e6e6e6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1f1f1f" media="(prefers-color-scheme: dark)">
   <title>MailCraft</title>
   <script src="./mailcraft-account.js?v=24"></script>
   <link rel="icon" href="./io.github.billsecond.mailcraft-7256b1e165e2805e.png" integrity="sha384-TZy15JHIlBJ4i5+iPx8pcTsU9RgGhN+FVNeUA7UFikjHhIXy59G/PUJDmTcfmV0G"/>
@@ -11,10 +14,10 @@
   
   
 <script type="module">
-import init, * as bindings from './mailcraft-web-4affc4373817a2aa.js';
+import init, * as bindings from './mailcraft-web-5b875edafc044b0c.js';
 await window.mailcraftSignedIn;
 
-const wasm = await init({ module_or_path: './mailcraft-web-d2ab2c5e23b3b693_bg.wasm' });
+const wasm = await init({ module_or_path: './mailcraft-web-bab30c5ceb7721a6_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -26,7 +29,12 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
   <style>
     :root { color-scheme: light dark; }
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #e6e6e6; }
-    #mailcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    /* Clear of a phone's notch, rounded corners and home bar (all 0 elsewhere). */
+    #mailcraft_canvas { position: absolute; display: block;
+      top: env(safe-area-inset-top, 0px); right: env(safe-area-inset-right, 0px);
+      bottom: env(safe-area-inset-bottom, 0px); left: env(safe-area-inset-left, 0px);
+      width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+      height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
     #mailcraft_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
       color: #555; font: 14px system-ui, sans-serif; pointer-events: none; }
     /* Before the app paints: the page already follows the system's light or dark appearance. */
@@ -35,7 +43,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       #mailcraft_loading { color: #aaa; }
     }
   </style>
-<link rel="modulepreload" href="./mailcraft-web-4affc4373817a2aa.js" crossorigin="anonymous" integrity="sha384-khCYZWpI2pLurUnwzEgGMG5bLUoFs9jbCY0g3HK8599I2JsenibUBZ8urMp6syAP"><link rel="preload" href="./mailcraft-web-d2ab2c5e23b3b693_bg.wasm" crossorigin="anonymous" integrity="sha384-X02z7xb9vkRrbjnbZaSZ27RvFObq+OdZQILQ8EwIPJAGQS/j3DY8XjOYLbKnXchY" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./mailcraft-web-5b875edafc044b0c.js" crossorigin="anonymous" integrity="sha384-MaCt2r5TrDn2zTKhB1+AypGFpAFgPCwfLR0uksx1PvdlEFReQVaEqwhau4P/z9hq"><link rel="preload" href="./mailcraft-web-bab30c5ceb7721a6_bg.wasm" crossorigin="anonymous" integrity="sha384-e8IdmifXlB/OxjBYi4zp+aaLjdcDvYFqMcfobO1i4RqWLiMyDqlCu0dfZwoGQz+I" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="mailcraft_canvas"></canvas>
   <div id="mailcraft_loading">Loading MailCraft&hellip;</div>

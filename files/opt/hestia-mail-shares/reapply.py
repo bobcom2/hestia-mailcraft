@@ -408,6 +408,7 @@ ALERTS_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-check-alerts'
 CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-cache'
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
+SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
 
 
 def cloudflare():
@@ -685,6 +686,25 @@ def alerts():
         once('alerts' + done.stderr, 'the hourly email alerts could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+def ssl_auto():
+    """The 5-minute run of v-update-web-ssl-auto (a Let's Encrypt certificate for each web domain
+    once its name resolves) in Hestia's system crontab."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-web-ssl-auto')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-update-web-ssl-auto' in now.stdout:
+        return
+    if STATUS:
+        say("MISSING  the automatic Let's Encrypt certificates (v-update-web-ssl-auto) in the crontab of hestiaweb")
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + SSL_AUTO_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say("put the automatic Let's Encrypt certificates (v-update-web-ssl-auto) back into the crontab of hestiaweb")
+    else:
+        once('ssl_auto' + done.stderr, "the automatic Let's Encrypt certificates could not be scheduled: " + done.stderr.strip()[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -733,7 +753,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

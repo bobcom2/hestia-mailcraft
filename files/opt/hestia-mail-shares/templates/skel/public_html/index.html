@@ -86,20 +86,6 @@
 				}
 			}
 
-			/* Faint grid, fading out at the edges */
-			.grid {
-				position: fixed;
-				inset: 0;
-				background-image:
-					linear-gradient(var(--line) 1px, transparent 1px),
-					linear-gradient(90deg, var(--line) 1px, transparent 1px);
-				background-size: 48px 48px;
-				mask-image: radial-gradient(ellipse at center, #000 20%, transparent 70%);
-				-webkit-mask-image: radial-gradient(ellipse at center, #000 20%, transparent 70%);
-				opacity: 0.5;
-				pointer-events: none;
-			}
-
 			.card {
 				position: relative;
 				width: min(560px, 100%);
@@ -138,20 +124,10 @@
 				height: 8px;
 				border-radius: 50%;
 				background: #ffb547;
-				box-shadow: 0 0 0 0 rgba(255, 181, 71, 0.7);
-				animation: pulse 1.8s infinite;
+				transition: background-color 0.3s ease-out;
 			}
 			.ready .dot {
 				background: var(--ok);
-				animation: none;
-			}
-			@keyframes pulse {
-				70% {
-					box-shadow: 0 0 0 10px rgba(255, 181, 71, 0);
-				}
-				100% {
-					box-shadow: 0 0 0 0 rgba(255, 181, 71, 0);
-				}
 			}
 
 			/* Two gears turning against each other */
@@ -187,11 +163,10 @@
 				margin: 10px 0 12px;
 				font-size: clamp(1.9rem, 5vw, 2.6rem);
 				line-height: 1.1;
+				font-weight: 700;
 				letter-spacing: -0.03em;
-				background: linear-gradient(100deg, var(--text) 30%, var(--b) 65%, var(--a));
-				-webkit-background-clip: text;
-				background-clip: text;
-				color: transparent;
+				text-wrap: balance;
+				color: var(--text);
 			}
 			p {
 				margin: 0 auto;
@@ -209,22 +184,14 @@
 				background: var(--line);
 				overflow: hidden;
 			}
-			.bar::after {
-				content: "";
+			/* Fills up to the next check: how long until this page looks again. */
+			.bar span {
 				position: absolute;
 				inset: 0;
-				width: 40%;
 				border-radius: 4px;
-				background: linear-gradient(90deg, var(--a), var(--b), var(--c));
-				animation: slide 2.2s ease-in-out infinite;
-			}
-			@keyframes slide {
-				from {
-					transform: translateX(-100%);
-				}
-				to {
-					transform: translateX(250%);
-				}
+				background: linear-gradient(90deg, var(--a), var(--b));
+				transform: scaleX(0);
+				transform-origin: left;
 			}
 
 			.foot {
@@ -253,7 +220,6 @@
 		<div class="glow a"></div>
 		<div class="glow b"></div>
 		<div class="glow c"></div>
-		<div class="grid"></div>
 
 		<main class="card">
 			<span class="status" id="status"><span class="dot"></span><span id="state">Maintenance in progress</span></span>
@@ -284,7 +250,7 @@
 			<h1>We'll be right back.</h1>
 			<p>This site is getting some work done behind the scenes. It won't be long, and this page reloads by itself as soon as it's ready.</p>
 
-			<div class="bar" aria-hidden="true"></div>
+			<div class="bar" aria-hidden="true"><span id="fill"></span></div>
 
 			<div class="foot">
 				<span><b>%domain%</b></span>
@@ -297,7 +263,17 @@
 			// longer this placeholder, the site is back: reload into it.
 			(function () {
 				var wait = 10,
-					checked = document.getElementById("checked");
+					checked = document.getElementById("checked"),
+					fill = document.getElementById("fill");
+				// The bar runs from empty to full over the wait before the next look (a slow, steady
+				// fill that says something real, so it stays with reduced motion too).
+				function countdown(seconds) {
+					fill.style.transition = "none";
+					fill.style.transform = "scaleX(0)";
+					void fill.offsetWidth;
+					fill.style.transition = "transform " + seconds + "s linear";
+					fill.style.transform = "scaleX(1)";
+				}
 				function check() {
 					fetch(location.href, { cache: "no-store", credentials: "same-origin" })
 						.then(function (r) {
@@ -308,6 +284,8 @@
 								document.getElementById("status").classList.add("ready");
 								document.getElementById("state").textContent = "Back online";
 								checked.textContent = "Loading…";
+								fill.style.transition = "transform 0.3s ease-out";
+								fill.style.transform = "scaleX(1)";
 								setTimeout(function () {
 									location.reload();
 								}, 600);
@@ -315,12 +293,15 @@
 							}
 							checked.textContent = "Last checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 							wait = Math.min(wait * 1.5, 120);
+							countdown(wait);
 							setTimeout(check, wait * 1000);
 						})
 						.catch(function () {
+							countdown(wait);
 							setTimeout(check, wait * 1000);
 						});
 				}
+				countdown(wait);
 				setTimeout(check, wait * 1000);
 			})();
 		</script>

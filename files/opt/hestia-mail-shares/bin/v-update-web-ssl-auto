@@ -1,0 +1,265 @@
+#!/usr/bin/python3
+# info: give web domains a Let's Encrypt certificate once their name resolves
+# options: [--dry-run] [--user USER] [--domain DOMAIN] [--now]
+#
+# example: v-update-web-ssl-auto --dry-run
+#
+# This function looks at every web domain that has no SSL certificate yet and asks public DNS
+# (Cloudflare's and Google's resolvers, over HTTPS) whether its name has an A or an AAAA record,
+# whichever comes first. Once it does, it asks Let's Encrypt for a certificate for the domain and
+# for each of its aliases that resolves too (wildcards are left out), and turns on the redirect
+# to HTTPS. A domain whose request fails is tried again after 1 hour, then 2, 4… up to once a
+# day, so a name that points elsewhere never runs into Let's Encrypt's limits; --now tries
+# again at once. Suspended users and domains are left alone, and so is every domain listed in
+# $HESTIA/conf/ssl-auto-skip (one per line); the file $HESTIA/conf/ssl-auto-off turns the whole
+# thing off. Run every 5 minutes (cron, HestiaCP kit). --dry-run prints what it would do.
+import fcntl
+import glob
+import http.client
+import json
+import os
+import re
+import secrets
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+HESTIA = os.environ.get('HESTIA', '/usr/local/hestia')
+STATE_DIR = '/var/lib/hestia-ssl-auto'
+STATE = STATE_DIR + '/state.json'
+PAIR = re.compile(r"([A-Z0-9_]+)='([^']*)'")
+ARGS = sys.argv[1:]
+DRY = '--dry-run' in ARGS
+NOW_AGAIN = '--now' in ARGS
+ONLY_USER = ARGS[ARGS.index('--user') + 1] if '--user' in ARGS[:-1] else None
+ONLY_DOMAIN = ARGS[ARGS.index('--domain') + 1].lower() if '--domain' in ARGS[:-1] else None
+RESOLVERS = [
+    'https://cloudflare-dns.com/dns-query?name={name}&type={type}',
+    'https://dns.google/resolve?name={name}&type={type}',
+]
+FIRST_WAIT, LONGEST_WAIT = 3600, 86400
+NOW = time.time()
+
+
+def records(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return [dict(PAIR.findall(line)) for line in f if '=' in line]
+    except OSError:
+        return []
+
+
+def lookup(name):
+    """What public DNS has for name: ('A' or 'AAAA', [addresses]) for the first of the two it
+    has (through a CNAME too), else (None, [])."""
+    for rtype, code in (('A', 1), ('AAAA', 28)):
+        for url in RESOLVERS:
+            req = urllib.request.Request(url.format(name=urllib.parse.quote(name), type=rtype),
+                                         headers={'Accept': 'application/dns-json', 'User-Agent': 'hestia-ssl-auto'})
+            try:
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    answer = json.load(r).get('Answer') or []
+            except Exception:
+                continue
+            found = [a['data'] for a in answer if a.get('type') == code and a.get('data')]
+            if found:
+                return rtype, found
+    return None, []
+
+
+def fetch(address, name, path, secure=False):
+    """GET path from address with the Host (and SNI) name, as Let's Encrypt will reach it; the
+    status, the Location and the first bytes of the body, or None."""
+    host = f'[{address}]' if ':' in address else address
+    try:
+        if secure:
+            context = ssl.create_default_context()
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+            raw = socket.create_connection((address, 443), timeout=8)
+            conn = http.client.HTTPSConnection(host, 443, timeout=8, context=context)
+            conn.sock = context.wrap_socket(raw, server_hostname=name)
+        else:
+            conn = http.client.HTTPConnection(host, 80, timeout=8)
+        conn.request('GET', path, headers={'Host': name, 'User-Agent': 'hestia-ssl-auto'})
+        r = conn.getresponse()
+        return r.status, r.getheader('Location') or '', r.read(200).decode('utf-8', 'replace')
+    except Exception:
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def reaches_here(name, addresses, path, token):
+    """Whether a visitor to http://name (at the addresses public DNS gives, Cloudflare's too)
+    gets this server's answer for path: what Let's Encrypt's own check needs."""
+    for address in addresses[:2]:
+        got = fetch(address, name, path)
+        if got and got[0] in (301, 302, 307, 308) and got[1].startswith('https://'):
+            got = fetch(address, name, path, secure=True)  # Let's Encrypt follows to HTTPS too
+        if got and got[0] == 200 and got[2].strip() == token:
+            return True
+    return False
+
+
+def nginx_conf_dir(user, domain):
+    """The domain's nginx configuration folder, when nginx serves it (its nginx.conf_* files are
+    included in its server blocks), else None."""
+    conf = dict(PAIR.findall(open(HESTIA + '/conf/hestia.conf', encoding='utf-8').read()))
+    if 'nginx' not in (conf.get('PROXY_SYSTEM', ''), conf.get('WEB_SYSTEM', '')):
+        return None
+    home = conf.get('HOMEDIR') or '/home'
+    path = f'{home}/{user}/conf/web/{domain}'
+    return path if os.path.isfile(path + '/nginx.conf') else None
+
+
+def reload_nginx():
+    if subprocess.run(['nginx', '-t'], capture_output=True).returncode != 0:
+        return False
+    return subprocess.run(['systemctl', 'reload', 'nginx'], capture_output=True).returncode == 0
+
+
+def probe(user, domain, names):
+    """The names (of domain and its aliases, resolved: name -> addresses) that reach this
+    server, found with a token served for a moment; all of them when nginx doesn't serve the
+    domain (nothing to check with: Let's Encrypt itself decides)."""
+    folder = nginx_conf_dir(user, domain)
+    if not folder:
+        return list(names)
+    token = secrets.token_urlsafe(24)
+    path = f'/.well-known/acme-challenge/hestia-ssl-auto-{token[:12]}'
+    # In the HTTP server block, and in the HTTPS one too (a redirect to HTTPS is followed).
+    includes = [folder + '/nginx.conf_hestia_ssl_auto', folder + '/nginx.ssl.conf_hestia_ssl_auto']
+    for include in includes:
+        with open(include, 'w', encoding='utf-8') as f:
+            f.write(f'location = {path} {{\n\tdefault_type text/plain;\n\treturn 200 "{token}";\n}}\n')
+    try:
+        if not reload_nginx():
+            return []
+        time.sleep(1)
+        return [n for n, addresses in names.items() if reaches_here(n, addresses, path, token)]
+    finally:
+        for include in includes:
+            os.remove(include)
+        reload_nginx()
+
+
+def skipped():
+    try:
+        with open(HESTIA + '/conf/ssl-auto-skip', encoding='utf-8') as f:
+            return {l.strip().lower() for l in f if l.strip() and not l.startswith('#')}
+    except OSError:
+        return set()
+
+
+def load_state():
+    try:
+        with open(STATE, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    tmp = STATE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    os.replace(tmp, STATE)
+
+
+def log(user, text):
+    subprocess.run([HESTIA + '/bin/v-log-action', user, 'Info', 'Web', text], capture_output=True)
+
+
+def main():
+    if os.path.exists(HESTIA + '/conf/ssl-auto-off'):
+        return
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    lock = open(STATE_DIR + '/lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # the last run is still going
+    state = load_state()
+    skip = skipped()
+    seen = set()
+    for conf in sorted(glob.glob(HESTIA + '/data/users/*/web.conf')):
+        user = conf.split('/')[-2]
+        if ONLY_USER and user != ONLY_USER:
+            continue
+        account = (records(HESTIA + f'/data/users/{user}/user.conf') or [{}])[0]
+        if account.get('SUSPENDED') == 'yes':
+            continue
+        for web in records(conf):
+            domain = web.get('DOMAIN', '').lower()
+            key = f'{user}/{domain}'
+            if not domain or (ONLY_DOMAIN and domain != ONLY_DOMAIN):
+                continue
+            seen.add(key)
+            if web.get('SSL') == 'yes':
+                state.pop(key, None)
+                continue
+            if web.get('SUSPENDED') == 'yes' or domain in skip or domain.startswith('*'):
+                continue
+            entry = state.get(key, {})
+            if not NOW_AGAIN and entry.get('next', 0) > NOW:
+                continue
+            found, addresses = lookup(domain)
+            if not found:
+                continue  # not in DNS yet: looked at again next run, at no cost to Let's Encrypt
+            names = {domain: addresses}
+            for alias in (a.strip().lower() for a in (web.get('ALIAS') or '').split(',') if a.strip()):
+                if '*' not in alias:
+                    rtype, alias_addresses = lookup(alias)
+                    if rtype:
+                        names[alias] = alias_addresses
+            if DRY:
+                print(f'{key}: {found} record found ({", ".join(addresses)}); would check that '
+                      f'{", ".join(names)} reach this server, then ask Let\'s Encrypt')
+                continue
+            here = probe(user, domain, names)
+            if domain not in here:
+                # The name is in DNS but points elsewhere (another host, or not here yet): Let's
+                # Encrypt is not asked; looked at again later, less often each time.
+                tries = entry.get('away', 0) + 1
+                wait = min(FIRST_WAIT * 2 ** (tries - 1), LONGEST_WAIT)
+                state[key] = {'away': tries, 'next': NOW + wait, 'last': f'{domain} ({", ".join(addresses)}) does not reach this server'}
+                print(f'{key}: {domain} resolves to {", ".join(addresses)}, which does not reach this server; next look in {wait // 3600} h')
+                continue
+            ready = [n for n in here if n != domain]
+            r = subprocess.run([HESTIA + '/bin/v-add-letsencrypt-domain', user, domain, ','.join(ready)],
+                               capture_output=True, text=True, timeout=600)
+            if r.returncode == 0:
+                subprocess.run([HESTIA + '/bin/v-add-web-domain-ssl-force', user, domain], capture_output=True, text=True)
+                state.pop(key, None)
+                names = ', '.join([domain] + ready)
+                log(user, f'Let\'s Encrypt certificate issued automatically for {names} (its {found} record was found).')
+                print(f'{key}: certificate issued for {names}')
+            else:
+                tries = entry.get('tries', 0) + 1
+                wait = min(FIRST_WAIT * 2 ** (tries - 1), LONGEST_WAIT)
+                why = (r.stdout + r.stderr).strip().splitlines()
+                why = why[-1][:300] if why else f'exit {r.returncode}'
+                state[key] = {'tries': tries, 'next': NOW + wait, 'last': why}
+                if tries == 1 or wait == LONGEST_WAIT and entry.get('wait') != LONGEST_WAIT:
+                    log(user, f'Automatic Let\'s Encrypt certificate for {domain} failed ({why}); trying again in {wait // 3600} h.')
+                state[key]['wait'] = wait
+                print(f'{key}: failed ({why}); next try in {wait // 3600} h')
+    if not (ONLY_USER or ONLY_DOMAIN):
+        for key in list(state):
+            if key not in seen:
+                state.pop(key)  # the domain is gone
+    if not DRY:
+        save_state(state)
+
+
+if os.geteuid() != 0:
+    print('Error: run as root')
+    sys.exit(8)
+main()
