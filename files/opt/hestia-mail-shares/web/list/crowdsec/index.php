@@ -368,6 +368,7 @@ if ($cs_installed) {
 		"alerts" => ["v-list-crowdsec-alerts " . $cs_pre_scope . " json"],
 		"allowlist" => $cs_admin_view ? ["v-list-crowdsec-allowlist json"] : [],
 		"status" => $cs_admin_view ? ["v-list-crowdsec-status json", "v-list-crowdsec-collections json", "v-list-crowdsec-map json"] : [],
+		"overview" => $cs_admin_view ? ["v-list-crowdsec-map json"] : [],
 		"blocklists" => $cs_admin_view ? ["v-list-crowdsec-blocklists json"] : [],
 	];
 	$cs_pre = array_merge($cs_pre, $cs_pre_tab[$cs_section] ?? []);
@@ -492,6 +493,11 @@ if ($cs_installed) {
 			$cs_error = _("Could not read the blocklists.");
 		}
 	}
+	// Threat map (Overview and Status): where the alerts of the last 7 days came from
+	if (($cs_section === "status" || $cs_section === "overview") && $cs_admin_view) {
+		$cs_map = cs_cmd("v-list-crowdsec-map json");
+		require_once $_SERVER["DOCUMENT_ROOT"] . "/templates/includes/crowdsec_world.php";
+	}
 	if ($cs_section === "status" && $cs_admin_view) {
 		$status = cs_cmd("v-list-crowdsec-status json");
 		if ($status === null) {
@@ -500,9 +506,6 @@ if ($cs_installed) {
 		}
 		// Every collection of the hub, enabled ones first
 		$cs_collections = cs_cmd("v-list-crowdsec-collections json") ?? [];
-		// Threat map: where the alerts of the last 7 days came from
-		$cs_map = cs_cmd("v-list-crowdsec-map json");
-		require_once $_SERVER["DOCUMENT_ROOT"] . "/templates/includes/crowdsec_world.php";
 	}
 }
 
