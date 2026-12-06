@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+# info: delete a finished or cancelled maintenance notice
+# options: ID
+#
+# example: v-delete-sys-maintenance 3
+#
+# This function removes a finished or cancelled maintenance notice from the list.
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_maintenance as mt
+
+
+def main(argv):
+    if not argv:
+        raise mt.Fail(mt.E_ARGS, 'usage: v-delete-sys-maintenance ID')
+    mt.delete(argv[0])
+
+
+mt.run_main(main)

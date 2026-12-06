@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+# info: finish or cancel a maintenance notice
+# options: ID ACTION
+#
+# example: v-change-sys-maintenance 3 finish
+#
+# This function ends a maintenance notice (v-add-sys-maintenance). ACTION finish says it is over
+# (the users who were told get the "all done" message); cancel calls it off (those who were told
+# get a "cancelled" message; a restart that is about to happen is stopped).
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_maintenance as mt
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise mt.Fail(mt.E_ARGS, 'usage: v-change-sys-maintenance ID finish|cancel')
+    mt.change(argv[0], argv[1])
+    mt.kick()
+
+
+mt.run_main(main)

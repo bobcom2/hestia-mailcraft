@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: list the maintenance notices
+# options: [FORMAT]
+#
+# example: v-list-sys-maintenance json
+#
+# This function lists the maintenance notices (v-add-sys-maintenance): planned, running, and
+# those finished or cancelled in the last 90 days, with what was sent and any error.
+import json
+import sys
+import time
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_maintenance as mt
+
+
+def main(argv):
+    notices = sorted(mt.load(), key=lambda n: (-n['START']))
+    for n in notices:
+        n.pop('SENT_TO', None)
+    if argv and argv[0] == 'json':
+        print(json.dumps(notices, indent=4))
+        return
+    for n in notices:
+        print('%-4s %-12s %-16s %-6s %-5s %s%s' % (n['ID'], n['STATUS'], time.strftime('%Y-%m-%d %H:%M', time.localtime(n['START'])),
+                                         '%dm' % n['MINUTES'], 'R' if n['REBOOT'] == 'yes' else '', n['TITLE'],
+                                         ('  [' + n['ERROR'] + ']') if n.get('ERROR') else ''))
+
+
+mt.run_main(main)

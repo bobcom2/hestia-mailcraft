@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: plan a server restart or a short piece of work, and tell the users
+# options: KIND START MINUTES TITLE [MESSAGE] [REBOOT] [EMAIL] [BELL]
+#
+# example: v-add-sys-maintenance reboot '2026-12-08 02:00' 15 'Kernel update' '' yes yes yes
+# example: v-add-sys-maintenance update now 10 'Mail server update'
+#
+# This function adds a maintenance notice. KIND is reboot, update or maintenance; START is 'now'
+# or YYYY-MM-DD HH:MM in the server's time; MINUTES is how long it should take. REBOOT=yes
+# restarts the server at the start (a reboot notice always does). EMAIL=yes (default) emails every
+# user's contact address; BELL=yes (default) puts it in their panel notifications. Every panel page
+# shows it in a banner. v-check-sys-maintenance (cron) sends the reminder an hour before, makes
+# the restart, and says when it is over. Prints the notice's ID.
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_maintenance as mt
+
+
+def main(argv):
+    if len(argv) < 4:
+        raise mt.Fail(mt.E_ARGS, 'usage: v-add-sys-maintenance KIND START MINUTES TITLE [MESSAGE] [REBOOT] [EMAIL] [BELL]')
+    args = argv + [''] * (8 - len(argv))
+    nid = mt.add(args[0], args[1], args[2], args[3], args[4],
+                 args[5] or 'no', args[6] or 'yes', args[7] or 'yes')
+    print(nid)
+    mt.kick()
+
+
+mt.run_main(main)

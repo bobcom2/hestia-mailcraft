@@ -94,6 +94,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
 | `v-list-web-firewall`, `v-add-web-firewall-rule`, `v-delete-web-firewall-rule`, `v-rebuild-web-firewall` | A user's block and allow lists per web domain, applied in nginx |
 | `v-change-mailcraft-accounts`, `v-list-mailcraft-accounts`, `v-rebuild-mailcraft-accounts` | Personal accounts in MailCraft: allowed or not, for the server, a user, a mail domain or a mailbox |
+| `v-add-sys-maintenance`, `v-list-sys-maintenance`, `v-change-sys-maintenance`, `v-delete-sys-maintenance`, `v-check-sys-maintenance` | Maintenance notices: tell every user about a planned restart or update (email, panel notification, banner), remind them, restart the server at the start if asked, and say when it is over (checked every minute, cron) |
 
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
 whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
@@ -296,6 +297,24 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
   `/usr/local/hestia/conf/ssl-auto-skip` are left alone, and the file `/usr/local/hestia/conf/ssl-auto-off`
   turns it off. Without it, a new domain behind Cloudflare loops between HTTP and HTTPS until someone
   adds a certificate.
+
+## Maintenance notices
+
+Server › **Maintenance** (administrators) tells every user about planned work: a server restart, an
+update, or other maintenance, starting now or at a set time, with how long it should take and an
+optional message.
+
+- Every user with a contact address (suspended users aside) gets an email, and a notification in the
+  panel's bell; every panel page shows a banner while it is planned or under way.
+- Planned work announced at least two hours ahead gets a reminder an hour before.
+- With **Restart the server at the start**, `v-check-sys-maintenance` runs `shutdown -r +1` at the
+  start time. A restart is not made if the check comes more than 30 minutes late (the server was off),
+  and only one restart can be planned at a time.
+- Everyone is told when it is over: after a restart as soon as the server is back, otherwise when the
+  planned time is up, or when an administrator presses **Finish**. **Cancel** tells those who were told.
+
+From a shell: `v-add-sys-maintenance reboot '2026-12-13 03:00' 15 'Kernel update' 'Message' yes`, or
+`v-add-sys-maintenance update now 10 'Mail server update'`.
 
 ## Moving users to another server
 

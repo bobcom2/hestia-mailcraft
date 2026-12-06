@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# info: send the maintenance messages that are due, and make a planned restart
+# options: [--dry-run]
+#
+# example: v-check-sys-maintenance --dry-run
+#
+# This function moves each maintenance notice (v-add-sys-maintenance) along: it sends the
+# announcement, the reminder an hour before, restarts the server at the start when asked, and
+# sends "all done" once the server is back or the planned time is over. Run every minute (cron).
+# --dry-run prints what would be sent and changes nothing.
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_maintenance as mt
+
+
+def main(argv):
+    mt.check(dry='--dry-run' in argv)
+
+
+mt.run_main(main)

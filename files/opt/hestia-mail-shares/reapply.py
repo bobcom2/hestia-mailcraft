@@ -91,6 +91,12 @@ STEPS = [
     ('17-web-subdomain-dns.py', 'web/add/web/index.php', 'hcp_parent_zone',
      ['web/add/web/index.php'],
      'no zone of its own for a subdomain whose parent zone the user has (adding a web domain)', None),
+    ('18-maintenance-button.py', 'web/templates/pages/list_services.php', '/list/maintenance/',
+     ['web/templates/pages/list_services.php'],
+     'the Maintenance button of the server page', None),
+    ('19-maintenance-banner.py', 'web/templates/includes/panel.php', 'hestia-maintenance/banner.json',
+     ['web/templates/includes/panel.php'],
+     'the maintenance banner on every panel page', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -409,6 +415,7 @@ CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-ca
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
+MAINTENANCE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-check-sys-maintenance'
 
 
 def cloudflare():
@@ -705,6 +712,25 @@ def ssl_auto():
         once('ssl_auto' + done.stderr, "the automatic Let's Encrypt certificates could not be scheduled: " + done.stderr.strip()[:200])
 
 
+def maintenance():
+    """The 1-minute run of v-check-sys-maintenance (maintenance notices: reminders, the planned
+    restart, the all-done message) in Hestia's system crontab."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-check-sys-maintenance')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-check-sys-maintenance' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the maintenance notices (v-check-sys-maintenance) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + MAINTENANCE_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the maintenance notices (v-check-sys-maintenance) back into the crontab of hestiaweb')
+    else:
+        once('maintenance' + done.stderr, 'the maintenance notices could not be scheduled: ' + done.stderr.strip()[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -753,7 +779,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
