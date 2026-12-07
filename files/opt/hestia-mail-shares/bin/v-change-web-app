@@ -9,11 +9,17 @@
 # installing, when deploying; empty for none), MEMORY (MB), GIT_URL and GIT_BRANCH (what deploying
 # pulls), ROUTE (all: the whole domain goes to the app; paths: only PATHS do, the rest stays the
 # domain's own site) and PATHS (prefixes like /api/, exact paths like =/sellers.json, separated by
-# spaces). The service is written again, and restarted when it was running.
+# spaces). For planned server maintenance (v-add-sys-maintenance): MAINT_NOTICE (bar: HestiaCP's
+# bar on the app's pages; auto: chosen from its build, and a component for its framework written
+# into its folder, see hcp_appnotice; own: the app shows it, from /.well-known/hestia-maintenance.json or the
+# file in $HESTIA_MAINTENANCE_FILE; off), MAINT_BEFORE (a command run as the user 5 minutes before
+# the work) and MAINT_AFTER (one run once the server is back). The service is written again, and
+# restarted when it was running and VERSION, ROOT, START or MEMORY changed.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
 import hcp_apps as ap
+import hcp_appnotice as an
 
 
 def run(main):
@@ -37,6 +43,7 @@ def main(argv):
         if not app:
             raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
         route_before = (app.get('ROUTE', 'all'), app.get('PATHS', ''))
+        service_before = [app.get(k, '') for k in ap.SERVICE_SETTINGS]
         for kv in argv[2:]:
             if '=' not in kv:
                 raise ap.Fail(ap.E_INVALID, 'not KEY=VALUE: %s' % kv)
@@ -52,9 +59,12 @@ def main(argv):
             raise ap.Fail(ap.E_INVALID, 'ROUTE paths needs PATHS (like PATHS="/api/ =/sellers.json")')
         if (app['ROUTE'], app.get('PATHS', '')) != route_before:
             ap.apply_route(user, domain, app)
+        if any(kv.startswith('MAINT_NOTICE=') for kv in argv[2:]):
+            an.adapt(user, domain, app)
         ap.write_app(user, domain, app)
         ap.write_service(user, domain, app)
-        if ap.status(user, domain)['STATE'] in ('active', 'activating', 'reloading'):
+        changed = [app.get(k, '') for k in ap.SERVICE_SETTINGS] != service_before
+        if changed and ap.status(user, domain)['STATE'] in ('active', 'activating', 'reloading'):
             ap.systemctl('restart', ap.unit_name(user, domain))
     ap.log_action(user, 'Web app of %s: settings changed.' % domain)
 

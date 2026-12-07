@@ -1,0 +1,73 @@
+#!/usr/bin/python3
+# info: set up the planned maintenance notice of web apps, without deploying them
+# options: [USER [DOMAIN]] [--missing]
+#
+# example: v-update-web-app-notice
+# example: v-update-web-app-notice alice example.com
+#
+# This function does for existing apps what a deploy does (hcp_appnotice): it looks at each app
+# (all of them, a user's, or one), finds what it is, puts the notice script into its built page
+# when that is the page it serves (or else connects HestiaCP's bar, or nothing for an API), and
+# writes the component for its framework into its folder when it isn't there. With --missing, only
+# what is missing: apps never looked at, and built pages that lost the script (built again outside
+# Deploy); this is what the kit's repair runs every few minutes. Apps whose MAINT_NOTICE isn't
+# auto get their component only.
+import os
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+import hcp_appnotice as an
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+def main(argv):
+    missing = '--missing' in argv
+    argv = [a for a in argv if not a.startswith('--')]
+    if argv:
+        ap.check_user(argv[0])
+    if len(argv) > 1:
+        domain, _ = ap.check_domain(argv[0], argv[1])
+        if not ap.read_app(argv[0], domain):
+            raise ap.Fail(ap.E_NOTEXIST, '%s has no app' % domain)
+        apps = [(argv[0], domain)]
+    else:
+        apps = [(u, d) for u, d, _ in ap.all_apps() if not argv or u == argv[0]]
+    for user, domain in sorted(apps):
+        if domain not in ap.web_domains(user):
+            continue
+        with ap.Lock(user, domain):
+            app = ap.read_app(user, domain)
+            if not app:
+                continue
+            what = ''
+            if missing and not an.needs_look(app):
+                what = an.retag(user, domain, app)
+                if what in ('', 'there'):
+                    continue
+                if what == 'added':
+                    print('%-30s %s: the notice script put back into %s' % (domain, user, app.get('MAINT_PAGE')))
+                    continue
+                # 'gone': the built page isn't there any more, so the app is looked at again
+            try:
+                an.adapt(user, domain, app)
+            except Exception as e:  # noqa: BLE001 - one app failing doesn't stop the others
+                print('%-30s %s: could not be looked at: %s' % (domain, user, e))
+                continue
+            ap.write_app(user, domain, app)
+            how = {'template': 'script in ' + app.get('MAINT_PAGE', ''), 'bar': "HestiaCP's bar",
+                   'none': 'no notice on its pages'}[app['MAINT_HOW']]
+            print('%-30s %s: %s app, %s, component in %s/' % (domain, user, app['MAINT_KIND'], how,
+                                                               app.get('MAINT_COMPONENT', '?')))
+            ap.log_action(user, 'Web app of %s: maintenance notice set up (%s).' % (domain, how))
+
+
+run(main)

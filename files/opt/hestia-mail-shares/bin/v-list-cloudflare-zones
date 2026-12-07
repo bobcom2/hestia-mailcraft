@@ -35,7 +35,8 @@ for zone in sorted({cf.zone_of(d, domains) for d in domains} | set(zones)):
                  'SYNCED': e.get('SYNCED', 0), 'RECORDS': e.get('RECORDS', 0), 'PROXIED': e.get('PROXIED', 0),
                  'CONFLICTS': e.get('CONFLICTS', []), 'SKIPPED': e.get('SKIPPED', []), 'ERROR': e.get('ERROR', ''),
                  'CREATED': e.get('CREATED', ''), 'POINTS': cf.delegation(zone, domains, pub or [], e.get('NS')),
-                 'NOW_NS': pub or [], 'CHECKED': e.get('CHECKED', 0), 'ACTIVATION_NOTE': e.get('ACTIVATION_NOTE', '')}
+                 'NOW_NS': pub or [], 'CHECKED': e.get('CHECKED', 0), 'ACTIVATION_NOTE': e.get('ACTIVATION_NOTE', ''),
+                 'CACHE_RULE': e.get('CACHE_RULE', '')}
 if fmt == 'json':
     print(json.dumps(out, indent=4))
 else:

@@ -26,6 +26,8 @@ server {
 		proxy_set_header   X-Forwarded-Host  $host;
 		proxy_set_header   Upgrade           $http_upgrade;
 		proxy_set_header   Connection        $http_connection;
+		# pages uncompressed from the app (nginx compresses them), so a maintenance notice can be added
+		proxy_set_header   Accept-Encoding   "";
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		# The app is stopped (or doesn't answer): the domain's own site instead, public_html
@@ -39,6 +41,21 @@ server {
 		proxy_pass http://%ip%:%web_port%;
 		access_log /var/log/%web_system%/domains/%domain%.log combined;
 		access_log /var/log/%web_system%/domains/%domain%.bytes bytes;
+	}
+
+	# Planned server maintenance as JSON, for the app's pages to show it their own way
+	location = /.well-known/hestia-maintenance.json {
+		alias /var/lib/hestia-maintenance/public.json;
+		default_type application/json;
+		open_file_cache off;
+		add_header Cache-Control "no-store" always;
+		add_header Access-Control-Allow-Origin "*" always;
+	}
+	location = /.well-known/hestia-maintenance.js {
+		alias /var/lib/hestia-maintenance/hestia-maintenance.js;
+		default_type application/javascript;
+		open_file_cache off;
+		add_header Cache-Control "no-cache" always;
 	}
 
 	location /error/ {

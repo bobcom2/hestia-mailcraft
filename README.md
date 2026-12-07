@@ -94,7 +94,9 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-update-crowdsec-cache` | Saves CrowdSec's lists every minute (cron), so the SECURITY page opens at once |
 | `v-list-web-firewall`, `v-add-web-firewall-rule`, `v-delete-web-firewall-rule`, `v-rebuild-web-firewall` | A user's block and allow lists per web domain, applied in nginx |
 | `v-change-mailcraft-accounts`, `v-list-mailcraft-accounts`, `v-rebuild-mailcraft-accounts` | Personal accounts in MailCraft: allowed or not, for the server, a user, a mail domain or a mailbox |
-| `v-add-sys-maintenance`, `v-list-sys-maintenance`, `v-change-sys-maintenance`, `v-delete-sys-maintenance`, `v-check-sys-maintenance` | Maintenance notices: tell every user about a planned restart or update (email, panel notification, banner), remind them, restart the server at the start if asked, and say when it is over (checked every minute, cron) |
+| `v-add-sys-maintenance`, `v-list-sys-maintenance`, `v-change-sys-maintenance`, `v-delete-sys-maintenance`, `v-check-sys-maintenance` | Maintenance notices: tell every user about a planned restart or update (email, panel notification, banner), remind them, restart the server at the start if asked, and say when it is over (checked every minute, cron); also shown to website visitors |
+| `v-update-web-app-notice` | Sets up the maintenance notice of existing web apps, without a deploy (`--missing`: only what is missing; run by the repair) |
+| `v-change-user-timezone` | Keeps the time zone of a user's device (set by the panel), for the times in maintenance emails and notifications |
 
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
 whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
@@ -313,8 +315,53 @@ optional message.
 - Everyone is told when it is over: after a restart as soon as the server is back, otherwise when the
   planned time is up, or when an administrator presses **Finish**. **Cancel** tells those who were told.
 
+- Times are given in each person's own time zone: the panel shows them in the time zone of the
+  device it is opened on (a start chosen under **Later** is that device's time), and emails and
+  notifications use the time zone the panel last saw on that user's device (`v-change-user-timezone`,
+  kept in `data/users/USER/timezone`; the server's until then).
+
 From a shell: `v-add-sys-maintenance reboot '2026-12-13 03:00' 15 'Kernel update' 'Message' yes`, or
 `v-add-sys-maintenance update now 10 'Mail server update'`.
+
+### Website visitors
+
+With **Show a notice to website visitors** (on by default), visitors of the hosted websites see a
+small bar from a day before until the work is over, in their own device's time zone, with no title or
+message. nginx adds the bar's script tag before `</body>` of each HTML page
+(`/etc/nginx/conf.d/hestia-maintenance-banner.conf`, written only while it is needed), and each
+website serves the script and the notices (`/.well-known/hestia-maintenance.js` and `.json`).
+Pages that are open read the notices again (every 15 seconds while work is under way or due within
+the hour), so the bar turns into "in progress" at the start and into "finished" (or "cancelled")
+when an administrator presses **Finish** or **Cancel**; visitors who never saw the notice are not told
+it is over. Leave a domain out in `/usr/local/hestia/conf/maintenance-sites-skip`, one per line.
+
+### Web apps
+
+Each web app chooses how it shows the notice (Apps page › **Planned server maintenance**,
+`MAINT_NOTICE`):
+
+- **auto** (default): looked at on every deploy. A built single-page app (`dist/`, `build/`, `out/`
+  ... `index.html`, or the domain's `public_html/index.html` when the app only gets some paths) gets
+  the notice script in that page; other apps that answer with HTML get nginx's bar; an API gets
+  nothing.
+- **bar**, **own** (the app shows it itself) or **off**.
+
+On every deploy a ready-made component for the app's framework is written once into the app's folder
+(`src/hestia/` for React, Next, Vue and Svelte apps, `.hestia/` otherwise), to place and restyle; it
+is never overwritten. Apps read the notices from `/.well-known/hestia-maintenance.json` or from the
+file named in `HESTIA_MAINTENANCE_FILE`. `MAINT_BEFORE` and `MAINT_AFTER` are commands run as the
+user 5 minutes before the start and after the work (apps that were running and stopped are started
+again). `v-update-web-app-notice [USER [DOMAIN]] [--missing]` does the same for existing apps without
+a deploy; the kit's repair runs it with `--missing`, which also puts the script back into a built page
+that lost it.
+
+### Cloudflare
+
+For zones the kit keeps on Cloudflare, the sync adds one Cache Rule per zone, "HestiaCP: planned
+maintenance notice, never cached", for paths starting with `/.well-known/hestia-maintenance`: not
+cached, and the server's own browser headers kept (a zone's Browser Cache TTL would otherwise keep the
+script for hours). The API token needs the permission **Zone › Cache Rules › Edit**; without it the
+zone says why (`CACHE_RULE` in `v-list-cloudflare-zones '' json`) and the DNS copy goes on.
 
 ## Moving users to another server
 

@@ -94,6 +94,11 @@ def deploy_log(user, domain):
     return '%s/%s.deploy.log' % (conf_dir(user), domain)
 
 
+def maint_log(user, domain):
+    """The output of the app's maintenance commands (MAINT_BEFORE, MAINT_AFTER), the last time."""
+    return '%s/%s.maint.log' % (conf_dir(user), domain)
+
+
 def home(user):
     return pwd.getpwnam(user).pw_dir
 
@@ -270,6 +275,8 @@ def env_lines(app, user, domain):
     path += ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']
     env = {'PORT': app['PORT'], 'HOST': '127.0.0.1', 'NODE_ENV': 'production', 'PATH': ':'.join(path),
            'HOME': home(user), 'APP_DOMAIN': domain,
+           # planned server maintenance, for the app to show or act on (v-add-sys-maintenance)
+           'HESTIA_MAINTENANCE_FILE': MAINT_PUBLIC,
            # yarn and pnpm through corepack: fetched without asking (nobody is there to answer)
            'COREPACK_ENABLE_DOWNLOAD_PROMPT': '0'}
     if app['RUNTIME'] == 'python':
@@ -438,6 +445,10 @@ def proxy_template(user, domain, name):
 # Routing: the whole domain to the app (ROUTE all: the hestia-app template), or only listed paths
 # (ROUTE paths: the domain keeps its template and site; these nginx includes send the paths on)
 ROUTE_FILES = ('nginx.conf_hestia-app', 'nginx.ssl.conf_hestia-app')
+MAINT_PUBLIC = '/var/lib/hestia-maintenance/public.json'
+MAINT_URL = '/.well-known/hestia-maintenance.json'
+MAINT_JS = '/var/lib/hestia-maintenance/hestia-maintenance.js'
+MAINT_JS_URL = '/.well-known/hestia-maintenance.js'
 
 
 def check_paths(text):
@@ -471,10 +482,30 @@ def route_text(app):
                   '\tproxy_set_header   X-Forwarded-Host  $host;',
                   '\tproxy_set_header   Upgrade           $http_upgrade;',
                   '\tproxy_set_header   Connection        $http_connection;',
+                  '\t# pages uncompressed from the app (nginx compresses them), so a maintenance notice can be added',
+                  '\tproxy_set_header   Accept-Encoding   "";',
                   '\tproxy_read_timeout 3600s;',
                   '\tproxy_send_timeout 300s;',
                   '}']
+    lines += maint_location()
     return '\n'.join(lines) + '\n'
+
+
+def maint_location():
+    """Planned server maintenance as JSON, for the app's pages to show it their own way."""
+    return ['location = %s {' % MAINT_URL,
+            '\talias %s;' % MAINT_PUBLIC,
+            '\tdefault_type application/json;',
+            '\topen_file_cache off;  # rewritten as a new file: never an older copy',
+            '\tadd_header Cache-Control "no-store" always;',
+            '\tadd_header Access-Control-Allow-Origin "*" always;',
+            '}',
+            'location = %s {' % MAINT_JS_URL,
+            '\talias %s;' % MAINT_JS,
+            '\tdefault_type application/javascript;',
+            '\topen_file_cache off;',
+            '\tadd_header Cache-Control "no-cache" always;',
+            '}']
 
 
 def route_paths(user, domain):
@@ -606,7 +637,10 @@ def check_root(user, root):
     return root
 
 
-SETTINGS = ('VERSION', 'ROOT', 'START', 'INSTALL', 'BUILD', 'MEMORY', 'GIT_URL', 'GIT_BRANCH', 'ROUTE', 'PATHS')
+SETTINGS = ('VERSION', 'ROOT', 'START', 'INSTALL', 'BUILD', 'MEMORY', 'GIT_URL', 'GIT_BRANCH', 'ROUTE', 'PATHS',
+            'MAINT_NOTICE', 'MAINT_BEFORE', 'MAINT_AFTER')
+# The settings the running service is made from: changing one of these restarts the app
+SERVICE_SETTINGS = ('VERSION', 'ROOT', 'START', 'MEMORY')
 
 
 def check_setting(user, key, value):
@@ -636,6 +670,11 @@ def check_setting(user, key, value):
     if key == 'GIT_BRANCH':
         if value and not re.fullmatch(r'[\w./-]{1,100}', value):
             raise Fail(E_INVALID, 'not a branch name: %s' % value)
+        return value
+    if key == 'MAINT_NOTICE':
+        value = value or 'auto'
+        if value not in ('auto', 'bar', 'own', 'off'):
+            raise Fail(E_INVALID, "MAINT_NOTICE is auto (chosen from the app's build), bar (HestiaCP's bar on the app's pages), own (the app shows it) or off")
         return value
     if key == 'ROUTE':
         if value not in ('all', 'paths'):

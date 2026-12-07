@@ -5,6 +5,16 @@ $TAB = "SERVER";
 // Main include
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
+// Times in the time zone of this person's device (the browser's, kept in the hcp_tz cookie by the
+// panel's banner script, or sent with the form), else the server's
+$mt_tz = (string) ($_POST["v_tz"] ?? ($_COOKIE["hcp_tz"] ?? ""));
+if (!in_array($mt_tz, timezone_identifiers_list(), true)) {
+	$mt_tz = trim((string) @file_get_contents("/etc/timezone"));
+}
+if (in_array($mt_tz, timezone_identifiers_list(), true)) {
+	date_default_timezone_set($mt_tz);
+}
+
 // Maintenance notices (HestiaCP kit, v-add-sys-maintenance): administrators only
 if ($_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"])) {
 	header("Location: /list/user/");

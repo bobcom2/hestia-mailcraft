@@ -41,12 +41,17 @@ def main(argv):
             out['DEPLOY_LOG'] = f.read()[-20000:]
     except OSError:
         out['DEPLOY_LOG'] = ''
+    try:
+        with open(ap.maint_log(user, domain), encoding='utf-8', errors='replace') as f:
+            out['MAINT_LOG'] = f.read()[-20000:]
+    except OSError:
+        out['MAINT_LOG'] = ''
     out['DEPLOYING'] = 'yes' if ap.systemctl('is-active', '--quiet', 'hestia-app-deploy-%s-%s' % (user, domain)).returncode == 0 else 'no'
     if len(argv) > 2 and argv[2] == 'json':
         print(json.dumps({domain: out}, indent=4))
     else:
         for k, v in out.items():
-            if k not in ('ENV', 'DEPLOY_LOG'):
+            if k not in ('ENV', 'DEPLOY_LOG', 'MAINT_LOG'):
                 print('%s: %s' % (k, v))
 
 

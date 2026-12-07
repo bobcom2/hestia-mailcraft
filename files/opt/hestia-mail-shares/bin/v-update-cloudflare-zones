@@ -111,6 +111,8 @@ def main(argv):
                 if force or fp != entry.get('FINGERPRINT') or time.time() - entry.get('SYNCED', 0) > cf.FULL_SYNC:
                     cf.sync(tok, zone, entry, domains, webnames, ips)
                     entry['FINGERPRINT'] = fp
+                # the maintenance notice never cached (one Cache Rule; trouble with it doesn't fail the zone)
+                cf.cache_rule(tok, entry, force)
             except cf.Fail as e:
                 entry['ERROR'] = str(e)[:300]
                 failed += 1

@@ -608,6 +608,59 @@ def sync(tok, zone, entry, domains, webnames, ips):
     return done
 
 
+# The planned maintenance notice (hcp_maintenance / hcp_appnotice): its JSON and script are never
+# kept by Cloudflare, and visitors' browsers get the server's own Cache-Control for them (the zone's
+# "Browser Cache TTL" would otherwise keep the script for hours). One Cache Rule per zone, added
+# beside the zone's own rules, found again by its description.
+CACHE_RULE_DESC = 'HestiaCP: planned maintenance notice, never cached (%s)' % TAG
+CACHE_RULE = {
+    'description': CACHE_RULE_DESC,
+    'expression': 'starts_with(http.request.uri.path, "/.well-known/hestia-maintenance")',
+    'action': 'set_cache_settings',
+    'action_parameters': {'cache': False, 'browser_ttl': {'mode': 'respect_origin'}},
+    'enabled': True,
+}
+CACHE_RULE_RETRY = 3600  # a rule that could not be set is tried again after this long
+
+
+def cache_rule(tok, entry, force=False):
+    """The zone's Cache Rule for the maintenance notice, set when it isn't (or differs). Sets
+    entry['CACHE_RULE']: 'yes', or why it isn't there. Never raises: the DNS copy goes on."""
+    now = time.time()
+    state, at = entry.get('CACHE_RULE'), entry.get('CACHE_RULE_AT', 0)
+    if not force and ((state == 'yes' and now - at < FULL_SYNC) or (state not in (None, 'yes') and now - at < CACHE_RULE_RETRY)):
+        return
+    entry['CACHE_RULE_AT'] = int(now)
+    zid = entry['ZONE_ID']
+    try:
+        # the zone's cache rules, found in its list of rulesets (asked for directly, a zone without
+        # any yet is answered "not authorized")
+        sets = api(tok, 'GET', '/zones/%s/rulesets' % zid).get('result') or []
+        found = next((r for r in sets if r.get('phase') == 'http_request_cache_settings' and r.get('kind') == 'zone'), None)
+        if not found:
+            api(tok, 'POST', '/zones/%s/rulesets' % zid, body={
+                'name': 'default', 'kind': 'zone', 'phase': 'http_request_cache_settings', 'rules': [CACHE_RULE]})
+            entry['CACHE_RULE'] = 'yes'
+            return
+        ruleset = api(tok, 'GET', '/zones/%s/rulesets/%s' % (zid, found['id']))['result']
+        mine =[r for r in ruleset.get('rules') or [] if r.get('description') == CACHE_RULE_DESC]
+        if mine:
+            r = mine[0]
+            if all(r.get(k) == CACHE_RULE[k] for k in ('expression', 'action', 'action_parameters', 'enabled')):
+                entry['CACHE_RULE'] = 'yes'
+                return
+            api(tok, 'PATCH', '/zones/%s/rulesets/%s/rules/%s' % (entry['ZONE_ID'], ruleset['id'], r['id']), body=CACHE_RULE)
+        else:
+            # added after the zone's own rules (the last matching rule has the last word)
+            api(tok, 'POST', '/zones/%s/rulesets/%s/rules' % (entry['ZONE_ID'], ruleset['id']), body=CACHE_RULE)
+        entry['CACHE_RULE'] = 'yes'
+    except CloudflareError as e:
+        entry['CACHE_RULE'] = ('the API token may not change Cache Rules: give it the permission '
+                               'Zone > Cache Rules > Edit' if 10000 in e.codes else str(e)[:200])
+    except Fail as e:
+        entry['CACHE_RULE'] = str(e)[:200]
+
+
 def refresh_zone(tok, entry):
     """Cloudflare's status of the zone (pending until the registrar's nameservers are Cloudflare's)."""
     z = api(tok, 'GET', '/zones/%s' % entry['ZONE_ID'])['result']

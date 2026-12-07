@@ -9,11 +9,14 @@
 # pulls it (fast-forward only), when GIT_URL is set; installs the dependencies (npm ci, yarn, pnpm,
 # a Python venv and pip, or the INSTALL command); runs BUILD; and restarts the app. Every step runs
 # as USER. Its output is in /usr/local/hestia/data/users/USER/apps/DOMAIN.deploy.log (and
-# v-list-web-app). --wait does it here and now.
+# v-list-web-app). After it, the app is looked at for planned maintenance notices (hcp_appnotice:
+# the notice script in a built page, or HestiaCP's bar, and a component for its framework).
+# --wait does it here and now.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
 import hcp_apps as ap
+import hcp_appnotice as an
 
 
 def run(main):
@@ -61,6 +64,14 @@ def deploy(user, domain):
             log.write('\n$ systemctl restart %s\n%s' % (ap.unit_name(user, domain), r.stderr))
             ok = st['STATE'] == 'active'
             log.write('The app is %s.%s\n' % (st['STATE'], '' if ok else ' Its log says why (Logs).'))
+        app = ap.read_app(user, domain)
+        if ok:
+            # Planned maintenance: how the app shows the notice, from what it is; its component
+            try:
+                an.adapt(user, domain, app, log)
+                ap.write_app(user, domain, app)
+            except Exception as e:  # noqa: BLE001 - the deploy itself worked
+                log.write('\nMaintenance notice: not set up (%s)\n' % e)
         log.write('\n%s\n' % ('DEPLOYED' if ok else 'FAILED'))
     app = ap.read_app(user, domain)
     app.update({'DEPLOYED': str(int(ap.time.time())), 'DEPLOY_RESULT': 'ok' if ok else 'failed'})

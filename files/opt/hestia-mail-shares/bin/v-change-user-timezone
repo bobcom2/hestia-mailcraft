@@ -1,0 +1,47 @@
+#!/usr/bin/python3
+# info: remember the time zone of a user's own device
+# options: USER TIMEZONE
+#
+# example: v-change-user-timezone alice Europe/Madrid
+#
+# This function keeps the time zone the panel last saw on the user's device (the panel calls it
+# when the browser's differs from the one kept), so that what the server tells the user (planned
+# maintenance in emails and panel notifications) gives times in the user's own time. Kept in
+# $HESTIA/data/users/USER/timezone.
+import os
+import re
+import sys
+
+HESTIA = os.environ.get('HESTIA', '/usr/local/hestia')
+
+
+def fail(code, text):
+    print('Error: %s' % text)
+    sys.exit(code)
+
+
+if os.geteuid() != 0:
+    fail(5, 'run as root')
+if len(sys.argv) != 3:
+    fail(1, 'usage: v-change-user-timezone USER TIMEZONE')
+user, tz = sys.argv[1], sys.argv[2]
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,31}', user) or not os.path.isfile(os.path.join(HESTIA, 'data', 'users', user, 'user.conf')):
+    fail(3, 'no such user: %s' % user)
+try:
+    from zoneinfo import ZoneInfo, available_timezones
+    if tz not in available_timezones():
+        raise ValueError
+    ZoneInfo(tz)
+except Exception:  # noqa: BLE001
+    fail(2, 'not a time zone: %s' % tz)
+path = os.path.join(HESTIA, 'data', 'users', user, 'timezone')
+try:
+    with open(path, encoding='utf-8') as f:
+        if f.read().strip() == tz:
+            sys.exit(0)
+except OSError:
+    pass
+with open(path + '.new', 'w', encoding='utf-8') as f:
+    f.write(tz + '\n')
+os.chmod(path + '.new', 0o640)
+os.replace(path + '.new', path)

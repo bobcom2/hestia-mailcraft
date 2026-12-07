@@ -94,7 +94,7 @@ STEPS = [
     ('18-maintenance-button.py', 'web/templates/pages/list_services.php', '/list/maintenance/',
      ['web/templates/pages/list_services.php'],
      'the Maintenance button of the server page', None),
-    ('19-maintenance-banner.py', 'web/templates/includes/panel.php', 'hestia-maintenance/banner.json',
+    ('19-maintenance-banner.py', 'web/templates/includes/panel.php', 'v-change-user-timezone',
      ['web/templates/includes/panel.php'],
      'the maintenance banner on every panel page', None),
 ]
@@ -636,6 +636,42 @@ def apps():
                 say(f'put back the routing of the web app of {domain} ({user})')
             except Exception as e:  # noqa: BLE001
                 once('route' + user + domain + str(e), f'the routing of the web app of {domain} ({user}) could not be put back: {e}')
+            continue
+        # Written by an older kit: the paths' locations and the service are made again from the
+        # settings (the maintenance notice's JSON and uncompressed pages; HESTIA_MAINTENANCE_FILE)
+        if app.get('ROUTE') == 'paths' and any(read(p) != ap.route_text(app) for p in wanted):
+            if STATUS:
+                say(f'OLD      the routing of the web app of {domain} ({user})')
+                continue
+            try:
+                ap.write_routes(user, domain, app)
+                ap.reload_proxy()
+                say(f'brought the routing of the web app of {domain} ({user}) up to date')
+            except Exception as e:  # noqa: BLE001
+                once('route2' + user + domain + str(e), f'the routing of the web app of {domain} ({user}) could not be brought up to date: {e}')
+        launcher = os.path.join(ap.LAUNCH_DIR, f'{user}-{domain}.sh')
+        if os.path.exists(launcher) and 'HESTIA_MAINTENANCE_FILE' not in read(launcher):
+            if STATUS:
+                say(f'OLD      the service of the web app of {domain} ({user})')
+                continue
+            try:
+                ap.write_service(user, domain, app)
+                say(f'brought the service of the web app of {domain} ({user}) up to date (used from its next restart)')
+            except Exception as e:  # noqa: BLE001
+                once('app2' + user + domain + str(e), f'the service of the web app of {domain} ({user}) could not be brought up to date: {e}')
+
+
+def app_notices():
+    """The web apps' maintenance notice (v-update-web-app-notice --missing): apps never looked at
+    get looked at once, and built pages that lost the notice script get it back."""
+    tool = os.path.join(HESTIA, 'bin', 'v-update-web-app-notice')
+    if STATUS or not os.path.exists(tool) or not glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'apps', '*.conf')):
+        return
+    done = subprocess.run([tool, '--missing'], capture_output=True, text=True, timeout=900)
+    for line in done.stdout.splitlines():
+        say('app notice: ' + ' '.join(line.split()))
+    if done.returncode != 0:
+        once('appnotice' + done.stdout[-200:], 'the web apps\' maintenance notices could not be set up: ' + (done.stdout + done.stderr).strip()[-200:])
 
 
 def crowdsec_blocklists():
@@ -779,7 +815,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -323,13 +323,66 @@
 		</div>
 
 		<div class="ap-card">
+			<h2><i class="fas fa-bullhorn icon-orange"></i> <?= tohtml(_("Planned server maintenance")) ?></h2>
+			<p class="ap-hint" style="margin:0 0 12px"><?= tohtml(_("When the administrator plans a restart or an update of the server: what this app's visitors see, and what the app does before and after.")) ?></p>
+			<form method="post" action="/add/apps/">
+				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+				<input type="hidden" name="action" value="settings">
+				<input type="hidden" name="v_domain" value="<?= tohtml($ap_domain) ?>">
+				<?php
+					$ap_mn = $ap_app["MAINT_NOTICE"] ?? "auto";
+					$ap_how = $ap_app["MAINT_HOW"] ?? "";
+					$ap_kind = $ap_app["MAINT_KIND"] ?? "";
+				?>
+				<div class="ap-grid">
+					<div>
+						<label class="form-label" for="ap_mn"><?= tohtml(_("Notice to visitors")) ?></label>
+						<select class="form-select" name="v_maint_notice" id="ap_mn">
+							<option value="auto"<?= $ap_mn === "auto" ? " selected" : "" ?>><?= tohtml(_("Automatic, from the app's build")) ?></option>
+							<option value="bar"<?= $ap_mn === "bar" ? " selected" : "" ?>><?= tohtml(_("HestiaCP's bar on the app's pages")) ?></option>
+							<option value="own"<?= $ap_mn === "own" ? " selected" : "" ?>><?= tohtml(_("My app shows it")) ?></option>
+							<option value="off"<?= $ap_mn === "off" ? " selected" : "" ?>><?= tohtml(_("None")) ?></option>
+						</select>
+						<div class="ap-hint">
+							<?php if ($ap_kind !== "") { ?>
+								<?= tohtml(sprintf(_("Seen as: %s app."), $ap_kind)) ?>
+								<?= tohtml(["template" => sprintf(_("The notice script is in its built page (%s)."), $ap_app["MAINT_PAGE"] ?? ""),
+									"bar" => _("Gets HestiaCP's bar on its pages."), "none" => _("Shows no notice (no HTML pages, or your choice).")][$ap_how] ?? "") ?>
+								<?php if (($ap_app["MAINT_COMPONENT"] ?? "") !== "") { ?><?= tohtml(sprintf(_("A ready-made component is in %s/ for your own look."), $ap_app["MAINT_COMPONENT"])) ?><?php } ?>
+							<?php } else { ?>
+								<?= tohtml(_("Looked at on the next deploy, or when you save this.")) ?>
+							<?php } ?>
+						</div>
+					</div>
+					<div>
+						<label class="form-label" for="ap_mb"><?= tohtml(_("Before (5 minutes ahead)")) ?></label>
+						<input class="form-control" name="v_maint_before" id="ap_mb" value="<?= tohtml($ap_app["MAINT_BEFORE"] ?? "") ?>" placeholder="npm run drain">
+						<div class="ap-hint"><?= tohtml(_("Run as you, in the app's folder, up to 3 minutes. Empty for nothing.")) ?></div>
+					</div>
+					<div>
+						<label class="form-label" for="ap_ma"><?= tohtml(_("After (once the server is back)")) ?></label>
+						<input class="form-control" name="v_maint_after" id="ap_ma" value="<?= tohtml($ap_app["MAINT_AFTER"] ?? "") ?>" placeholder="curl -fsS http://127.0.0.1:$PORT/health">
+						<div class="ap-hint"><?= tohtml(_("If the app isn't running again by then, it is started once more and you are told.")) ?></div>
+					</div>
+				</div>
+				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
+			</form>
+			<?php if (($ap_app["MAINT_LOG"] ?? "") !== "") { ?>
+				<details class="ap-details" style="margin-top:12px">
+					<summary><?= tohtml(_("Last run of these commands")) ?></summary>
+					<pre class="ap-pre" style="margin-top:10px"><?= tohtml($ap_app["MAINT_LOG"]) ?></pre>
+				</details>
+			<?php } ?>
+		</div>
+
+		<div class="ap-card">
 			<h2><i class="fas fa-key icon-orange"></i> <?= tohtml(_("Environment variables")) ?></h2>
 			<form method="post" action="/add/apps/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="env">
 				<input type="hidden" name="v_domain" value="<?= tohtml($ap_domain) ?>">
 				<textarea class="form-control ap-env" name="v_env" spellcheck="false" placeholder="DATABASE_URL=postgres://...&#10;SECRET_KEY=..."><?= tohtml($ap_app["ENV"] ?? "") ?></textarea>
-				<div class="ap-hint"><?= tohtml(_("NAME=value, one a line. Kept on the server for the app only (not in its folder); saving restarts it. PORT, HOST, PATH, HOME and VIRTUAL_ENV are set for it.")) ?></div>
+				<div class="ap-hint"><?= tohtml(_("NAME=value, one a line. Kept on the server for the app only (not in its folder); saving restarts it. PORT, HOST, PATH, HOME, VIRTUAL_ENV and HESTIA_MAINTENANCE_FILE are set for it.")) ?></div>
 				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save variables")) ?></button></div>
 			</form>
 		</div>

@@ -59,7 +59,7 @@
 		if ($n["REBOOT"] === "yes") {
 			$h .= '<span><i class="fas fa-power-off"></i> ' . tohtml(_("Restarts the server")) . '</span>';
 		}
-		$tell = array_filter([$n["EMAIL"] === "yes" ? _("email") : "", $n["BELL"] === "yes" ? _("panel notification") : ""]);
+		$tell = array_filter([$n["EMAIL"] === "yes" ? _("email") : "", $n["BELL"] === "yes" ? _("panel notification") : "", ($n["SITES"] ?? "no") === "yes" ? _("websites") : ""]);
 		$h .= '<span><i class="fas fa-bullhorn"></i> ' . tohtml($tell ? implode(" + ", $tell) . " + " . _("banner") : _("banner only")) . '</span>';
 		if ($mt_sent($n) !== "") {
 			$h .= '<span><i class="fas fa-paper-plane"></i> ' . tohtml($mt_sent($n)) . '</span>';
@@ -67,6 +67,24 @@
 		$h .= '</div>';
 		if (($n["MESSAGE"] ?? "") !== "") {
 			$h .= '<div class="mt-msg">' . tohtml($n["MESSAGE"]) . '</div>';
+		}
+		$apps = $n["APPS"] ?? null;
+		if (is_array($apps)) {
+			$down = $n["APPS_DOWN"] ?? [];
+			$hooks = count($n["HOOKS_BEFORE"] ?? []) + count($n["HOOKS_AFTER"] ?? []);
+			$failed = array_values(array_unique(array_merge(
+				array_keys(array_filter($n["HOOKS_BEFORE"] ?? [], fn($v) => $v !== "ok")),
+				array_keys(array_filter($n["HOOKS_AFTER"] ?? [], fn($v) => $v !== "ok")))));
+			if (!empty($n["APPS_CHECKED"])) {
+				$line = $down ? sprintf(_("%d of %d apps not running again: %s"), count($down), count($apps), implode(", ", $down))
+					: sprintf(_("All %d apps running again"), count($apps));
+			} else {
+				$line = sprintf(_("%d apps running before the work; checked once it is over"), count($apps));
+			}
+			if ($hooks) {
+				$line .= " · " . sprintf(_("%d before/after commands run"), $hooks) . ($failed ? " (" . _("failed:") . " " . implode(", ", $failed) . ")" : "");
+			}
+			$h .= '<div class="' . ($down || $failed ? "mt-err" : "mt-msg") . '"><i class="fas fa-cubes"></i> ' . tohtml($line) . '</div>';
 		}
 		if (($n["ERROR"] ?? "") !== "") {
 			$h .= '<div class="mt-err"><i class="fas fa-triangle-exclamation"></i> ' . tohtml($n["ERROR"]) . '</div>';
@@ -121,6 +139,7 @@
 			<form method="post" action="/add/maintenance/" id="mt-form">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="add">
+				<input type="hidden" name="v_tz" id="mt-tz" value="">
 				<div class="mt-grid">
 					<div class="mt-field mt-full">
 						<span><?= tohtml(_("What kind")) ?></span>
@@ -154,8 +173,9 @@
 							<label><input type="checkbox" name="v_reboot" value="1" id="mt-reboot"> <?= tohtml(_("Restart the server at the start")) ?></label>
 							<label><input type="checkbox" name="v_email" value="1" checked> <?= tohtml(_("Email every user")) ?></label>
 							<label><input type="checkbox" name="v_bell" value="1" checked> <?= tohtml(_("Add to their panel notifications")) ?></label>
+							<label><input type="checkbox" name="v_sites" value="1" checked> <?= tohtml(_("Show a notice to website visitors")) ?></label>
 						</div>
-						<p class="mt-hint"><?= tohtml(_("Every panel page shows a banner while it is planned or in progress. Planned work gets a reminder an hour before; everyone is told when it is done (after a restart, as soon as the server is back).")) ?></p>
+						<p class="mt-hint"><?= tohtml(_("Every panel page shows a banner while it is planned or in progress. Website visitors see a small bar from a day before until it is over, with no title or message, only the time (leave domains out in /usr/local/hestia/conf/maintenance-sites-skip). Planned work gets a reminder an hour before; everyone is told when it is done (after a restart, as soon as the server is back).")) ?></p>
 					</div>
 				</div>
 				<div class="mt-actions" style="margin-top:14px">
@@ -178,6 +198,8 @@
 		var form = document.getElementById("mt-form");
 		var start = document.getElementById("mt-start");
 		var reboot = document.getElementById("mt-reboot");
+		// the start is read in this device's time zone
+		try { document.getElementById("mt-tz").value = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
 		function sync() {
 			var later = form.querySelector('input[name="v_when"]:checked').value === "later";
 			var kind = form.querySelector('input[name="v_kind"]:checked').value;
