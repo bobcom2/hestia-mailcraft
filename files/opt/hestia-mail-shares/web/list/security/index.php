@@ -43,7 +43,7 @@ if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
 $sd_name = preg_match("/^NAME='([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})'/m", (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel"), $sd_m)
 	? $sd_m[1]
 	: "Security";
-$sd_v = @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/hcp-security.js") ?: 1;
+$sd_v = max(@filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/hcp-security.js") ?: 1, @filemtime($_SERVER["DOCUMENT_ROOT"] . "/css/hcp-security.css") ?: 1);
 header("Cache-Control: no-store");
 header("X-Frame-Options: DENY");
 header("Referrer-Policy: same-origin");

@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 # info: turn visitor footprints on or off
-# options: on|off [STEPUP] [GPC] [KEEP_DAYS]
+# options: on|off [STEPUP] [GPC] [KEEP_DAYS] [GEOCODE]
 #
-# example: v-change-sys-footprint on alert honor 180
+# example: v-change-sys-footprint on alert honor 180 on
 #
 # This function turns on (or off) visitor footprints (lib/hcp_footprint.py): every visitor of the
 # panel without a session becomes a guest with a visitor id and a cookie (hcp_fp), the page's
@@ -10,7 +10,10 @@
 # footprint to the account's security profile. STEPUP alert (default) or off: whether a login from
 # a place, network or travel the account hasn't seen sends a notification and an email. GPC honor
 # (default) or ignore: whether a browser sending Global Privacy Control keeps no fingerprint.
-# KEEP_DAYS (default 180): how long a guest never linked to an account is kept. It also starts
+# KEEP_DAYS (default 180): how long a guest never linked to an account is kept. GEOCODE on
+# (default) or off: whether a GPS position a visitor shared gets the address there, from the
+# county's address points, the US National Address Database or OpenStreetMap (the coordinates go
+# to them; answers are cached). It also starts
 # hestia-footprint.service, the local service websites use (v-add-web-footprint). Off keeps what
 # was recorded; nothing new is added.
 import os
@@ -22,15 +25,16 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
-    a = sys.argv[1:] + [''] * 4
+    a = sys.argv[1:] + [''] * 5
     if a[0] not in ('on', 'off') or (a[1] and a[1] not in ('alert', 'off')) or (a[2] and a[2] not in ('honor', 'ignore')) \
-            or (a[3] and not (a[3].isdigit() and 7 <= int(a[3]) <= 3650)):
-        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-change-sys-footprint on|off [alert|off] [honor|ignore] [KEEP_DAYS 7-3650]')
+            or (a[3] and not (a[3].isdigit() and 7 <= int(a[3]) <= 3650)) or (a[4] and a[4] not in ('on', 'osm', 'off')):
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-change-sys-footprint on|off [alert|off] [honor|ignore] [KEEP_DAYS 7-3650] [on|off]')
     c = fp.conf()
     c['ON'] = 'yes' if a[0] == 'on' else 'no'
     c['STEPUP'] = a[1] or c['STEPUP']
     c['GPC'] = a[2] or c['GPC']
     c['KEEP_DAYS'] = a[3] or c['KEEP_DAYS']
+    c['GEOCODE'] = {'osm': 'on'}.get(a[4], a[4]) or c['GEOCODE']
     fp._secret()
     fp.connect().close()
     fp.write_conf(c)
@@ -42,7 +46,7 @@ try:
         subprocess.run(['systemctl', 'restart', fp.SERVICE], check=False)
     else:
         subprocess.run(['systemctl', 'disable', '--now', fp.SERVICE], check=False, capture_output=True)
-    print('visitor footprints: %s (step up %s, GPC %s, guests kept %s days)' % (a[0], c['STEPUP'], c['GPC'], c['KEEP_DAYS']))
+    print('visitor footprints: %s (step up %s, GPC %s, guests kept %s days, street addresses %s)' % (a[0], c['STEPUP'], c['GPC'], c['KEEP_DAYS'], c['GEOCODE']))
 except fp.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

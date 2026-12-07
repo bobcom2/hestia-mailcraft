@@ -628,13 +628,13 @@
 		const draw = () => {
 			const q = $("#vi-q").value.trim().toLowerCase();
 			const rows = list.filter((v) => (mode === "all" || (mode === "guest" && !v.USER) || (mode === "user" && v.USER) || (mode === "flagged" && v.FLAGS.some((f) => f !== "relinked")))
-				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, browserOf(v.UA), ...(v.HOSTS || [])].join(" ").toLowerCase().includes(q)));
+				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, v.STREET, browserOf(v.UA), ...(v.HOSTS || [])].join(" ").toLowerCase().includes(q)));
 			$("#vi-rows").innerHTML = rows.length ? `<div class="scroll vi-table"><table><thead><tr><th>Last seen</th><th>Visitor</th><th>Domains</th><th>Where from</th><th>Browser</th><th>Risk notes</th><th class="num">Requests</th></tr></thead><tbody>${rows.map((v) => `<tr>
 				<td class="when">${esc(stamp(v.LAST_SEEN))}<span class="sub">first ${esc(day(v.CREATED))}</span></td>
 				<td>${v.USER ? `${uLink(v.USER)} <span class="sub">${vLink(v.VISITOR)} · ${esc(v.ROLE)}</span>` : `${vLink(v.VISITOR)} <span class="sub">guest</span>`}</td>
 				<td class="vi-hosts">${hostsOf(v)}</td>
 				<td>${v.IP ? ipLink(v.IP) : ""}<span class="sub">${esc([placeOf(v), v.NETWORK].filter(Boolean).join(" · ").slice(0, 70))}</span></td>
-				<td>${esc(browserOf(v.UA)) || '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span></td>
+				<td>${esc(browserOf(v.UA)) || '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span>${v.STREET ? `<span class="sub vi-street" title="Street address of the GPS position the visitor shared">${esc(v.STREET)}</span>` : ""}</td>
 				<td class="vi-notes">${v.FLAGS.map(flagPill).join(" ")}</td>
 				<td class="num">${num(v.REQUESTS)}${v.ADDRESSES > 1 ? `<span class="sub">${num(v.ADDRESSES)} addresses</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`
 				: `<p class="empty"><b>${list.length ? "No visitor matches." : "No visitors yet."}</b>${list.length ? "Change the filter above." : `Nobody without a session opened the panel in ${period()}.`}</p>`;
@@ -668,7 +668,7 @@
 		const P = pts.map((l) => ({
 			x: us ? l.UX : l.WX, y: us ? l.UY : l.WY, gps: l.tier === "gps", ts: l.ts,
 			r: l.tier === "gps" ? (l.accuracy_meters || 0) / 1000 * perKm : (l.accuracy_km || 0) * perKm,
-			label: l.tier === "gps" ? `GPS the visitor shared, ${stamp(l.ts)}: within ${Math.round(l.accuracy_meters || 0)} m` : `Address ${l.ip || ""}, ${stamp(l.ts)}: ${[l.city, l.region, l.country].filter(Boolean).join(", ")}${l.accuracy_km ? `, within ${l.accuracy_km} km` : ""}`,
+			label: l.tier === "gps" ? `GPS the visitor shared, ${stamp(l.ts)}: ${l.ADDRESS ? l.ADDRESS.address + ", " : ""}within ${Math.round(l.accuracy_meters || 0)} m` : `Address ${l.ip || ""}, ${stamp(l.ts)}: ${[l.city, l.region, l.country].filter(Boolean).join(", ")}${l.accuracy_km ? `, within ${l.accuracy_km} km` : ""}`,
 		}));
 		const xs = P.map((p) => p.x), ys = P.map((p) => p.y);
 		const minW = us ? 70 : 60;
@@ -718,7 +718,7 @@
 			const layer = (l) => l.tier === "ip"
 				? `${l.ip ? ipLink(l.ip) : ""} <span class="sub">${esc([[l.city, l.region, l.country && country(l.country)].filter(Boolean).join(", "), l.metro, [l.asn, l.as_org].filter(Boolean).join(" "), l.accuracy_km ? `within ${l.accuracy_km} km` : "", l.hosting ? "hosting/VPN network" : "", l.attacked ? `${l.attacked} alerts in 90 days` : "", l.cf_country ? `Cloudflare: ${l.cf_country}` : ""].filter(Boolean).join(" · "))}</span>`
 				: l.tier === "browser" ? esc([l.tz, l.language, l.languages && l.languages !== l.language ? l.languages : ""].filter(Boolean).join(" · ") || "nothing sent")
-				: esc(`${l.lat}, ${l.lng} · within ${Math.round(l.accuracy_meters)} m`);
+				: `${l.ADDRESS ? `<b>${esc(l.ADDRESS.address)}</b> <span class="sub">` : ""}${esc(`${l.lat}, ${l.lng} · within ${Math.round(l.accuracy_meters)} m`)}${l.ADDRESS ? ` · <a href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(l.lat)}&amp;mlon=${encodeURIComponent(l.lng)}#map=18/${encodeURIComponent(l.lat)}/${encodeURIComponent(l.lng)}" target="_blank" rel="noopener noreferrer">map</a></span>` : ""}`;
 			const note = (n) => {
 				const t = { tz_mismatch: `browser says ${n.browser_tz}, the address is in ${n.ip_place || n.ip_tz} (${n.ip_tz})`, impossible_travel: `${num(n.km)} km in ${n.hours} h, ${n.from} to ${n.to}`, hosting_network: `${n.as_org || ""} ${n.asn || ""}`, known_attacker: `${n.ip}: ${n.alerts} alerts in 90 days`, country_disagrees: `GeoIP ${n.geoip}, Cloudflare ${n.cloudflare}`, gps_far_from_ip: `${num(n.km)} km apart`, relinked: `came back without its cookie, linked back by ${String(n.by || "").replace("+", " and ")}` }[n.kind] || "";
 				return `<li>${flagPill(n.kind)} <span>${esc(t)}</span> <span class="when">${esc(stamp(n.ts))}</span></li>`;
@@ -730,6 +730,8 @@
 				<div><dt>First seen</dt><dd>${esc(stamp(v.CREATED))}</dd></div>
 				<div><dt>Last seen</dt><dd>${esc(stamp(v.LAST_SEEN))}</dd></div>
 				<div><dt>Last place</dt><dd>${esc([net.city, net.region, net.country && country(net.country)].filter(Boolean).join(", ") || "Unknown")}</dd></div>
+				${(() => { const g = v.LOCATIONS.find((l) => l.tier === "gps" && l.ADDRESS); if (!g) return ""; const A = g.ADDRESS, acc = Math.round(g.accuracy_meters || 0);
+					return `<div class="vi-addr"><dt>${A.precision === "house" ? "Address (GPS)" : "Area (GPS)"}</dt><dd>${esc(A.address)}<span class="sub">${A.precision === "house" ? `browser sure to ${acc} m` : `browser only sure to ${acc} m, too rough for one house`} · ${esc(stamp(g.ts))}</span>${A.precision !== "house" && A.nearby && A.nearby.length ? `<span class="sub">Houses nearest the point: ${esc(A.nearby.slice(0, 3).join("; "))}</span>` : ""}<span class="sub">${esc(A.source)}</span></dd></div>`; })()}
 				<div><dt>Cookies</dt><dd>${num(v.COOKIES.length)}</dd></div>
 				<div><dt>Fingerprints</dt><dd>${num(v.FINGERPRINTS.length)}</dd></div>
 				<div><dt>Global Privacy Control</dt><dd>${v.GPC === "yes" ? "Sent: no fingerprint kept" : "Not sent"}</dd></div></dl>

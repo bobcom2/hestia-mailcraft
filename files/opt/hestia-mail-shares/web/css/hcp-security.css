@@ -356,6 +356,8 @@ tr.pick:hover td, tr.pick:focus-visible td { background: var(--accent-wash); }
 .vi-table thead th { position: sticky; top: 0; z-index: 1; }
 .vi-notes { white-space: normal; }
 .vi-hosts { max-width: 220px; overflow-wrap: anywhere; }
+.vi-street { display: block; max-width: 260px; overflow-wrap: anywhere; color: var(--text, inherit); }
+.facts dd .sub { display: block; }
 .vi-mapwrap { padding-top: 0; }
 .map.vi-map { margin: 0; aspect-ratio: 16 / 9; max-height: 320px; overflow: hidden; }
 .map.vi-map svg { min-width: 0; width: 100%; height: 100%; }

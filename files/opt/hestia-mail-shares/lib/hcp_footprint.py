@@ -10,7 +10,9 @@ points at the visitor id here. Layers, each adding to what is known:
               (JA3/JA4) when Cloudflare sends them
   2. browser  the browser's fingerprint (hash of user agent, screen, languages, time zone,
               cores, memory, canvas and WebGL), its time zone and language
-  3. gps      coordinates the visitor agreed to share (navigator.geolocation), on pages that ask
+  3. gps      coordinates the visitor agreed to share (navigator.geolocation), on pages that ask,
+              with the address there (county address points, the US National Address Database or
+              OpenStreetMap; a house only when the browser was sure; cached; GEOCODE=off stops it)
 A visitor who comes back without the cookie is linked back to the same visitor id when the
 browser's fingerprint, network (or city) and time zone match one seen in the last 90 days.
 Risk notes on the visitor: time zone that doesn't fit the address's place, impossible travel,
@@ -39,6 +41,8 @@ import sqlite3
 import struct
 import subprocess
 import time
+import urllib.parse
+import urllib.request
 import uuid
 
 import hcp_security as sec
@@ -56,7 +60,8 @@ JS_PATH = '/opt/hestia-mail-shares/web/js/custom_scripts/hcp-footprint.js'
 COOKIE = 'hcp_fp'
 COOKIE_DAYS = 400
 DEFAULTS = {'ON': 'no', 'STEPUP': 'alert', 'GPC': 'honor', 'KEEP_DAYS': '180', 'PORT': '8792',
-            'ALL_SITES': 'no'}  # ALL_SITES: every website asks (v-add-web-footprint all)
+            'ALL_SITES': 'no', 'GEOCODE': 'on'}
+# ALL_SITES: every website asks (v-add-web-footprint all); GEOCODE: on (address of GPS positions) or off
 RELINK_DAYS = 90             # a fingerprint seen this recently can bring a cookie-less visitor back
 IP_EVERY = 3600              # a visitor's network layer is written again after this long (or a new address)
 MAX_BODY = 16384
@@ -217,6 +222,7 @@ def connect():
     CREATE TABLE IF NOT EXISTS profile_places (user TEXT, country TEXT, region TEXT, city TEXT, asn TEXT, as_org TEXT,
         tz TEXT, first INTEGER, last INTEGER, count INTEGER, PRIMARY KEY (user, country, region, city, asn));
     CREATE TABLE IF NOT EXISTS user_visitors (user TEXT, uuid TEXT, first INTEGER, last INTEGER, PRIMARY KEY (user, uuid));
+    CREATE TABLE IF NOT EXISTS addresses (key TEXT PRIMARY KEY, ts INTEGER, data TEXT);
     ''')
     return db
 
@@ -626,6 +632,13 @@ def describe(db, vid):
         return None
     locs = [_on_maps(dict(json.loads(d or '{}'), tier=t, ts=ts)) for ts, t, d in
             db.execute('SELECT ts, tier, data FROM locations WHERE uuid = ? ORDER BY ts DESC LIMIT 40', (vid,))]
+    asked = 0
+    for l in locs:
+        if l.get('tier') == 'gps' and isinstance(l.get('lat'), (int, float)):
+            a = street(db, l['lat'], l['lng'], l.get('accuracy_meters'), fetch=asked < 3)
+            asked += a is None or bool(a.get('fresh'))
+            if a and a.get('address'):
+                l['ADDRESS'] = a
     return {'VISITOR': v[0], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
             'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'),
             'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
@@ -736,7 +749,12 @@ def recent(days=7, limit=300):
         net = _last_net(db, vid) or {}
         b = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'browser' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
         browser = json.loads(b[0] or '{}') if b else {}
-        gps = db.execute("SELECT 1 FROM locations WHERE uuid = ? AND tier = 'gps' LIMIT 1", (vid,)).fetchone()
+        gps = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'gps' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+        try:
+            g = json.loads(gps[0] or '{}') if gps else {}
+            here = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False) if g else None
+        except (KeyError, TypeError, ValueError):
+            here = None
         n = lambda sql: db.execute(sql, (vid,)).fetchone()[0]
         ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
         try:
@@ -749,6 +767,7 @@ def recent(days=7, limit=300):
                     'CITY': net.get('city', ''), 'METRO': net.get('metro', ''), 'ASN': net.get('asn', ''),
                     'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
                     'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
+                    'STREET': (here or {}).get('address', ''),
                     'UA': (ua[0] if ua else '')[:160],
                     'HOSTS': _hosts(db, vid),
                     'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?'),
@@ -825,6 +844,222 @@ def summary(days=7):
             'LOGINS': one("SELECT COUNT(*) FROM events WHERE kind = 'login' AND ts >= ?", (since,)),
             'STEPUPS': one("SELECT COUNT(*) FROM events WHERE kind = 'login' AND ts >= ? AND data LIKE '%\"reasons\": [\"%'", (since,)),
             'FLAGS': flags, 'SITES': sorted(sites()), 'CONF': {k: v for k, v in conf().items()}}
+
+
+# ------------------------------------------------------------------ street addresses of GPS positions
+# A GPS position gets the addresses near it, from the best records that cover it: a county's own
+# address points (the 911 addressing records), then the US National Address Database, then
+# OpenStreetMap's Nominatim. Which one is shown as the visitor's address depends on how sure the
+# browser was: within PRECISE_M a house, else only the street it was near (a PC without GPS guesses
+# from Wi-Fi, often 100-300 m out, which is a dozen houses).
+
+ADDRESS_SOURCES = [
+    # name, ArcGIS layer with address points, box it covers (S, N, W, E), field names
+    {'name': 'Pasco County, FL address points',
+     'url': 'https://services6.arcgis.com/Mo4MddfRHpFwT7UF/ArcGIS/rest/services/PascoMapper_Addresses/FeatureServer/16',
+     'box': (28.17, 28.49, -82.92, -82.05),
+     'fields': {'number': 'ADDRESS_NUMBER', 'street': 'FULL_STREET_NAME', 'unit': 'UNIT_IDENTIFIER',
+                'city': 'MAILING_CITY', 'postcode': 'ZIP_CODE5', 'region': 'STATE'}},
+    {'name': 'US National Address Database',
+     'url': 'https://services.arcgis.com/xOi1kZaI0eWDREZv/ArcGIS/rest/services/Address_Points_from_National_Address_Database_view/FeatureServer/0',
+     'box': (17.5, 72.0, -180.0, -64.0),
+     'fields': {'number': 'AddNo_Full', 'street': 'StNam_Full', 'unit': 'Unit',
+                'city': 'Post_City', 'postcode': 'Zip_Code', 'region': 'State'}},
+]
+# more counties: a JSON list like the above in this file
+ADDRESS_SOURCES_FILE = os.path.join(HESTIA, 'conf', 'footprint-addresses.json')
+GEO_URL = 'https://nominatim.openstreetmap.org/reverse'
+GEO_UA = 'hestia-footprint/1.0 (HestiaCP kit, self-hosted)'
+GEO_LOCK = os.path.join(STATE, 'geocode.lock')
+GEO_RETRY = 3600             # a lookup that failed is tried again after an hour
+GEO_KEEP = 180 * 86400       # addresses are looked up again after half a year
+PRECISE_M = 30               # a browser this sure (and an address point this close): the house
+NEAR_M = 60                  # address points looked for this far around the position (at least)
+
+
+def _sources():
+    try:
+        with open(ADDRESS_SOURCES_FILE, encoding='utf-8') as f:
+            extra = [s for s in json.load(f) if isinstance(s, dict) and s.get('url', '').startswith('https://')]
+    except (OSError, ValueError):
+        extra = []
+    return extra + ADDRESS_SOURCES
+
+
+def _geo_key(lat, lng):
+    """About a metre: positions that close share one lookup."""
+    return '%.5f,%.5f' % (float(lat), float(lng))
+
+
+def _m(a, b, c, d):
+    return _km((a, b), (c, d)) * 1000
+
+
+def _title(s):
+    s = str(s or '').strip()
+    return s.title() if s.isupper() else s
+
+
+def _arcgis(src, lat, lng, radius):
+    """The address points of one ArcGIS layer within RADIUS metres, nearest first."""
+    f = src['fields']
+    q = urllib.parse.urlencode({'geometry': '%.6f,%.6f' % (lng, lat), 'geometryType': 'esriGeometryPoint', 'inSR': 4326,
+                                'spatialRel': 'esriSpatialRelIntersects', 'distance': int(radius), 'units': 'esriSRUnit_Meter',
+                                'outFields': ','.join(v for v in f.values() if v), 'returnGeometry': 'true', 'outSR': 4326,
+                                'resultRecordCount': 200, 'f': 'json'})
+    req = urllib.request.Request(src['url'] + '/query?' + q, headers={'User-Agent': GEO_UA})
+    with urllib.request.urlopen(req, timeout=12) as r:
+        d = json.loads(r.read(2 << 20).decode('utf-8', 'replace'))
+    if d.get('error'):
+        raise ValueError(str(d['error'].get('message') or d['error'])[:120])
+    out = []
+    for feat in d.get('features') or []:
+        g, a = feat.get('geometry') or {}, feat.get('attributes') or {}
+        if not isinstance(g.get('x'), (int, float)) or not a.get(f['street']):
+            continue
+        get = lambda k: str(a.get(f.get(k)) or '').strip() if f.get(k) else ''
+        out.append({'number': get('number'), 'street': _title(get('street')), 'unit': get('unit'),
+                    'city': _title(get('city')), 'region': get('region').upper(), 'postcode': get('postcode')[:5],
+                    'country': 'US', 'lat': round(g['y'], 6), 'lng': round(g['x'], 6),
+                    'distance_m': round(_m(lat, lng, g['y'], g['x']), 1)})
+    out.sort(key=lambda c: c['distance_m'])
+    seen, uniq = set(), []
+    for c in out:
+        k = (c['number'], c['street'], c['unit'])
+        if k not in seen:
+            seen.add(k)
+            uniq.append(c)
+    return uniq[:8]
+
+
+def _nominatim(lat, lng):
+    """OpenStreetMap's answer, at most one a second across every process (its usage policy)."""
+    import fcntl
+    q = urllib.parse.urlencode({'format': 'jsonv2', 'lat': '%.6f' % lat, 'lon': '%.6f' % lng, 'zoom': 18,
+                                'addressdetails': 1, 'accept-language': 'en'})
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(GEO_LOCK, 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        wait = 1.1 - (time.time() - os.path.getmtime(GEO_LOCK))
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            req = urllib.request.Request(GEO_URL + '?' + q, headers={'User-Agent': GEO_UA, 'Accept': 'application/json'})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                d = json.loads(r.read(65536).decode('utf-8', 'replace'))
+        finally:
+            os.utime(GEO_LOCK)
+    if not isinstance(d, dict) or d.get('error'):
+        return []
+    a = d.get('address') if isinstance(d.get('address'), dict) else {}
+    pick = lambda *ks: next((str(a[k]) for k in ks if a.get(k)), '')
+    try:
+        dist = round(_m(lat, lng, float(d['lat']), float(d['lon'])), 1)
+    except (KeyError, TypeError, ValueError):
+        dist = None
+    road = pick('road', 'pedestrian', 'footway', 'path', 'cycleway', 'residential')
+    if not road:
+        return []
+    return [{'number': pick('house_number'), 'street': road, 'unit': '',
+             'city': pick('city', 'town', 'village', 'hamlet', 'municipality', 'suburb', 'county'),
+             'region': pick('state', 'province', 'region'), 'postcode': pick('postcode'),
+             'country': pick('country_code').upper(), 'distance_m': dist}]
+
+
+def _lookup(lat, lng, accuracy):
+    """The addresses near a position from the first source that has any: {source, candidates}."""
+    radius = max(NEAR_M, min(float(accuracy or 0), 250))
+    errors = []
+    for src in _sources():
+        s, n, w, e = src.get('box') or (-90, 90, -180, 180)
+        if not (s <= lat <= n and w <= lng <= e):
+            continue
+        try:
+            c = _arcgis(src, lat, lng, radius)
+        except Exception as ex:
+            errors.append('%s: %s' % (src['name'], type(ex).__name__))
+            continue
+        if c:
+            return {'source': src['name'], 'candidates': c}
+    try:
+        c = _nominatim(lat, lng)
+    except Exception as ex:
+        errors.append('OpenStreetMap: %s' % type(ex).__name__)
+        c = []
+    if c:
+        return {'source': 'OpenStreetMap (Nominatim)', 'candidates': c}
+    return {'error': '; '.join(errors) or 'no address near'}
+
+
+def _line(c, with_number=True):
+    first = ' '.join(x for x in ((c.get('number') if with_number else ''), c.get('street'),
+                                 ('#' + c['unit']) if with_number and c.get('unit') else '') if x)
+    return ', '.join(x for x in (first, c.get('city'), ' '.join(x for x in (c.get('region'), c.get('postcode')) if x),
+                                 c.get('country')) if x)
+
+
+def street(db, lat, lng, accuracy=None, fetch=True):
+    """The address at a GPS position, from the cache or (fetch, GEOCODE on) looked up and kept.
+    None when unknown; else {address, precision (house|street), source, distance_m, nearby, fresh}."""
+    key = _geo_key(lat, lng)
+    now = int(time.time())
+    row = db.execute('SELECT ts, data FROM addresses WHERE key = ?', (key,)).fetchone()
+    d = json.loads(row[1] or '{}') if row else None
+    fresh = False
+    stale = d is None or (d.get('candidates') and now - row[0] > GEO_KEEP) or (d.get('error') and now - row[0] > GEO_RETRY) \
+        or (not d.get('candidates') and not d.get('error'))
+    if stale and fetch and conf().get('GEOCODE', 'on') != 'off':
+        d = _lookup(float(lat), float(lng), accuracy)
+        db.execute('INSERT INTO addresses (key, ts, data) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET ts = excluded.ts, data = excluded.data',
+                   (key, now, json.dumps(d)))
+        fresh = True
+    if not d or not d.get('candidates'):
+        return None
+    cands = d['candidates']
+    best = cands[0]
+    acc = float(accuracy or 0)
+    near = best.get('distance_m')
+    house = acc and acc <= PRECISE_M and best.get('number') and (near is None or near <= PRECISE_M)
+    out = {'source': d.get('source', ''), 'distance_m': near, 'fresh': fresh,
+           'precision': 'house' if house else 'street',
+           'address': _line(best) if house else 'Near ' + _line(best, with_number=False),
+           'nearby': [_line(c) for c in cands[:5] if c.get('number')]}
+    return out
+
+
+def geocode_pending(limit=20, days=30):
+    """Looks up the GPS positions of the last DAYS days that have no address yet. Returns how many."""
+    if conf().get('GEOCODE', 'on') == 'off':
+        return 0
+    db = connect()
+    done, seen = 0, set()
+    for (d,) in db.execute("SELECT data FROM locations WHERE tier = 'gps' AND ts >= ? ORDER BY ts DESC",
+                           (int(time.time()) - days * 86400,)).fetchall():
+        try:
+            g = json.loads(d or '{}')
+            key = _geo_key(g['lat'], g['lng'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        if db.execute('SELECT 1 FROM addresses WHERE key = ?', (key,)).fetchone():
+            continue
+        street(db, g['lat'], g['lng'], g.get('accuracy_meters'))
+        done += 1
+        if done >= limit:
+            break
+    return done
+
+
+def _geocoder():
+    """The service's background thread: new GPS positions get their address within a minute."""
+    while True:
+        try:
+            geocode_pending()
+        except Exception:
+            pass
+        time.sleep(45)
 
 
 # ------------------------------------------------------------------ the local service for websites
@@ -916,6 +1151,8 @@ def serve():
             return self._send(404)
 
     port = int(conf().get('PORT') or 8792)
+    import threading
+    threading.Thread(target=_geocoder, daemon=True).start()
     ThreadingHTTPServer.daemon_threads = True
     ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
 
@@ -1114,3 +1351,5 @@ if __name__ == '__main__':
     import sys
     if sys.argv[1:2] == ['serve']:
         serve()
+    elif sys.argv[1:2] == ['geocode']:
+        print(geocode_pending(int(sys.argv[2]) if len(sys.argv) > 2 else 50, 400))
