@@ -1,0 +1,101 @@
+<?php
+// The security dashboard: a page of its own (no panel around it) over the security history.
+// Signed in through the panel's own login; administrators only. Its data comes from data.php.
+$TAB = "SECURITY";
+ob_start();
+include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
+ob_end_clean();
+
+$sd_host = htmlspecialchars((string) gethostname(), ENT_QUOTES);
+// On the dashboard's own address (v-change-sys-security-dashboard) the rest of the panel is not
+// there: links to it go to the panel's own address and port.
+$sd_here = strtolower((string) preg_replace('/:\d+$/', "", (string) ($_SERVER["HTTP_HOST"] ?? "")));
+$sd_panel = $sd_here === strtolower((string) gethostname()) ? "" : "https://" . $sd_host . ":" . (int) ($_SERVER["SERVER_PORT"] ?? 8083);
+
+if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
+	if ($sd_panel === "") {
+		header("Location: /list/crowdsec/");
+		exit();
+	}
+	http_response_code(403);
+	header("Content-Type: text/html; charset=utf-8");
+	header("Cache-Control: no-store");
+	echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' .
+		'<meta name="color-scheme" content="light dark"><title>Security</title>' .
+		'<body style="font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 15vh auto; padding: 0 1.25rem">' .
+		'<h1 style="font-size: 1.25rem">This page is for administrators</h1>' .
+		"<p>You are signed in as a user. The security of your own websites is in the panel, under Security.</p>" .
+		'<p><a href="' . $sd_panel . '/list/crowdsec/">Open the panel</a> · <a href="/logout/?token=' .
+		htmlspecialchars((string) ($_SESSION["token"] ?? ""), ENT_QUOTES) . '">Sign out</a></p></body></html>';
+	exit();
+}
+$sd_v = @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/hcp-security.js") ?: 1;
+header("Cache-Control: no-store");
+header("X-Frame-Options: DENY");
+header("Referrer-Policy: same-origin");
+?>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Security · <?= $sd_host ?></title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/images/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/hcp-security.css?v=<?= (int) $sd_v ?>">
+<script>
+	(function () {
+		try {
+			var t = localStorage.getItem("hcpSecTheme");
+			if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+		} catch (e) {}
+	})();
+</script>
+<script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
+</head>
+<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>">
+<a class="skip" href="#main">Skip to the content</a>
+<div class="shell">
+	<nav class="rail" aria-label="Security">
+		<a class="brand" href="#overview">
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.600-7-5.200-7-9.500V6l7-3z"/><path d="M9 12l2.200 2.200L15.500 10"/></svg>
+			<span>Security<small><?= $sd_host ?></small></span>
+		</a>
+		<ul class="nav">
+			<li><a href="#overview" data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg>Overview</a></li>
+			<li><a href="#time" data-view="time"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/></svg>Over time</a></li>
+			<li><a href="#sources" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/></svg>Where from</a></li>
+			<li><a href="#sites" data-view="sites"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M7 7.300h.01M9.500 7.300h.01"/></svg>Websites</a></li>
+			<li><a href="#address" data-view="address"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.300-4.300"/></svg>Look up an address</a></li>
+			<li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li>
+		</ul>
+		<div class="rail-foot">
+			<button type="button" class="ghost" id="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8 8 0 019.500 4a8 8 0 1010.500 10.500z"/></svg><span>Theme</span></button>
+			<a class="ghost" href="<?= $sd_panel ?>/list/crowdsec/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6H5v13h13v-5M13 4h7v7M20 4l-9 9"/></svg><span>Panel</span></a>
+			<a class="ghost" href="/logout/?token=<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></svg><span>Sign out</span></a>
+		</div>
+	</nav>
+	<div class="work">
+		<header class="bar">
+			<h1 id="title">Overview</h1>
+			<form id="lookup" class="lookup" role="search">
+				<label class="sr" for="lookup-ip">Look up an address</label>
+				<input id="lookup-ip" name="ip" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Look up an address, e.g. 203.0.113.9">
+			</form>
+			<div class="range" role="group" aria-label="Period">
+				<button type="button" data-days="1">24 h</button>
+				<button type="button" data-days="7">7 days</button>
+				<button type="button" data-days="30">30 days</button>
+				<button type="button" data-days="90">90 days</button>
+			</div>
+		</header>
+		<main id="main" tabindex="-1">
+			<noscript><p class="note">This page needs JavaScript. The same information is in the panel under Security.</p></noscript>
+		</main>
+	</div>
+</div>
+<div id="tip" class="tip" role="status" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

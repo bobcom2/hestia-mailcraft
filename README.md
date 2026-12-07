@@ -486,6 +486,27 @@ and banned, unless it is a server of one of the big mail providers, which carry 
 mail as well. An address a mailbox was really logged in to from in the last 90 days is never
 recorded or banned.
 
+### Security dashboard
+
+A page of its own over the security history, at `/list/security/` on the panel (panel login,
+administrators only; **Security › Dashboard** opens it). It reads CrowdSec's alerts, Cloudflare's
+firewall events and the decoys as one stream:
+
+- **Overview**: how much happened in the period (24 hours to 90 days), attacks per day by source,
+  the threat map, the latest events, the bans standing by reason, and the traps.
+- **Over time**: attacks and bans per day, a weekday-by-hour grid, what each source caught.
+- **Where from**: the threat map (every place attacks came from, all sources, any period), and
+  countries and networks with the addresses banned now.
+- **Websites**: what was aimed at one website: what was tried, the paths asked for, who.
+- **Look up an address**: everything on record for one address, with ban, lift and allowlist.
+- **Traps**: each decoy's switch.
+
+`v-list-security-dashboard overview|timeline|geo|world [DAYS] | address IP | sites | site DOMAIN [DAYS]`
+prints what the page shows as JSON. With the dashboard installed, the panel's Security tab is the
+short version for administrators: no Alerts tab, and Patterns as a summary with a link to the
+dashboard (`?full=1` shows the full detail there as before).
+
+
 ## Moving users to another server
 
 `v-migrate-user USER HOST check|copy|sync|finish|rollback|cancel`, also under Users › **Migrate**

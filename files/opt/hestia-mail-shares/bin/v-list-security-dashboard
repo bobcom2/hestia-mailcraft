@@ -1,0 +1,52 @@
+#!/usr/bin/python3
+# info: list what the security dashboard shows
+# options: VIEW [ARG] [DAYS]
+#
+# example: v-list-security-dashboard overview 7
+# example: v-list-security-dashboard address 203.0.113.9
+# example: v-list-security-dashboard site example.com 30
+#
+# This function reads the security history (v-update-security-history: CrowdSec's alerts, what
+# Cloudflare's firewall stopped, the decoys) as one stream of events and prints one view of it
+# as json, for the security dashboard:
+#   overview [DAYS]      how much happened, compared with the stretch before; the bans standing
+#                        and why; which traps are on; the newest events
+#   timeline [DAYS]      events per day (per hour for 2 days or less) by source, the bans made,
+#                        and the hours of the day and week they fall in
+#   geo [DAYS]           where it comes from, by country and by network
+#   address IP           everything known about one address: its events, its bans, its sites
+#   sites                the websites of this server
+#   site DOMAIN [DAYS]   what was aimed at one website
+# DAYS is 7 when not given. It only reports.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    import hcp_secdash as dash
+    args = [a for a in sys.argv[1:] if a != 'json']
+    view = args[0] if args else ''
+
+    def days(i):
+        d = args[i] if len(args) > i else '7'
+        if not d.isdigit() or not 1 <= int(d) <= 400:
+            raise sec.Fail(sec.E_INVALID, 'DAYS is a number from 1 to 400')
+        return int(d)
+    if view in ('overview', 'timeline', 'geo', 'world'):
+        data = getattr(dash, view)(days(1))
+    elif view == 'address' and len(args) > 1:
+        data = dash.address(args[1])
+    elif view == 'sites':
+        data = dash.sites()
+    elif view == 'site' and len(args) > 1:
+        data = dash.site(args[1], days(2))
+    else:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-security-dashboard overview|timeline|geo|world [DAYS] | address IP | sites | site DOMAIN [DAYS]')
+    print(json.dumps(data, indent=1))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: note that a ban was lifted by hand, so that the traps do not put it back
+# options: IP
+#
+# example: v-change-security-ban-lifted 203.0.113.7
+#
+# This function marks the bans the kit's traps made for an address (decoys, tripwire ports,
+# mail traps, repeat offenders) as lifted by an administrator. Those bans are for good, and the
+# 5-minute run of the security history puts one back when CrowdSec has dropped it; a ban lifted
+# on purpose stays lifted until that address is caught again. It does not lift the ban itself
+# (v-delete-crowdsec-decision does); the security dashboard runs it right after.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    net = sec._network(sys.argv[1]) if len(sys.argv) == 2 else None
+    if net is None or net.num_addresses != 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-security-ban-lifted IP')
+    ip = str(net.network_address)
+    db = sec.connect()
+    for table in ('decoy_bans', 'web_bans', 'repeat_bans', 'kit_bans'):
+        try:
+            with db:
+                db.execute('UPDATE %s SET state = 4 WHERE ip = ? AND state = 1' % table, (ip,))
+        except sec.sqlite3.OperationalError:
+            pass  # a trap that was never turned on
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

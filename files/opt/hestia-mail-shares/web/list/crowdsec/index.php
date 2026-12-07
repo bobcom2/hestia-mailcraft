@@ -316,6 +316,11 @@ if (!$cs_has_patterns) {
 $cs_days = (int) ($_GET["days"] ?? 7);
 $cs_days = in_array($cs_days, [7, 30, 90], true) ? $cs_days : 7;
 $cs_patterns = null;
+// With the dashboard of its own (/list/security/) installed, this tab is the short version for
+// administrators: no Alerts tab (the page stays, for the links to it) and Patterns as a summary.
+$cs_dash = $cs_admin_view && file_exists($_SERVER["DOCUMENT_ROOT"] . "/list/security/index.php");
+$cs_full = !$cs_dash || ($_GET["full"] ?? "") === "1";
+$cs_quiet_tabs = $cs_dash ? ["alerts"] : [];
 $cs_default_section = "overview";
 $cs_section = $_GET["section"] ?? "";
 if (!is_string($cs_section) || !array_key_exists($cs_section, $cs_sections)) {

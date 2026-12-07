@@ -316,7 +316,11 @@ function cs_alert_row($a, $ban_action) {
 		</div>
 		<nav class="toolbar-right" aria-label="<?= tohtml(_("Security")) ?>">
 			<?php foreach ($cs_sections as $cs_key => $cs_label) { ?>
+				<?php if (in_array($cs_key, $cs_quiet_tabs ?? [], true) && $cs_section !== $cs_key) { continue; } ?>
 				<a class="toolbar-link<?= $cs_section === $cs_key ? " selected" : "" ?>"<?= $cs_section === $cs_key ? ' aria-current="page"' : "" ?> href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => $cs_key])) ?>"><?= tohtml($cs_label) ?></a>
+			<?php } ?>
+			<?php if (!empty($cs_dash)) { ?>
+				<a class="toolbar-link" href="/list/security/" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square icon-blue" aria-hidden="true"></i> <?= tohtml(_("Dashboard")) ?></a>
 			<?php } ?>
 		</nav>
 	</div>
@@ -711,6 +715,49 @@ function cs_alert_row($a, $ban_action) {
 					<?= tohtml(sprintf(_("The history starts on %s: longer periods fill up as time passes."), $cs_p_day($cs_p_since))) ?>
 				<?php } ?>
 			</p>
+
+			<?php if (empty($cs_full)) { ?>
+				<?php
+					$cs_p_of = function ($key, $field) use ($cs_p) {
+						$v = (is_array($cs_p[$key] ?? null) ? $cs_p[$key] : [])[$field] ?? 0;
+						return is_array($v) ? count($v) : (int) $v;
+					};
+					$cs_p_first = fn($map) => (string) (array_key_first((array) $map) ?? "");
+					$cs_p_net = $cs_p_rows("PROVIDERS")[0] ?? [];
+					$cs_p_short = [
+						_("Repeat offenders banned") => $cs_p_of("AUTO", "BANNED"),
+						_("Campaigns") => count($cs_p_rows("CAMPAIGNS")),
+						_("Stopped at Cloudflare") => $cs_p_of("CLOUDFLARE", "STOPPED"),
+					];
+					$cs_p_traps = [
+						_("Decoy SSH") => $cs_p_of("DECOY", "ATTEMPTS"),
+						_("Decoy web paths") => $cs_p_of("WEBDECOY", "HITS"),
+						_("Bait credentials") => $cs_p_of("BAIT", "USES"),
+						_("Tripwire ports") => $cs_p_of("TRIPWIRE", "HITS"),
+						_("Decoy panel login") => $cs_p_of("PANELDECOY", "ATTEMPTS"),
+						_("Mail traps") => $cs_p_of("MAILTRAP", "LOGINS") + $cs_p_of("MAILTRAP", "MAILS"),
+					];
+				?>
+				<h3 class="cs-pat-title"><?= tohtml(_("In short")) ?></h3>
+				<?php $cs_p_tags($cs_p_short); ?>
+				<p class="cs-pat-why u-mt10">
+					<?php if ($cs_p_net) { ?>
+						<?= tohtml(sprintf(_("Busiest network: %s (%s alerts)."), cs_str($cs_p_net["PROVIDER"] ?? ""), $cs_p_n($cs_p_net["ALERTS"] ?? 0))) ?>
+					<?php } ?>
+					<?php if ($cs_p_first($cs_p["SITES"] ?? [])) { ?>
+						<?= tohtml(sprintf(_("Most attacked website: %s."), $cs_p_first($cs_p["SITES"]))) ?>
+					<?php } ?>
+					<?php if ($cs_p_first($cs_p["ATTACKS"] ?? [])) { ?>
+						<?= tohtml(sprintf(_("Most common attack: %s."), cs_alert_label($cs_p_first($cs_p["ATTACKS"])))) ?>
+					<?php } ?>
+				</p>
+				<h3 class="cs-pat-title"><?= tohtml(_("Caught by the traps")) ?></h3>
+				<?php $cs_p_tags($cs_p_traps); ?>
+				<p class="u-mt20">
+					<a class="button" href="/list/security/" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square" aria-hidden="true"></i> <?= tohtml(_("Open the full dashboard")) ?></a>
+					<a class="button button-secondary" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "patterns", "days" => $cs_days, "full" => 1])) ?>"><?= tohtml(_("Show all the detail here")) ?></a>
+				</p>
+			<?php } else { ?>
 
 			<h3 class="cs-pat-title"><?= tohtml(_("Repeat offenders")) ?></h3>
 			<?php
@@ -1114,6 +1161,7 @@ function cs_alert_row($a, $ban_action) {
 						<?php } ?>
 					</details>
 				<?php } ?>
+			<?php } ?>
 			<?php } ?>
 			<?php } ?>
 		</div>
