@@ -1138,6 +1138,7 @@ def describe(db, vid):
         if l.get('tier') == 'gps' and isinstance(l.get('lat'), (int, float)):
             a = street(db, l['lat'], l['lng'], l.get('accuracy_meters'), fetch=asked < 3)
             asked += a is None or bool(a.get('fresh'))
+            a = sharper(db, v[5], l['lat'], l['lng'], l.get('accuracy_meters'), a)
             if a and a.get('address'):
                 l['ADDRESS'] = a
     for l in locs:
@@ -1262,6 +1263,8 @@ def recent(days=7, limit=300):
         try:
             g = json.loads(gps[0] or '{}') if gps else {}
             here = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False) if g else None
+            if g:
+                here = sharper(db, user, g['lat'], g['lng'], g.get('accuracy_meters'), here)
         except (KeyError, TypeError, ValueError):
             g, here = {}, None
         metro = (g or {}).get('metro_area') or (net.get('metro_area') if not g else None) or metro_of(g, net) or {}
@@ -1279,6 +1282,7 @@ def recent(days=7, limit=300):
                     'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
                     'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
                     'STREET': (here or {}).get('address', ''),
+                    'STREET_VIA': ((here or {}).get('via') or {}).get('device') or ('another device' if (here or {}).get('via') else ''),
                     'UA': (ua[0] if ua else '')[:160], 'DEVICE': _device(db, vid),
                     'COMPUTER': (computers_of(db, vid, user, brief=True) or [{}])[0],
                     'HOSTS': _hosts(db, vid),
@@ -1537,6 +1541,35 @@ def street(db, lat, lng, accuracy=None, fetch=True):
            'address': _line(best) if house else 'Near ' + _line(best, with_number=False),
            'nearby': [_line(c) for c in cands[:5] if c.get('number')]}
     return out
+
+
+def sharper(db, user, lat, lng, accuracy, address, days=30):
+    """A rough GPS fix (a computer's Wi-Fi estimate) of USER: the address of the account's own
+    precise fix (a phone's GPS) of the last DAYS days that falls inside its circle, when there is
+    one, marked VIA; else ADDRESS as it is."""
+    try:
+        acc = float(accuracy or 0)
+        here = (float(lat), float(lng))
+    except (TypeError, ValueError):
+        return address
+    if not user or acc <= PRECISE_M or (address or {}).get('precision') == 'house':
+        return address
+    for uuid_, ts, d in db.execute(
+            "SELECT l.uuid, l.ts, l.data FROM locations l JOIN visitors v ON v.uuid = l.uuid "
+            "WHERE l.tier = 'gps' AND v.linked_user = ? AND l.ts >= ? ORDER BY l.ts DESC LIMIT 200",
+            (user, int(time.time()) - days * 86400)).fetchall():
+        try:
+            g = json.loads(d or '{}')
+            if float(g.get('accuracy_meters') or 1e9) > PRECISE_M or _km(here, (g['lat'], g['lng'])) * 1000 > acc:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        a = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False)
+        if a and a.get('precision') == 'house':
+            dev = _device(db, _root(db, uuid_)) or {}
+            return dict(a, via={'visitor': _root(db, uuid_), 'ts': ts, 'accuracy_m': round(float(g['accuracy_meters'])),
+                                'device': dev.get('LABEL') or dev.get('TYPE') or '', 'rough': address.get('address') if address else ''})
+    return address
 
 
 def geocode_pending(limit=20, days=30):
