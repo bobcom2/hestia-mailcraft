@@ -378,6 +378,119 @@ def _last_net(db, vid):
 
 # ------------------------------------------------------------------ a visit (the guest middleware)
 
+def _merge(db, src, dst, by, now=None):
+    """Footprint SRC becomes part of DST (its master): everything it recorded moves over, and SRC
+    stays only as a pointer (merged_into). Inside the caller's transaction."""
+    now = now or int(time.time())
+    src, dst = _root(db, src), _root(db, dst)
+    if src == dst:
+        return dst
+    for table in ('cookies', 'fingerprints', 'locations', 'events'):
+        db.execute('UPDATE %s SET uuid = ? WHERE uuid = ?' % table, (dst, src))
+    for table, cols in (('user_visitors', 'user, uuid, first, last'), ('visitor_computers', 'uuid, user, computer, how, first, last')):
+        db.execute('INSERT OR IGNORE INTO %s (%s) SELECT %s FROM %s WHERE uuid = ?' % (
+            table, cols, cols.replace('uuid', '?'), table), (dst, src))
+        db.execute('DELETE FROM %s WHERE uuid = ?' % table, (src,))
+    a = db.execute('SELECT created, linked_user, role, gpc FROM visitors WHERE uuid = ?', (src,)).fetchone() or (now, None, 'guest', 0)
+    b = db.execute('SELECT created, linked_user, role, gpc FROM visitors WHERE uuid = ?', (dst,)).fetchone() or (now, None, 'guest', 0)
+    db.execute('UPDATE visitors SET created = ?, last_seen = max(last_seen, ?), linked_user = ?, role = ?, gpc = ? WHERE uuid = ?',
+               (min(a[0] or now, b[0] or now), now, b[1] or a[1], b[2] if b[2] != 'guest' else a[2], 1 if (a[3] or b[3]) else 0, dst))
+    db.execute('UPDATE visitors SET merged_into = ?, last_seen = ? WHERE uuid = ?', (dst, now, src))
+    _note(db, dst, {'kind': 'relinked', 'to': src, 'by': by})
+    return dst
+
+
+def _master_of_cookies(db, cookie, now):
+    """The cookies a browser sent (several when it has one per name: "a,b"): (cookie id to keep,
+    master footprint, cookie value to set or ''). Their footprints are merged into the oldest."""
+    sent = []
+    for value in str(cookie or '').split(',')[:6]:
+        cid = unsign(value)
+        if cid and cid not in sent:
+            sent.append(cid)
+    found = []
+    for cid in sent:
+        r = db.execute('SELECT uuid FROM cookies WHERE cookie_id = ?', (cid,)).fetchone()
+        if r:
+            v = _root(db, r[0])
+            c = db.execute('SELECT created FROM visitors WHERE uuid = ?', (v,)).fetchone()
+            found.append((c[0] if c else now, v, cid))
+    if not found:
+        return (sent[0] if sent else None), None, ''
+    found.sort()
+    created, master, keep = found[0]
+    for _, v, _ in found[1:]:
+        if _root(db, v) != master:
+            _merge(db, v, master, 'cookie', now)
+    # the browser keeps the master's cookie: set it when it sent another one first, or more than one
+    return keep, master, (sign(keep) if len(sent) > 1 or sent[0] != keep else '')
+
+
+def _ua_kind(ua):
+    """The system and browser family of a user agent, to tell two devices with one fingerprint apart."""
+    ua = ua or ''
+    os_ = next((n for n, r in (('android', 'Android'), ('ios', 'iPhone|iPad'), ('windows', 'Windows'), ('mac', 'Macintosh'),
+                               ('linux', 'Linux|X11')) if re.search(r, ua)), '')
+    app = next((n for n, r in (('electron', 'Electron|Claude'), ('edge', 'Edg/'), ('opera', 'OPR/'), ('firefox', 'Firefox/'),
+                               ('chrome', 'Chrome/'), ('safari', 'Safari/')) if re.search(r, ua)), '')
+    return os_ + '/' + app
+
+
+def same_browser(db, vid, user, now=None):
+    """After a login or a fingerprint: another footprint of USER that is this same browser (the
+    same fingerprint, or the same user agent on the same registered computer) becomes one with it,
+    in the oldest. Returns the master."""
+    vid = _root(db, vid)
+    mine = {h for (h,) in db.execute('SELECT DISTINCT hash FROM fingerprints WHERE uuid = ?', (vid,))}
+    ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+    ua = ua[0] if ua else ''
+    pcs = {c for (c,) in db.execute('SELECT computer FROM visitor_computers WHERE uuid = ?', (vid,))}
+    group = [vid]
+    for (other,) in db.execute('SELECT uuid FROM user_visitors WHERE user = ? AND uuid != ?', (user, vid)).fetchall():
+        other = _root(db, other)
+        if other in group:
+            continue
+        theirs = {h for (h,) in db.execute('SELECT DISTINCT hash FROM fingerprints WHERE uuid = ?', (other,))}
+        o_ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (other,)).fetchone()
+        if mine & theirs and _ua_kind(ua) == _ua_kind(o_ua[0] if o_ua else ''):
+            group.append(other)
+            continue
+        if ua and pcs:
+            o_pcs = {c for (c,) in db.execute('SELECT computer FROM visitor_computers WHERE uuid = ?', (other,))}
+            if o_ua and o_ua[0] == ua and pcs & o_pcs:
+                group.append(other)
+    if len(group) == 1:
+        return vid
+    group.sort(key=lambda v: (db.execute('SELECT created FROM visitors WHERE uuid = ?', (v,)).fetchone() or [now])[0])
+    master = group[0]
+    for v in group[1:]:
+        _merge(db, v, master, 'same browser', now)
+    return master
+
+
+def merge_duplicates():
+    """Every account's footprints that are one browser (same_browser), merged now. Returns how many."""
+    db = connect()
+    n = 0
+    for (user,) in db.execute('SELECT DISTINCT user FROM user_visitors').fetchall():
+        done = set()
+        for (vid,) in db.execute('SELECT u.uuid FROM user_visitors u JOIN visitors v ON v.uuid = u.uuid '
+                                 'WHERE u.user = ? ORDER BY v.created', (user,)).fetchall():
+            vid = _root(db, vid)
+            if vid in done:
+                continue
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                before = db.execute('SELECT COUNT(*) FROM visitors WHERE merged_into IS NOT NULL').fetchone()[0]
+                done.add(same_browser(db, vid, user))
+                n += db.execute('SELECT COUNT(*) FROM visitors WHERE merged_into IS NOT NULL').fetchone()[0] - before
+                db.execute('COMMIT')
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+    return n
+
+
 def visit(site, ip, cookie='', route='', referrer='', ua='', lang='', cf_country='', ja3='', ja4='', gpc=False,
           host='', extra=None):
     """A request: the visitor it belongs to, made when there is none. HOST is the name the visitor
@@ -392,12 +505,7 @@ def visit(site, ip, cookie='', route='', referrer='', ua='', lang='', cf_country
     db = connect()
     db.execute('BEGIN IMMEDIATE')
     try:
-        cid = unsign(cookie)
-        vid = None
-        if cid:
-            r = db.execute('SELECT uuid FROM cookies WHERE cookie_id = ?', (cid,)).fetchone()
-            vid = _root(db, r[0]) if r else None
-        new_cookie = ''
+        cid, vid, new_cookie = _master_of_cookies(db, cookie, now)
         if not vid:
             vid = str(uuid.uuid4())
             db.execute('INSERT INTO visitors (uuid, created, last_seen, site, gpc) VALUES (?,?,?,?,?)',
@@ -499,6 +607,11 @@ def telemetry(site, cookie, ip, payload, ua='', cf_country='', gpc=False, host='
             linked = _relink(db, vid, fp, net, tz, now) or ''
             if linked:
                 vid = linked
+            owner = db.execute('SELECT linked_user FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+            if owner and owner[0]:
+                master = same_browser(db, vid, owner[0], now)
+                if master != vid:
+                    vid, linked = master, master
         gps = payload.get('gps') if isinstance(payload.get('gps'), dict) else None
         if gps:
             try:
@@ -566,6 +679,7 @@ def stitch(site, user, role, cookie, ip, ua=''):
         db.execute('UPDATE visitors SET role = ?, linked_user = ?, last_seen = ? WHERE uuid = ?', (role, user, now, vid))
         db.execute('INSERT INTO user_visitors (user, uuid, first, last) VALUES (?,?,?,?) '
                    'ON CONFLICT(user, uuid) DO UPDATE SET last = excluded.last', (user, vid, now, now))
+        vid = same_browser(db, vid, user, now)
         prof = db.execute('SELECT logins, last_place FROM profiles WHERE user = ?', (user,)).fetchone()
         first = not prof or not prof[0]
         place = {k: net.get(k) or '' for k in ('country', 'region', 'city', 'asn', 'as_org', 'tz', 'metro')}
@@ -1490,8 +1604,7 @@ def serve():
                 self.wfile.write(body)
 
         def _cookie(self):
-            m = re.search(r'(?:^|;\s*)%s=([0-9a-f.]+)' % COOKIE, self.headers.get('Cookie') or '')
-            return m.group(1) if m else ''
+            return ','.join(re.findall(r'(?:^|;\s*)%s=([0-9a-f.]+)' % COOKIE, self.headers.get('Cookie') or '')[:6])
 
         def _site(self):
             site = (self.headers.get('X-Footprint-Site') or '').lower()
@@ -1535,11 +1648,11 @@ def serve():
                         return self._send(401, b'{"error":"token"}')
                     b = self._body()
                     if path == '/footprint/visit':
-                        r = visit(site, _clip(b.get('ip'), 64), _clip(b.get('cookie'), 80), _clip(b.get('route')), _clip(b.get('referrer')),
+                        r = visit(site, _clip(b.get('ip'), 64), _clip(b.get('cookie'), 400), _clip(b.get('route')), _clip(b.get('referrer')),
                                   _clip(b.get('ua')), _clip(b.get('lang'), 120), _clip(b.get('cf_country'), 2), _clip(b.get('ja3'), 64),
                                   _clip(b.get('ja4'), 64), bool(b.get('gpc')), host=_clip(b.get('host'), 253))
                     else:
-                        r = stitch(site, _clip(b.get('user'), 64), _clip(b.get('role'), 20), _clip(b.get('cookie'), 80),
+                        r = stitch(site, _clip(b.get('user'), 64), _clip(b.get('role'), 20), _clip(b.get('cookie'), 400),
                                    _clip(b.get('ip'), 64), _clip(b.get('ua')))
                     return self._send(200, json.dumps(r).encode())
             except (Fail, ValueError, KeyError, TypeError) as e:
@@ -1753,3 +1866,5 @@ if __name__ == '__main__':
         print(geocode_pending(int(sys.argv[2]) if len(sys.argv) > 2 else 50, 400))
     elif sys.argv[1:2] == ['metros']:
         print('%d layers given their metro area' % store_metros())
+    elif sys.argv[1:2] == ['merge']:
+        print('%d footprints merged into their master' % merge_duplicates())

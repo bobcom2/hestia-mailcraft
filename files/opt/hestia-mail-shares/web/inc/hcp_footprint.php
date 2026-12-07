@@ -25,23 +25,59 @@ function hcp_fp_require_gps() {
 	return hcp_fp_on() && is_string($text) && str_contains($text, "PANEL_GPS='require'");
 }
 
+// Every hcp_fp the browser sent (it has one per name it was set under), comma-separated; the
+// footprint keeps them on one visitor, the oldest
 function hcp_fp_cookie() {
-	$value = (string) ($_COOKIE["hcp_fp"] ?? "");
-	return preg_match('/^[0-9a-f]{32}\.[0-9a-f]{24}$/', $value) ? $value : "";
+	preg_match_all('/(?:^|;)\s*hcp_fp=([0-9a-f]{32}\.[0-9a-f]{24})(?=;|$)/', (string) ($_SERVER["HTTP_COOKIE"] ?? ""), $m);
+	$values = array_slice(array_values(array_unique($m[1])), 0, 6);
+	if (!$values) {
+		$value = (string) ($_COOKIE["hcp_fp"] ?? "");
+		return preg_match('/^[0-9a-f]{32}\.[0-9a-f]{24}$/', $value) ? $value : "";
+	}
+	return implode(",", $values);
+}
+
+// The name the cookie is set under: the parent the panel and the security dashboard share
+// (webserver.example.com and ops.example.com: example.com), so both are one visitor; else this host
+function hcp_fp_cookie_domain() {
+	$host = strtolower(explode(":", (string) ($_SERVER["HTTP_HOST"] ?? ""))[0]);
+	$text = (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel");
+	if (!preg_match("/^DOMAIN='([a-z0-9.-]+)'$/m", $text, $d) || !preg_match('/^[a-z0-9.-]+$/', $host)) {
+		return "";
+	}
+	// the parent of the dashboard's name and the panel's (the server's host name)
+	$a = array_reverse(explode(".", strtolower((string) gethostname())));
+	$b = array_reverse(explode(".", $d[1]));
+	$same = [];
+	for ($i = 0; $i < min(count($a), count($b)) && $a[$i] === $b[$i]; $i++) {
+		$same[] = $a[$i];
+	}
+	// two labels at least, and not a two-letter second level like co.uk
+	if (count($same) < 2 || (count($same) === 2 && strlen($same[1]) <= 3 && strlen($same[0]) === 2)) {
+		return "";
+	}
+	$parent = implode(".", array_reverse($same));
+	return $host === $parent || str_ends_with($host, "." . $parent) ? $parent : "";
 }
 
 function hcp_fp_set_cookie($value) {
 	if (!is_string($value) || !preg_match('/^[0-9a-f]{32}\.[0-9a-f]{24}$/', $value) || headers_sent()) {
 		return;
 	}
-	setcookie("hcp_fp", $value, [
+	$options = [
 		"expires" => time() + 400 * 86400,
 		"path" => "/",
 		"secure" => true,
 		"httponly" => true,
 		"samesite" => "Lax",
-	]);
+	];
+	$domain = hcp_fp_cookie_domain();
+	if ($domain !== "") {
+		$options["domain"] = $domain;
+	}
+	setcookie("hcp_fp", $value, $options);
 	$_COOKIE["hcp_fp"] = $value;
+	$_SERVER["HTTP_COOKIE"] = "hcp_fp=" . $value;
 }
 
 // One of the kit's footprint commands; its JSON answer, or null
