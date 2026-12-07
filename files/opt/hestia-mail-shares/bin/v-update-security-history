@@ -12,6 +12,14 @@
 # SSH door on (v-change-sys-ssh-decoy) it also takes what was typed there into the history, bans
 # those addresses through CrowdSec and puts the decoy's firewall rules right. With the bans for
 # repeat offenders on (v-change-sys-repeat-bans) it bans the addresses that keep coming back.
+# With the decoy web paths on (v-change-sys-web-decoy) it gives them to websites added since and
+# takes any request for one that the watcher missed. With the bait credentials on
+# (v-change-sys-web-bait) it looks for them in the login logs and bans who tried one. With the
+# tripwire ports on (v-change-sys-tripwire) it takes who connected to them, bans those addresses
+# and puts the tripwire's firewall rules right. With the decoy panel login on
+# (v-change-sys-panel-decoy) it takes what was typed there and bans who tried a password. With
+# the mail traps on (v-change-sys-mail-traps) it looks for trap logins and mail for trap
+# addresses in the mail logs and bans where they came from.
 # Every 15 minutes it also takes what Cloudflare's firewall stopped for the zones kept in step
 # with it (v-update-cloudflare-zones); their token needs Zone > Analytics > Read for that.
 import os
@@ -27,12 +35,33 @@ try:
     ours = sec.trusted()
     tried, banned = sec.decoy_run(ours)
     repeat = sec.repeat_run(ours)
+    web = None
+    if sec.web_conf().get('ON') == 'yes':
+        try:
+            sec.web_sync()
+        except sec.Fail as e:
+            print('Error: %s' % e)
+        web = sec.web_run(ours)
+    bait = sec.bait_run(ours)
+    trip = sec.trip_run(ours)
+    panel = sec.panel_run(ours)
+    mail = sec.mail_run(ours)
     if sys.stdout.isatty() or '--full' in sys.argv[1:]:
         print('%d new alerts kept' % new)
         if sec.decoy_conf().get('PORT'):
             print('decoy: %d attempts taken, %d addresses banned' % (tried, banned))
         if cloudflare is not None:
             print('Cloudflare: %d new firewall events kept' % cloudflare)
+        if web is not None:
+            print('decoy web paths: %d requests taken, %d addresses banned' % web)
+        if sec.mail_conf().get('ON') == 'yes':
+            print('mail traps: %d caught, %d addresses banned' % mail)
+        if sec.panel_conf().get('ON') == 'yes':
+            print('decoy panel: %d attempts taken, %d addresses banned' % panel)
+        if sec.trip_conf().get('ON') == 'yes':
+            print('tripwire ports: %d connections taken, %d addresses banned' % trip)
+        if sec.bait_conf().get('ON') == 'yes':
+            print('bait credentials: %d new uses found' % bait)
         if sec.repeat_on():
             print('repeat offenders: %d addresses banned' % repeat)
 except sec.Fail as e:

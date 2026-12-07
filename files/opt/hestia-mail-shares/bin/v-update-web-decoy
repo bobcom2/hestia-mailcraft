@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+# info: record the requests for decoy web paths and ban who made them
+# options: NONE
+#
+# example: v-update-web-decoy
+#
+# This function takes the new requests for the decoy web paths (v-change-sys-web-decoy) into the
+# security history and bans the addresses that made them through CrowdSec. systemd runs it the
+# moment such a request is logged (hestia-web-decoy.path); the 5-minute run of the security
+# history does the same as a second net.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    hits, banned = sec.web_run()
+    if sys.stdout.isatty():
+        print('decoy web paths: %d requests taken, %d addresses banned' % (hits, banned))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: list the trap address of every mail domain
+# options: [FORMAT]
+#
+# example: v-list-mail-traps
+#
+# This function shows the trap address of every mail domain of this server (see
+# v-change-sys-mail-traps, which has to have been turned on once) and the line to paste into a
+# page of that domain's website, anywhere before </body>. Visitors never see it and screen
+# readers pass over it; the programs that collect addresses from web pages take it. Nobody was
+# ever given these addresses, so whoever writes to one harvested it. The addresses stay the same.
+# FORMAT is plain (default) or json.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    traps = sec.mail_traps()
+    line = '<a href="mailto:%s" style="display:none" tabindex="-1" aria-hidden="true">%s</a>'
+    if len(sys.argv) > 1 and sys.argv[1] == 'json':
+        print(json.dumps({d: {'ADDRESS': a, 'HTML': line % (a, a)} for d, a in traps.items()}, indent=4))
+    elif not traps:
+        print('No trap addresses yet: turn the mail traps on once (v-change-sys-mail-traps on).')
+    else:
+        for domain, address in traps.items():
+            print('%s\n    %s\n    %s\n' % (domain, address, line % (address, address)))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

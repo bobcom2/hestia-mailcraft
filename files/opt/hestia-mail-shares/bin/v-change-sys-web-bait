@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: turn the bait credentials in the decoy web paths on or off
+# options: STATE
+#
+# example: v-change-sys-web-bait on
+#
+# This function makes the decoy web paths that would hold passwords (/.env and its kin,
+# /wp-config.php.bak and its kin, /.git/config; see v-change-sys-web-decoy, which has to be on)
+# answer with a file that looks real instead of "not found". The file holds a made-up login: a
+# username and a password that exist nowhere on this server, different for every website and the
+# same every time. Nobody gets in with them. Whoever tries them later (SSH, mail, FTP, the panel)
+# shows that the stolen file was used, from which address, and from which website it was taken:
+# the 5-minute run of the security history finds the bait usernames in the login logs, records
+# the use and bans that address from the whole server for good. Our own addresses are left out,
+# as everywhere. off makes those paths answer "not found" again; the made-up logins are kept, so
+# that one stolen earlier is still recognised. What was handed out and what was tried shows on
+# the Patterns tab of the panel's Security page.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) != 2 or sys.argv[1] not in ('on', 'off'):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-web-bait on|off')
+    sec.bait_change(sys.argv[1])
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

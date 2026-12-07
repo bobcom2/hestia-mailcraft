@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: turn the decoy web paths on or off
+# options: STATE [BAN] [PATHS] [SKIP]
+#
+# example: v-change-sys-web-decoy on
+# example: v-change-sys-web-decoy on yes '/old-admin.php /backup-2019.zip' 'shop.example.com'
+#
+# This function puts decoy paths into every website nginx serves: files no site has and no
+# visitor asks for (/.env, /.git/config, /phpinfo.php, /wp-config.php.bak, /backup.sql, known
+# back doors, ...). A request for one gets "not found", is written into the security history
+# (address, site, path, tool) and, with BAN yes (the default), the address is banned from the
+# whole server for good on that first request. A path a site really has (the file is there, or
+# its nginx config names it) is no decoy on that site, and WordPress's own doors (/wp-login.php,
+# /xmlrpc.php) are decoys only on sites that are not WordPress. PATHS adds paths of your own,
+# SKIP names websites to leave out (both separated by spaces; '' empties them). Our own addresses
+# are never recorded or banned: CrowdSec's allowlists and every address somebody really logged in
+# from (SSH, or the panel in the last 90 days). New websites get the paths within 5 minutes
+# (v-update-security-history). The nginx configuration is tested before it is loaded and put
+# back as it was if nginx does not take it. off takes the paths away and leaves the bans made.
+# What was asked for shows on the Patterns tab of the panel's Security page.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:]
+    if not 1 <= len(args) <= 4:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-web-decoy on|off [BAN] [PATHS] [SKIP]')
+    args += [None] * (4 - len(args))
+    sec.web_change(args[0], args[1] or None, args[2], args[3])
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

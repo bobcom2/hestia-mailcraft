@@ -100,6 +100,11 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-update-security-history`, `v-list-security-patterns` | Keeps CrowdSec's alerts (and what Cloudflare's firewall stopped) for 400 days, and lists what they show together: repeat offenders, campaigns, networks |
 | `v-change-sys-repeat-bans` | Bans addresses that keep coming back: 30 days, then for good |
 | `v-change-sys-ssh-decoy` | A decoy SSH door that lets nobody in, records the passwords attackers type and bans them |
+| `v-change-sys-web-decoy` | Decoy paths in every website (`/.env`, `/.git/config`, `/phpinfo.php`, ...): who asks for one is banned on the first request |
+| `v-change-sys-web-bait` | Makes the decoy files hold a made-up login per website; who tries it later is recorded and banned |
+| `v-change-sys-tripwire` | Tripwires on ports the server offers to nobody (Telnet, remote desktop, databases) |
+| `v-change-sys-panel-decoy` | A login page like the panel's on the port attackers expect it on (8083), which logs nobody in |
+| `v-change-sys-mail-traps`, `v-list-mail-traps` | Trap logins for mailboxes nobody would have, and trap addresses to hide in web pages |
 
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
 whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
@@ -426,6 +431,57 @@ to `v-change-sys-ssh-decoy` as its fifth argument. A password typed at the decoy
 is not kept. A ban lifted on the Bans tab stays lifted until that address is caught again. CrowdSec
 has no endless ban: "for good" is ten years. Addresses change hands, so look at the Bans tab now
 and then.
+
+### More decoys
+
+Five more traps, each with its own switch, each off until turned on, each shown on the Patterns
+tab. They share the rules above: a ban is for good, your own addresses are never recorded or
+banned, and a ban lifted on the Bans tab stays lifted.
+
+`v-change-sys-web-decoy on [BAN] [PATHS] [SKIP]` puts decoy paths into every website nginx serves:
+files no site has and no visitor asks for (`/.env`, `/.git/config`, `/phpinfo.php`,
+`/wp-config.php.bak`, `/backup.sql`, known back doors). A request for one gets "not found", is
+recorded (address, site, path, tool) and the address is banned on that first request, within a
+second or two. A path a site really serves is never a decoy there: the file exists in one of its
+folders, its nginx config names it, or its own access log shows it ever answered with a page.
+WordPress's own doors (`/wp-login.php`, `/xmlrpc.php`) are decoys only on sites where neither the
+files nor the log show WordPress. The nginx configuration is tested before it is loaded and put
+back if nginx refuses it; new websites get the paths within 5 minutes. An address inside the
+ranges nginx trusts for the visitor's address (Cloudflare's) is recorded but never banned.
+
+`v-change-sys-web-bait on` (needs the decoy paths) makes the paths that would hold passwords
+(`/.env` and its kin, `wp-config` backups, `/.git/config`) answer with a file that looks real. It
+holds a made-up login, different for every website, that exists nowhere. Whoever tries it later on
+SSH, mail, FTP or the panel shows that the stolen file was used, from which address, and from which
+website it was taken: the 5-minute run finds the names in the login logs, records the use and bans
+the address.
+
+`v-change-sys-tripwire on [PORTS] [BAN] [PORT]` sets tripwires on ports the server offers to
+nobody outside: 23, 445, 1433, 2323, 2375, 3306, 3389, 5432, 5555, 5900, 6379, 9200, 11211, 27017.
+The firewall sends such connections to `hestia-tripwire.service` (port 2223, no rights of its
+own), which serves nothing and notes the address, the port asked for and the first thing sent (on
+Telnet: the username and password typed). Only a connection that was really opened is noted, so a
+forged sender gets nobody banned. A port the firewall lets in, or one passed on to a container, is
+left out, checked every 5 minutes; private addresses are never sent there. IPv4 only. A server
+behind a router only sees the ports the router passes on.
+
+`v-change-sys-panel-decoy on [PORT] [BAN]` is for a server whose panel was moved off its usual
+port: a login page that looks like the panel's on 8083 (`hestia-panel-decoy.service`, no rights of
+its own, a certificate of its own). It logs nobody in and records every username and password
+typed; who tries a password is banned. The real panel's port, or one in use, is refused. When what
+was typed is really the password of that user, it is not kept and the address is not banned; the
+Patterns tab says so instead, because if that was not them, a stranger knows the password.
+
+`v-change-sys-mail-traps on [BAN] [NAMES]` looks for two things in the mail logs, with nothing new
+listening. Trap logins: a login attempt for a mailbox that does not exist on a mail domain of the
+server and whose name nobody would have (test, guest, demo, backup, scanner, ...; `NAMES` gives
+your own list). A name that is a mailbox or an alias on that domain is no trap there. Trap
+addresses: every mail domain gets an address nobody was ever given; `v-list-mail-traps` shows it
+with the hidden link to paste into a page of that domain's website. Mail for one comes from
+somebody who harvested it, and the bait logins count as trap addresses too. The sender is recorded
+and banned, unless it is a server of one of the big mail providers, which carry everybody else's
+mail as well. An address a mailbox was really logged in to from in the last 90 days is never
+recorded or banned.
 
 ## Moving users to another server
 

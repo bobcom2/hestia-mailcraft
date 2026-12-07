@@ -65,6 +65,50 @@ try:
             print('  One list from %d addresses, starting: %s' % (r['ADDRESSES'], ', '.join(r['STARTS'])))
         for r in d['TARGETED'][:10]:
             print('  Aimed at this server: %s / %s (%d times)' % (r['USER'], r['PASSWORD'], r['TIMES']))
+    w = p['WEBDECOY']
+    if w['ON'] == 'yes' or w['HITS']:
+        print('\nDecoy web paths (%d websites): %d requests from %d addresses' % (w['WEBSITES'], w['HITS'], w['ADDRESSES']))
+        print('  Paths: ' + ', '.join('%s (%d)' % kv for kv in list(w['PATHS'].items())[:15]))
+        print('  Sites: ' + ', '.join('%s (%d)' % kv for kv in list(w['SITES'].items())[:10]))
+        for r in w['TOP'][:8]:
+            print('  %-16s %3d requests on %d sites  %-2s %.30s  %s' % (
+                r['IP'], r['HITS'], r['SITES'], r['COUNTRY'], r['NETWORK'], ' '.join(r['PATHS'])))
+    b = p['BAIT']
+    if b['ON'] == 'yes' or b['USES']:
+        print('\nBait credentials: handed out %d times to %d addresses, tried %d times from %d addresses' % (
+            b['READS'], b['READERS'], b['USES'], b['USERS']))
+        for r in b['USED'][:10]:
+            print('  %s  %-16s tried %s on %s (taken from %s; read there by %s)  %-2s %.30s' % (
+                r['TIME'], r['IP'], r['USER'], r['SERVICE'], r['SITE'] or '?', ', '.join(r['READERS']) or '?', r['COUNTRY'], r['NETWORK']))
+    t = p['TRIPWIRE']
+    if t['ON'] == 'yes' or t['HITS']:
+        print('\nTripwire ports: %d connections from %d addresses' % (t['HITS'], t['ADDRESSES']))
+        print('  Watched: ' + ', '.join(t['WATCHED']))
+        if t['LEFT_OUT']:
+            print('  Left out (really offered here): ' + ', '.join(t['LEFT_OUT']))
+        print('  Ports: ' + ', '.join('%s (%d)' % kv for kv in list(t['PORTS'].items())[:12]))
+        print('  Sent: ' + ', '.join('%s (%d)' % kv for kv in list(t['SENT'].items())[:10]))
+        for r in t['TOP'][:8]:
+            print('  %-16s %3d connections  %-2s %.30s  %s' % (r['IP'], r['HITS'], r['COUNTRY'], r['NETWORK'], ', '.join(r['PORTS'])))
+    f = p['PANELDECOY']
+    if f['ON'] == 'yes' or f['ATTEMPTS']:
+        print('\nDecoy panel login (port %s): %d passwords tried from %d addresses' % (f['PORT'] or '-', f['ATTEMPTS'], f['ADDRESSES']))
+        print('  Usernames: ' + ', '.join('%s (%d)' % kv for kv in list(f['USERNAMES'].items())[:12]))
+        print('  Passwords: ' + ', '.join('%s (%d)' % kv for kv in list(f['PASSWORDS'].items())[:15]))
+        print('  Paths: ' + ', '.join('%s (%d)' % kv for kv in list(f['PATHS'].items())[:10]))
+        for r in f['TARGETED'][:10]:
+            print('  Aimed at this server: %s / %s (%d times)' % (r['USER'], r['PASSWORD'], r['TIMES']))
+        for r in f['REAL']:
+            print('  REAL PASSWORD of %s typed there %s from %s (%s %s): change it if that was not them' % (
+                r['USER'], r['TIME'], r['IP'], r['COUNTRY'], r['NETWORK']))
+    m = p['MAILTRAP']
+    if m['ON'] == 'yes' or m['LOGINS'] or m['MAILS']:
+        print('\nMail traps: %d trap logins, %d mails for trap addresses, from %d addresses' % (m['LOGINS'], m['MAILS'], m['ADDRESSES']))
+        print('  Mailboxes tried: ' + ', '.join('%s (%d)' % kv for kv in list(m['TRIED'].items())[:12]))
+        print('  Trap addresses written to: ' + ', '.join('%s (%d)' % kv for kv in list(m['MAILED'].items())[:8]))
+        for r in m['TOP'][:8]:
+            print('  %-16s %3d %-5s  %-2s %.30s  %s%s' % (r['IP'], r['HITS'], r['KIND'], r['COUNTRY'], r['NETWORK'],
+                                                      ', '.join(r['ADDRESSES']), '  (big provider: not banned)' if r['BIG'] == 'yes' else ''))
     c = p['CLOUDFLARE']
     if c['ON'] == 'yes':
         print('\nStopped at Cloudflare: %d requests from %d addresses (%d zones); %d of those addresses caught here too' % (

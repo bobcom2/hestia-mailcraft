@@ -909,6 +909,212 @@ function cs_alert_row($a, $ban_action) {
 					}); ?>
 				<?php } ?>
 			<?php } ?>
+
+			<?php $cs_p_web = is_array($cs_p["WEBDECOY"] ?? null) ? $cs_p["WEBDECOY"] : []; ?>
+			<h3 class="cs-pat-title"><?= tohtml(_("Decoy web paths")) ?></h3>
+			<?php if (($cs_p_web["ON"] ?? "") !== "yes" && empty($cs_p_web["HITS"])) { ?>
+				<p class="cs-pat-why"><?= tohtml(_("Off. Decoy paths are files no website has and no visitor asks for (/.env, /.git/config, /phpinfo.php). A request for one gives the attacker away on the first try (v-change-sys-web-decoy on).")) ?></p>
+			<?php } else { ?>
+				<p class="cs-pat-why">
+					<?php if (($cs_p_web["ON"] ?? "") === "yes") { ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(sprintf(_("On, %s websites"), $cs_p_n($cs_p_web["WEBSITES"] ?? 0))) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-open"><?= tohtml(_("Off")) ?></span>
+					<?php } ?>
+					<?= tohtml(sprintf(_("Files no website has and no visitor asks for. %s requests from %s addresses."), $cs_p_n($cs_p_web["HITS"] ?? 0), $cs_p_n($cs_p_web["ADDRESSES"] ?? 0))) ?>
+					<?= tohtml(($cs_p_web["BAN"] ?? "") === "yes" ? _("Whoever asks for one is banned for good on the first request.") : _("Nobody is banned for it.")) ?>
+					<?= tohtml(_("Your own addresses are never banned by it.")) ?>
+				</p>
+				<div class="cs-pat-cols">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Paths asked for")) ?></div>
+						<?php $cs_p_tags($cs_p_web["PATHS"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Websites probed")) ?></div>
+						<?php $cs_p_tags($cs_p_web["SITES"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Attack tools")) ?></div>
+						<?php $cs_p_tags($cs_p_web["AGENTS"] ?? []); ?>
+					</div>
+				</div>
+				<?php $cs_p_web_top = array_values(array_filter((array) ($cs_p_web["TOP"] ?? []), "is_array")); ?>
+				<?php if ($cs_p_web_top) { ?>
+					<div class="cs-list-title u-mt20"><?= tohtml(_("Who asked")) ?></div>
+					<?php $cs_p_list($cs_p_web_top, 5, function ($r) use ($cs_p_row) {
+						$cs_p_row("fa-file-circle-question icon-orange", cs_str($r["IP"] ?? ""), trim(cs_str($r["COUNTRY"] ?? "") . " " . cs_str($r["NETWORK"] ?? "")),
+							sprintf(_("%d requests on %d websites: %s"), (int) ($r["HITS"] ?? 0), (int) ($r["SITES"] ?? 0), implode(", ", array_map("cs_str", (array) ($r["PATHS"] ?? [])))), "");
+					}); ?>
+				<?php } ?>
+			<?php } ?>
+
+			<?php $cs_p_bait = is_array($cs_p["BAIT"] ?? null) ? $cs_p["BAIT"] : []; ?>
+			<h3 class="cs-pat-title"><?= tohtml(_("Bait credentials")) ?></h3>
+			<?php if (($cs_p_bait["ON"] ?? "") !== "yes" && empty($cs_p_bait["USES"])) { ?>
+				<p class="cs-pat-why"><?= tohtml(_("Off. With the bait on, decoy files such as /.env hold a made-up login that works nowhere. Whoever tries it later shows that the stolen file was used, and from where (v-change-sys-web-bait on).")) ?></p>
+			<?php } else { ?>
+				<p class="cs-pat-why">
+					<?php if (($cs_p_bait["ON"] ?? "") === "yes") { ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(_("On")) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-open"><?= tohtml(_("Off")) ?></span>
+					<?php } ?>
+					<?= tohtml(sprintf(_("Decoy files hold a made-up login, different for every website, that works nowhere. Handed out %s times to %s addresses; tried %s times from %s addresses."), $cs_p_n($cs_p_bait["READS"] ?? 0), $cs_p_n($cs_p_bait["READERS"] ?? 0), $cs_p_n($cs_p_bait["USES"] ?? 0), $cs_p_n($cs_p_bait["USERS"] ?? 0))) ?>
+					<?= tohtml(_("Whoever tries one is banned for good.")) ?>
+				</p>
+				<?php $cs_p_bait_used = array_values(array_filter((array) ($cs_p_bait["USED"] ?? []), "is_array")); ?>
+				<div class="cs-pat-cols">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Websites the bait was taken from")) ?></div>
+						<?php $cs_p_tags($cs_p_bait["SITES"] ?? []); ?>
+					</div>
+				</div>
+				<div class="cs-list-title u-mt20"><?= tohtml(_("Stolen logins that were tried")) ?></div>
+				<?php $cs_p_list($cs_p_bait_used, 5, function ($r) use ($cs_p_row) {
+					$cs_p_readers = array_map("cs_str", (array) ($r["READERS"] ?? []));
+					$cs_p_row("fa-fish icon-red", cs_str($r["IP"] ?? ""), trim(cs_str($r["COUNTRY"] ?? "") . " " . cs_str($r["NETWORK"] ?? "")),
+						sprintf(_("%s: tried %s on %s. Taken from %s%s"), cs_str($r["TIME"] ?? ""), cs_str($r["USER"] ?? ""), cs_str($r["SERVICE"] ?? ""),
+							cs_str($r["SITE"] ?? "") ?: "?", $cs_p_readers ? sprintf(_(", read there by %s"), implode(", ", $cs_p_readers)) : ""), "");
+				}); ?>
+			<?php } ?>
+
+			<?php $cs_p_trip = is_array($cs_p["TRIPWIRE"] ?? null) ? $cs_p["TRIPWIRE"] : []; ?>
+			<h3 class="cs-pat-title"><?= tohtml(_("Tripwire ports")) ?></h3>
+			<?php if (($cs_p_trip["ON"] ?? "") !== "yes" && empty($cs_p_trip["HITS"])) { ?>
+				<p class="cs-pat-why"><?= tohtml(_("Off. Tripwires sit on ports this server offers to nobody (Telnet, remote desktop, databases). Nothing legitimate connects there, so whoever does is scanning for a way in (v-change-sys-tripwire on).")) ?></p>
+			<?php } else { ?>
+				<p class="cs-pat-why">
+					<?php if (($cs_p_trip["ON"] ?? "") === "yes") { ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(sprintf(_("On, %d ports"), count((array) ($cs_p_trip["WATCHED"] ?? [])))) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-open"><?= tohtml(_("Off")) ?></span>
+					<?php } ?>
+					<?= tohtml(sprintf(_("Ports this server offers to nobody. %s connections from %s addresses."), $cs_p_n($cs_p_trip["HITS"] ?? 0), $cs_p_n($cs_p_trip["ADDRESSES"] ?? 0))) ?>
+					<?= tohtml(($cs_p_trip["BAN"] ?? "") === "yes" ? _("Whoever connects is banned for good.") : _("Nobody is banned for it.")) ?>
+					<?= tohtml(_("Your own and private addresses are never sent there.")) ?>
+				</p>
+				<p class="cs-pat-why">
+					<?= tohtml(sprintf(_("Watched: %s."), implode(", ", array_map("cs_str", (array) ($cs_p_trip["WATCHED"] ?? []))))) ?>
+					<?php if (!empty($cs_p_trip["LEFT_OUT"])) { ?>
+						<?= tohtml(sprintf(_("Left out because this server really offers them: %s."), implode(", ", array_map("cs_str", (array) $cs_p_trip["LEFT_OUT"])))) ?>
+					<?php } ?>
+				</p>
+				<div class="cs-pat-cols">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Ports tried")) ?></div>
+						<?php $cs_p_tags($cs_p_trip["PORTS"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("What was sent")) ?></div>
+						<?php $cs_p_tags($cs_p_trip["SENT"] ?? []); ?>
+					</div>
+				</div>
+				<?php $cs_p_trip_top = array_values(array_filter((array) ($cs_p_trip["TOP"] ?? []), "is_array")); ?>
+				<?php if ($cs_p_trip_top) { ?>
+					<div class="cs-list-title u-mt20"><?= tohtml(_("Who connected")) ?></div>
+					<?php $cs_p_list($cs_p_trip_top, 5, function ($r) use ($cs_p_row) {
+						$cs_p_row("fa-bell icon-orange", cs_str($r["IP"] ?? ""), trim(cs_str($r["COUNTRY"] ?? "") . " " . cs_str($r["NETWORK"] ?? "")),
+							sprintf(_("%d connections: %s"), (int) ($r["HITS"] ?? 0), implode(", ", array_map("cs_str", (array) ($r["PORTS"] ?? [])))), "");
+					}); ?>
+				<?php } ?>
+			<?php } ?>
+
+			<?php $cs_p_fake = is_array($cs_p["PANELDECOY"] ?? null) ? $cs_p["PANELDECOY"] : []; ?>
+			<h3 class="cs-pat-title"><?= tohtml(_("Decoy panel login")) ?></h3>
+			<?php if (($cs_p_fake["ON"] ?? "") !== "yes" && empty($cs_p_fake["ATTEMPTS"])) { ?>
+				<p class="cs-pat-why"><?= tohtml(_("Off. The decoy is a login page that looks like this panel's, on the port attackers expect the panel on. It logs nobody in and records what they type (v-change-sys-panel-decoy on).")) ?></p>
+			<?php } else { ?>
+				<p class="cs-pat-why">
+					<?php if (($cs_p_fake["ON"] ?? "") === "yes") { ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(sprintf(_("On, port %s"), cs_str($cs_p_fake["PORT"] ?? ""))) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-open"><?= tohtml(_("Off")) ?></span>
+					<?php } ?>
+					<?= tohtml(sprintf(_("A login page like this panel's that logs nobody in. %s passwords tried from %s addresses."), $cs_p_n($cs_p_fake["ATTEMPTS"] ?? 0), $cs_p_n($cs_p_fake["ADDRESSES"] ?? 0))) ?>
+					<?= tohtml(($cs_p_fake["BAN"] ?? "") === "yes" ? _("Whoever tries one is banned for good.") : _("Nobody is banned for it.")) ?>
+					<?= tohtml(_("Your own addresses are never banned by it.")) ?>
+				</p>
+				<?php foreach (array_filter((array) ($cs_p_fake["REAL"] ?? []), "is_array") as $cs_p_real) { ?>
+					<div class="cs-alert u-mb10">
+						<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-triangle-exclamation icon-red"></i></div>
+						<div class="cs-alert-title"><span class="cs-alert-name"><?= tohtml(sprintf(_("The real password of %s was typed at the decoy"), cs_str($cs_p_real["USER"] ?? ""))) ?></span></div>
+						<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml(sprintf(_("%s, from %s (%s). It was not kept and the address was not banned. If that was not them, a stranger knows the password: change it."), cs_str($cs_p_real["TIME"] ?? ""), cs_str($cs_p_real["IP"] ?? ""), trim(cs_str($cs_p_real["COUNTRY"] ?? "") . " " . cs_str($cs_p_real["NETWORK"] ?? "")))) ?></span></div>
+					</div>
+				<?php } ?>
+				<?php
+					$cs_p_fake_aimed = array_values(array_filter((array) ($cs_p_fake["TARGETED"] ?? []), "is_array"));
+					$cs_p_fake_ours = array_map(fn($r) => cs_str($r["PASSWORD"] ?? ""), $cs_p_fake_aimed);
+				?>
+				<div class="cs-pat-cols">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Passwords tried")) ?></div>
+						<?php $cs_p_tags($cs_p_fake["PASSWORDS"] ?? [], $cs_p_fake_ours); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Usernames tried")) ?></div>
+						<?php $cs_p_tags($cs_p_fake["USERNAMES"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Other things asked for")) ?></div>
+						<?php $cs_p_tags($cs_p_fake["PATHS"] ?? []); ?>
+					</div>
+				</div>
+			<?php } ?>
+
+			<?php $cs_p_mail = is_array($cs_p["MAILTRAP"] ?? null) ? $cs_p["MAILTRAP"] : []; ?>
+			<h3 class="cs-pat-title"><?= tohtml(_("Mail traps")) ?></h3>
+			<?php if (($cs_p_mail["ON"] ?? "") !== "yes" && empty($cs_p_mail["LOGINS"]) && empty($cs_p_mail["MAILS"])) { ?>
+				<p class="cs-pat-why"><?= tohtml(_("Off. Mail traps catch login attempts for mailboxes nobody would have (test@, guest@, backup@) and mail sent to addresses nobody was ever given (v-change-sys-mail-traps on).")) ?></p>
+			<?php } else { ?>
+				<p class="cs-pat-why">
+					<?php if (($cs_p_mail["ON"] ?? "") === "yes") { ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(_("On")) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-open"><?= tohtml(_("Off")) ?></span>
+					<?php } ?>
+					<?= tohtml(sprintf(_("%s login attempts for mailboxes nobody would have, %s mails for addresses nobody was given, from %s addresses."), $cs_p_n($cs_p_mail["LOGINS"] ?? 0), $cs_p_n($cs_p_mail["MAILS"] ?? 0), $cs_p_n($cs_p_mail["ADDRESSES"] ?? 0))) ?>
+					<?= tohtml(($cs_p_mail["BAN"] ?? "") === "yes" ? _("They are banned for good on the first try; the big mail providers' servers are only recorded.") : _("Nobody is banned for it.")) ?>
+					<?= tohtml(_("Addresses a mailbox was really logged in to from are never banned by it.")) ?>
+				</p>
+				<?php if (!empty($cs_p_mail["NAMES"])) { ?>
+					<p class="cs-pat-why"><?= tohtml(sprintf(_("Trap mailbox names (where no such mailbox exists): %s."), implode(", ", array_map("cs_str", (array) $cs_p_mail["NAMES"])))) ?></p>
+				<?php } ?>
+				<div class="cs-pat-cols">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Mailboxes tried")) ?></div>
+						<?php $cs_p_tags($cs_p_mail["TRIED"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Trap addresses written to")) ?></div>
+						<?php $cs_p_tags($cs_p_mail["MAILED"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Senders")) ?></div>
+						<?php $cs_p_tags($cs_p_mail["SENDERS"] ?? []); ?>
+					</div>
+				</div>
+				<?php $cs_p_mail_top = array_values(array_filter((array) ($cs_p_mail["TOP"] ?? []), "is_array")); ?>
+				<?php if ($cs_p_mail_top) { ?>
+					<div class="cs-list-title u-mt20"><?= tohtml(_("Who was caught")) ?></div>
+					<?php $cs_p_list($cs_p_mail_top, 5, function ($r) use ($cs_p_row) {
+						$cs_p_row("fa-envelope icon-orange", cs_str($r["IP"] ?? ""), trim(cs_str($r["COUNTRY"] ?? "") . " " . cs_str($r["NETWORK"] ?? "")),
+							sprintf((($r["KIND"] ?? "") === "mail") ? _("%d mails for: %s") : _("%d login attempts for: %s"), (int) ($r["HITS"] ?? 0), implode(", ", array_map("cs_str", (array) ($r["ADDRESSES"] ?? []))))
+							. ((($r["BIG"] ?? "") === "yes") ? " " . _("(big mail provider: recorded, not banned)") : ""), "");
+					}); ?>
+				<?php } ?>
+				<?php $cs_p_mail_traps = (array) ($cs_p_mail["TRAPS"] ?? []); ?>
+				<?php if ($cs_p_mail_traps) { ?>
+					<details class="cs-pat-more">
+						<summary><?= tohtml(sprintf(_("Trap addresses to hide in your web pages (%d)"), count($cs_p_mail_traps))) ?></summary>
+						<p class="cs-pat-why"><?= tohtml(_("Paste the line of a domain into a page of its website, anywhere before </body>. Visitors never see it; programs that collect addresses do. Whoever writes to it harvested it.")) ?></p>
+						<?php foreach ($cs_p_mail_traps as $cs_p_d => $cs_p_a) { ?>
+							<div class="cs-list-title"><?= tohtml(cs_str($cs_p_d)) ?></div>
+							<pre style="white-space:pre-wrap;word-break:break-all;margin:0 0 10px"><?= tohtml('<a href="mailto:' . cs_str($cs_p_a) . '" style="display:none" tabindex="-1" aria-hidden="true">' . cs_str($cs_p_a) . "</a>") ?></pre>
+						<?php } ?>
+					</details>
+				<?php } ?>
+			<?php } ?>
 			<?php } ?>
 		</div>
 		<!-- End patterns -->

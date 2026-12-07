@@ -24,6 +24,7 @@ import filecmp
 import glob
 import hashlib
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -875,6 +876,63 @@ def ssh_decoy():
         once('sshdecoy' + done.stdout, 'the decoy SSH door could not be started: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+def web_decoy():
+    """The decoy web paths (v-change-sys-web-decoy), given back when their settings say they are
+    on and their watcher is gone: a server built again keeps the settings, not the units."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-web-decoy')
+    conf = os.path.join(HESTIA, 'conf', 'web-decoy.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-web-decoy.path']).returncode == 0:
+        return
+    if STATUS:
+        say('MISSING  the watcher of the decoy web paths (hestia-web-decoy.path) is not running')
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the decoy web paths and their watcher (hestia-web-decoy.path) back')
+    else:
+        once('webdecoy' + done.stdout, 'the decoy web paths could not be put back: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+def tripwire():
+    """The tripwire ports (v-change-sys-tripwire), started again when their settings say they are
+    on and their service is gone or stopped."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-tripwire')
+    conf = os.path.join(HESTIA, 'conf', 'tripwire.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-tripwire.service']).returncode == 0:
+        return
+    if STATUS:
+        say('MISSING  the tripwire ports (hestia-tripwire.service) are not running')
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('started the tripwire ports (hestia-tripwire.service) again')
+    else:
+        once('tripwire' + done.stdout, 'the tripwire ports could not be started: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+def panel_decoy():
+    """The decoy panel login (v-change-sys-panel-decoy), started again when its settings say it is
+    on and its service is gone or stopped."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-panel-decoy')
+    conf = os.path.join(HESTIA, 'conf', 'panel-decoy.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-panel-decoy.service']).returncode == 0:
+        return
+    if STATUS:
+        say('MISSING  the decoy panel login (hestia-panel-decoy.service) is not running')
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('started the decoy panel login (hestia-panel-decoy.service) again')
+    else:
+        once('paneldecoy' + done.stdout, 'the decoy panel login could not be started: ' + (done.stdout + done.stderr).strip()[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -923,7 +981,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

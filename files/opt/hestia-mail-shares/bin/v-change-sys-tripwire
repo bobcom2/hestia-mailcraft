@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+# info: turn the tripwire ports on or off
+# options: STATE [PORTS] [BAN] [PORT]
+#
+# example: v-change-sys-tripwire on
+# example: v-change-sys-tripwire on 23,3389,5900,6379
+#
+# This function sets tripwires on ports this server offers to nobody outside: Telnet (23, 2323),
+# remote desktop (3389, 5900), databases (1433, 3306, 5432, 6379, 9200, 11211, 27017), Docker
+# (2375), Windows file sharing (445), Android debug (5555); PORTS gives a list of your own.
+# Nothing legitimate ever connects there, so whoever does is scanning for a way in. The firewall
+# sends such connections to hestia-tripwire.service (on PORT, 2223 by default), which serves
+# nothing: it notes the address, the port that was asked for and the first thing that was sent
+# (on Telnet: the username and password typed), and closes. The 5-minute run of the security
+# history takes the notes and, with BAN yes (the default), bans the addresses from the whole
+# server for good. Only a connection that was really opened is noted, so a forged sender address
+# gets nobody banned.
+# A port this server really offers is never a tripwire: one the firewall lets in, or one passed
+# on to a container, is left out, checked again every 5 minutes. Our own addresses (CrowdSec's
+# allowlists, every address somebody really logged in from) and private addresses (the local
+# network, containers) are never sent there. IPv4 only. A server behind a router only sees the
+# ports the router passes on: there a tripwire port has to be forwarded to it to catch anything.
+# off takes the rules and the service away and leaves the bans made. What was caught shows on the
+# Patterns tab of the panel's Security page.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:]
+    if not 1 <= len(args) <= 4:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-tripwire on|off [PORTS] [BAN] [PORT]')
+    args += [''] * (4 - len(args))
+    ports = sec.trip_change(args[0], args[1], args[2], args[3])
+    if args[0] == 'on' and sys.stdout.isatty():
+        print('tripwires on: %s' % ', '.join(map(str, ports)))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
