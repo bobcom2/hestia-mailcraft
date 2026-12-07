@@ -2503,6 +2503,29 @@ BL_CHAIN = 'HCP-BLOCKLISTS'
 BL_TRUSTED = 'hcpbl-trusted-'
 
 
+# Cloudflare's published ranges (cloudflare.com/ips), for when nginx's list of them isn't there
+CLOUDFLARE_NETS = ('173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 '
+                   '190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 '
+                   '104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 '
+                   '2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32')
+CLOUDFLARE_INC = '/etc/nginx/conf.d/cloudflare.inc'
+
+
+def cloudflare_nets():
+    """Cloudflare's edge networks: from nginx's real-IP list (set_real_ip_from), else the built-in copy."""
+    found = []
+    try:
+        with open(CLOUDFLARE_INC, encoding='utf-8') as f:
+            found = [m.group(1) for m in re.finditer(r'^\s*set_real_ip_from\s+([0-9A-Fa-f:./]+)\s*;', f.read(), re.M)]
+    except OSError:
+        pass
+    nets = [n for n in map(_network, found or CLOUDFLARE_NETS.split()) if n is not None]
+    # a list that gives a single address or a private range is not Cloudflare's: keep the copy
+    if len(nets) < 10 or any(n.is_private for n in nets):
+        nets = [n for n in map(_network, CLOUDFLARE_NETS.split()) if n is not None]
+    return nets
+
+
 def bl_sets(name):
     """The ipsets of a list: {(4 or 6, 'ip' or 'net'): set name} (names fit ipset's 31 characters)."""
     import hashlib
@@ -2605,6 +2628,11 @@ def bl_rules(nets=None):
             continue
         trusted_set = BL_TRUSTED + str(version)
         ours = [str(n) for n in (trusted() if nets is None else nets) if n.version == version]
+        # Cloudflare's edges: a site behind Cloudflare is reached only from them, and a list that
+        # holds one (an edge relays everybody, attackers too) cuts that edge's visitors off with a
+        # 522. The visitor's own address is still checked: by CrowdSec, from the header Cloudflare
+        # passes on.
+        ours += [str(n) for n in cloudflare_nets() if n.version == version]
         _bl_fill(trusted_set, 'net', family, ours)
         wanted.add(trusted_set)
         wanted.update(drops)
