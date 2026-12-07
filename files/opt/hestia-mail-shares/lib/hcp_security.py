@@ -2245,10 +2245,11 @@ def panel_patterns(days=7):
 MAIL_CONF = os.path.join(HESTIA, 'conf', 'mail-traps.conf')
 MAIL_REASON = 'hestia/mail-trap'
 MAIL_NAMES = ('test testing tester test1 test123 user guest demo temp tmp root backup scanner scan fax oracle mysql '
-              'postgres ftp www web null abc 123 qwerty')
+              'postgres ftp www web null abc 123 qwerty support info admin contact')
 MAIL_TRAP_USER = 'frontdesk.'
 MAIL_LOGS = ('/var/log/dovecot.log', '/var/log/dovecot.log.1', '/var/log/exim4/mainlog', '/var/log/exim4/mainlog.1')
 MAIL_TRUST_DAYS = 90
+MAIL_LIFT_MAX = 2            # tries at a trap mailbox that was created later: this few, and the ban is lifted
 # networks whose mail servers carry everybody's mail: never banned for what one of their users sent
 MAIL_BIG = re.compile(r'google|microsoft|amazon|yahoo|oath|apple|proton|mailgun|sendgrid|twilio|mailchimp|rocket science|'
                       r'sparkpost|message systems|zoho|fastmail|gmx|1&1|ionos|mimecast|proofpoint|barracuda|cloudflare|'
@@ -2390,6 +2391,17 @@ def mail_run(nets=None):
         new += 1
         if conf.get('BAN', 'yes') == 'yes' and not MAIL_BIG.search(where(ip)[1] or ''):
             banned += 1 if _kit_ban(db, ip, MAIL_REASON, now) else 0
+    # A trap mailbox that was created since is no trap any more, and whoever tried it only once or
+    # twice was most likely its owner, a little early: that ban is lifted. Whoever kept guessing
+    # stays banned.
+    for (ip,) in db.execute('SELECT ip FROM kit_bans WHERE reason = ? AND state = 1', (MAIL_REASON,)).fetchall():
+        tried = db.execute('SELECT kind, address FROM mail_traps WHERE ip = ?', (ip,)).fetchall()
+        if not tried or len(tried) > MAIL_LIFT_MAX:
+            continue
+        if all(kind == 'login' and a.partition('@')[0] in boxes.get(a.partition('@')[2], ()) for kind, a in tried):
+            if _run(['cscli', 'decisions', 'delete', '--ip', ip, '--scenario', MAIL_REASON], 30)[0] == 0:
+                with db:
+                    db.execute('UPDATE kit_bans SET state = 4 WHERE ip = ? AND reason = ?', (ip, MAIL_REASON))
     with db:
         db.execute('DELETE FROM mail_traps WHERE ts < ?', (now - KEEP_DAYS * 86400,))
     if conf.get('BAN', 'yes') == 'yes':

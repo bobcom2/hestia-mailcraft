@@ -474,8 +474,11 @@ Patterns tab says so instead, because if that was not them, a stranger knows the
 
 `v-change-sys-mail-traps on [BAN] [NAMES]` looks for two things in the mail logs, with nothing new
 listening. Trap logins: a login attempt for a mailbox that does not exist on a mail domain of the
-server and whose name nobody would have (test, guest, demo, backup, scanner, ...; `NAMES` gives
-your own list). A name that is a mailbox or an alias on that domain is no trap there. Trap
+server and whose name nobody would have (test, guest, demo, backup, scanner, and the
+usual support, info, admin, contact; `NAMES` gives your own list). A name that is a mailbox or an
+alias on that domain is no trap there: once such a mailbox is created its name stops being a trap
+within 5 minutes, and the ban of an address that had tried it only once or twice (most likely its
+owner, a little early) is lifted, while whoever kept guessing stays banned. Trap
 addresses: every mail domain gets an address nobody was ever given; `v-list-mail-traps` shows it
 with the hidden link to paste into a page of that domain's website. Mail for one comes from
 somebody who harvested it, and the bait logins count as trap addresses too. The sender is recorded
