@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: add what a visitor's browser sent to its footprint
+# options: SITE COOKIE IP BODY_BASE64 [USER_AGENT] [CF_COUNTRY] [GPC]
+#
+# example: v-add-footprint-telemetry panel 0123...abcd.0123... 203.0.113.9 eyJ0eiI6...
+#
+# This function takes the json the page's script (js/custom_scripts/hcp-footprint.js) sent,
+# base64 encoded: the browser's fingerprint parts, time zone and language, and coordinates the
+# visitor agreed to share. It keeps the browser layer, notes a time zone that doesn't fit the
+# address's place, and links a visitor that came back without its cookie to the visitor it was
+# (same fingerprint, network or city, time zone). With GPC=honor in the settings, a browser that
+# sends Global Privacy Control keeps no fingerprint. Prints {VISITOR, COOKIE, LINKED} as json.
+import base64
+import binascii
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 7
+    if not a[0] or fp.sec._network(a[2]) is None or not a[3]:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-footprint-telemetry SITE COOKIE IP BODY_BASE64 [USER_AGENT] [CF_COUNTRY] [GPC]')
+    if fp.conf().get('ON') != 'yes':
+        raise fp.Fail(fp.sec.E_NOTEXIST, 'visitor footprints are off (v-change-sys-footprint)')
+    try:
+        raw = base64.b64decode(a[3], validate=True)
+        if len(raw) > fp.MAX_BODY:
+            raise ValueError('too long')
+        body = json.loads(raw.decode('utf-8', 'replace'))
+    except (binascii.Error, ValueError):
+        raise fp.Fail(fp.sec.E_INVALID, 'BODY is not base64 json')
+    print(json.dumps(fp.telemetry(a[0][:120], a[1], a[2], body, ua=a[4], cf_country=a[5], gpc=a[6] == 'yes')))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

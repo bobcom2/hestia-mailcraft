@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+# info: link a visitor's footprint to the account that just signed in
+# options: SITE USER ROLE [COOKIE] IP [USER_AGENT]
+#
+# example: v-add-footprint-login panel alice user 0123...abcd.0123... 203.0.113.9
+#
+# This function stitches the visitor of the cookie (or a new one) to USER in one transaction: the
+# visitor takes the account's role, the account's security profile gets the place, and a country,
+# region, network or travel the profile has not seen (a hosting/VPN network, an address the
+# security history knows, a time zone that doesn't fit) asks for a step up. On the panel (SITE
+# panel) with STEPUP=alert, the account then gets a notification and an email. The first login
+# only sets the baseline. Prints {VISITOR, COOKIE, FIRST, STEPUP, REASONS, PLACE} as json.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 6
+    if not a[0] or not a[1] or fp.sec._network(a[4]) is None:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-footprint-login SITE USER ROLE [COOKIE] IP [USER_AGENT]')
+    if fp.conf().get('ON') != 'yes':
+        raise fp.Fail(fp.sec.E_NOTEXIST, 'visitor footprints are off (v-change-sys-footprint)')
+    r = fp.stitch(a[0][:120], a[1], a[2], a[3], a[4], a[5])
+    print(json.dumps(r))
+    sys.stdout.flush()
+    # the notification and the email in a process of its own: the login never waits for the mail
+    if r.get('STEPUP') == 'yes' and os.fork() == 0:
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        try:
+            fp.tell(a[0], a[1], r, a[4])
+        finally:
+            os._exit(0)
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

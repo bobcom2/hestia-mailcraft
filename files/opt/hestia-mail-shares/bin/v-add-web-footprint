@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# info: give a website visitor footprints
+# options: USER DOMAIN
+#
+# example: v-add-web-footprint alice example.com
+#
+# This function lets a website use visitor footprints (v-change-sys-footprint must be on): nginx
+# passes /.well-known/hestia-footprint/ to the local service, so the page can load
+# <script src="/.well-known/hestia-footprint/fp.js" defer></script> (it sets the cookie hcp_fp and
+# sends the browser's layer). The website's own server can then call, with the printed token in
+# the header X-Footprint-Token, POST http://127.0.0.1:8792/footprint/visit {ip, cookie, route,
+# referrer, ua, lang} for each request without a session and POST .../footprint/stitch {user,
+# role, cookie, ip, ua} after a login or sign-up; it answers with the visitor and whether to ask
+# for a step up. Prints the token.
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) < 3:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-web-footprint USER DOMAIN')
+    if fp.conf().get('ON') != 'yes':
+        raise fp.Fail(fp.sec.E_NOTEXIST, 'visitor footprints are off: v-change-sys-footprint on')
+    token = fp.web_add(sys.argv[1], sys.argv[2].lower())
+    test = subprocess.run(['nginx', '-t'], capture_output=True, text=True)
+    if test.returncode != 0:
+        fp.web_delete(sys.argv[1], sys.argv[2].lower())
+        raise fp.Fail(fp.sec.E_INVALID, 'nginx did not take it, nothing changed: ' + test.stderr.strip()[-200:])
+    subprocess.run(['systemctl', 'reload', 'nginx'], check=False)
+    print('HESTIA_FOOTPRINT_URL=http://127.0.0.1:%s' % fp.conf().get('PORT'))
+    print('HESTIA_FOOTPRINT_TOKEN=%s' % token)
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -553,6 +553,45 @@ to this server, areas hit in the last hour pulse, and the page asks again every 
 is open. Scroll or pinch to zoom, drag to move; hovering an area shows its numbers, clicking it lists
 its addresses (each a link to the lookup).
 
+### Visitor footprints (optional)
+
+`v-change-sys-footprint on [alert|off] [honor|ignore] [KEEP_DAYS]` keeps a layered record of who
+visits the panel and links it to the account at login (`lib/hcp_footprint.py`, SQLite in
+`/var/lib/hestia-footprint`):
+
+- **Guests**: a request without a signed-in user gets a visitor id (UUIDv4) and the cookie `hcp_fp`
+  (Secure, HttpOnly, SameSite=Lax; a cookie id signed by the server). Panel step `24-footprint.py`
+  makes `inc/main.php` include `inc/hcp_footprint.php`; it does nothing while the feature is off and
+  never stops the panel when the footprint can't be written.
+- **Network layer**: country, region, city, postcode, coordinates, network (GeoLite2, CrowdSec's
+  copy), US metro area, a hosting/VPN network, an address the security history knows, Cloudflare's
+  country and JA3/JA4 headers when Cloudflare sends them.
+- **Browser layer**: `js/custom_scripts/hcp-footprint.js` sends, once per browser session, a
+  fingerprint (user agent, screen, languages, time zone, cores, memory, touch, canvas and WebGL; the
+  hash is made again on the server from the parts), the time zone and the language, to
+  `/footprint/collect.php`. Coordinates only when a page calls `HestiaFootprint.locate()` and the
+  visitor allows it. With `honor` (default), a browser that sends Global Privacy Control keeps no
+  fingerprint.
+- **Linked back**: a visitor who comes back without the cookie is linked to the visitor it was when
+  the fingerprint, network or city and time zone match one of the last 90 days.
+- **Risk notes**: a time zone that doesn't fit the address's place, impossible travel, hosting/VPN
+  network, known attacker.
+- **Login**: after the password and second factor, before the session is handed over, the visitor
+  is linked to the account in one transaction and the account's security profile gets the place. A
+  country, region, network or travel the profile hasn't seen (or the risks above) asks for a step up:
+  with `alert` (default), a notification and an email to the account. The first login only sets the
+  baseline.
+- Guests never linked to an account go after KEEP_DAYS (180); reapply step `footprint` does that
+  daily and keeps the service running.
+
+`v-list-footprint [ADDRESS|USER|VISITOR|summary]` and `v-list-user-security-profile USER` show what
+was kept. A website (or web app) can use it too: `v-add-web-footprint USER DOMAIN` passes
+`/.well-known/hestia-footprint/` to the local service `hestia-footprint.service` (127.0.0.1:8792)
+and prints a token. The page loads `/.well-known/hestia-footprint/fp.js`; the site's own server calls
+`POST /footprint/visit` and, after a login or sign-up, `POST /footprint/stitch` with the token in
+`X-Footprint-Token`. Fingerprinting visitors usually belongs in the site's privacy notice, and needs
+consent for visitors in the EU.
+
 ## Moving users to another server
 
 `v-migrate-user USER HOST check|copy|sync|finish|rollback|cancel`, also under Users › **Migrate**

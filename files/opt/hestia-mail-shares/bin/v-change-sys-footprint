@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+# info: turn visitor footprints on or off
+# options: on|off [STEPUP] [GPC] [KEEP_DAYS]
+#
+# example: v-change-sys-footprint on alert honor 180
+#
+# This function turns on (or off) visitor footprints (lib/hcp_footprint.py): every visitor of the
+# panel without a session becomes a guest with a visitor id and a cookie (hcp_fp), the page's
+# script adds the browser's layer (fingerprint, time zone, language), and a login links that
+# footprint to the account's security profile. STEPUP alert (default) or off: whether a login from
+# a place, network or travel the account hasn't seen sends a notification and an email. GPC honor
+# (default) or ignore: whether a browser sending Global Privacy Control keeps no fingerprint.
+# KEEP_DAYS (default 180): how long a guest never linked to an account is kept. It also starts
+# hestia-footprint.service, the local service websites use (v-add-web-footprint). Off keeps what
+# was recorded; nothing new is added.
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 4
+    if a[0] not in ('on', 'off') or (a[1] and a[1] not in ('alert', 'off')) or (a[2] and a[2] not in ('honor', 'ignore')) \
+            or (a[3] and not (a[3].isdigit() and 7 <= int(a[3]) <= 3650)):
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-change-sys-footprint on|off [alert|off] [honor|ignore] [KEEP_DAYS 7-3650]')
+    c = fp.conf()
+    c['ON'] = 'yes' if a[0] == 'on' else 'no'
+    c['STEPUP'] = a[1] or c['STEPUP']
+    c['GPC'] = a[2] or c['GPC']
+    c['KEEP_DAYS'] = a[3] or c['KEEP_DAYS']
+    fp._secret()
+    fp.connect().close()
+    fp.write_conf(c)
+    if c['ON'] == 'yes':
+        with open(fp.UNIT_PATH, 'w', encoding='utf-8') as f:
+            f.write(fp.UNIT)
+        subprocess.run(['systemctl', 'daemon-reload'], check=False)
+        subprocess.run(['systemctl', 'enable', '--now', fp.SERVICE], check=False, capture_output=True)
+        subprocess.run(['systemctl', 'restart', fp.SERVICE], check=False)
+    else:
+        subprocess.run(['systemctl', 'disable', '--now', fp.SERVICE], check=False, capture_output=True)
+    print('visitor footprints: %s (step up %s, GPC %s, guests kept %s days)' % (a[0], c['STEPUP'], c['GPC'], c['KEEP_DAYS']))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

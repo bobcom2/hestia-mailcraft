@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+# info: list visitor footprints
+# options: [KEY|summary] [DAYS] [json]
+#
+# example: v-list-footprint 203.0.113.9
+# example: v-list-footprint alice json
+# example: v-list-footprint summary 30
+#
+# This function prints what visitor footprints hold for KEY: a visitor id, a cookie, an address
+# or a user name (every visitor linked to that account): its cookies, fingerprints, location
+# layers (network, browser, gps), risk notes and requests. Without KEY (or with summary): how many
+# visitors, guests, visitors linked to an account and linked back after losing their cookie, logins
+# and step ups, and the risk notes, in the last DAYS days (7).
+import datetime
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    as_json = 'json' in sys.argv[1:]
+    key = args[0] if args else 'summary'
+    if key == 'summary':
+        days = int(args[1]) if len(args) > 1 and args[1].isdigit() else 7
+        data = fp.summary(max(1, min(400, days)))
+    else:
+        data = fp.find(key)
+    if as_json:
+        print(json.dumps(data, indent=1))
+    elif key == 'summary':
+        for k, v in data.items():
+            print('%-10s %s' % (k, v))
+    else:
+        t = lambda ts: datetime.datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M')
+        for v in data:
+            print('%s  %s  %s  seen %s..%s  flags: %s' % (v['VISITOR'], v['ROLE'], v['USER'] or '-', t(v['CREATED']), t(v['LAST_SEEN']),
+                                                          ', '.join(v['RISK'].get('flags') or []) or 'none'))
+            for l in v['LOCATIONS'][:6]:
+                if l['tier'] == 'ip':
+                    print('    %s ip      %s  %s  %s %s' % (t(l['ts']), l.get('ip', ''), ', '.join(x for x in (l.get('city'), l.get('region'), l.get('country')) if x),
+                                                         l.get('asn', ''), l.get('as_org', '')))
+                elif l['tier'] == 'browser':
+                    print('    %s browser tz %s  %s' % (t(l['ts']), l.get('tz', ''), l.get('language', '')))
+                else:
+                    print('    %s gps     %s,%s +-%sm' % (t(l['ts']), l.get('lat'), l.get('lng'), l.get('accuracy_meters')))
+        if not data:
+            print('nothing recorded for %s' % key)
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

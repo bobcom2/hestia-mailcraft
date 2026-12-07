@@ -1,0 +1,845 @@
+"""Visitor footprints (v-change-sys-footprint): a layered, append-only record of who visits the
+panel (and any website that asks for it), linked to the account once they sign in.
+
+A visitor without a session is a `guest`: it gets a visitor id (UUIDv4) and a cookie `hcp_fp`
+(HttpOnly, Secure, SameSite=Lax) that holds a cookie id signed by this server; the cookie id
+points at the visitor id here. Layers, each adding to what is known:
+  1. network  the address and what GeoLite2 (CrowdSec's copy) says of it: country, region, city,
+              postcode, latitude/longitude, network (ASN); a hosting/VPN network; whether the
+              address is in the security history; Cloudflare's country and TLS fingerprints
+              (JA3/JA4) when Cloudflare sends them
+  2. browser  the browser's fingerprint (hash of user agent, screen, languages, time zone,
+              cores, memory, canvas and WebGL), its time zone and language
+  3. gps      coordinates the visitor agreed to share (navigator.geolocation), on pages that ask
+A visitor who comes back without the cookie is linked back to the same visitor id when the
+browser's fingerprint, network (or city) and time zone match one seen in the last 90 days.
+Risk notes on the visitor: time zone that doesn't fit the address's place, impossible travel,
+hosting/VPN network, an address the security history knows.
+
+On login the visitor is stitched to the account in one transaction: the visitor becomes the
+account's (role of the account), the account's security profile gets the place, and a place,
+network or travel the profile hasn't seen asks for a step up: a notification and an email to the
+account (STEPUP=alert). The first login only sets the baseline.
+
+The panel uses it through v-add-footprint-visit / -telemetry / -login (root, via sudo); websites
+through the local service hestia-footprint.service (127.0.0.1:PORT) behind nginx
+(v-add-web-footprint), with a token per website for the server-side calls.
+"""
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import math
+import os
+import re
+import secrets
+import sqlite3
+import struct
+import time
+import uuid
+
+import hcp_security as sec
+
+HESTIA = sec.HESTIA
+STATE = '/var/lib/hestia-footprint'
+DB = os.path.join(STATE, 'footprint.db')
+SECRET = os.path.join(STATE, 'secret')
+SITES = os.path.join(STATE, 'sites.json')
+CONF = os.path.join(HESTIA, 'conf', 'footprint.conf')
+PANEL_FLAG = os.path.join(HESTIA, 'data', 'footprint.panel')   # what the panel's PHP user may read
+SERVICE = 'hestia-footprint.service'
+UNIT_PATH = '/etc/systemd/system/' + SERVICE
+JS_PATH = '/opt/hestia-mail-shares/web/js/custom_scripts/hcp-footprint.js'
+COOKIE = 'hcp_fp'
+COOKIE_DAYS = 400
+DEFAULTS = {'ON': 'no', 'STEPUP': 'alert', 'GPC': 'honor', 'KEEP_DAYS': '180', 'PORT': '8792'}
+RELINK_DAYS = 90             # a fingerprint seen this recently can bring a cookie-less visitor back
+IP_EVERY = 3600              # a visitor's network layer is written again after this long (or a new address)
+MAX_BODY = 16384
+TRAVEL_KMH = 900             # faster than an airliner: impossible travel
+TRAVEL_MIN_KM = 300
+HOSTING = re.compile(r'amazon|aws|google|microsoft|azure|digitalocean|ovh|hetzner|linode|akamai|vultr|choopa|'
+                     r'constant|m247|datacamp|leaseweb|contabo|oracle|alibaba|tencent|scaleway|hostinger|'
+                     r'hosting|host|vpn|proxy|datacenter|data center|server|cloud|colo|nordvpn|mullvad|'
+                     r'private internet|expressvpn|surfshark|cdn77|zenlayer|psychz|quadranet|tor\b', re.I)
+UNIT = '''# HestiaCP kit (v-change-sys-footprint): visitor footprints for websites (v-add-web-footprint)
+[Unit]
+Description=HestiaCP visitor footprints (local service behind nginx)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/hestia-mail-shares/lib/hcp_footprint.py serve
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hestia-footprint /var/lib/hestia-security
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
+'''
+
+
+class Fail(sec.Fail):
+    pass
+
+
+# ------------------------------------------------------------------ settings, secret, sites
+
+def conf():
+    c = dict(DEFAULTS)
+    try:
+        with open(CONF, encoding='utf-8') as f:
+            for k, v in re.findall(r"^([A-Z_]+)='([^']*)'", f.read(), re.M):
+                c[k] = v
+    except OSError:
+        pass
+    return c
+
+
+def write_conf(c):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + '.new'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write('# v-change-sys-footprint\n' + ''.join("%s='%s'\n" % (k, c[k]) for k in DEFAULTS))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CONF)
+    # the panel (PHP as hestiaweb, which cannot open conf/) only needs to know it is on
+    if c['ON'] == 'yes':
+        with open(PANEL_FLAG + '.new', 'w', encoding='utf-8') as f:
+            f.write("ON='yes'\nGPC='%s'\n" % c['GPC'])
+        try:
+            import grp
+            os.chown(PANEL_FLAG + '.new', 0, grp.getgrnam('hestiaweb').gr_gid)
+            os.chmod(PANEL_FLAG + '.new', 0o640)
+        except (KeyError, OSError):
+            os.chmod(PANEL_FLAG + '.new', 0o644)
+        os.replace(PANEL_FLAG + '.new', PANEL_FLAG)
+    else:
+        try:
+            os.remove(PANEL_FLAG)
+        except OSError:
+            pass
+
+
+def _secret():
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    try:
+        with open(SECRET, 'rb') as f:
+            key = f.read()
+        if len(key) >= 32:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_bytes(32)
+    with open(SECRET + '.new', 'wb') as f:
+        f.write(key)
+    os.chmod(SECRET + '.new', 0o600)
+    os.replace(SECRET + '.new', SECRET)
+    return key
+
+
+def sign(cookie_id):
+    mac = hmac.new(_secret(), cookie_id.encode(), hashlib.sha256).hexdigest()[:24]
+    return '%s.%s' % (cookie_id, mac)
+
+
+def unsign(value):
+    """The cookie id of a cookie value this server made, else None."""
+    m = re.fullmatch(r'([0-9a-f]{32})\.([0-9a-f]{24})', (value or '').strip())
+    if not m:
+        return None
+    good = hmac.new(_secret(), m.group(1).encode(), hashlib.sha256).hexdigest()[:24]
+    return m.group(1) if hmac.compare_digest(good, m.group(2)) else None
+
+
+def sites():
+    try:
+        with open(SITES, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_sites(s):
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(SITES + '.new', 'w', encoding='utf-8') as f:
+        json.dump(s, f, indent=1)
+    os.chmod(SITES + '.new', 0o600)
+    os.replace(SITES + '.new', SITES)
+
+
+def site_of_token(token):
+    for domain, s in sites().items():
+        if token and hmac.compare_digest(str(s.get('TOKEN') or ''), str(token)):
+            return domain
+    return None
+
+
+# ------------------------------------------------------------------ the store
+
+def connect():
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    new = not os.path.exists(DB)
+    db = sqlite3.connect(DB, timeout=30, isolation_level=None)
+    if new:
+        os.chmod(DB, 0o600)
+    db.execute('PRAGMA journal_mode=WAL')
+    db.executescript('''
+    CREATE TABLE IF NOT EXISTS visitors (uuid TEXT PRIMARY KEY, created INTEGER, last_seen INTEGER, site TEXT,
+        role TEXT DEFAULT 'guest', linked_user TEXT, merged_into TEXT, gpc INTEGER DEFAULT 0, risk TEXT DEFAULT '{}');
+    CREATE TABLE IF NOT EXISTS cookies (cookie_id TEXT PRIMARY KEY, uuid TEXT, created INTEGER, last_seen INTEGER, site TEXT);
+    CREATE INDEX IF NOT EXISTS cookies_uuid ON cookies (uuid);
+    CREATE TABLE IF NOT EXISTS fingerprints (id INTEGER PRIMARY KEY, uuid TEXT, ts INTEGER, hash TEXT,
+        client_hash TEXT, components TEXT);
+    CREATE INDEX IF NOT EXISTS fp_hash ON fingerprints (hash);
+    CREATE INDEX IF NOT EXISTS fp_uuid ON fingerprints (uuid);
+    CREATE TABLE IF NOT EXISTS locations (id INTEGER PRIMARY KEY, uuid TEXT, ts INTEGER, tier TEXT, ip TEXT, data TEXT);
+    CREATE INDEX IF NOT EXISTS loc_uuid ON locations (uuid, ts);
+    CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, uuid TEXT, ts INTEGER, site TEXT, kind TEXT, ip TEXT,
+        route TEXT, referrer TEXT, ua TEXT, ja3 TEXT, ja4 TEXT, data TEXT);
+    CREATE INDEX IF NOT EXISTS ev_uuid ON events (uuid, ts);
+    CREATE INDEX IF NOT EXISTS ev_ts ON events (ts);
+    CREATE TABLE IF NOT EXISTS profiles (user TEXT PRIMARY KEY, created INTEGER, last_login INTEGER, logins INTEGER,
+        last_place TEXT);
+    CREATE TABLE IF NOT EXISTS profile_places (user TEXT, country TEXT, region TEXT, city TEXT, asn TEXT, as_org TEXT,
+        tz TEXT, first INTEGER, last INTEGER, count INTEGER, PRIMARY KEY (user, country, region, city, asn));
+    CREATE TABLE IF NOT EXISTS user_visitors (user TEXT, uuid TEXT, first INTEGER, last INTEGER, PRIMARY KEY (user, uuid));
+    ''')
+    return db
+
+
+def _root(db, vid):
+    """A visitor merged into another: the one it was merged into."""
+    for _ in range(8):
+        r = db.execute('SELECT merged_into FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+        if not r or not r[0]:
+            return vid
+        vid = r[0]
+    return vid
+
+
+def _clip(v, n=300):
+    return str(v or '')[:n]
+
+
+# ------------------------------------------------------------------ layer 1: the network
+
+def _num(v):
+    return struct.unpack('>d' if len(v) == 8 else '>f', v)[0] if isinstance(v, bytes) and len(v) in (4, 8) else v
+
+
+def ip_layer(ip, cf_country=''):
+    """What is known of an address: place (GeoLite2), network, hosting/VPN, security history."""
+    out = {'ip': ip}
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return out
+    out['public'] = a.is_global
+    try:
+        city = sec._geo('GeoLite2-City.mmdb')
+        rec = (city.get(ip) if city else None) or {}
+        en = lambda d: str(((d or {}).get('names') or {}).get('en') or '')
+        sub = (rec.get('subdivisions') or [{}])[0] or {}
+        loc = rec.get('location') or {}
+        lat, lon = _num(loc.get('latitude')), _num(loc.get('longitude'))
+        out.update({'country': str((rec.get('country') or rec.get('registered_country') or {}).get('iso_code') or ''),
+                    'region': en(sub), 'region_code': str(sub.get('iso_code') or ''), 'city': en(rec.get('city')),
+                    'postal': str((rec.get('postal') or {}).get('code') or ''), 'tz': str(loc.get('time_zone') or '')})
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and not isinstance(lat, bool):
+            out.update({'lat': round(float(lat), 4), 'lon': round(float(lon), 4)})
+        if isinstance(loc.get('accuracy_radius'), int):
+            out['accuracy_km'] = loc['accuracy_radius']
+        asn = sec._geo('GeoLite2-ASN.mmdb')
+        arec = (asn.get(ip) if asn else None) or {}
+        if arec.get('autonomous_system_number'):
+            out['asn'] = 'AS%d' % int(arec['autonomous_system_number'])
+        out['as_org'] = str(arec.get('autonomous_system_organization') or '')
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, struct.error):
+        pass
+    if out.get('country') == 'US' and out.get('lat') is not None:
+        try:
+            import hcp_cbsa
+            m = hcp_cbsa.lookup([ip]).get(ip)
+            if m:
+                out['metro'] = m['NAME']
+        except Exception:
+            pass
+    if cf_country and re.fullmatch(r'[A-Z]{2}', cf_country):
+        out['cf_country'] = cf_country
+    out['hosting'] = bool(out.get('as_org') and HOSTING.search(out['as_org']))
+    try:
+        hdb = sec.connect()
+        n = hdb.execute('SELECT COUNT(*) FROM alerts WHERE ip = ? AND ts >= ?', (ip, int(time.time()) - 90 * 86400)).fetchone()[0]
+        out['attacked'] = n
+    except Exception:
+        out['attacked'] = 0
+    return out
+
+
+# ------------------------------------------------------------------ risk
+
+def _km(a, b):
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 6371 * 2 * math.asin(min(1, math.sqrt(h)))
+
+
+def _offset(tz, at=None):
+    """A time zone's offset from UTC in minutes now, or None."""
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime, timezone
+        return int(datetime.fromtimestamp(at or time.time(), timezone.utc).astimezone(ZoneInfo(tz)).utcoffset().total_seconds() // 60)
+    except Exception:
+        return None
+
+
+def travel(prev, cur):
+    """Impossible travel between two network layers {lat, lon, ts}: a note, or None."""
+    if not prev or not cur or prev.get('lat') is None or cur.get('lat') is None:
+        return None
+    km = _km((prev['lat'], prev['lon']), (cur['lat'], cur['lon']))
+    slack = (prev.get('accuracy_km') or 0) + (cur.get('accuracy_km') or 0)
+    km = max(0, km - slack)
+    hours = max(1 / 60, (cur['ts'] - prev['ts']) / 3600)
+    if km >= TRAVEL_MIN_KM and km / hours > TRAVEL_KMH:
+        return {'kind': 'impossible_travel', 'km': int(km), 'hours': round(hours, 2),
+                'from': ', '.join(x for x in (prev.get('city'), prev.get('country')) if x),
+                'to': ', '.join(x for x in (cur.get('city'), cur.get('country')) if x)}
+    return None
+
+
+def tz_mismatch(net, browser_tz, browser_offset=None):
+    """The browser's time zone against the address's place (VPN, proxy, spoofing): a note, or None."""
+    if not browser_tz or not net.get('tz'):
+        return None
+    a = _offset(browser_tz)
+    b = _offset(net['tz'])
+    if a is None and isinstance(browser_offset, int):
+        a = browser_offset
+    if a is None or b is None or abs(a - b) <= 60:
+        return None
+    return {'kind': 'tz_mismatch', 'browser_tz': browser_tz, 'ip_tz': net['tz'], 'minutes': a - b,
+            'ip_place': ', '.join(x for x in (net.get('city'), net.get('country')) if x)}
+
+
+def _note(db, vid, note):
+    r = db.execute('SELECT risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+    try:
+        risk = json.loads(r[0] or '{}') if r else {}
+    except ValueError:
+        risk = {}
+    notes = risk.setdefault('notes', [])
+    note = dict(note, ts=int(time.time()))
+    key = (note['kind'], note.get('browser_tz'), note.get('to'), note.get('asn'))
+    if not any((n['kind'], n.get('browser_tz'), n.get('to'), n.get('asn')) == key for n in notes[-20:]):
+        notes.append(note)
+    risk['notes'] = notes[-50:]
+    risk['flags'] = sorted({n['kind'] for n in risk['notes']})
+    db.execute('UPDATE visitors SET risk = ? WHERE uuid = ?', (json.dumps(risk), vid))
+
+
+def _last_net(db, vid):
+    r = db.execute("SELECT ts, ip, data FROM locations WHERE uuid = ? AND tier = 'ip' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+    if not r:
+        return None
+    d = json.loads(r[2] or '{}')
+    d['ts'], d['ip'] = r[0], r[1]
+    return d
+
+
+# ------------------------------------------------------------------ a visit (the guest middleware)
+
+def visit(site, ip, cookie='', route='', referrer='', ua='', lang='', cf_country='', ja3='', ja4='', gpc=False):
+    """A request: the visitor it belongs to, made when there is none. Returns
+    {VISITOR, COOKIE (a new cookie value to set, or ''), ROLE}."""
+    now = int(time.time())
+    db = connect()
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        cid = unsign(cookie)
+        vid = None
+        if cid:
+            r = db.execute('SELECT uuid FROM cookies WHERE cookie_id = ?', (cid,)).fetchone()
+            vid = _root(db, r[0]) if r else None
+        new_cookie = ''
+        if not vid:
+            vid = str(uuid.uuid4())
+            db.execute('INSERT INTO visitors (uuid, created, last_seen, site, gpc) VALUES (?,?,?,?,?)',
+                       (vid, now, now, _clip(site, 120), 1 if gpc else 0))
+            cid = cid or secrets.token_hex(16)
+            db.execute('INSERT OR REPLACE INTO cookies (cookie_id, uuid, created, last_seen, site) VALUES (?,?,?,?,?)',
+                       (cid, vid, now, now, _clip(site, 120)))
+            new_cookie = sign(cid)
+        else:
+            db.execute('UPDATE visitors SET last_seen = ? WHERE uuid = ?', (now, vid))
+            db.execute('UPDATE cookies SET last_seen = ? WHERE cookie_id = ?', (now, cid))
+        role = (db.execute('SELECT role FROM visitors WHERE uuid = ?', (vid,)).fetchone() or ['guest'])[0]
+        db.execute('INSERT INTO events (uuid, ts, site, kind, ip, route, referrer, ua, ja3, ja4, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                   (vid, now, _clip(site, 120), 'visit', _clip(ip, 64), _clip(route), _clip(referrer), _clip(ua),
+                    _clip(ja3, 64), _clip(ja4, 64), json.dumps({'lang': _clip(lang, 120), 'gpc': bool(gpc)})))
+        _network(db, vid, ip, cf_country, now)
+        db.execute('COMMIT')
+    except Exception:
+        db.execute('ROLLBACK')
+        raise
+    return {'VISITOR': vid, 'COOKIE': new_cookie, 'ROLE': role}
+
+
+def _network(db, vid, ip, cf_country, now):
+    """The network layer, when the address is new for the visitor or the last one is old."""
+    last = _last_net(db, vid)
+    if last and last.get('ip') == ip and now - last['ts'] < IP_EVERY:
+        return last
+    net = ip_layer(ip, cf_country)
+    db.execute("INSERT INTO locations (uuid, ts, tier, ip, data) VALUES (?,?,'ip',?,?)", (vid, now, _clip(ip, 64), json.dumps(net)))
+    t = travel(last, dict(net, ts=now))
+    if t:
+        _note(db, vid, t)
+    if net.get('hosting'):
+        _note(db, vid, {'kind': 'hosting_network', 'asn': net.get('asn'), 'as_org': net.get('as_org')})
+    if net.get('attacked'):
+        _note(db, vid, {'kind': 'known_attacker', 'asn': net.get('asn'), 'ip': ip, 'alerts': net['attacked']})
+    if net.get('cf_country') and net.get('country') and net['cf_country'] != net['country']:
+        _note(db, vid, {'kind': 'country_disagrees', 'asn': net.get('asn'), 'geoip': net['country'], 'cloudflare': net['cf_country']})
+    return dict(net, ts=now)
+
+
+# ------------------------------------------------------------------ layers 2 and 3: the browser
+
+COMPONENTS = ('ua', 'platform', 'screen', 'depth', 'dpr', 'languages', 'tz', 'cores', 'memory', 'touch',
+              'canvas', 'webgl_vendor', 'webgl_renderer', 'webgl')
+
+
+def fingerprint(components):
+    """The fingerprint hash, made here from the parts the browser sent (so it is the same however
+    the browser computes its own)."""
+    canon = json.dumps({k: components.get(k) for k in COMPONENTS}, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+def telemetry(site, cookie, ip, payload, ua='', cf_country='', gpc=False):
+    """What the page's script sent: browser layer, fingerprint, optional GPS. A visitor without a
+    cookie (or a cookie this server didn't make) is made first. Returns {VISITOR, COOKIE, LINKED}."""
+    if not isinstance(payload, dict):
+        raise Fail(sec.E_INVALID, 'not an object')
+    now = int(time.time())
+    v = visit(site, ip, cookie, route=_clip(payload.get('route'), 300), referrer=_clip(payload.get('referrer'), 300),
+              ua=ua, lang=_clip(payload.get('language'), 64), cf_country=cf_country, gpc=gpc)
+    vid = v['VISITOR']
+    comp = payload.get('components') if isinstance(payload.get('components'), dict) else {}
+    comp = {k: _clip(comp.get(k), 400) if not isinstance(comp.get(k), (int, float)) else comp.get(k) for k in COMPONENTS if k in comp}
+    tz = _clip(payload.get('tz') or comp.get('tz'), 64)
+    if tz and not re.fullmatch(r'[A-Za-z0-9_+\-/]{1,64}', tz):
+        tz = ''
+    offset = payload.get('tz_offset') if isinstance(payload.get('tz_offset'), int) else None
+    db = connect()
+    linked = ''
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        net = _last_net(db, vid) or {}
+        browser = {'tz': tz, 'tz_offset': offset, 'language': _clip(payload.get('language'), 64),
+                   'languages': _clip(payload.get('languages'), 200)}
+        db.execute("INSERT INTO locations (uuid, ts, tier, ip, data) VALUES (?,?,'browser',?,?)", (vid, now, _clip(ip, 64), json.dumps(browser)))
+        m = tz_mismatch(net, tz, offset)
+        if m:
+            _note(db, vid, m)
+        honor = gpc and conf().get('GPC') == 'honor'
+        if comp and not honor:
+            fp = fingerprint(comp)
+            have = db.execute('SELECT 1 FROM fingerprints WHERE uuid = ? AND hash = ?', (vid, fp)).fetchone()
+            if not have:
+                db.execute('INSERT INTO fingerprints (uuid, ts, hash, client_hash, components) VALUES (?,?,?,?,?)',
+                           (vid, now, fp, _clip(payload.get('hash'), 128), json.dumps(comp)))
+            linked = _relink(db, vid, fp, net, tz, now) or ''
+            if linked:
+                vid = linked
+        gps = payload.get('gps') if isinstance(payload.get('gps'), dict) else None
+        if gps:
+            try:
+                lat, lng, acc = float(gps['lat']), float(gps['lng']), float(gps.get('accuracy_meters') or gps.get('accuracy') or 0)
+                if -90 <= lat <= 90 and -180 <= lng <= 180 and 0 <= acc < 1e6:
+                    g = {'lat': round(lat, 6), 'lng': round(lng, 6), 'accuracy_meters': round(acc, 1), 'verified': True}
+                    db.execute("INSERT INTO locations (uuid, ts, tier, ip, data) VALUES (?,?,'gps',?,?)", (vid, now, _clip(ip, 64), json.dumps(g)))
+                    if net.get('lat') is not None:
+                        km = _km((net['lat'], net['lon']), (lat, lng)) - (net.get('accuracy_km') or 0) - acc / 1000
+                        if km > 500:
+                            _note(db, vid, {'kind': 'gps_far_from_ip', 'km': int(km)})
+            except (KeyError, TypeError, ValueError):
+                pass
+        db.execute('COMMIT')
+    except Exception:
+        db.execute('ROLLBACK')
+        raise
+    return {'VISITOR': vid, 'COOKIE': v['COOKIE'], 'LINKED': 'yes' if linked else 'no'}
+
+
+def _relink(db, vid, fp, net, tz, now):
+    """A visitor new today with a fingerprint an older visitor had (same network or city, same time
+    zone, in the last RELINK_DAYS): this one merged into that one. Returns the older id or None."""
+    me = db.execute('SELECT created, linked_user FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+    if not me or me[1] or now - me[0] > 86400:
+        return None
+    for (other,) in db.execute('SELECT DISTINCT uuid FROM fingerprints WHERE hash = ? AND uuid != ? AND ts >= ?',
+                               (fp, vid, now - RELINK_DAYS * 86400)).fetchall():
+        other = _root(db, other)
+        if other == vid:
+            continue
+        theirs = _last_net(db, other) or {}
+        same_net = net.get('asn') and theirs.get('asn') == net.get('asn')
+        same_city = net.get('city') and theirs.get('city') == net.get('city') and theirs.get('country') == net.get('country')
+        t = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'browser' ORDER BY ts DESC LIMIT 1", (other,)).fetchone()
+        their_tz = json.loads(t[0]).get('tz') if t else ''
+        if (same_net or same_city) and (not tz or not their_tz or tz == their_tz):
+            for table in ('cookies', 'fingerprints', 'locations', 'events'):
+                db.execute('UPDATE %s SET uuid = ? WHERE uuid = ?' % table, (other, vid))
+            db.execute('UPDATE visitors SET merged_into = ?, last_seen = ? WHERE uuid = ?', (other, now, vid))
+            db.execute('UPDATE visitors SET last_seen = ? WHERE uuid = ?', (now, other))
+            _note(db, other, {'kind': 'relinked', 'to': vid, 'by': 'fingerprint+' + ('network' if same_net else 'city')})
+            return other
+    return None
+
+
+# ------------------------------------------------------------------ identity stitching (login)
+
+def stitch(site, user, role, cookie, ip, ua=''):
+    """A successful login: the visitor becomes the account's, in one transaction, and the account's
+    security profile is checked and grown. Returns {VISITOR, COOKIE, STEPUP, REASONS, PLACE, FIRST}."""
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', user or ''):
+        raise Fail(sec.E_INVALID, 'not a user name')
+    role = role if re.fullmatch(r'[a-z]{1,20}', role or '') else 'user'
+    now = int(time.time())
+    v = visit(site, ip, cookie, route='login', ua=ua)
+    vid = v['VISITOR']
+    db = connect()
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        net = _network(db, vid, ip, '', now)
+        db.execute('UPDATE visitors SET role = ?, linked_user = ?, last_seen = ? WHERE uuid = ?', (role, user, now, vid))
+        db.execute('INSERT INTO user_visitors (user, uuid, first, last) VALUES (?,?,?,?) '
+                   'ON CONFLICT(user, uuid) DO UPDATE SET last = excluded.last', (user, vid, now, now))
+        prof = db.execute('SELECT logins, last_place FROM profiles WHERE user = ?', (user,)).fetchone()
+        first = not prof or not prof[0]
+        place = {k: net.get(k) or '' for k in ('country', 'region', 'city', 'asn', 'as_org', 'tz', 'metro')}
+        place.update({'ip': ip, 'lat': net.get('lat'), 'lon': net.get('lon'), 'accuracy_km': net.get('accuracy_km'), 'ts': now})
+        reasons = []
+        if not first:
+            known = db.execute('SELECT country, region, asn FROM profile_places WHERE user = ?', (user,)).fetchall()
+            if place['country'] and place['country'] not in {k[0] for k in known}:
+                reasons.append('new country: %s' % place['country'])
+            elif place['region'] and (place['country'], place['region']) not in {(k[0], k[1]) for k in known}:
+                reasons.append('new region: %s, %s' % (place['region'], place['country']))
+            if place['asn'] and place['asn'] not in {k[2] for k in known}:
+                reasons.append('new network: %s %s' % (place['asn'], place['as_org']))
+            try:
+                last = json.loads(prof[1] or '{}')
+            except ValueError:
+                last = {}
+            t = travel(last, place)
+            if t:
+                reasons.append('impossible travel: %d km in %.1f h from %s' % (t['km'], t['hours'], t['from'] or 'the last login'))
+        if net.get('hosting'):
+            reasons.append('hosting or VPN network: %s' % (net.get('as_org') or net.get('asn')))
+        if net.get('attacked'):
+            reasons.append('address in the security history (%d alerts in 90 days)' % net['attacked'])
+        risk = db.execute('SELECT risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+        flags = (json.loads(risk[0] or '{}').get('flags') or []) if risk else []
+        if 'tz_mismatch' in flags:
+            reasons.append("the browser's time zone doesn't fit the address's place")
+        db.execute('INSERT INTO profile_places (user, country, region, city, asn, as_org, tz, first, last, count) '
+                   'VALUES (?,?,?,?,?,?,?,?,?,1) ON CONFLICT(user, country, region, city, asn) '
+                   'DO UPDATE SET last = excluded.last, count = count + 1',
+                   (user, place['country'], place['region'], place['city'], place['asn'], place['as_org'], place['tz'], now, now))
+        db.execute('INSERT INTO profiles (user, created, last_login, logins, last_place) VALUES (?,?,?,1,?) '
+                   'ON CONFLICT(user) DO UPDATE SET last_login = excluded.last_login, logins = logins + 1, last_place = excluded.last_place',
+                   (user, now, now, json.dumps(place)))
+        db.execute('INSERT INTO events (uuid, ts, site, kind, ip, route, referrer, ua, ja3, ja4, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                   (vid, now, _clip(site, 120), 'login', _clip(ip, 64), 'login', '', _clip(ua), '', '',
+                    json.dumps({'user': user, 'role': role, 'reasons': reasons, 'first': first})))
+        db.execute('COMMIT')
+    except Exception:
+        db.execute('ROLLBACK')
+        raise
+    return {'VISITOR': vid, 'COOKIE': v['COOKIE'], 'FIRST': 'yes' if first else 'no', 'STEPUP': 'yes' if reasons and not first else 'no',
+            'REASONS': reasons, 'PLACE': place}
+
+
+def tell(site, user, result, ip):
+    """A login that asks for a step up: a notification in the panel's bell and an email to the
+    account's contact address (STEPUP=alert). Only for panel accounts (the site 'panel')."""
+    if result.get('STEPUP') != 'yes' or conf().get('STEPUP') != 'alert' or site != 'panel':
+        return False
+    p = result['PLACE']
+    where = ', '.join(x for x in (p.get('city'), p.get('region'), p.get('country')) if x) or 'an unknown place'
+    why = '; '.join(result['REASONS'])
+    when = time.strftime('%Y-%m-%d %H:%M %Z', time.localtime())
+    esc = lambda s: str(s).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    html = ('<p>A sign-in to <b>%s</b> from <b>%s</b> (%s, %s) at %s did not fit what this account usually does: %s.</p>'
+            '<p>If this was not you, change the password and turn on two-factor authentication.</p>'
+            % (esc(user), esc(ip), esc(where), esc(p.get('as_org') or p.get('asn') or 'unknown network'), esc(when), esc(why)))
+    sec._run([os.path.join(HESTIA, 'bin', 'v-add-user-notification'), user, 'Sign-in from a new place', html], 30)
+    contact = ''
+    try:
+        with open(os.path.join(HESTIA, 'data', 'users', user, 'user.conf'), encoding='utf-8') as f:
+            m = re.search(r"^CONTACT='([^']*)'", f.read(), re.M)
+            contact = m.group(1) if m else ''
+    except OSError:
+        pass
+    if contact:
+        text = re.sub(r'<[^>]+>', '', html.replace('</p>', '\n\n')).replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+        import subprocess
+        subprocess.run([os.path.join(HESTIA, 'php', 'bin', 'php'), '/opt/hestia-mail-shares/alert-mail.php', contact,
+                        'Sign-in to %s from a new place' % user], input=json.dumps({'text': text, 'html': html}),
+                       capture_output=True, text=True, timeout=120)
+    return True
+
+
+# ------------------------------------------------------------------ reading it back, keeping it small
+
+def describe(db, vid):
+    vid = _root(db, vid)
+    v = db.execute('SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+    if not v:
+        return None
+    locs = [dict(json.loads(d or '{}'), tier=t, ts=ts) for ts, t, d in
+            db.execute('SELECT ts, tier, data FROM locations WHERE uuid = ? ORDER BY ts DESC LIMIT 40', (vid,))]
+    return {'VISITOR': v[0], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
+            'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'),
+            'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
+            'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
+            'LOCATIONS': locs,
+            'EVENTS': [{'TS': ts, 'KIND': k, 'IP': ip, 'ROUTE': r, 'SITE': s} for ts, k, ip, r, s in
+                       db.execute('SELECT ts, kind, ip, route, site FROM events WHERE uuid = ? ORDER BY ts DESC LIMIT 60', (vid,))]}
+
+
+def find(key):
+    """Visitors by visitor id, cookie value or id, address, or user name."""
+    db = connect()
+    ids = []
+    cid = unsign(key) or (key if re.fullmatch(r'[0-9a-f]{32}', key or '') else None)
+    if cid:
+        ids += [r[0] for r in db.execute('SELECT uuid FROM cookies WHERE cookie_id = ?', (cid,))]
+    if re.fullmatch(r'[0-9a-f-]{36}', key or ''):
+        ids.append(key)
+    if sec._network(key) is not None:
+        ids += [r[0] for r in db.execute('SELECT DISTINCT uuid FROM events WHERE ip = ? ORDER BY ts DESC LIMIT 50', (key,))]
+    ids += [r[0] for r in db.execute('SELECT uuid FROM user_visitors WHERE user = ? ORDER BY last DESC', (key,))]
+    seen, out = set(), []
+    for i in ids:
+        d = describe(db, i)
+        if d and d['VISITOR'] not in seen:
+            seen.add(d['VISITOR'])
+            out.append(d)
+    return out
+
+
+def profile(user):
+    db = connect()
+    p = db.execute('SELECT created, last_login, logins, last_place FROM profiles WHERE user = ?', (user,)).fetchone()
+    places = [dict(zip(('COUNTRY', 'REGION', 'CITY', 'ASN', 'NETWORK', 'TZ', 'FIRST', 'LAST', 'COUNT'), r)) for r in db.execute(
+        'SELECT country, region, city, asn, as_org, tz, first, last, count FROM profile_places WHERE user = ? ORDER BY last DESC', (user,))]
+    visitors = [r[0] for r in db.execute('SELECT uuid FROM user_visitors WHERE user = ? ORDER BY last DESC', (user,))]
+    logins = [dict(json.loads(d or '{}'), TS=ts, IP=ip) for ts, ip, d in db.execute(
+        "SELECT e.ts, e.ip, e.data FROM events e JOIN user_visitors u ON u.uuid = e.uuid AND u.user = ? "
+        "WHERE e.kind = 'login' ORDER BY e.ts DESC LIMIT 30", (user,))]
+    return {'USER': user, 'CREATED': p[0] if p else 0, 'LAST_LOGIN': p[1] if p else 0, 'LOGINS': p[2] if p else 0,
+            'LAST_PLACE': json.loads(p[3] or '{}') if p else {}, 'PLACES': places, 'VISITORS': visitors, 'RECENT': logins}
+
+
+def purge():
+    """Guests never linked to an account and not seen for KEEP_DAYS go, with all they left; events
+    older than 400 days go for everyone. Returns how many visitors went."""
+    keep = max(7, int(conf().get('KEEP_DAYS') or 180))
+    now = int(time.time())
+    db = connect()
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        old = [r[0] for r in db.execute('SELECT uuid FROM visitors WHERE linked_user IS NULL AND last_seen < ?', (now - keep * 86400,))]
+        for i in range(0, len(old), 500):
+            part = old[i:i + 500]
+            q = ','.join('?' * len(part))
+            for table in ('cookies', 'fingerprints', 'locations', 'events'):
+                db.execute('DELETE FROM %s WHERE uuid IN (%s)' % (table, q), part)
+            db.execute('DELETE FROM visitors WHERE uuid IN (%s) OR merged_into IN (%s)' % (q, q), part + part)
+        db.execute('DELETE FROM events WHERE ts < ?', (now - 400 * 86400,))
+        db.execute('COMMIT')
+    except Exception:
+        db.execute('ROLLBACK')
+        raise
+    return len(old)
+
+
+def summary(days=7):
+    db = connect()
+    since = int(time.time()) - days * 86400
+    one = lambda sql, a=(): db.execute(sql, a).fetchone()[0]
+    flags = {}
+    for (risk,) in db.execute('SELECT risk FROM visitors WHERE last_seen >= ? AND merged_into IS NULL', (since,)):
+        for f in json.loads(risk or '{}').get('flags') or []:
+            flags[f] = flags.get(f, 0) + 1
+    return {'DAYS': days, 'VISITORS': one('SELECT COUNT(*) FROM visitors WHERE last_seen >= ? AND merged_into IS NULL', (since,)),
+            'GUESTS': one("SELECT COUNT(*) FROM visitors WHERE last_seen >= ? AND merged_into IS NULL AND role = 'guest'", (since,)),
+            'LINKED': one('SELECT COUNT(*) FROM visitors WHERE last_seen >= ? AND linked_user IS NOT NULL', (since,)),
+            'RELINKED': one('SELECT COUNT(*) FROM visitors WHERE merged_into IS NOT NULL AND last_seen >= ?', (since,)),
+            'LOGINS': one("SELECT COUNT(*) FROM events WHERE kind = 'login' AND ts >= ?", (since,)),
+            'STEPUPS': one("SELECT COUNT(*) FROM events WHERE kind = 'login' AND ts >= ? AND data LIKE '%\"reasons\": [\"%'", (since,)),
+            'FLAGS': flags, 'SITES': sorted(sites()), 'CONF': {k: v for k, v in conf().items()}}
+
+
+# ------------------------------------------------------------------ the local service for websites
+
+def serve():
+    """127.0.0.1:PORT, behind nginx (v-add-web-footprint):
+      GET  /.well-known/hestia-footprint/fp.js     the page's script
+      POST /.well-known/hestia-footprint/collect   what the script sends (sets the cookie)
+      POST /footprint/visit | /footprint/stitch    for the website's own server, with its token
+    nginx passes X-Real-IP and X-Footprint-Site; only requests from this machine are answered."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = 'hestia-footprint'
+        sys_version = ''
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body=b'', kind='application/json', cookie=''):
+            self.send_response(code)
+            if body:
+                self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            if cookie:
+                self.send_header('Set-Cookie', '%s=%s; Max-Age=%d; Path=/; Secure; HttpOnly; SameSite=Lax' % (COOKIE, cookie, COOKIE_DAYS * 86400))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def _cookie(self):
+            m = re.search(r'(?:^|;\s*)%s=([0-9a-f.]+)' % COOKIE, self.headers.get('Cookie') or '')
+            return m.group(1) if m else ''
+
+        def _site(self):
+            site = (self.headers.get('X-Footprint-Site') or '').lower()
+            return site if site in sites() else None
+
+        def _body(self):
+            n = int(self.headers.get('Content-Length') or 0)
+            if n <= 0 or n > MAX_BODY:
+                raise Fail(sec.E_INVALID, 'body size')
+            return json.loads(self.rfile.read(n).decode('utf-8', 'replace'))
+
+        def do_GET(self):
+            if self.client_address[0] not in ('127.0.0.1', '::1'):
+                return self._send(403)
+            if self.path.split('?')[0] == '/.well-known/hestia-footprint/fp.js' and self._site():
+                try:
+                    with open(JS_PATH, 'rb') as f:
+                        return self._send(200, f.read(), 'text/javascript; charset=utf-8')
+                except OSError:
+                    return self._send(404)
+            return self._send(404)
+
+        def do_POST(self):
+            if self.client_address[0] not in ('127.0.0.1', '::1'):
+                return self._send(403)
+            path = self.path.split('?')[0]
+            try:
+                if path == '/.well-known/hestia-footprint/collect':
+                    site = self._site()
+                    if not site or not conf().get('ON') == 'yes':
+                        return self._send(404)
+                    ip = self.headers.get('X-Real-IP') or self.client_address[0]
+                    r = telemetry(site, self._cookie(), ip, self._body(), ua=self.headers.get('User-Agent') or '',
+                                  cf_country=self.headers.get('CF-IPCountry') or '', gpc=self.headers.get('Sec-GPC') == '1')
+                    return self._send(204, cookie=r['COOKIE'])
+                if path in ('/footprint/visit', '/footprint/stitch'):
+                    site = site_of_token(self.headers.get('X-Footprint-Token') or '')
+                    if not site:
+                        return self._send(401, b'{"error":"token"}')
+                    b = self._body()
+                    if path == '/footprint/visit':
+                        r = visit(site, _clip(b.get('ip'), 64), _clip(b.get('cookie'), 80), _clip(b.get('route')), _clip(b.get('referrer')),
+                                  _clip(b.get('ua')), _clip(b.get('lang'), 120), _clip(b.get('cf_country'), 2), _clip(b.get('ja3'), 64),
+                                  _clip(b.get('ja4'), 64), bool(b.get('gpc')))
+                    else:
+                        r = stitch(site, _clip(b.get('user'), 64), _clip(b.get('role'), 20), _clip(b.get('cookie'), 80),
+                                   _clip(b.get('ip'), 64), _clip(b.get('ua')))
+                    return self._send(200, json.dumps(r).encode())
+            except (Fail, ValueError, KeyError, TypeError) as e:
+                return self._send(400, json.dumps({'error': str(e)[:200]}).encode())
+            except Exception as e:
+                return self._send(500, json.dumps({'error': type(e).__name__}).encode())
+            return self._send(404)
+
+    port = int(conf().get('PORT') or 8792)
+    ThreadingHTTPServer.daemon_threads = True
+    ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
+
+
+# ------------------------------------------------------------------ websites (nginx)
+
+INCLUDE = 'hestia_footprint'
+NGINX_TEXT = '''# v-add-web-footprint: visitor footprints (hcp_footprint) for this website
+location ^~ /.well-known/hestia-footprint/ {
+    access_log off;
+    client_max_body_size 16k;
+    proxy_pass http://127.0.0.1:%(port)s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Footprint-Site "%(domain)s";
+    proxy_set_header CF-IPCountry $http_cf_ipcountry;
+    proxy_set_header Sec-GPC $http_sec_gpc;
+}
+'''
+
+
+def _web_conf_dir(user, domain):
+    return os.path.join('/home', user, 'conf', 'web', domain)
+
+
+def web_add(user, domain):
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', user) or not re.fullmatch(r'[a-z0-9.-]{1,253}', domain):
+        raise Fail(sec.E_INVALID, 'user or domain')
+    if not os.path.exists(os.path.join(HESTIA, 'data', 'users', user, 'web.conf')) or \
+            "DOMAIN='%s'" % domain not in open(os.path.join(HESTIA, 'data', 'users', user, 'web.conf'), encoding='utf-8').read():
+        raise Fail(sec.E_NOTEXIST, '%s is not a web domain of %s' % (domain, user))
+    s = sites()
+    entry = s.get(domain) or {'TOKEN': secrets.token_hex(24)}
+    entry['USER'] = user
+    s[domain] = entry
+    save_sites(s)
+    folder = _web_conf_dir(user, domain)
+    text = NGINX_TEXT % {'port': int(conf().get('PORT') or 8792), 'domain': domain}
+    for name in ('nginx.conf_' + INCLUDE, 'nginx.ssl.conf_' + INCLUDE):
+        with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
+            f.write(text)
+    return entry['TOKEN']
+
+
+def web_delete(user, domain):
+    s = sites()
+    s.pop(domain, None)
+    save_sites(s)
+    for name in ('nginx.conf_' + INCLUDE, 'nginx.ssl.conf_' + INCLUDE):
+        try:
+            os.remove(os.path.join(_web_conf_dir(user, domain), name))
+        except OSError:
+            pass
+
+
+if __name__ == '__main__':
+    import sys
+    if sys.argv[1:2] == ['serve']:
+        serve()

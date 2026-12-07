@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: list an account's security profile
+# options: USER [json]
+#
+# example: v-list-user-security-profile alice
+#
+# This function prints what visitor footprints (v-change-sys-footprint) learned of an account
+# from its logins: the places and networks it signs in from (the baseline a new one is checked
+# against), the visitors (browsers) linked to it, and the last logins with what each asked for.
+import datetime
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    if not args:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-list-user-security-profile USER [json]')
+    data = fp.profile(args[0])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(data, indent=1))
+    else:
+        t = lambda ts: datetime.datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M') if ts else '-'
+        print('%s: %d logins, last %s' % (data['USER'], data['LOGINS'], t(data['LAST_LOGIN'])))
+        for p in data['PLACES']:
+            print('  %-40s %-10s %-30s %3d  %s..%s' % (', '.join(x for x in (p['CITY'], p['REGION'], p['COUNTRY']) if x)[:40], p['ASN'],
+                                                     (p['NETWORK'] or '')[:30], p['COUNT'], t(p['FIRST']), t(p['LAST'])))
+        for l in data['RECENT'][:10]:
+            print('  login %s from %s%s' % (t(l['TS']), l['IP'], ('  step up: ' + '; '.join(l.get('reasons') or [])) if l.get('reasons') and not l.get('first') else ''))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

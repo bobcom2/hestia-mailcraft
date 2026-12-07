@@ -110,6 +110,9 @@ STEPS = [
     ('23-login-resend-inside.py', 'web/templates/pages/login/login_2.php', 'form="twofa-resend"',
      ['web/templates/pages/login/login_2.php'],
      'the "Send a new code" button inside the login box', '08-login-2fa-email.py'),
+    ('24-footprint.py', 'web/inc/main.php', 'hcp_footprint.php',
+     ['web/inc/main.php', 'web/login/index.php'],
+     'visitor footprints: the guest visitor id and its linking to the account at login', '08-login-2fa-email.py'),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -1020,6 +1023,38 @@ def security_dashboard():
         once('secdash' + done.stdout, "the security dashboard's own address could not be put back: " + (done.stdout + done.stderr).strip()[:200])
 
 
+def footprint():
+    """Visitor footprints (v-change-sys-footprint): its local service for websites started again
+    when the settings say it is on and it is gone or stopped, and, once a day, guests never linked
+    to an account and not seen for KEEP_DAYS cleared away."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-footprint')
+    conf = os.path.join(HESTIA, 'conf', 'footprint.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-footprint.service']).returncode != 0:
+        if STATUS:
+            say('MISSING  the visitor footprints service (hestia-footprint.service) is not running')
+            return
+        done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started the visitor footprints service (hestia-footprint.service) again')
+        else:
+            once('footprint' + done.stdout, 'visitor footprints could not be started: ' + (done.stdout + done.stderr).strip()[:200])
+    stamp = '/var/lib/hestia-footprint/purged'
+    if STATUS or (os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 86400):
+        return
+    try:
+        sys.path.insert(0, os.path.join(HERE, 'lib'))
+        import hcp_footprint
+        gone = hcp_footprint.purge()
+        with open(stamp, 'w') as f:
+            f.write(str(gone))
+        if gone:
+            say('visitor footprints: %d old guests cleared away' % gone)
+    except Exception as e:
+        once('footprint-purge' + type(e).__name__, 'visitor footprints could not clear old guests: %s' % str(e)[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -1068,7 +1103,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, footprint, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: record a request in a visitor's footprint (the guest middleware)
+# options: SITE IP [COOKIE] [ROUTE] [REFERRER] [USER_AGENT] [LANGUAGE] [CF_COUNTRY] [JA3] [JA4] [GPC]
+#
+# example: v-add-footprint-visit panel 203.0.113.9 '' /login/
+#
+# This function finds the visitor a request belongs to by its cookie (hcp_fp), or makes a new
+# guest visitor (a visitor id and a new cookie), and adds the request and, when new, the network
+# layer of its address (GeoLite2 place and network, hosting/VPN network, security history). It
+# prints {VISITOR, COOKIE (a cookie to set, or ""), ROLE} as json. Used by the panel on every
+# session without a signed-in user (v-change-sys-footprint).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 11
+    if not a[0] or fp.sec._network(a[1]) is None:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-footprint-visit SITE IP [COOKIE] [ROUTE] [REFERRER] [USER_AGENT] [LANGUAGE] [CF_COUNTRY] [JA3] [JA4] [GPC]')
+    if fp.conf().get('ON') != 'yes':
+        raise fp.Fail(fp.sec.E_NOTEXIST, 'visitor footprints are off (v-change-sys-footprint)')
+    print(json.dumps(fp.visit(a[0][:120], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10] == 'yes')))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

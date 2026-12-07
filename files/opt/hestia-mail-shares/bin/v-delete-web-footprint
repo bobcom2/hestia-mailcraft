@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+# info: take visitor footprints away from a website
+# options: USER DOMAIN
+#
+# example: v-delete-web-footprint alice example.com
+#
+# This function removes the website's nginx part of visitor footprints and its token; what was
+# recorded stays (v-list-footprint).
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) < 3:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-delete-web-footprint USER DOMAIN')
+    fp.web_delete(sys.argv[1], sys.argv[2].lower())
+    if subprocess.run(['nginx', '-t'], capture_output=True).returncode == 0:
+        subprocess.run(['systemctl', 'reload', 'nginx'], check=False)
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
