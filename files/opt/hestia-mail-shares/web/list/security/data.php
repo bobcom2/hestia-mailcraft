@@ -193,6 +193,29 @@ if ($view === "me") {
 if ($view === "patterns") {
 	sd_out(sd_json("v-list-security-patterns " . $days . " json"));
 }
+// visitor footprints (v-change-sys-footprint): the Visitors view, and one visitor or account
+if ($view === "visitors") {
+	if (!is_file("/usr/local/hestia/bin/v-list-footprint")) {
+		sd_out(["ON" => "missing"]);
+	}
+	sd_out(sd_json("v-list-footprint dashboard " . $days . " json"));
+}
+if ($view === "visitor") {
+	$key = $arg;
+	$is_id = (bool) preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $key);
+	$is_user = !$is_id && preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $key) && !filter_var($key, FILTER_VALIDATE_IP) &&
+		!in_array($key, ["summary", "recent", "profiles", "dashboard"], true);
+	if (!$is_id && !$is_user && sd_address($key) === "") {
+		sd_out(["error" => "Look up a visitor id, an address or an account name."], 400);
+	}
+	$found = sd_json("v-list-footprint " . quoteshellarg($key) . " json");
+	sd_out([
+		"KEY" => $key,
+		"KIND" => $is_id ? "visitor" : ($is_user ? "user" : "address"),
+		"VISITORS" => $found,
+		"PROFILE" => $is_user ? sd_json("v-list-user-security-profile " . quoteshellarg($key) . " json") : null,
+	]);
+}
 if ($view === "bans") {
 	sd_out(sd_json("v-list-crowdsec-decisions '' json"));
 }

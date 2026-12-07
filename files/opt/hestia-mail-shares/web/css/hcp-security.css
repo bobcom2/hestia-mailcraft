@@ -345,6 +345,24 @@ tr.pick:hover td, tr.pick:focus-visible td { background: var(--accent-wash); }
 @media (max-width: 1100px) { .grid.two.us-wrap { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { .map.us .us-pulse circle, .map.us .cbsa.flash, .live i { animation: none; } .map.us .us-view.easing { transition: none; } }
 
+/* Visitors: visitor footprints */
+.vi-flags { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 10px; }
+.vi-tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 4px 16px 12px; }
+.vi-tools .seg { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.vi-tools .btn[aria-pressed="true"] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
+.vi-tools .btn .n { color: var(--ink-3); font-variant-numeric: tabular-nums; margin-left: 2px; }
+.vi-q { flex: 1 1 260px; min-width: 0; padding: 8px 11px; border: 1px solid var(--field); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; }
+.vi-table { max-height: 640px; overflow: auto; }
+.vi-table thead th { position: sticky; top: 0; z-index: 1; }
+.vi-notes { white-space: normal; }
+.vi-notes .pill { margin: 1px 0; }
+.vi-back { margin-top: 4px; }
+.vi-notelist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.vi-notelist li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.vi-hash { color: var(--ink-2); line-height: 1.7; }
+.vi-small { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.vi-small td { vertical-align: top; }
+
 /* the parts the panel's Security tab also shows: patterns, bans, allowlist, lists, status */
 .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 h2.part { margin-top: 34px; font-size: 1.06rem; font-weight: 650; }

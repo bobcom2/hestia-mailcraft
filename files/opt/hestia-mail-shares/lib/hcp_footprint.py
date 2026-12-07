@@ -657,6 +657,68 @@ def profile(user):
             'LAST_PLACE': json.loads(p[3] or '{}') if p else {}, 'PLACES': places, 'VISITORS': visitors, 'RECENT': logins}
 
 
+def recent(days=7, limit=300):
+    """The visitors seen in the last DAYS days, newest first, each with its latest network and
+    browser layers: for the security dashboard's Visitors view."""
+    db = connect()
+    since = int(time.time()) - int(days) * 86400
+    out = []
+    for vid, created, last, site, role, user, gpc, risk in db.execute(
+            'SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors '
+            'WHERE last_seen >= ? AND merged_into IS NULL ORDER BY last_seen DESC LIMIT ?', (since, int(limit))).fetchall():
+        net = _last_net(db, vid) or {}
+        b = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'browser' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+        browser = json.loads(b[0] or '{}') if b else {}
+        gps = db.execute("SELECT 1 FROM locations WHERE uuid = ? AND tier = 'gps' LIMIT 1", (vid,)).fetchone()
+        n = lambda sql: db.execute(sql, (vid,)).fetchone()[0]
+        ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+        try:
+            r = json.loads(risk or '{}')
+        except ValueError:
+            r = {}
+        out.append({'VISITOR': vid, 'CREATED': created, 'LAST_SEEN': last, 'SITE': site or '', 'ROLE': role or 'guest',
+                    'USER': user or '', 'GPC': 'yes' if gpc else 'no', 'FLAGS': r.get('flags') or [],
+                    'IP': net.get('ip', ''), 'COUNTRY': net.get('country', ''), 'REGION': net.get('region', ''),
+                    'CITY': net.get('city', ''), 'METRO': net.get('metro', ''), 'ASN': net.get('asn', ''),
+                    'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
+                    'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
+                    'UA': (ua[0] if ua else '')[:160],
+                    'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?'),
+                    'COOKIES': n('SELECT COUNT(*) FROM cookies WHERE uuid = ?'),
+                    'FINGERPRINTS': n('SELECT COUNT(DISTINCT hash) FROM fingerprints WHERE uuid = ?'),
+                    'ADDRESSES': n("SELECT COUNT(DISTINCT ip) FROM locations WHERE uuid = ? AND tier = 'ip'")})
+    return out
+
+
+def profiles():
+    """Every account's security profile in short: logins, places, browsers, the last login."""
+    db = connect()
+    out = []
+    for user, created, last, logins, place in db.execute(
+            'SELECT user, created, last_login, logins, last_place FROM profiles ORDER BY last_login DESC').fetchall():
+        p = json.loads(place or '{}')
+        steps = 0
+        for (d,) in db.execute("SELECT e.data FROM events e JOIN user_visitors u ON u.uuid = e.uuid AND u.user = ? "
+                               "WHERE e.kind = 'login'", (user,)):
+            d = json.loads(d or '{}')
+            if d.get('user') == user and d.get('reasons') and not d.get('first'):
+                steps += 1
+        out.append({'USER': user, 'CREATED': created, 'LAST_LOGIN': last, 'LOGINS': logins,
+                    'PLACES': db.execute('SELECT COUNT(*) FROM profile_places WHERE user = ?', (user,)).fetchone()[0],
+                    'COUNTRIES': [r[0] for r in db.execute("SELECT DISTINCT country FROM profile_places WHERE user = ? AND country != ''", (user,))],
+                    'VISITORS': db.execute('SELECT COUNT(*) FROM user_visitors WHERE user = ?', (user,)).fetchone()[0],
+                    'STEPUPS': steps, 'LAST_IP': p.get('ip', ''),
+                    'LAST_PLACE': ', '.join(x for x in (p.get('city'), p.get('region'), p.get('country')) if x),
+                    'LAST_NETWORK': p.get('as_org') or p.get('asn') or ''})
+    return out
+
+
+def dashboard(days=7):
+    """The Visitors view in one answer."""
+    on = conf().get('ON') == 'yes'
+    return {'ON': 'yes' if on else 'no', 'SUMMARY': summary(days), 'VISITORS': recent(days), 'PROFILES': profiles()}
+
+
 def purge():
     """Guests never linked to an account and not seen for KEEP_DAYS go, with all they left; events
     older than 400 days go for everyone. Returns how many visitors went."""

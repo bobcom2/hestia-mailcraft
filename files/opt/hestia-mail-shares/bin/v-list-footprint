@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: list visitor footprints
-# options: [KEY|summary] [DAYS] [json]
+# options: [KEY|summary|recent|profiles|dashboard] [DAYS] [json]
 #
 # example: v-list-footprint 203.0.113.9
 # example: v-list-footprint alice json
@@ -10,7 +10,9 @@
 # or a user name (every visitor linked to that account): its cookies, fingerprints, location
 # layers (network, browser, gps), risk notes and requests. Without KEY (or with summary): how many
 # visitors, guests, visitors linked to an account and linked back after losing their cookie, logins
-# and step ups, and the risk notes, in the last DAYS days (7).
+# and step ups, and the risk notes, in the last DAYS days (7). recent: the visitors seen in the
+# last DAYS days with their latest layers; profiles: every account's security profile in short;
+# dashboard: all three, for the security dashboard's Visitors view.
 import datetime
 import json
 import os
@@ -24,12 +26,19 @@ try:
     args = [x for x in sys.argv[1:] if x != 'json']
     as_json = 'json' in sys.argv[1:]
     key = args[0] if args else 'summary'
+    days = max(1, min(400, int(args[1]) if len(args) > 1 and args[1].isdigit() else 7))
     if key == 'summary':
-        days = int(args[1]) if len(args) > 1 and args[1].isdigit() else 7
-        data = fp.summary(max(1, min(400, days)))
+        data = fp.summary(days)
+    elif key == 'recent':
+        data = fp.recent(days)
+    elif key == 'profiles':
+        data = fp.profiles()
+    elif key == 'dashboard':
+        data = fp.dashboard(days)
+        as_json = True
     else:
         data = fp.find(key)
-    if as_json:
+    if as_json or key in ('recent', 'profiles'):
         print(json.dumps(data, indent=1))
     elif key == 'summary':
         for k, v in data.items():

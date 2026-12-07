@@ -584,8 +584,10 @@ visits the panel and links it to the account at login (`lib/hcp_footprint.py`, S
 - Guests never linked to an account go after KEEP_DAYS (180); reapply step `footprint` does that
   daily and keeps the service running.
 
-`v-list-footprint [ADDRESS|USER|VISITOR|summary]` and `v-list-user-security-profile USER` show what
-was kept. A website (or web app) can use it too: `v-add-web-footprint USER DOMAIN` passes
+`v-list-footprint [ADDRESS|USER|VISITOR|summary|recent|profiles|dashboard]` and
+`v-list-user-security-profile USER` show what was kept, and the security dashboard's **Visitors** page
+lists the visitors (filter by guests, signed in or risk notes), each account's known places and
+logins, and opens one visitor's location layers, fingerprints, risk notes and requests. A website (or web app) can use it too: `v-add-web-footprint USER DOMAIN` passes
 `/.well-known/hestia-footprint/` to the local service `hestia-footprint.service` (127.0.0.1:8792)
 and prints a token. The page loads `/.well-known/hestia-footprint/fp.js`; the site's own server calls
 `POST /footprint/visit` and, after a login or sign-up, `POST /footprint/stitch` with the token in

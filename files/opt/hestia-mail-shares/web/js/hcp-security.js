@@ -579,8 +579,124 @@
 		setTimeout(tick, LIVE_EVERY);
 	}
 
+
+	/* ---- Visitors: visitor footprints (v-change-sys-footprint) ---- */
+	const FLAG = {
+		tz_mismatch: ["warn", "Time zone doesn't fit the place"],
+		impossible_travel: ["bad", "Impossible travel"],
+		hosting_network: ["warn", "Hosting or VPN network"],
+		known_attacker: ["bad", "Known attacker"],
+		country_disagrees: ["warn", "Countries disagree"],
+		gps_far_from_ip: ["warn", "GPS far from the address"],
+		relinked: ["off", "Linked back"],
+	};
+	const flagPill = (f) => pill((FLAG[f] || ["off"])[0], (FLAG[f] || ["off"])[0] === "off" ? "ok" : "warn", (FLAG[f] || [0, f])[1]);
+	const placeOf = (v) => [v.CITY, v.REGION, v.COUNTRY && country(v.COUNTRY)].filter(Boolean).join(", ");
+	const stamp = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+	const browserOf = (ua) => {
+		if (!ua) return "";
+		const b = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /curl|wget|python|go-http|bot|spider|crawl/i.test(ua) ? "Script or bot" : "Other";
+		const o = /Windows/.test(ua) ? "Windows" : /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+		return [b, o].filter(Boolean).join(" on ");
+	};
+	const vLink = (id, text) => `<a class="mono" href="#visitors/${encodeURIComponent(id)}">${esc(text || id.slice(0, 8))}</a>`;
+	const uLink = (u) => `<a href="#visitors/${encodeURIComponent(u)}">${esc(u)}</a>`;
+	async function visitorsView(arg) {
+		const mine = state.token;
+		if (arg) return visitorDetail(arg, mine);
+		main.innerHTML = `<p class="lede" id="vi-lede">Reading the footprints…</p><div class="grid">${block("<h2>Visitors</h2>", wait(true))}</div>`;
+		const d = await get("visitors");
+		if (mine !== state.token) return;
+		if (d.ON !== "yes") {
+			main.innerHTML = `<p class="empty"><b>Visitor footprints are ${d.ON === "missing" ? "not installed" : "off"}.</b>Turn them on on the server with <span class="mono">v-change-sys-footprint on</span>: every visitor of the panel without a session then gets a visitor id, and a login links it to the account.</p>`;
+			return;
+		}
+		const s = d.SUMMARY, list = d.VISITORS, flags = Object.entries(s.FLAGS || {});
+		const filters = [["all", "All", list.length], ["guest", "Guests", list.filter((v) => !v.USER).length], ["user", "Signed in", list.filter((v) => v.USER).length], ["flagged", "With risk notes", list.filter((v) => v.FLAGS.some((f) => f !== "relinked")).length]];
+		main.innerHTML = `<p class="lede">In ${period()}, <b>${plural(s.VISITORS, "visitor", "visitors")}</b>: ${plural(s.GUESTS, "guest", "guests")} and ${plural(s.LINKED, "visitor", "visitors")} linked to an account. <b>${plural(s.RELINKED, "visitor", "visitors")}</b> came back without the cookie and ${s.RELINKED === 1 ? "was" : "were"} linked back by the fingerprint. <b>${plural(s.LOGINS, "login", "logins")}</b>, ${plural(s.STEPUPS, "of them asked", "of them asked")} for a step up.</p>
+			${flags.length ? `<p class="vi-flags">${flags.map(([f, n]) => `${flagPill(f)} <b>${num(n)}</b>`).join(" ")}</p>` : ""}
+			<div class="grid">${block(`<h2>Visitors</h2><p>newest first, ${list.length >= 300 ? "the last 300" : "all of them"}</p>`, `
+				<div class="vi-tools"><div class="seg" role="group" aria-label="Show">${filters.map((f, i) => `<button type="button" class="btn" data-f="${f[0]}" aria-pressed="${i === 0}">${f[1]} <span class="n">${num(f[2])}</span></button>`).join("")}</div>
+				<label class="sr" for="vi-q">Filter</label><input id="vi-q" class="vi-q" type="search" placeholder="Filter by address, place, network, account…"></div>
+				<div class="body flush" id="vi-rows"></div>`)}</div>
+			<div class="grid">${block(`<h2>Accounts</h2><p>the places each account signs in from: a new one asks for a step up</p>`, `<div class="body flush">${d.PROFILES.length ? `<div class="scroll"><table><thead><tr><th>Account</th><th class="num">Logins</th><th class="num">Places</th><th class="num">Browsers</th><th class="num">Step ups</th><th>Last login</th></tr></thead><tbody>${d.PROFILES.map((p) => `<tr><td>${uLink(p.USER)}<span class="sub">${esc(p.COUNTRIES.map(country).join(", "))}</span></td><td class="num">${num(p.LOGINS)}</td><td class="num">${num(p.PLACES)}</td><td class="num">${num(p.VISITORS)}</td><td class="num">${p.STEPUPS ? pill("warn", "warn", String(p.STEPUPS)) : "0"}</td><td class="when">${esc(stamp(p.LAST_LOGIN))}<span class="sub">${esc([p.LAST_PLACE, p.LAST_IP].filter(Boolean).join(" · "))}</span></td></tr>`).join("")}</tbody></table></div>` : `<p class="empty"><b>No logins yet.</b>An account gets its profile at its first login after footprints were turned on.</p>`}</div>`)}</div>`;
+		let mode = "all";
+		const draw = () => {
+			const q = $("#vi-q").value.trim().toLowerCase();
+			const rows = list.filter((v) => (mode === "all" || (mode === "guest" && !v.USER) || (mode === "user" && v.USER) || (mode === "flagged" && v.FLAGS.some((f) => f !== "relinked")))
+				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, browserOf(v.UA)].join(" ").toLowerCase().includes(q)));
+			$("#vi-rows").innerHTML = rows.length ? `<div class="scroll vi-table"><table><thead><tr><th>Last seen</th><th>Visitor</th><th>Where from</th><th>Browser</th><th>Risk notes</th><th class="num">Requests</th></tr></thead><tbody>${rows.map((v) => `<tr>
+				<td class="when">${esc(stamp(v.LAST_SEEN))}<span class="sub">first ${esc(day(v.CREATED))}</span></td>
+				<td>${v.USER ? `${uLink(v.USER)} <span class="sub">${vLink(v.VISITOR)} · ${esc(v.ROLE)}</span>` : `${vLink(v.VISITOR)} <span class="sub">guest${v.SITE && v.SITE !== "panel" ? " · " + esc(v.SITE) : ""}</span>`}</td>
+				<td>${v.IP ? ipLink(v.IP) : ""}<span class="sub">${esc([placeOf(v), v.NETWORK].filter(Boolean).join(" · ").slice(0, 70))}</span></td>
+				<td>${esc(browserOf(v.UA)) || '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span></td>
+				<td class="vi-notes">${v.FLAGS.map(flagPill).join(" ")}</td>
+				<td class="num">${num(v.REQUESTS)}${v.ADDRESSES > 1 ? `<span class="sub">${num(v.ADDRESSES)} addresses</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+				: `<p class="empty"><b>${list.length ? "No visitor matches." : "No visitors yet."}</b>${list.length ? "Change the filter above." : `Nobody without a session opened the panel in ${period()}.`}</p>`;
+		};
+		$(".vi-tools .seg").onclick = (e) => {
+			const b = e.target.closest("[data-f]");
+			if (!b) return;
+			mode = b.dataset.f;
+			document.querySelectorAll(".vi-tools [data-f]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+			draw();
+		};
+		$("#vi-q").oninput = draw;
+		draw();
+	}
+	async function visitorDetail(key, mine) {
+		main.innerHTML = `<p><a href="#visitors">← All visitors</a></p><div class="grid">${block(`<h2>${esc(key)}</h2>`, wait(true))}</div>`;
+		const d = await get("visitor", key);
+		if (mine !== state.token) return;
+		const back = `<p class="vi-back"><a href="#visitors">← All visitors</a></p>`;
+		const vs = d.VISITORS || [];
+		let html = back;
+		if (d.PROFILE && d.PROFILE.LOGINS) {
+			const p = d.PROFILE;
+			html += `<div class="grid">${block(`<div class="who"><h2>${esc(p.USER)}</h2>${pill("good", "ok", "Account")}</div><p>security profile</p>`, `<div class="body"><dl class="facts">
+				<div><dt>Logins</dt><dd>${num(p.LOGINS)}</dd></div><div><dt>Last login</dt><dd>${esc(stamp(p.LAST_LOGIN))}</dd></div><div><dt>From</dt><dd>${esc([p.LAST_PLACE.city, p.LAST_PLACE.region, p.LAST_PLACE.country].filter(Boolean).join(", ") || "Unknown")}</dd></div><div><dt>Browsers</dt><dd>${num(p.VISITORS.length)}</dd></div></dl>
+				<h3 class="sub-h" style="margin-top:18px">Known places</h3></div>
+				<div class="body flush"><div class="scroll"><table><thead><tr><th>Place</th><th>Network</th><th>Time zone</th><th class="num">Logins</th><th>First</th><th>Last</th></tr></thead><tbody>${p.PLACES.map((x) => `<tr><td>${esc([x.CITY, x.REGION, country(x.COUNTRY)].filter(Boolean).join(", "))}</td><td>${esc(x.NETWORK || "")}<span class="sub mono">${esc(x.ASN || "")}</span></td><td>${esc(x.TZ || "")}</td><td class="num">${num(x.COUNT)}</td><td class="when">${esc(stamp(x.FIRST))}</td><td class="when">${esc(stamp(x.LAST))}</td></tr>`).join("")}</tbody></table></div></div>
+				<div class="body"><h3 class="sub-h">Last logins</h3></div><div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Address</th><th>What it asked for</th></tr></thead><tbody>${p.RECENT.map((l) => `<tr><td class="when">${esc(stamp(l.TS))}</td><td>${ipLink(l.IP)}</td><td>${l.first ? pill("off", "ok", "First login: the baseline") : (l.reasons || []).length ? `${pill("warn", "warn", "Step up")} <span class="sub">${esc(l.reasons.join("; "))}</span>` : pill("good", "ok", "Known place")}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`;
+		}
+		if (!vs.length && !(d.PROFILE && d.PROFILE.LOGINS)) {
+			main.innerHTML = back + `<p class="empty"><b>Nothing recorded for ${esc(key)}.</b>Footprints only hold visitors of the panel (and of websites given them) since they were turned on.</p>`;
+			return;
+		}
+		html += vs.map((v) => {
+			const notes = (v.RISK.notes || []).slice().reverse();
+			const net = v.LOCATIONS.find((l) => l.tier === "ip") || {};
+			const tier = { ip: ["off", "Network"], browser: ["off", "Browser"], gps: ["good", "GPS"] };
+			const layer = (l) => l.tier === "ip"
+				? `${l.ip ? ipLink(l.ip) : ""} <span class="sub">${esc([[l.city, l.region, l.country && country(l.country)].filter(Boolean).join(", "), l.metro, [l.asn, l.as_org].filter(Boolean).join(" "), l.accuracy_km ? `within ${l.accuracy_km} km` : "", l.hosting ? "hosting/VPN network" : "", l.attacked ? `${l.attacked} alerts in 90 days` : "", l.cf_country ? `Cloudflare: ${l.cf_country}` : ""].filter(Boolean).join(" · "))}</span>`
+				: l.tier === "browser" ? esc([l.tz, l.language, l.languages && l.languages !== l.language ? l.languages : ""].filter(Boolean).join(" · ") || "nothing sent")
+				: esc(`${l.lat}, ${l.lng} · within ${Math.round(l.accuracy_meters)} m`);
+			const note = (n) => {
+				const t = { tz_mismatch: `browser says ${n.browser_tz}, the address is in ${n.ip_place || n.ip_tz} (${n.ip_tz})`, impossible_travel: `${num(n.km)} km in ${n.hours} h, ${n.from} to ${n.to}`, hosting_network: `${n.as_org || ""} ${n.asn || ""}`, known_attacker: `${n.ip}: ${n.alerts} alerts in 90 days`, country_disagrees: `GeoIP ${n.geoip}, Cloudflare ${n.cloudflare}`, gps_far_from_ip: `${num(n.km)} km apart`, relinked: `came back without its cookie, linked back by ${String(n.by || "").replace("+", " and ")}` }[n.kind] || "";
+				return `<li>${flagPill(n.kind)} <span>${esc(t)}</span> <span class="when">${esc(stamp(n.ts))}</span></li>`;
+			};
+			return `<div class="grid">${block(`<div class="who"><h2 class="mono">${esc(v.VISITOR)}</h2>${v.USER ? pill("good", "ok", "Linked to " + v.USER) : pill("off", "off", "Guest")}</div>`, `<div class="body"><dl class="facts">
+				<div><dt>Role</dt><dd>${esc(v.ROLE)}</dd></div>
+				<div><dt>Account</dt><dd>${v.USER ? uLink(v.USER) : "None yet"}</dd></div>
+				<div><dt>First seen</dt><dd>${esc(stamp(v.CREATED))}</dd></div>
+				<div><dt>Last seen</dt><dd>${esc(stamp(v.LAST_SEEN))}</dd></div>
+				<div><dt>Last place</dt><dd>${esc([net.city, net.region, net.country && country(net.country)].filter(Boolean).join(", ") || "Unknown")}</dd></div>
+				<div><dt>Cookies</dt><dd>${num(v.COOKIES.length)}</dd></div>
+				<div><dt>Fingerprints</dt><dd>${num(v.FINGERPRINTS.length)}</dd></div>
+				<div><dt>Global Privacy Control</dt><dd>${v.GPC === "yes" ? "Sent: no fingerprint kept" : "Not sent"}</dd></div></dl>
+				${notes.length ? `<h3 class="sub-h" style="margin-top:18px">Risk notes</h3><ul class="vi-notelist">${notes.map(note).join("")}</ul>` : ""}
+				${v.FINGERPRINTS.length ? `<h3 class="sub-h" style="margin-top:18px">Fingerprints</h3><p class="mono vi-hash">${v.FINGERPRINTS.map((f) => `${esc(f.HASH.slice(0, 16))}… <span class="when">${esc(stamp(f.TS))}</span>`).join("<br>")}</p>` : ""}</div>
+				<div class="grid half" style="margin:0 16px 16px">
+					<div><h3 class="sub-h">Location layers</h3><div class="scroll vi-small"><table><tbody>${v.LOCATIONS.map((l) => `<tr><td class="when">${esc(stamp(l.ts))}</td><td>${pill(tier[l.tier] ? tier[l.tier][0] : "off", "ok", tier[l.tier] ? tier[l.tier][1] : l.tier)}</td><td>${layer(l)}</td></tr>`).join("")}</tbody></table></div></div>
+					<div><h3 class="sub-h">Requests</h3><div class="scroll vi-small"><table><tbody>${v.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td><td>${esc(e.KIND)}${e.SITE && e.SITE !== "panel" ? `<span class="sub">${esc(e.SITE)}</span>` : ""}</td><td class="mono">${esc(e.ROUTE || "")}</td><td>${e.IP ? ipLink(e.IP) : ""}</td></tr>`).join("")}</tbody></table></div></div>
+				</div>`)}</div>`;
+		}).join("");
+		main.innerHTML = html;
+	}
+
 	/* ---- views ---- */
 	const views = {
+		visitors: (arg) => visitorsView(arg),
 		usmap: () => usView(),
 		async overview() {
 			const mine = state.token;
@@ -1111,7 +1227,7 @@
 	};
 
 	/* ---- frame ---- */
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
 	/* views that show what is there now, not a period */
 	const NOW = ["address", "bans", "allowlist", "blocklists", "cloudflare", "status"];
 	let redraw = null;
