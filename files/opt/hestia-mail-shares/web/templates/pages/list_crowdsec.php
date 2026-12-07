@@ -1273,6 +1273,14 @@ function cs_alert_row($a, $ban_action) {
 								<span style="white-space:normal"><i class="fas fa-globe icon-dim"></i><?= tohtml(_("Now:")) ?> <?= tohtml(implode(", ", $cf_pub) ?: "?") ?></span>
 							<?php } ?>
 							<span><i class="fas fa-list icon-dim"></i><?= tohtml(sprintf(_("%d records, %d proxied"), (int) ($z["RECORDS"] ?? 0), (int) ($z["PROXIED"] ?? 0))) ?></span>
+							<?php $cf_rule = cs_str($z["CACHE_RULE"] ?? ""); ?>
+							<?php if ($cf_rule === "yes") { ?>
+								<span title="<?= tohtml(_("A Cloudflare Cache Rule keeps /.well-known/hestia-maintenance.* out of Cloudflare's cache and visitors' browsers, so the maintenance bar on this zone's sites changes at once.")) ?>"><i class="fas fa-bolt icon-green"></i><?= tohtml(_("Cache rule: maintenance notice never cached")) ?></span>
+							<?php } elseif ($cf_rule !== "") { ?>
+								<span class="icon-orange" style="white-space:normal"><i class="fas fa-bolt"></i><?= tohtml(sprintf(_("Cache rule not set: %s"), $cf_rule)) ?></span>
+							<?php } elseif ($cf_status === "active") { ?>
+								<span><i class="fas fa-bolt icon-dim"></i><?= tohtml(_("Cache rule: set on the next copy")) ?></span>
+							<?php } ?>
 							<?php if (cs_str($z["ACTIVATION_NOTE"] ?? "") !== "") { ?><span class="icon-orange" style="white-space:normal"><i class="fas fa-circle-info"></i><?= tohtml(sprintf(_("Cloudflare's check: %s"), cs_str($z["ACTIVATION_NOTE"]))) ?></span><?php } ?>
 							<?php if ((int) ($z["SYNCED"] ?? 0) > 0) { ?><span><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Copied %s"), date("Y-m-d H:i", (int) $z["SYNCED"]))) ?></span><?php } ?>
 							<?php if ($cf_err !== "") { ?><span class="icon-red" style="white-space:normal"><i class="fas fa-triangle-exclamation"></i><?= tohtml($cf_err) ?></span><?php } ?>
