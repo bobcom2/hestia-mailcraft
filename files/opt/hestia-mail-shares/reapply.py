@@ -113,6 +113,9 @@ STEPS = [
     ('24-footprint.py', 'web/inc/main.php', 'hcp_footprint.php',
      ['web/inc/main.php', 'web/login/index.php'],
      'visitor footprints: the guest visitor id and its linking to the account at login', '08-login-2fa-email.py'),
+    ('25-mail-from.py', 'web/inc/mail-wrapper.php', 'data["config"]["FROM_EMAIL"]',
+     ['web/inc/mail-wrapper.php'],
+     "the server's FROM_EMAIL as the sender of mail sent from the command line", None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
