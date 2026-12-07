@@ -2059,20 +2059,43 @@ def _panel_real_port():
         return 0
 
 
+PANEL_COMMENT = 'Panel decoy'
+
+
+def _open_rules(port):
+    """Hestia's firewall rules that let anyone reach this TCP port: (id, comment)."""
+    code, out, _ = _run([os.path.join(HESTIA, 'bin', 'v-list-firewall'), 'json'])
+    try:
+        rules = json.loads(out) if code == 0 else {}
+    except ValueError:
+        rules = {}
+    return [(rid, r.get('COMMENT', '')) for rid, r in rules.items()
+            if r.get('ACTION') == 'ACCEPT' and r.get('PROTOCOL') == 'TCP' and r.get('PORT') == str(port)
+            and r.get('IP') == '0.0.0.0/0' and r.get('SUSPENDED') != 'yes']
+
+
 def panel_rules(conf):
-    """The firewall rule that lets the decoy panel be reached, put right (it is lost when the
-    firewall is built again). conf None or off: taken away."""
+    """The rule in Hestia's firewall that lets the decoy panel be reached (listed on the panel's
+    Firewall page, kept when the firewall is built again). A rule already open on that port is used
+    as it is; on off only the rule made here is taken away. conf None or off: taken away."""
     old = panel_conf()
     for port in {old.get('PORT'), (conf or {}).get('PORT')}:
         if not (port or '').isdigit():
             continue
-        accept = ['-p', 'tcp', '--dport', port, '-m', 'comment', '--comment', 'hestia panel decoy', '-j', 'ACCEPT']
-        has = _iptables('-C', 'INPUT', *accept)[0] == 0
+        # the rule of earlier versions, made outside Hestia's firewall
+        raw = ['-p', 'tcp', '--dport', port, '-m', 'comment', '--comment', 'hestia panel decoy', '-j', 'ACCEPT']
+        while _iptables('-C', 'INPUT', *raw)[0] == 0:
+            _iptables('-D', 'INPUT', *raw)
         want = conf is not None and conf.get('ON') == 'yes' and conf.get('PORT') == port
-        if want and not has:  # (after CrowdSec's own rules: an address banned already is turned away)
-            _iptables('-A', 'INPUT', *accept)
-        elif has and not want:
-            _iptables('-D', 'INPUT', *accept)
+        rules = _open_rules(port)
+        if want and not rules:
+            code, out, err = _run([os.path.join(HESTIA, 'bin', 'v-add-firewall-rule'), 'ACCEPT', '0.0.0.0/0', port, 'TCP', PANEL_COMMENT])
+            if code != 0:
+                raise Fail(E_CONNECT, 'the firewall port could not be opened: %s' % (out + err).strip()[:200])
+        elif not want:
+            for rid, comment in rules:
+                if comment == PANEL_COMMENT:
+                    _run([os.path.join(HESTIA, 'bin', 'v-delete-firewall-rule'), rid])
 
 
 def panel_change(state, port=None, ban=None):
@@ -2161,7 +2184,10 @@ def panel_run(nets=None):
     conf = panel_conf()
     if conf.get('ON') != 'yes':
         return 0, 0
-    panel_rules(conf)
+    try:
+        panel_rules(conf)
+    except Fail:  # the firewall refused this time: what was typed is still recorded, tried again next run
+        pass
     ours = _ours(trusted() if nets is None else nets)
     db = connect()
     db.execute('''CREATE TABLE IF NOT EXISTS panel_decoy (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,

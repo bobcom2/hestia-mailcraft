@@ -144,3 +144,12 @@ body{caret-color:#7fb0f5}
 
 /* Field edges that can be told from the page */
 .form-control,.form-select,.toolbar .form-control,.toolbar .form-select{border-color:#6b7280}
+
+/* Notices and in-form links in the palette, readable on the dark page */
+.alert-info{background-color:#1b2a40;border-color:#2370cd;color:#eceef0}
+.alert-info .fas{color:#1b2a40;background-color:#7fb0f5}
+.alert-danger{background-color:#331a1b;border-color:#f07a7b;color:#eceef0}
+.alert-danger .fas{color:#331a1b;background-color:#f07a7b}
+.alert-success{background-color:#16291a;border-color:#53c556;color:#eceef0}
+.alert-success .fas{color:#16291a;background-color:#53c556}
+.form-link,.form-link:hover{color:#7fb0f5}
