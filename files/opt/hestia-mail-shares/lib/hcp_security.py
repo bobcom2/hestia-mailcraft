@@ -141,6 +141,16 @@ def collect(full=False):
 
 # ------------------------------------------------------------------ the patterns
 
+def metros(ips, db=None):
+    """{ip: {CODE, NAME, KIND}}: the US metro/micro area (Census CBSA) of each address that has
+    one (hcp_cbsa); {} when the boundaries are not there."""
+    try:
+        import hcp_cbsa
+        return hcp_cbsa.lookup(list(ips), db)
+    except Exception:
+        return {}
+
+
 def _short(scenario):
     return scenario.split('/', 1)[-1]
 
@@ -156,9 +166,12 @@ def patterns(days=7):
     for r in rows:
         by_ip[r['ip']].append(r)
 
+    metro = metros(by_ip, db)
+
     def who(ip):
         r = by_ip[ip][-1]
-        return {'IP': ip, 'COUNTRY': r['cn'], 'NETWORK': r['as_name'], 'RANGE': r['range']}
+        return {'IP': ip, 'COUNTRY': r['cn'], 'NETWORK': r['as_name'], 'RANGE': r['range'],
+                'METRO': (metro.get(ip) or {}).get('NAME', '')}
 
     # addresses caught again and again
     repeat = []
@@ -227,6 +240,17 @@ def patterns(days=7):
             cross.append(dict(who(ip), SERVICES=services, ALERTS=len(rs)))
     cross.sort(key=lambda x: -x['ALERTS'])
 
+    # US metro and micro areas (Census CBSA) the US addresses come from
+    areas = collections.defaultdict(lambda: {'ips': set(), 'rows': []})
+    for ip, a in metro.items():
+        g = areas[(a['CODE'], a['NAME'], a['KIND'])]
+        g['ips'].add(ip)
+        g['rows'] += by_ip[ip]
+    metro_rows = sorted(({'CODE': k[0], 'NAME': k[1], 'KIND': k[2], 'ADDRESSES': len(g['ips']), 'ALERTS': len(g['rows']),
+                          'ATTACKS': [a for a, _ in collections.Counter(_short(r['scenario']) for r in g['rows']).most_common(3)]}
+                         for k, g in areas.items()), key=lambda x: (-x['ADDRESSES'], -x['ALERTS'], x['NAME']))
+    us = {ip for ip, rs in by_ip.items() if rs[-1]['cn'] == 'US'}
+
     per_day, per_hour = collections.Counter(), collections.Counter()
     for r in rows:
         local = time.localtime(r['ts'])
@@ -241,6 +265,8 @@ def patterns(days=7):
         'REPEAT': repeat[:50], 'RANGES': ranges[:30], 'PROVIDERS': providers[:30], 'CAMPAIGNS': campaigns[:30],
         'USERNAMES': dict(users.most_common(20)), 'PATHS': dict(paths.most_common(20)), 'SITES': dict(sites.most_common(20)),
         'DECOY': decoy_patterns(days), 'WEBDECOY': web_patterns(days), 'BAIT': bait_patterns(days), 'TRIPWIRE': trip_patterns(days), 'PANELDECOY': panel_patterns(days), 'MAILTRAP': mail_patterns(days), 'AUTO': repeat_patterns(), 'CLOUDFLARE': cloudflare_patterns(days),
+        'METROS': metro_rows[:30], 'METRO_COUNT': len(metro_rows), 'US_ADDRESSES': len(us),
+        'US_PLACED': len(us & set(metro)),
         'CROSS': cross[:30], 'PER_DAY': dict(sorted(per_day.items())), 'PER_HOUR': {str(h): per_hour.get(h, 0) for h in range(24)},
     }
 

@@ -238,8 +238,17 @@ def geo(days=7):
         rows.sort(key=lambda r: (-r['EVENTS'], r['NAME']))
         return rows
     countries, networks = table(0), table(1)
-    return {'DAYS': days, 'EVENTS': len(es), 'ADDRESSES': len(place), 'COUNTRIES': countries[:60],
-            'COUNTRY_COUNT': len(countries), 'NETWORKS': networks[:60], 'NETWORK_COUNT': len(networks)}
+    # US metro and micro areas (Census CBSA); addresses outside the US, or placed too vaguely, are left out
+    metro = sec.metros(place, db)
+    us = {ip for ip, p in place.items() if p[0] == 'US'}
+    for ip in us | set(metro):
+        a = metro.get(ip)
+        place[ip] = place[ip] + ((('%s (%s)' % (a['NAME'], a['KIND'])) if a else ''),)
+    es = [e for e in es if len(place[e['IP']]) > 2 and place[e['IP']][2]]
+    metros = table(2) if es else []
+    return {'DAYS': days, 'EVENTS': sum(c['EVENTS'] for c in countries), 'ADDRESSES': len(place), 'COUNTRIES': countries[:60],
+            'COUNTRY_COUNT': len(countries), 'NETWORKS': networks[:60], 'NETWORK_COUNT': len(networks),
+            'METROS': metros[:60], 'METRO_COUNT': len(metros), 'US_ADDRESSES': len(us), 'US_PLACED': len(us & set(metro))}
 
 
 def address(ip):
@@ -251,6 +260,7 @@ def address(ip):
     db = _db()
     es = events(db, 0, ip=ip)
     cn, network = _place(db, {ip})[ip]
+    metro = sec.metros([ip], db).get(ip) or {}
     rng = next((r['range'] for r in _all(db, "SELECT range FROM alerts WHERE ip = ? AND range != '' LIMIT 1", (ip,))), '')
     standing = _standing().get(ip)
     bans = []
@@ -262,7 +272,7 @@ def address(ip):
     state = {1: 'standing', 2: 'never made', 4: 'lifted', 0: 'ran out'}
     kinds = collections.Counter(e['KIND'] for e in es)
     ours = sec._ours(sec.trusted())(ip)
-    return {'IP': ip, 'COUNTRY': cn, 'NETWORK': network, 'RANGE': rng, 'OURS': 'yes' if ours else 'no',
+    return {'IP': ip, 'COUNTRY': cn, 'NETWORK': network, 'RANGE': rng, 'METRO': metro, 'OURS': 'yes' if ours else 'no',
             'BANNED': 'yes' if standing else 'no',
             'BAN': {'REASON': REASONS.get(standing[0], standing[0]), 'ORIGIN': standing[1], 'LEFT': standing[2]} if standing else {},
             'BANS': [{'TIME': time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)), 'REASON': REASONS.get(reason, reason),
@@ -270,7 +280,7 @@ def address(ip):
             'EVENTS': len(es), 'FIRST': es[-1]['TS'] if es else 0, 'LAST': es[0]['TS'] if es else 0,
             'KINDS': {dict(KINDS)[k]: n for k, n in kinds.most_common()},
             'SITES': dict(collections.Counter(e['SITE'] for e in es if e['SITE']).most_common(12)),
-            'LIST': [_stamp(e) for e in es[:400]], 'GEO': geo(ip)}
+            'LIST': [_stamp(e) for e in es[:400]], 'GEO': ip_geo(ip)}
 
 
 def _hostname(ip, wait=2.0):
@@ -291,7 +301,7 @@ def _hostname(ip, wait=2.0):
     return name if re.fullmatch(r'[A-Za-z0-9._-]{1,253}', name) else ''
 
 
-def geo(ip):
+def ip_geo(ip):
     """What the GeoIP databases CrowdSec keeps (GeoLite2 City and ASN) say about an address, the
     way echoip (ifconfig.co) shows it: place, time zone, network and name. '' for what is not known."""
     import ipaddress
@@ -495,6 +505,90 @@ def world(days=7):
             'COUNTRIES': len({p['COUNTRY'] for p in points if p['COUNTRY']}),
             'SERVER': dict(zip(('X', 'Y'), _xy(server[0], server[1])), CITY=server[2], COUNTRY=server[3]) if server else {},
             'POINTS': top}
+
+
+def usmap():
+    """The shapes of the US map: metro and micro areas (Census CBSA) and the states, projected
+    the way the Census Bureau's national map is (built once, hcp_cbsa)."""
+    import hcp_cbsa
+    m = hcp_cbsa.build_map()
+    if not m:
+        raise sec.Fail(sec.E_NOTEXIST, 'The Census metro area boundaries are not fetched yet: run v-update-security-history --cbsa')
+    return m
+
+
+def us(days=7):
+    """The live US map: for every metro/micro area attacks came from, how many, from how many
+    addresses, the newest, what caught them; the addresses as dots; the newest events."""
+    import hcp_cbsa
+    days = max(1, int(days))
+    now = int(time.time())
+    since = now - days * 86400
+    db = _db()
+    es = events(db, since)
+    place = _place(db, {e['IP'] for e in es})
+    us_ips = {ip for ip, p in place.items() if p[0] == 'US'}
+    metro = sec.metros(us_ips, db)
+    standing = _standing()
+    areas = {}
+    dots = {}
+    feed = []
+    for e in es:
+        ip = e['IP']
+        a = metro.get(ip)
+        if not a:
+            continue
+        g = areas.get(a['CODE'])
+        if g is None:
+            g = areas[a['CODE']] = {'CODE': a['CODE'], 'NAME': a['NAME'], 'KIND': a['KIND'], 'EVENTS': 0, 'ips': collections.Counter(),
+                                    'kinds': collections.Counter(), 'nets': collections.Counter(), 'LAST': 0, 'RECENT': 0}
+        g['EVENTS'] += 1
+        g['ips'][ip] += 1
+        g['kinds'][group_of(e['KIND'])] += 1
+        g['LAST'] = max(g['LAST'], e['TS'])
+        if e['TS'] >= now - 900:
+            g['RECENT'] += 1
+        if place[ip][1]:
+            g['nets'][place[ip][1]] += 1
+        if len(feed) < 40:
+            f = _stamp(e)
+            f['AREA'], f['CODE'], f['NETWORK'] = a['NAME'], a['CODE'], place[ip][1]
+            feed.append(f)
+    for ip in {ip for g in areas.values() for ip in g['ips']}:
+        p = hcp_cbsa._point(ip)
+        if p:
+            key = (round(p[0], 2), round(p[1], 2))
+            d = dots.setdefault(key, {'ips': set(), 'code': metro[ip]['CODE'], 'name': metro[ip]['NAME']})
+            d['ips'].add(ip)
+    out_areas = []
+    for g in areas.values():
+        ips = g.pop('ips')
+        kinds, nets = g.pop('kinds'), g.pop('nets')
+        g.update({'ADDRESSES': len(ips), 'BANNED': len([i for i in ips if i in standing]),
+                  'CROWDSEC': kinds['crowdsec'], 'CLOUDFLARE': kinds['cloudflare'], 'DECOYS': kinds['decoys'],
+                  'NETWORKS': [n for n, _ in nets.most_common(3)],
+                  'IPS': [{'IP': i, 'EVENTS': n, 'BANNED': 'yes' if i in standing else 'no', 'NETWORK': place[i][1]}
+                          for i, n in ips.most_common(15)],
+                  'AGO': now - g['LAST']})
+        out_areas.append(g)
+    out_areas.sort(key=lambda g: (-g['EVENTS'], g['NAME']))
+    out_dots = []
+    for (lat, lon), d in dots.items():
+        x, y = hcp_cbsa.project_point(lat, lon, d['name'])
+        out_dots.append({'X': x, 'Y': y, 'N': len(d['ips']), 'CODE': d['code']})
+    server = _server_spot()
+    srv = {}
+    if server and server[3] == 'US':
+        a = hcp_cbsa.area_at(server[0], server[1]) or {}
+        x, y = hcp_cbsa.project_point(server[0], server[1], a.get('NAME', ''))
+        srv = {'X': x, 'Y': y, 'CITY': server[2], 'AREA': a.get('NAME', '')}
+    return {'DAYS': days, 'NOW': now, 'EVENTS': sum(g['EVENTS'] for g in out_areas), 'AREAS': out_areas,
+            'DOTS': out_dots[:1500], 'FEED': feed, 'SERVER': srv, 'US_ADDRESSES': len(us_ips), 'US_PLACED': len(metro),
+            'US_EVENTS': len([e for e in es if e['IP'] in us_ips]), 'RECENT': sum(g['RECENT'] for g in out_areas)}
+
+
+def group_of(kind):
+    return 'decoys' if kind in DECOYS else kind
 
 
 # ---- the dashboard on an address of its own (v-change-sys-security-dashboard) ----

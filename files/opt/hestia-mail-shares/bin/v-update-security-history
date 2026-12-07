@@ -50,6 +50,25 @@ try:
     if sec.bl_direct() or any(n.startswith('hcpbl-') for n in sec._ipsets()):
         # the very large blocklists' firewall rules (lost when the firewall is built again)
         subprocess.run(['/usr/local/hestia/bin/v-update-crowdsec-blocklists', '--firewall'], timeout=3600)
+    # US metro/micro areas (Census CBSA): the boundaries fetched once and refreshed twice a year,
+    # the addresses of the last week placed in them (each once; the dashboard only reads)
+    metro = ''
+    try:
+        import hcp_cbsa
+        metro = hcp_cbsa.update(force='--cbsa' in sys.argv[1:])
+        db = sec.connect()
+        week = sec.time.time() - 7 * 86400
+        ips = [r[0] for r in db.execute('SELECT DISTINCT ip FROM alerts WHERE ts >= ?', (week,))]
+        try:
+            ips += [r[0] for r in db.execute('SELECT DISTINCT ip FROM cf_events WHERE ts >= ?', (week,))]
+        except sec.sqlite3.Error:
+            pass
+        hcp_cbsa.lookup(ips, db)
+        hcp_cbsa.build_map()   # the dashboard's US map (once per boundary vintage)
+    except Exception as e:  # never in the way of the rest
+        metro = 'CBSA: %s' % str(e)[:200]
+    if metro and (sys.stdout.isatty() or '--full' in sys.argv[1:] or '--cbsa' in sys.argv[1:]):
+        print(metro)
     if sys.stdout.isatty() or '--full' in sys.argv[1:]:
         print('%d new alerts kept' % new)
         if sec.decoy_conf().get('PORT'):

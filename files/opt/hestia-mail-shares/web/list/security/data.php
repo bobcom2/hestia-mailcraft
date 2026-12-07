@@ -223,7 +223,12 @@ if ($view === "cloudflare") {
 	unset($cf["ACCOUNT_ID"]);
 	sd_out(["SETTINGS" => $cf, "ZONES" => sd_json("v-list-cloudflare-zones '' json")]);
 }
-if (in_array($view, ["overview", "timeline", "geo", "world"], true)) {
+if ($view === "usmap") {
+	// the shapes of the US metro area map: the same until the Census boundaries change
+	header("Cache-Control: private, max-age=86400");
+	sd_out(sd_json("v-list-security-dashboard usmap"));
+}
+if (in_array($view, ["overview", "timeline", "geo", "world", "us"], true)) {
 	$cmd = $view . " " . $days;
 } elseif ($view === "address") {
 	if (sd_address($arg) === "") {

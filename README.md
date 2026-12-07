@@ -506,12 +506,13 @@ firewall events and the decoys as one stream:
   the threat map, the latest events, the bans standing by reason, and the traps.
 - **Over time**: attacks and bans per day, a weekday-by-hour grid, what each source caught.
 - **Where from**: the threat map (every place attacks came from, all sources, any period), and
-  countries and networks with the addresses banned now.
+  countries, networks and US metro areas with the addresses banned now.
+- **US metro map**: a live map of the United States by metro and micro area (see below).
 - **Websites**: what was aimed at one website: what was tried, the paths asked for, who.
 - **Look up an address**: everything on record for one address, with ban, lift and allowlist.
 - **Traps**: each decoy's switch.
 
-`v-list-security-dashboard overview|timeline|geo|world [DAYS] | address IP | sites | site DOMAIN [DAYS]`
+`v-list-security-dashboard overview|timeline|geo|world|us [DAYS] | usmap | address IP | sites | site DOMAIN [DAYS]`
 prints what the page shows as JSON. With the dashboard installed, the panel's Security tab is the
 short version for administrators: no Alerts tab, and Patterns as a summary with a link to the
 dashboard (`?full=1` shows the full detail there as before).
@@ -532,6 +533,25 @@ the rest. Panel step `20-front-address.py` lets the panel take the visitor's rea
 web server (proven with a secret in `data/security-dashboard.panel` that only the two can read), so a
 password guesser at that address is banned like one at the panel's own port.
 
+
+#### US metro areas (Census CBSA)
+
+US attacking addresses are placed in the US Census Bureau's Core-Based Statistical Areas (metro and
+micro areas such as "Dallas-Fort Worth-Arlington, TX") by the latitude and longitude CrowdSec's
+GeoLite2-City gives them. Only addresses placed within 100 km get one; "somewhere in the US" does
+not. `lib/hcp_cbsa.py` fetches the Census cartographic boundary file (`cb_YEAR_us_cbsa_500k.zip`,
+newest vintage, looked for again every 180 days) into `/var/lib/hestia-security/cbsa.json`, and the
+5-minute `v-update-security-history` places the week's addresses once (table `metro` of the history;
+`--cbsa` fetches the boundaries again now). The metro area shows on the address lookup, under Where
+from, and in `v-list-security-patterns` (`METROS`, and `METRO` on each repeat offender).
+
+**US metro map** draws them the way the Census Bureau's national metro area wall map does: Albers
+equal-area, Alaska, Hawaii and Puerto Rico in boxes below, every metro and micro area with the state
+lines over them (shapes built once per vintage into `cbsa-map.json`, with the states'
+`cb_YEAR_us_state_20m.zip`). Areas attacks came from are shaded by how many; arcs run from the busiest
+to this server, areas hit in the last hour pulse, and the page asks again every 30 seconds while it
+is open. Scroll or pinch to zoom, drag to move; hovering an area shows its numbers, clicking it lists
+its addresses (each a link to the lookup).
 
 ## Moving users to another server
 

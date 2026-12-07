@@ -14,6 +14,8 @@
 #   timeline [DAYS]      events per day (per hour for 2 days or less) by source, the bans made,
 #                        and the hours of the day and week they fall in
 #   geo [DAYS]           where it comes from, by country and by network
+#   us [DAYS]            the live US map: attacks per metro/micro area (Census CBSA)
+#   usmap                the shapes of that map (areas and states, projected)
 #   address IP           everything known about one address: its events, its bans, its sites
 #   sites                the websites of this server
 #   site DOMAIN [DAYS]   what was aimed at one website
@@ -36,17 +38,19 @@ try:
         if not d.isdigit() or not 1 <= int(d) <= 400:
             raise sec.Fail(sec.E_INVALID, 'DAYS is a number from 1 to 400')
         return int(d)
-    if view in ('overview', 'timeline', 'geo', 'world'):
+    if view in ('overview', 'timeline', 'geo', 'world', 'us'):
         data = getattr(dash, view)(days(1))
     elif view == 'address' and len(args) > 1:
         data = dash.address(args[1])
+    elif view == 'usmap':
+        data = dash.usmap()
     elif view == 'sites':
         data = dash.sites()
     elif view == 'site' and len(args) > 1:
         data = dash.site(args[1], days(2))
     else:
-        raise sec.Fail(sec.E_ARGS, 'usage: v-list-security-dashboard overview|timeline|geo|world [DAYS] | address IP | sites | site DOMAIN [DAYS]')
-    print(json.dumps(data, indent=1))
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-security-dashboard overview|timeline|geo|world|us [DAYS] | usmap | address IP | sites | site DOMAIN [DAYS]')
+    print(json.dumps(data, separators=(',', ':')) if view == 'usmap' else json.dumps(data, indent=1))
 except sec.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

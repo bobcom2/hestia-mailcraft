@@ -362,8 +362,224 @@
 		el.innerHTML = `<svg viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${w} ${h}" role="img" aria-label="${esc(`Map: ${[g.CITY, g.COUNTRY_NAME].filter(Boolean).join(", ") || "the address"}`)}"><path class="land" d="${shape.LAND}"/>${ring ? `<circle class="pin-area" cx="${g.X}" cy="${g.Y}" r="${ring.toFixed(1)}"/>` : ""}<circle class="pin-dot" cx="${g.X}" cy="${g.Y}" r="3.2"/></svg>`;
 	}
 
+	/* ---- the live US map: metro and micro areas (Census CBSA), the Census Bureau's own layout ---- */
+	let usShape = null;
+	const usShapes = () => (usShape = usShape || get("usmap").catch((e) => { usShape = null; throw e; }));
+	const HEAT = ["#4a2a10", "#7a3a0e", "#b04c10", "#e2661c", "#ff8f3f", "#ffc27d"];
+	const ago = (s) => (s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`);
+	const LIVE_EVERY = 30000;
+	function usMap(el, shape, opts) {
+		const W = shape.W, H = shape.H;
+		const byCode = {};
+		const paths = shape.AREAS.map((a, i) => { byCode[a.CODE] = a; return `<path class="cbsa ${a.KIND === "Metro" ? "metro" : "micro"}" data-code="${esc(a.CODE)}" d="${a.D}"/>`; }).join("");
+		el.innerHTML = `<div class="us-tools" role="toolbar" aria-label="Map">
+				<button type="button" class="btn" data-z="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn" data-z="out" aria-label="Zoom out" title="Zoom out">−</button><button type="button" class="btn" data-z="home" title="Show all of the US">Reset</button>
+				<label class="us-check"><input type="checkbox" data-o="dots" checked> Addresses</label><label class="us-check"><input type="checkbox" data-o="arcs" checked> Arcs to this server</label><label class="us-check"><input type="checkbox" data-o="quiet"> Hide quiet areas</label>
+			</div>
+			<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Map of the United States by metro and micro area"><defs><pattern id="us-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path class="gridline" d="M20 0H0V20"/></pattern><radialGradient id="us-glow"><stop offset="0" stop-color="#5ee7ff" stop-opacity="0.55"/><stop offset="1" stop-color="#5ee7ff" stop-opacity="0"/></radialGradient></defs>
+				<rect width="100%" height="100%" fill="url(#us-grid)"/>
+				<g class="us-view"><g class="us-states-fill">${shape.STATES.map((s) => `<path d="${s.D}"/>`).join("")}</g>
+				<g class="us-areas">${paths}</g>
+				<g class="us-states">${shape.STATES.map((s) => `<path d="${s.D}"/>`).join("")}</g>
+				<g class="us-insets">${(shape.INSETS || []).map((r) => `<rect x="${r[0]}" y="${r[1]}" width="${r[2]}" height="${r[3]}"/>`).join("")}</g>
+				<g class="us-arcs" aria-hidden="true"></g><g class="us-dots" aria-hidden="true"></g><g class="us-pulse" aria-hidden="true"></g><g class="us-srv" aria-hidden="true"></g></g>
+			</svg>
+			<p class="us-hint">Scroll or pinch to zoom, drag to move, click an area for its addresses.</p>`;
+		const svg = el.querySelector("svg"), view = el.querySelector(".us-view");
+		let k = 1, tx = 0, ty = 0, data = null, selected = "";
+		const apply = () => {
+			view.setAttribute("transform", `translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${k.toFixed(4)})`);
+			el.style.setProperty("--k", k);
+		};
+		const clamp = () => {
+			k = Math.max(1, Math.min(40, k));
+			tx = Math.min(0, Math.max(W - W * k, tx));
+			ty = Math.min(0, Math.max(H - H * k, ty));
+		};
+		const pt = (e) => { const m = svg.getScreenCTM(); return m ? new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()) : { x: W / 2, y: H / 2 }; };
+		const zoomAt = (x, y, f) => { const nk = Math.max(1, Math.min(40, k * f)); tx = x - ((x - tx) * nk) / k; ty = y - ((y - ty) * nk) / k; k = nk; clamp(); apply(); };
+		const zoomTo = (code) => {
+			const p = el.querySelector(`.cbsa[data-code="${CSS.escape(code)}"]`);
+			if (!p) return;
+			const b = p.getBBox();
+			const nk = Math.max(1, Math.min(10, 0.42 * Math.min(W / Math.max(b.width, 4), H / Math.max(b.height, 4))));
+			k = nk; tx = W / 2 - (b.x + b.width / 2) * k; ty = H / 2 - (b.y + b.height / 2) * k; clamp();
+			view.classList.add("easing"); apply(); setTimeout(() => view.classList.remove("easing"), 450);
+		};
+		el.querySelector(".us-tools").onclick = (e) => {
+			const b = e.target.closest("[data-z]");
+			if (!b) return;
+			if (b.dataset.z === "home") { k = 1; tx = ty = 0; view.classList.add("easing"); apply(); setTimeout(() => view.classList.remove("easing"), 450); }
+			else zoomAt(W / 2, H / 2, b.dataset.z === "in" ? 1.6 : 1 / 1.6);
+		};
+		el.querySelector(".us-tools").onchange = (e) => {
+			const o = e.target.dataset.o;
+			if (o === "quiet") el.classList.toggle("quiet", e.target.checked);
+			else if (o) el.classList.toggle("no-" + o, !e.target.checked);
+		};
+		svg.addEventListener("wheel", (e) => { e.preventDefault(); const p = pt(e); zoomAt(p.x, p.y, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0018))); hideTip(); }, { passive: false });
+		/* drag to move, two fingers to zoom */
+		const down = new Map();
+		let moved = 0, pinch = 0;
+		svg.onpointerdown = (e) => { svg.setPointerCapture(e.pointerId); down.set(e.pointerId, pt(e)); moved = 0; if (down.size === 2) { const [a, b] = [...down.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); } };
+		svg.onpointerup = svg.onpointercancel = (e) => { down.delete(e.pointerId); pinch = 0; };
+		svg.addEventListener("pointermove", (e) => {
+			if (!down.has(e.pointerId)) return;
+			const p = pt(e), last = down.get(e.pointerId);
+			if (down.size === 2) {
+				down.set(e.pointerId, p);
+				const [a, b] = [...down.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+				if (pinch) zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, d / pinch);
+				pinch = d; moved = 99; return;
+			}
+			const dx = p.x - last.x, dy = p.y - last.y;
+			moved += Math.abs(dx) + Math.abs(dy);
+			if (moved > 3) { tx += dx; ty += dy; clamp(); apply(); el.classList.add("dragging"); hideTip(); }
+			/* the point under the finger stays put: measure from where the view now is */
+			down.set(e.pointerId, pt(e));
+		});
+		svg.addEventListener("pointerup", () => setTimeout(() => el.classList.remove("dragging"), 0));
+		svg.ondblclick = (e) => { const p = pt(e); zoomAt(p.x, p.y, 2.2); };
+		const areaTip = (a, shp) => `<b>${esc(shp.NAME)}</b><span>${esc(shp.KIND)} area · CBSA ${esc(shp.CODE)}</span>`
+			+ (a ? `<span>${plural(a.EVENTS, "attack", "attacks")} from ${plural(a.ADDRESSES, "address", "addresses")}${a.BANNED ? `, ${num(a.BANNED)} banned now` : ""}</span>`
+				+ SERIES.filter((x) => a[x[0].toUpperCase()]).map((x) => `<span><i style="--c:var(${x[2]})"></i>${x[1]}<em>${num(a[x[0].toUpperCase()])}</em></span>`).join("")
+				+ (a.NETWORKS.length ? `<span>${esc(a.NETWORKS.join(", ").slice(0, 60))}</span>` : "") + `<span>last ${ago(a.AGO)}</span>` : `<span>nothing in ${period()}</span>`);
+		svg.addEventListener("pointermove", (e) => {
+			if (down.size || e.pointerType !== "mouse") return;
+			const p = e.target.closest(".cbsa");
+			el.querySelectorAll(".cbsa.hover").forEach((x) => x !== p && x.classList.remove("hover"));
+			if (!p) return hideTip();
+			p.classList.add("hover");
+			const code = p.dataset.code;
+			showTip(areaTip(data && data.byCode[code], byCode[code]), e.clientX, e.clientY);
+		});
+		svg.addEventListener("pointerleave", () => { hideTip(); el.querySelectorAll(".cbsa.hover").forEach((x) => x.classList.remove("hover")); });
+		svg.addEventListener("click", (e) => {
+			if (moved > 3) return;
+			const p = e.target.closest(".cbsa");
+			select(p ? p.dataset.code : "");
+		});
+		const select = (code, zoom) => {
+			selected = code;
+			el.querySelectorAll(".cbsa.sel").forEach((x) => x.classList.remove("sel"));
+			if (code) { const p = el.querySelector(`.cbsa[data-code="${CSS.escape(code)}"]`); if (p) { p.classList.add("sel"); p.parentNode.appendChild(p); } }
+			if (zoom && code) zoomTo(code);
+			opts.onSelect(code, data && data.byCode[code], byCode[code]);
+		};
+		/* new data: colours, dots, arcs, pulses; what is new since the last look flashes */
+		const update = (u, fresh) => {
+			const prev = data;
+			data = { ...u, byCode: Object.fromEntries(u.AREAS.map((a) => [a.CODE, a])) };
+			const max = Math.max(1, ...u.AREAS.map((a) => a.EVENTS));
+			el.querySelectorAll(".cbsa").forEach((p) => {
+				const a = data.byCode[p.dataset.code];
+				if (!a) { p.classList.remove("hit"); p.style.removeProperty("--f"); return; }
+				const lvl = Math.min(HEAT.length - 1, Math.floor((Math.log(1 + a.EVENTS) / Math.log(1 + max)) * (HEAT.length - 0.01)));
+				p.classList.add("hit");
+				p.style.setProperty("--f", HEAT[lvl]);
+				const before = prev && prev.byCode[p.dataset.code];
+				if (fresh && (!before || a.EVENTS > before.EVENTS)) { p.classList.remove("flash"); void p.getBBox(); p.classList.add("flash"); }
+			});
+			el.querySelector(".us-dots").innerHTML = u.DOTS.map((d) => `<circle cx="${d.X}" cy="${d.Y}" r="${Math.min(3, 0.9 + Math.sqrt(d.N) * 0.5).toFixed(2)}"/>`).join("");
+			const s = u.SERVER && typeof u.SERVER.X === "number" ? u.SERVER : null;
+			const top = u.AREAS.slice(0, 30).map((a) => ({ a, shp: byCode[a.CODE] })).filter((x) => x.shp);
+			const arc = (p) => { const d = Math.hypot(s.X - p.X, s.Y - p.Y); return d > 3 ? `M${p.X} ${p.Y}Q${((p.X + s.X) / 2).toFixed(1)} ${((p.Y + s.Y) / 2 - d * 0.28).toFixed(1)} ${s.X} ${s.Y}` : ""; };
+			const css = (a) => `var(${SERIES.find((x) => x[0] === lead(a))[2]})`;
+			el.querySelector(".us-arcs").innerHTML = s ? top.map((x, n) => { const d = arc(x.shp); return d ? `<path class="trail" style="--c:${css(x.a)}" d="${d}"/>${n < 14 || x.a.RECENT ? `<path class="shot" pathLength="1" style="--c:${css(x.a)};animation-delay:${(n * 0.41) % 4.8}s;${x.a.RECENT ? "animation-duration:2.4s" : ""}" d="${d}"/>` : ""}` : ""; }).join("") : "";
+			el.querySelector(".us-pulse").innerHTML = u.AREAS.filter((a) => a.AGO < 3600 && byCode[a.CODE]).map((a) => `<circle class="ping${a.AGO < 900 ? " hot" : ""}" cx="${byCode[a.CODE].X}" cy="${byCode[a.CODE].Y}" r="3"/>`).join("");
+			el.querySelector(".us-srv").innerHTML = s ? `<g transform="translate(${s.X} ${s.Y})"><circle r="12" fill="url(#us-glow)"/><circle class="srv-ring" r="4"/><circle class="srv-dot" r="2.4"/></g>` : "";
+			if (selected) opts.onSelect(selected, data.byCode[selected], byCode[selected]);
+		};
+		apply();
+		if (mapSeen) mapSeen.disconnect();
+		mapSeen = "IntersectionObserver" in window ? new IntersectionObserver((seen) => el.classList.toggle("resting", !seen[seen.length - 1].isIntersecting)) : null;
+		if (mapSeen) mapSeen.observe(el);
+		return { update, select, byCode };
+	}
+	async function usView() {
+		const mine = state.token;
+		main.innerHTML = `<p class="lede" id="us-lede">Reading the history…</p>
+			<div class="grid two us-wrap">
+				${block(`<h2>US metro areas</h2><p>live, ${period()}</p><span class="end live" id="us-live"><i></i>Live</span>`, `<div class="map radar us" id="us-map">${wait(true)}</div>`, `<div class="legend" id="us-key"></div>`)}
+				${block(`<h2 id="us-side-h">Newest</h2><p id="us-side-p">attacks from US metro areas</p>`, `<div class="body flush us-side" id="us-side">${wait()}</div>`)}
+			</div>
+			<div class="grid">${block(`<h2>Areas</h2><p>click a row to find it on the map</p>`, `<div class="body flush" id="us-rows">${wait()}</div>`)}</div>`;
+		let shape, u;
+		try { [shape, u] = await Promise.all([usShapes(), get("us")]); } catch (err) {
+			if (mine === state.token) $("#us-map").innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`;
+			return;
+		}
+		if (mine !== state.token) return;
+		let feedRows = u.FEED;
+		const side = (code, a, shp) => {
+			const box = $("#us-side");
+			if (!box) return;
+			if (!code || !shp) {
+				$("#us-side-h").textContent = "Newest";
+				$("#us-side-p").textContent = "attacks from US metro areas";
+				/* the same thing from the same address one after the other: one line, how many times */
+				const runs = [];
+				for (const e of feedRows) { const r = runs[runs.length - 1]; if (r && r.IP === e.IP && r.WHAT === e.WHAT) r.N++; else runs.push({ ...e, N: 1 }); }
+				box.innerHTML = runs.length ? `<ol class="us-feed">${runs.map((e) => `<li><span class="when">${esc(e.TIME.slice(11))}</span><span><span class="kind"><i style="--c:${colour(e.KIND)}"></i>${esc(e.WHAT)}</span>${e.N > 1 ? ` <b>×${e.N}</b>` : ""} from ${ipLink(e.IP)}<button type="button" class="linkish" data-area="${esc(e.CODE)}">${esc(e.AREA)}</button></span></li>`).join("")}</ol>`
+					: `<p class="empty"><b>Quiet.</b>No attack from a US metro area in ${period()}.</p>`;
+				return;
+			}
+			$("#us-side-h").textContent = shp.NAME;
+			$("#us-side-p").textContent = `${shp.KIND} area · CBSA ${shp.CODE}`;
+			box.innerHTML = `<div class="us-area">${a ? `<dl class="facts"><div><dt>Attacks</dt><dd>${num(a.EVENTS)}</dd></div><div><dt>Addresses</dt><dd>${num(a.ADDRESSES)}</dd></div><div><dt>Banned now</dt><dd>${num(a.BANNED)}</dd></div><div><dt>Last</dt><dd>${ago(a.AGO)}</dd></div></dl>
+				<div class="legend">${SERIES.filter((x) => a[x[0].toUpperCase()]).map((x) => `<span><i style="--c:var(${x[2]})"></i>${x[1]} <b>${num(a[x[0].toUpperCase()])}</b></span>`).join("")}</div>
+				<table><thead><tr><th>Address</th><th class="num">Attacks</th><th></th></tr></thead><tbody>${a.IPS.map((r) => `<tr><td>${ipLink(r.IP)}<span class="sub">${esc((r.NETWORK || "").slice(0, 40))}</span></td><td class="num">${num(r.EVENTS)}</td><td>${r.BANNED === "yes" ? pill("bad", "ban", "Banned") : ""}</td></tr>`).join("")}</tbody></table>
+				${a.ADDRESSES > a.IPS.length ? `<p class="muted" style="margin:8px 16px">and ${plural(a.ADDRESSES - a.IPS.length, "more address", "more addresses")}</p>` : ""}`
+				: `<p class="empty"><b>Nothing here.</b>No attack came from this area in ${period()}.</p>`}
+				<p style="margin:12px 16px"><button type="button" class="btn" id="us-back">Back to the newest attacks</button></p></div>`;
+			$("#us-back").onclick = () => m.select("");
+		};
+		const rows = (u) => {
+			$("#us-rows").innerHTML = u.AREAS.length ? `<div class="scroll map-table"><table><thead><tr><th>Area</th><th class="num">Attacks</th><th class="num">Addresses</th><th class="num">Banned now</th><th>Last</th></tr></thead><tbody>${u.AREAS.map((a) => `<tr class="pick" data-area="${esc(a.CODE)}" tabindex="0"><td>${esc(a.NAME)}<span class="sub">${esc(a.KIND)}${a.NETWORKS.length ? " · " + esc(a.NETWORKS[0].slice(0, 40)) : ""}</span></td><td class="num">${num(a.EVENTS)}</td><td class="num">${num(a.ADDRESSES)}</td><td class="num">${num(a.BANNED)}</td><td class="when">${ago(a.AGO)}</td></tr>`).join("")}</tbody></table></div>`
+				: `<p class="empty"><b>None placed.</b>${u.US_ADDRESSES ? "The US addresses in this period have a GeoIP position too vague for a metro area." : `No US addresses in ${period()}.`}</p>`;
+		};
+		const lede = (u) => {
+			$("#us-lede").innerHTML = u.EVENTS
+				? `In ${period()}, <b>${plural(u.EVENTS, "attack", "attacks")}</b> came from <b>${plural(u.AREAS.length, "metro or micro area", "metro and micro areas")}</b> (${num(u.US_PLACED)} of ${plural(u.US_ADDRESSES, "US address", "US addresses")} placed)${u.RECENT ? `, <b>${num(u.RECENT)}</b> in the last 15 minutes` : ""}. A place is where an address is registered, often a data centre.`
+				: `No attack from a US metro area in ${period()}.`;
+			const sum = (k) => u.AREAS.reduce((s, a) => s + a[k], 0);
+			$("#us-key").innerHTML = `<span><i class="heat-key"></i>Fewer to more attacks</span>` + SERIES.map((x) => `<span><i style="--c:var(${x[2]})"></i>${x[1]} <b>${num(sum(x[0].toUpperCase()))}</b></span>`).join("")
+				+ `<span><i class="metro-key"></i>Metro area</span><span><i class="micro-key"></i>Micro area</span>` + (u.SERVER && u.SERVER.CITY ? `<span><i class="srv-key"></i>This server, ${esc(u.SERVER.CITY)}</span>` : "");
+			$("#us-live").title = "Updated " + new Date().toLocaleTimeString("en");
+		};
+		const m = usMap($("#us-map"), shape, { onSelect: side });
+		m.update(u, false);
+		lede(u);
+		rows(u);
+		side("", null, null);
+		const pick = (e) => {
+			const r = e.target.closest("[data-area]");
+			if (r) { m.select(r.dataset.area, true); $("#us-map").scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+		};
+		$("#us-rows").onclick = $("#us-side").onclick = pick;
+		$("#us-rows").onkeydown = (e) => { const r = e.target.closest("tr[data-area]"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); r.click(); } };
+		/* live: ask again every 30 s while this view is open and the tab is seen */
+		const tick = async () => {
+			if (mine !== state.token) return;
+			if (!document.hidden) {
+				try {
+					const n = await get("us");
+					if (mine !== state.token) return;
+					feedRows = n.FEED;
+					m.update(n, true);
+					lede(n);
+					rows(n);
+					$("#us-live").classList.remove("stale");
+				} catch (err) { if ($("#us-live")) $("#us-live").classList.add("stale"); }
+			}
+			setTimeout(tick, LIVE_EVERY);
+		};
+		setTimeout(tick, LIVE_EVERY);
+	}
+
 	/* ---- views ---- */
 	const views = {
+		usmap: () => usView(),
 		async overview() {
 			const mine = state.token;
 			main.innerHTML = `<p class="lede" id="lede">Reading the history…</p><div class="grid">${block("<h2>Activity</h2>", wait(true))}</div>`;
@@ -453,9 +669,15 @@
 				<div class="grid half" id="geo">
 					${block(`<h2>Countries</h2><p>top ${g.COUNTRIES.length}</p>`, `<div class="body flush">${table(g.COUNTRIES, "Country", (n) => `${esc(country(n))} <span class="mono" style="color:var(--ink-3)">${esc(n === "unknown" ? "" : n)}</span>`)}</div>`, key)}
 					${block(`<h2>Networks</h2><p>top ${g.NETWORKS.length}: the provider an address belongs to</p>`, `<div class="body flush">${table(g.NETWORKS, "Network", (n) => esc(n === "unknown" ? "Unknown" : n))}</div>`, key)}
+				</div>
+				<div class="grid" id="geo-metro">
+					${block(`<h2>US metro areas</h2><a class="end" href="#usmap">Live map</a><p>${(g.METROS || []).length ? `top ${(g.METROS || []).length} of ${num(g.METRO_COUNT)} · ` : ""}${num(g.US_PLACED || 0)} of ${plural(g.US_ADDRESSES || 0, "US address", "US addresses")} placed, from their GeoIP position and the Census Bureau's metro and micro areas (CBSA)</p>`,
+						`<div class="body flush">${(g.METROS || []).length ? table((g.METROS || []), "Metro area", (n) => esc(n)) : `<p class="empty"><b>None placed.</b>${g.US_ADDRESSES ? "Their GeoIP position is too vague (wider than 100 km) or the Census boundaries are not fetched yet." : `No US addresses in ${period()}.`}</p>`}</div>`, key)}
 				</div>`;
 			$("#geo").onpointermove = (e) => { const c = e.target.closest("[data-tip]"); c ? showTip(esc(c.dataset.tip), e.clientX, e.clientY) : hideTip(); };
 			$("#geo").onpointerleave = hideTip;
+			$("#geo-metro").onpointermove = $("#geo").onpointermove;
+			$("#geo-metro").onpointerleave = hideTip;
 			fillMap(mine);
 		},
 
@@ -517,7 +739,7 @@
 			if (mine !== state.token) return;
 			const day = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 			const marks = (a.BANNED === "yes" ? pill("bad", "ban", "Banned") : pill("off", "off", "Not banned")) + (a.OURS === "yes" ? " " + pill("good", "ok", "One of yours") : "");
-			const facts = [["Country", country(a.COUNTRY)], ["Network", a.NETWORK || "Unknown"], ["Range", a.RANGE || "Unknown"], ["Attacks recorded", num(a.EVENTS)], ["First seen", day(a.FIRST)], ["Last seen", day(a.LAST)]];
+			const facts = [["Country", country(a.COUNTRY)], ...(a.METRO && a.METRO.NAME ? [["US metro area", `${a.METRO.NAME} (${a.METRO.KIND})`]] : []), ["Network", a.NETWORK || "Unknown"], ["Range", a.RANGE || "Unknown"], ["Attacks recorded", num(a.EVENTS)], ["First seen", day(a.FIRST)], ["Last seen", day(a.LAST)]];
 			if (a.BANNED === "yes") facts.push(["Banned for", a.BAN.REASON || a.BAN.ORIGIN], ["Ban runs out in", /^8[67]\d{3}h/.test(a.BAN.LEFT) ? "never (for good)" : a.BAN.LEFT.replace(/(\d+h)(\d+m).*/, "$1 $2")]);
 			const doing = a.BANNED === "yes"
 				? `<button class="btn" data-act="lift">Lift the ban</button><button class="btn" data-act="allow">Lift and never ban again</button>`
@@ -882,7 +1104,7 @@
 	};
 
 	/* ---- frame ---- */
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
 	/* views that show what is there now, not a period */
 	const NOW = ["address", "bans", "allowlist", "blocklists", "cloudflare", "status"];
 	let redraw = null;

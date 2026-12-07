@@ -289,6 +289,62 @@ select.btn { padding-right: 8px; border-color: var(--field); }
 .map.resting .shot, .map.resting .srv-ring { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) { .map .shot { display: none; } .map .srv-ring { animation: none; opacity: 0.5; transform: scale(2); } }
 
+/* the live US map: metro and micro areas (Census CBSA), on the same radar screen */
+.map.us { position: relative; overflow: hidden; margin: 4px 12px 0; touch-action: none; }
+.map.us svg { min-width: 0; cursor: grab; user-select: none; }
+.map.us.dragging svg { cursor: grabbing; }
+.map.us .us-view.easing { transition: transform 0.4s ease; }
+.map.us .us-states-fill path { fill: #0a171d; stroke: none; }
+.map.us .cbsa { stroke: #1d3c46; stroke-width: 0.35; vector-effect: non-scaling-stroke; transition: fill 0.6s; }
+.map.us .cbsa.metro { fill: #12303a; }
+.map.us .cbsa.micro { fill: #0f2329; }
+.map.us .cbsa.hit { fill: var(--f); stroke: #ffb46b; stroke-opacity: 0.45; }
+.map.us.quiet .cbsa:not(.hit) { fill: transparent; stroke-opacity: 0.25; }
+.map.us .cbsa.hover { stroke: #e9fbff; stroke-width: 1.1; stroke-opacity: 1; }
+.map.us .cbsa.sel { stroke: #5ee7ff; stroke-width: 1.8; stroke-opacity: 1; }
+.map.us .cbsa.flash { animation: us-flash 1.6s ease-out 2; }
+@keyframes us-flash { 0% { fill: #fff3d6; } 100% { fill: var(--f); } }
+.map.us .us-states path { fill: none; stroke: #2a8696; stroke-width: 0.7; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map.us .us-insets rect { fill: none; stroke: #2a8696; stroke-opacity: 0.5; stroke-dasharray: 3 3; stroke-width: 0.6; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map.us .us-dots circle { fill: #ffe2b8; fill-opacity: 0.85; stroke: #2a1505; stroke-width: 0.3; vector-effect: non-scaling-stroke; pointer-events: none; transform-box: fill-box; transform-origin: center; transform: scale(calc(1 / var(--k, 1))); }
+.map.us .us-arcs path { vector-effect: non-scaling-stroke; pointer-events: none; }
+.map.us .us-arcs .trail { opacity: 0.22; }
+.map.us .us-pulse circle { fill: none; stroke: #ffb46b; stroke-width: 1; vector-effect: non-scaling-stroke; transform-box: fill-box; transform-origin: center; animation: map-ring 3s ease-out infinite; pointer-events: none; }
+.map.us .us-pulse .hot { stroke: #ff5d3d; stroke-width: 1.6; animation-duration: 1.4s; }
+.map.us .us-srv { pointer-events: none; }
+.map.us .us-srv g > * { transform-box: fill-box; }
+.map.us.no-dots .us-dots, .map.us.no-arcs .us-arcs { display: none; }
+.map.us.resting .shot, .map.us.resting .srv-ring, .map.us.resting .us-pulse circle { animation-play-state: paused; }
+.us-tools { display: flex; margin: 8px 8px 6px; flex-wrap: wrap; gap: 6px; align-items: center; }
+.us-tools .btn { min-width: 34px; min-height: 32px; padding: 4px 10px; background: rgb(6 14 18 / 82%); color: #d8f6ff; border-color: #24525e; }
+.us-tools .btn:hover { background: #10303a; }
+.us-check { display: inline-flex; gap: 6px; align-items: center; padding: 5px 10px; border: 1px solid #24525e; border-radius: 6px; background: rgb(6 14 18 / 82%); color: #d8f6ff; font-size: 0.82rem; cursor: pointer; }
+.us-hint { margin: 4px 10px 8px; text-align: right; color: #7fb6c3; font-size: 0.75rem; pointer-events: none; }
+.live { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; font-weight: 600; color: var(--good); }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: live-dot 2s ease-in-out infinite; }
+.live.stale { color: var(--warn); }
+.live.stale i { animation: none; }
+@keyframes live-dot { 50% { opacity: 0.25; } }
+.us-side { max-height: 560px; overflow: auto; }
+.us-feed { list-style: none; margin: 0; padding: 0; }
+.us-feed li { display: grid; grid-template-columns: 4.6em 1fr; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line); font-size: 0.88rem; }
+.us-feed li:first-child { border-top: 0; }
+.us-feed .when { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.us-feed .linkish { display: block; }
+.linkish { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: left; cursor: pointer; }
+.linkish:hover { text-decoration: underline; }
+.us-area .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 16px; }
+.us-area .facts dt { color: var(--ink-3); font-size: 0.8rem; }
+.us-area .facts dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.us-area .legend { padding: 0 16px 8px; }
+tr.pick { cursor: pointer; }
+tr.pick:hover td, tr.pick:focus-visible td { background: var(--accent-wash); }
+.legend .heat-key { width: 34px; background: linear-gradient(90deg, #4a2a10, #b04c10, #ff8f3f, #ffc27d); }
+.legend .metro-key { background: #12303a; box-shadow: inset 0 0 0 1px #2a8696; }
+.legend .micro-key { background: #0f2329; box-shadow: inset 0 0 0 1px #1d3c46; }
+@media (max-width: 1100px) { .grid.two.us-wrap { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .map.us .us-pulse circle, .map.us .cbsa.flash, .live i { animation: none; } .map.us .us-view.easing { transition: none; } }
+
 /* the parts the panel's Security tab also shows: patterns, bans, allowlist, lists, status */
 .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 h2.part { margin-top: 34px; font-size: 1.06rem; font-weight: 650; }
