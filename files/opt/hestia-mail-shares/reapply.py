@@ -104,6 +104,12 @@ STEPS = [
     ('21-script-version.py', 'web/templates/includes/js.php', '$customScript->getMTime()',
      ['web/templates/includes/js.php'],
      'the change time in the address of the scripts in js/custom_scripts', None),
+    ('22-csrf-dashboard.py', 'web/inc/prevent_csrf.php', 'hcp_csrf_trusted',
+     ['web/inc/prevent_csrf.php'],
+     "no CSRF error between the panel and the security dashboard's own address, or from a bookmark of either", None),
+    ('23-login-resend-inside.py', 'web/templates/pages/login/login_2.php', 'form="twofa-resend"',
+     ['web/templates/pages/login/login_2.php'],
+     'the "Send a new code" button inside the login box', '08-login-2fa-email.py'),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -720,6 +726,41 @@ def crowdsec_cache():
         once('crowdsec-cache' + done.stderr, 'the CrowdSec lists could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+BOUNCER_DROPIN = '/etc/systemd/system/crowdsec-firewall-bouncer.service.d/hestia-mail-shares.conf'
+BOUNCER_DROPIN_TEXT = '''# hestia-mail-shares: the sets a stop left behind cleared first (v-free-crowdsec-sets), or the
+# bouncer can't make them again and never adds the rules that enforce its bans
+[Service]
+ExecStartPre=-/usr/local/hestia/bin/v-free-crowdsec-sets
+'''
+
+
+def crowdsec_bouncer():
+    """The drop-in of CrowdSec's firewall bouncer that clears its old sets before it starts."""
+    if not any(os.path.exists(d + '/crowdsec-firewall-bouncer.service') for d in ('/lib/systemd/system', '/etc/systemd/system')):
+        return
+    if os.path.exists(BOUNCER_DROPIN) and read(BOUNCER_DROPIN) == BOUNCER_DROPIN_TEXT:
+        return
+    if STATUS:
+        say("MISSING  the drop-in of CrowdSec's firewall bouncer (" + BOUNCER_DROPIN + ')')
+        return
+    os.makedirs(os.path.dirname(BOUNCER_DROPIN), exist_ok=True)
+    with open(BOUNCER_DROPIN, 'w', encoding='utf-8') as f:
+        f.write(BOUNCER_DROPIN_TEXT)
+    subprocess.run(['systemctl', 'daemon-reload'])
+    say("put the drop-in of CrowdSec's firewall bouncer in place")
+
+
+def mail_dns_auth():
+    """SPF, DKIM and DMARC published for every mail domain whose DNS is here (v-update-mail-dns-auth)."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-update-mail-dns-auth')
+    if not os.path.exists(cmd):
+        return
+    done = subprocess.run([cmd] + (['--check'] if STATUS else []), capture_output=True, text=True, timeout=600)
+    for line in done.stdout.splitlines():
+        if not line.startswith('DNS elsewhere'):
+            say(line)
+
+
 def alerts():
     """The hourly run of v-check-alerts (the users' email alerts) in Hestia's system crontab."""
     if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-check-alerts')):
@@ -1027,7 +1068,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, security_dashboard, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

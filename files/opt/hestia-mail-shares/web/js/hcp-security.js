@@ -292,6 +292,8 @@
 		const t = /^hestia\/(.+)$/.exec(s);
 		if (t) return TRAP_REASONS[t[1]] || TRAP_REASONS[Object.keys(TRAP_REASONS).find((k) => t[1].includes(k))] || t[1].replace(/[-_]+/g, " ");
 		if (/repeat/i.test(s)) return "Repeat offender";
+		const l = /^blocklist:([^#]+)/.exec(s);
+		if (l) return `Blocklist ${l[1]}`;
 		if (!s.includes("/")) return s || "Unknown";
 		return attack(s);
 	};
@@ -738,9 +740,11 @@
 			const a = await get("address", arg);
 			if (mine !== state.token) return;
 			const day = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
-			const marks = (a.BANNED === "yes" ? pill("bad", "ban", "Banned") : pill("off", "off", "Not banned")) + (a.OURS === "yes" ? " " + pill("good", "ok", "One of yours") : "");
+			const lists = Array.isArray(a.LISTS) ? a.LISTS : [];
+			const marks = (a.BANNED === "yes" ? pill("bad", "ban", "Banned") : lists.length ? pill("bad", "ban", "Blocked by a blocklist") : pill("off", "off", "Not banned")) + (a.OURS === "yes" ? " " + pill("good", "ok", "One of yours") : "");
 			const facts = [["Country", country(a.COUNTRY)], ...(a.METRO && a.METRO.NAME ? [["US metro area", `${a.METRO.NAME} (${a.METRO.KIND})`]] : []), ["Network", a.NETWORK || "Unknown"], ["Range", a.RANGE || "Unknown"], ["Attacks recorded", num(a.EVENTS)], ["First seen", day(a.FIRST)], ["Last seen", day(a.LAST)]];
-			if (a.BANNED === "yes") facts.push(["Banned for", a.BAN.REASON || a.BAN.ORIGIN], ["Ban runs out in", /^8[67]\d{3}h/.test(a.BAN.LEFT) ? "never (for good)" : a.BAN.LEFT.replace(/(\d+h)(\d+m).*/, "$1 $2")]);
+			if (lists.length) facts.push([lists.length === 1 ? "Blocklist" : "Blocklists", lists.join(", ")]);
+			if (a.BANNED === "yes") facts.push(["Banned for", reason(a.BAN.REASON) || a.BAN.ORIGIN], ["Ban runs out in", /^8[67]\d{3}h/.test(a.BAN.LEFT) ? "never (for good)" : a.BAN.LEFT.replace(/(\d+h)(\d+m).*/, "$1 $2")]);
 			const doing = a.BANNED === "yes"
 				? `<button class="btn" data-act="lift">Lift the ban</button><button class="btn" data-act="allow">Lift and never ban again</button>`
 				: `<label class="sr" for="for">Ban for</label><select id="for" class="btn"><option>24h</option><option>7d</option><option selected>30d</option><option>for good</option></select><button class="btn danger" data-act="ban">Ban this address</button>${a.OURS === "yes" ? "" : `<button class="btn" data-act="allow">Never ban it</button>`}`;
@@ -880,8 +884,10 @@
 		async bans() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Bans</h2>", wait());
-			const list = await get("bans");
+			const [list, bl] = await Promise.all([get("bans"), get("blocklists").catch(() => null)]);
 			if (mine !== state.token) return;
+			const held = bl && Array.isArray(bl.LISTS) ? bl.LISTS.filter((l) => l.KIND !== "local" && l.TOTAL) : [];
+			const listBlock = held.length ? `<div class="grid">${block(`<h2>Blocked by the blocklists</h2><p>${plural(bl.BLOCKED, "address", "addresses")}${bl.DROPPED ? `, ${plural(bl.DROPPED, "connection attempt", "connection attempts")} turned away` : ""}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>List</th><th class="num">Addresses</th><th class="num">Turned away</th></tr></thead><tbody>${held.map((l) => `<tr><td><a href="#blocklists">${esc(l.LABEL || l.NAME)}</a>${l.MODE === "firewall" ? `<span class="sub">in the firewall</span>` : ""}</td><td class="num">${num(l.TOTAL)}</td><td class="num">${num(l.DROPPED)}</td></tr>`).join("")}</tbody></table></div></div><p class="note pad">Too many to list one by one. Look up an address to see whether a list blocks it. "Turned away" counts from the last time the firewall rules were set.</p>`)}</div>` : "";
 			const forGood = (d) => /^(8[67]\d{3}|\d{6,})h/.test(d.DURATION || "");
 			const left = (d) => {
 				if (forGood(d)) return "never (for good)";
@@ -893,12 +899,13 @@
 			const mineCount = list.filter((d) => d.ORIGIN === "crowdsec").length;
 			const why = {};
 			list.forEach((d) => { const w = reason(d.REASON); why[w] = (why[w] || 0) + 1; });
-			main.innerHTML = `<p class="lede"><b>${plural(list.length, "ban", "bans")} made on this server</b> ${list.length === 1 ? "stands" : "stand"} right now: ${num(mineCount)} by CrowdSec when it caught an attack, ${num(list.length - mineCount)} by the traps, repeat-offender bans or by hand. The addresses the blocklists block are not in this list (the overview counts them too); they are under <a href="#blocklists">Blocklists</a>.</p>
+			main.innerHTML = `<p class="lede"><b>${plural(list.length, "ban", "bans")} made on this server</b> ${list.length === 1 ? "stands" : "stand"} right now: ${num(mineCount)} by CrowdSec when it caught an attack, ${num(list.length - mineCount)} by the traps, repeat-offender bans or by hand. The addresses the blocklists block are not in this list (the overview counts them too); they are counted below and under <a href="#blocklists">Blocklists</a>.</p>
 				${list.length ? `<div class="grid two">
 					${block(`<h2>Every ban</h2><p id="ban-count">${plural(list.length, "ban", "bans")}</p>`, `<div class="body"><form class="field" id="ban-find" role="search"><label class="sr" for="ban-filter">Filter the bans</label><input id="ban-filter" placeholder="Filter by address, reason, country or network" autocomplete="off" spellcheck="false"></form></div>
 						<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Why</th><th>Runs out</th><th></th></tr></thead><tbody id="ban-rows">${list.map((d) => `<tr data-find="${esc([d.IP, reason(d.REASON), d.REASON, country(d.COUNTRY), d.AS].join(" ").toLowerCase())}"><td>${ipLink(d.IP)}<span class="sub">${esc([country(d.COUNTRY), d.AS].filter(Boolean).join(" · ").slice(0, 46))}</span></td><td>${esc(reason(d.REASON))}<span class="sub">${d.ORIGIN === "crowdsec" ? "CrowdSec" : "added"}</span></td><td class="when">${esc(left(d))}</td><td><button class="btn" data-lift="${esc(d.IP)}">Lift</button></td></tr>`).join("")}</tbody></table></div></div>`)}
 					${block(`<h2>By reason</h2>`, `<div class="body flush">${rank(Object.entries(why).sort((a, b) => b[1] - a[1]), "--s-bans", "")}</div>`)}
-				</div>` : `<p class="empty"><b>No bans stand.</b>CrowdSec bans an address when it catches one; nothing is caught at the moment.</p>`}`;
+				</div>` : `<p class="empty"><b>No bans stand.</b>CrowdSec bans an address when it catches one; nothing is caught at the moment.</p>`}
+				${listBlock}`;
 			if (!list.length) return;
 			const rowsEl = $("#ban-rows");
 			$("#ban-find").onsubmit = (e) => e.preventDefault();
@@ -970,7 +977,7 @@
 			main.innerHTML = `<p class="lede"><b>${plural(b.BLOCKED, "address is", "addresses are")}</b> blocked before they reach the server by the lists below. Also blocked: ${plural(b.LOCAL, "address", "addresses")} banned on this server itself (see <a href="#bans">Bans</a>).</p>
 				<div class="grid two">
 					${block(`<h2>Lists</h2>${panelLink("blocklists", "Add one by its web address in the panel")}`, lists.length
-						? `<div class="body flush"><div class="scroll"><table><thead><tr><th>List</th><th>Kind</th><th class="num">Blocked</th><th></th></tr></thead><tbody id="bl-rows">${lists.map((l) => `<tr><td>${esc(l.LABEL || l.NAME)}<span class="sub">${from(l)}</span>${l.MODE === "firewall" ? `<span class="sub">Too large for CrowdSec: blocked straight in the firewall</span>` : ""}${l.ERROR ? `<span class="sub bad">Last refresh failed: ${esc(l.ERROR)}</span>` : ""}</td><td>${KIND[l.KIND] || esc(l.KIND)}</td><td class="num">${num(l.TOTAL)}</td><td>${doing(l)}</td></tr>`).join("")}</tbody></table></div></div>`
+						? `<div class="body flush"><div class="scroll"><table><thead><tr><th>List</th><th>Kind</th><th class="num">Blocked</th><th class="num">Turned away</th><th></th></tr></thead><tbody id="bl-rows">${lists.map((l) => `<tr><td>${esc(l.LABEL || l.NAME)}<span class="sub">${from(l)}</span>${l.MODE === "firewall" ? `<span class="sub">Too large for CrowdSec: blocked straight in the firewall</span>` : ""}${l.ERROR ? `<span class="sub bad">Last refresh failed: ${esc(l.ERROR)}</span>` : ""}</td><td>${KIND[l.KIND] || esc(l.KIND)}</td><td class="num">${num(l.TOTAL)}</td><td class="num">${num(l.DROPPED)}</td><td>${doing(l)}</td></tr>`).join("")}</tbody></table></div></div>`
 						: `<p class="empty"><b>No lists.</b>Upload one here, or add one by its web address in the panel.</p>`)}
 					${block(`<h2>Community list</h2><p>what CrowdSec's users reported, by kind</p>${b.CAPI_STATUS ? (b.CAPI_STATUS === "ok" ? pill("good", "ok", "Connected") : pill("warn", "warn", b.CAPI_STATUS)) : ""}`, `<div class="body flush">${rank(kinds.sort((x, y) => y[1] - x[1]), "--s-crowdsec", "<b>Nothing yet.</b>The community list arrives once CrowdSec has talked to its central service.")}</div>`)}
 				</div>

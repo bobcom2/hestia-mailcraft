@@ -2624,3 +2624,74 @@ def bl_rules(nets=None):
     for s in have:
         if s.startswith('hcpbl-') and s not in wanted and not s.startswith(BL_TRUSTED):
             _run(['ipset', 'destroy', s])
+
+
+def bl_holding(ip):
+    """The very large lists whose firewall sets hold this address."""
+    have = _ipsets()
+    return [name for name in bl_direct()
+            if any(s in have and _run(['ipset', 'test', s, ip])[0] == 0 for s in bl_sets(name).values())]
+
+
+def bl_counters():
+    """What the very large lists' firewall rules dropped since those rules were last set (a
+    firewall rebuild sets them again): {list name: [packets, bytes]}."""
+    by_set = {s: name for name in bl_direct() for s in bl_sets(name).values()}
+    out = {}
+    for tool in ('iptables', 'ip6tables'):
+        code, text, _ = _run([tool, '-w', '5', '-L', BL_CHAIN, '-v', '-x', '-n'])
+        for line in text.splitlines() if code == 0 else []:
+            m = re.match(r'\s*(\d+)\s+(\d+)\s+DROP\b.*match-set (\S+) src', line)
+            if m and m.group(3) in by_set:
+                c = out.setdefault(by_set[m.group(3)], [0, 0])
+                c[0] += int(m.group(1))
+                c[1] += int(m.group(2))
+    return out
+
+
+# CrowdSec's firewall bouncer can't make a set that is already there, and then never adds the rule
+# that blocks it: its bans go unenforced. A stop leaves its sets behind when something else still
+# uses them (the decoy's redirect does), so before it starts, that use is taken away and the sets
+# left behind are destroyed (crowdsec_free, run by a drop-in of its service). The 5-minute run
+# puts the redirect back.
+BOUNCER = 'crowdsec-firewall-bouncer'
+
+
+def crowdsec_free():
+    jump = ['-p', 'tcp', '--dport', '22', '-j', DECOY_CHAIN]
+    while _iptables('-t', 'nat', '-C', 'PREROUTING', *jump)[0] == 0:
+        _iptables('-t', 'nat', '-D', 'PREROUTING', *jump)
+    if _iptables('-t', 'nat', '-S', DECOY_CHAIN)[0] == 0:
+        _iptables('-t', 'nat', '-F', DECOY_CHAIN)
+    for s in sorted(_ipsets()):
+        if re.fullmatch(r'crowdsec6?-blacklists-\d+', s):
+            _run(['ipset', 'destroy', s])
+
+
+def crowdsec_unenforced():
+    """Whether the bouncer runs and has sets, but its chain has no rule using them (IPv4 or IPv6)."""
+    if _run(['systemctl', 'is-active', '--quiet', BOUNCER])[0] != 0:
+        return False
+    have = _ipsets()
+    for tool, prefix in (('iptables', 'crowdsec-blacklists-'), ('ip6tables', 'crowdsec6-blacklists-')):
+        if any(s.startswith(prefix) for s in have):
+            code, out, _ = _run([tool, '-w', '5', '-S', 'CROWDSEC_CHAIN'])
+            if code == 0 and '--match-set ' + prefix not in out:
+                return True
+    return False
+
+
+def crowdsec_mend():
+    """The bouncer started again when its bans go unenforced, at most once an hour. True if it was."""
+    if not crowdsec_unenforced():
+        return False
+    stamp = '/usr/local/hestia/data/crowdsec/.bouncer-mended'
+    try:
+        if time.time() - os.path.getmtime(stamp) < 3600:
+            return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(stamp), exist_ok=True)
+    open(stamp, 'w').close()
+    _run(['systemctl', 'restart', BOUNCER], 300)
+    return True

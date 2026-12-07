@@ -262,7 +262,8 @@ def address(ip):
     cn, network = _place(db, {ip})[ip]
     metro = sec.metros([ip], db).get(ip) or {}
     rng = next((r['range'] for r in _all(db, "SELECT range FROM alerts WHERE ip = ? AND range != '' LIMIT 1", (ip,))), '')
-    standing = _standing().get(ip)
+    now_standing = _standing()
+    standing = now_standing.get(ip)
     bans = []
     for table, reason in BAN_TABLES:
         for r in _all(db, 'SELECT ts, state FROM %s WHERE ip = ?' % table, (ip,)):
@@ -272,6 +273,16 @@ def address(ip):
     state = {1: 'standing', 2: 'never made', 4: 'lifted', 0: 'ran out'}
     kinds = collections.Counter(e['KIND'] for e in es)
     ours = sec._ours(sec.trusted())(ip)
+    # the blocklists that block it: the very large ones in the firewall, and the ranges the others
+    # gave CrowdSec (CrowdSec keeps a range as one ban, so the address alone doesn't find it)
+    lists = sec.bl_holding(ip)
+    for value, (scenario, origin, _) in now_standing.items():
+        if scenario.startswith('blocklist:'):
+            r = sec._network(value)
+            if r is not None and r.version == net.version and net.subnet_of(r):
+                name = scenario.split(':', 1)[1].split('#', 1)[0]
+                if name not in lists:
+                    lists.append(name)
     return {'IP': ip, 'COUNTRY': cn, 'NETWORK': network, 'RANGE': rng, 'METRO': metro, 'OURS': 'yes' if ours else 'no',
             'BANNED': 'yes' if standing else 'no',
             'BAN': {'REASON': REASONS.get(standing[0], standing[0]), 'ORIGIN': standing[1], 'LEFT': standing[2]} if standing else {},
@@ -280,7 +291,7 @@ def address(ip):
             'EVENTS': len(es), 'FIRST': es[-1]['TS'] if es else 0, 'LAST': es[0]['TS'] if es else 0,
             'KINDS': {dict(KINDS)[k]: n for k, n in kinds.most_common()},
             'SITES': dict(collections.Counter(e['SITE'] for e in es if e['SITE']).most_common(12)),
-            'LIST': [_stamp(e) for e in es[:400]], 'GEO': ip_geo(ip)}
+            'LIST': [_stamp(e) for e in es[:400]], 'GEO': ip_geo(ip), 'LISTS': lists}
 
 
 def _hostname(ip, wait=2.0):

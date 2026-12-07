@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+# info: publish SPF, DKIM and DMARC for every mail domain
+# options: [--check]
+#
+# example: v-update-mail-dns-auth --check
+#
+# This function makes sure the mail of every mail domain on this server can be checked by the
+# servers it goes to. For each mail domain with a DKIM key whose DNS zone is in Hestia (its own, or
+# the zone of the domain it is part of, whoever owns it), the zone gets:
+#   DKIM:  the key the mail is signed with (SELECTOR._domainkey), put right when it changed
+#   SPF:   "v=spf1 a mx ip4:THIS_SERVER -all", when the name has no SPF at all
+#   DMARC: "v=DMARC1; p=quarantine; pct=100" on a domain of its own (a subdomain falls under its
+#          parent's), when it has none
+# An SPF or DMARC already there is never changed. Zones copied to Cloudflare follow within 5 minutes
+# (v-update-cloudflare-zones, which also takes out a second SPF or DMARC record Cloudflare holds
+# beside Hestia's: two of either make both invalid). Mail domains whose DNS is somewhere else are
+# listed. --check: only list what is missing (exit code 1 when something is).
+import glob
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+
+HESTIA = '/usr/local/hestia'
+DMARC = '"v=DMARC1; p=quarantine; pct=100"'
+
+
+def kv(line):
+    return dict(re.findall(r"(\w+)='([^']*)'", line))
+
+
+def rows(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return [kv(l) for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def server_ip():
+    """The address the world sees this server's mail come from (the NAT address behind a router)."""
+    for path in sorted(glob.glob(HESTIA + '/data/ips/*')):
+        for r in rows(path):
+            for value in (r.get('NAT'), os.path.basename(path)):
+                try:
+                    ip = ipaddress.ip_address(value or '')
+                except ValueError:
+                    continue
+                if ip.is_global:
+                    return str(ip)
+    return ''
+
+
+def selector(domain):
+    try:
+        with open('/etc/exim4/domains/%s/selector' % domain, encoding='utf-8') as f:
+            m = re.search(r'^selector:\s*(\S+)', f.read(), re.M)
+            return m.group(1) if m else 'mail'
+    except OSError:
+        return 'mail'
+
+
+def public_key(user, domain):
+    try:
+        with open('%s/data/users/%s/mail/%s.pub' % (HESTIA, user, domain), encoding='utf-8') as f:
+            return ''.join(l.strip() for l in f if 'KEY---' not in l)
+    except OSError:
+        return ''
+
+
+def run(args):
+    done = subprocess.run([HESTIA + '/bin/' + args[0]] + args[1:], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError((done.stdout + done.stderr).strip()[:200])
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit('run as root')
+    check = '--check' in sys.argv[1:]
+    ip = server_ip()
+    zones = {}
+    for path in glob.glob(HESTIA + '/data/users/*/dns.conf'):
+        owner = path.split('/')[-2]
+        for z in rows(path):
+            if z.get('DOMAIN') and z.get('SUSPENDED') != 'yes':
+                zones[z['DOMAIN'].lower()] = owner
+    todo, elsewhere = [], []
+    for path in sorted(glob.glob(HESTIA + '/data/users/*/mail.conf')):
+        user = path.split('/')[-2]
+        for d in rows(path):
+            domain = (d.get('DOMAIN') or '').lower()
+            if not domain or d.get('SUSPENDED') == 'yes':
+                continue
+            zone = max((z for z in zones if domain == z or domain.endswith('.' + z)), key=len, default=None)
+            if zone is None:
+                elsewhere.append(domain)
+                continue
+            owner, sub = zones[zone], domain[:-len(zone) - 1] if domain != zone else ''
+            recs = rows('%s/data/users/%s/dns/%s.conf' % (HESTIA, owner, zone))
+
+            def at(name, marker):
+                return [r for r in recs if r.get('RECORD') == name and r.get('TYPE') == 'TXT' and marker in r.get('VALUE', '')]
+
+            def name(base):
+                return '.'.join(x for x in (base, sub) if x) or '@'
+
+            key = public_key(user, domain) if d.get('DKIM') == 'yes' else ''
+            if key:
+                want = '"v=DKIM1; k=rsa; p=%s"' % key
+                dk = name(selector(domain) + '._domainkey')
+                have = at(dk, 'DKIM1')
+                if not have:
+                    todo.append((domain, 'DKIM', ['v-add-dns-record', owner, zone, dk, 'TXT', want]))
+                elif not any(('p=' + key) in re.sub(r'[\s"]', '', r['VALUE']) for r in have):
+                    todo.append((domain, 'DKIM (new key)', ['v-change-dns-record', owner, zone, have[0]['ID'], dk, 'TXT', want]))
+            if ip and not at(name(''), 'v=spf1'):
+                todo.append((domain, 'SPF', ['v-add-dns-record', owner, zone, name(''), 'TXT', '"v=spf1 a mx ip4:%s -all"' % ip]))
+            if not sub and not at('_dmarc', 'DMARC1'):
+                todo.append((domain, 'DMARC', ['v-add-dns-record', owner, zone, '_dmarc', 'TXT', DMARC]))
+    for domain, what, args in todo:
+        if check:
+            print('MISSING  %s: %s' % (domain, what))
+            continue
+        try:
+            run(args)
+            print('%s: %s published' % (domain, what))
+        except RuntimeError as e:
+            print('%s: %s could not be published: %s' % (domain, what, e))
+    if check and elsewhere:
+        print('DNS elsewhere (not checked): ' + ', '.join(elsewhere))
+    sys.exit(1 if check and todo else 0)
+
+
+main()

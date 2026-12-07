@@ -602,6 +602,25 @@ def sync(tok, zone, entry, domains, webnames, ips):
             if cur['id'] not in kept:
                 api(tok, 'DELETE', '/zones/%s/dns_records/%s' % (entry['ZONE_ID'], cur['id']))
                 done['removed'] += 1
+    # A second SPF or DMARC record at a name makes both invalid: one of Cloudflare's own beside
+    # Hestia's is taken out
+    single = ('v=spf1', 'v=dmarc1')
+    hestia_has = {(rec['name'], m) for rec in want if rec['type'] == 'TXT'
+                  for m in single if _txt(rec.get('content')).lower().startswith(m)}
+    for r in others:
+        # A nameserver of the zone itself other than Cloudflare's: resolvers would also ask it, and
+        # get Hestia's records without the ones kept only at Cloudflare
+        if (r.get('type') == 'NS' and r['name'].lower() == zone
+                and not (r.get('content') or '').lower().rstrip('.').endswith('.ns.cloudflare.com')):
+            api(tok, 'DELETE', '/zones/%s/dns_records/%s' % (entry['ZONE_ID'], r['id']))
+            done['removed'] += 1
+            continue
+        if r['id'] in kept or r.get('type') != 'TXT':
+            continue
+        text = _txt(r.get('content')).lower()
+        if any((r['name'].lower(), m) in hestia_has and text.startswith(m) for m in single):
+            api(tok, 'DELETE', '/zones/%s/dns_records/%s' % (entry['ZONE_ID'], r['id']))
+            done['removed'] += 1
     entry.update({'SYNCED': int(time.time()), 'CONFLICTS': conflicts, 'SKIPPED': skipped,
                   'RECORDS': len(want), 'PROXIED': sum(1 for r in want if r.get('proxied')),
                   'ERROR': '', 'LAST': done})

@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+# info: clear the way for CrowdSec's firewall bouncer to start
+# options: NONE
+#
+# example: v-free-crowdsec-sets
+#
+# This function is run by the bouncer's service just before it starts (a drop-in that
+# reapply.py puts in place). It takes away the decoy's redirect, which uses the bouncer's sets,
+# and destroys the sets a stop left behind: the bouncer can't make a set that is already there,
+# and then never adds the firewall rule that blocks it. The 5-minute run
+# (v-update-security-history) puts the redirect back.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+if os.geteuid() != 0:
+    sys.exit('run as root')
+sec.crowdsec_free()

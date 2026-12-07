@@ -9,7 +9,8 @@
 # IPv6, from the bouncer's ipsets), the community list by kind of attack, and whether
 # CrowdSec can reach its Central API (CAPI_STATUS: ok, or the reason it can't, in which case
 # the lists are not refreshed). Bans made on this server (origin crowdsec or cscli) are
-# counted apart (LOCAL).
+# counted apart (LOCAL). DROPPED (and DROPPED_BYTES) is what each list turned away since the
+# firewall rules were last set; FIREWALL lists the very large lists held in the firewall itself.
 
 #----------------------------------------------------------#
 #                Variables & Functions                     #
@@ -52,14 +53,36 @@ def saved(args, maxage):
 
 # Which list each ipset holds (the bouncer names it in the rule's comment), and its size
 lists = {}
+def drops(tool, chain):
+    # what each set's rule turned away since the rules were last set: {set: (packets, bytes)}
+    code, out = run([tool, '-w', '5', '-L', chain, '-v', '-x', '-n'])
+    found = {}
+    for line in out.splitlines() if code == 0 else []:
+        m = re.match(r'\s*(\d+)\s+(\d+)\s+(?:DROP|REJECT)\b.*match-set (\S+) src', line)
+        if m:
+            p, b = found.get(m.group(3), (0, 0))
+            found[m.group(3)] = (p + int(m.group(1)), b + int(m.group(2)))
+    return found
 for tool in ('iptables', 'ip6tables'):
     code, out = run([tool, '-S', 'CROWDSEC_CHAIN'])
+    dropped = drops(tool, 'CROWDSEC_CHAIN')
     for m in re.finditer(r'--match-set (\S+) src .*?--comment "CrowdSec: ([^"]+)"', out):
         ipset, name = m.group(1), m.group(2)
         code, info = run(['ipset', 'list', '-t', ipset])
         n = re.search(r'Number of entries: (\d+)', info)
-        entry = lists.setdefault(name, {'IPV4': 0, 'IPV6': 0})
+        entry = lists.setdefault(name, {'IPV4': 0, 'IPV6': 0, 'DROPPED': 0, 'DROPPED_BYTES': 0})
         entry['IPV6' if tool == 'ip6tables' else 'IPV4'] += int(n.group(1)) if n else 0
+        entry['DROPPED'] += dropped.get(ipset, (0, 0))[0]
+        entry['DROPPED_BYTES'] += dropped.get(ipset, (0, 0))[1]
+
+# The very large lists added in the panel sit in their own sets, behind one chain
+own = {}
+for tool in ('iptables', 'ip6tables'):
+    for ipset, (p, b) in drops(tool, 'HCP-BLOCKLISTS').items():
+        own[ipset] = (p, b)
+def own_sets(name):
+    h = hashlib.sha1(name.encode()).hexdigest()[:8]
+    return ['hcpbl-%s-%d%s' % (h, v, k) for v in (4, 6) for k in 'in']
 
 # The community list by kind of attack, from CrowdSec's own decision counts
 kinds = {}
@@ -132,6 +155,8 @@ for name, e in sorted((custom if isinstance(custom, dict) else {}).items()):
                  'SOURCE': 'file' if e.get('FILE') else 'url', 'SHOWN': str(e.get('SHOWN') or ''),
                  'MODE': 'firewall' if e.get('MODE') == 'firewall' else 'crowdsec',
                  'IPV4': 0, 'IPV6': 0, 'IPS': int(e.get('IPS') or 0), 'RANGES': int(e.get('RANGES') or 0),
+                 'DROPPED': sum(own.get(s, (0, 0))[0] for s in own_sets(name)) if e.get('MODE') == 'firewall' else 0,
+                 'DROPPED_BYTES': sum(own.get(s, (0, 0))[1] for s in own_sets(name)) if e.get('MODE') == 'firewall' else 0,
                  'TOTAL': int(e.get('IPS') or 0) + int(e.get('RANGES') or 0),
                  'UPDATED': int(e.get('UPDATED') or 0), 'ERROR': str(e.get('ERROR') or '')})
 for name, n in lists.items():
@@ -140,13 +165,17 @@ for name, n in lists.items():
     kind, label, desc = about.get(name, ('curated' if name.startswith('lists:') else 'other',
                                          name.split(':', 1)[-1].replace('_', ' ').replace('-', ' ').capitalize(), ''))
     rows.append({'NAME': name, 'KIND': kind, 'LABEL': label, 'DESCRIPTION': desc,
-                 'IPV4': n['IPV4'], 'IPV6': n['IPV6'], 'TOTAL': n['IPV4'] + n['IPV6']})
+                 'IPV4': n['IPV4'], 'IPV6': n['IPV6'], 'TOTAL': n['IPV4'] + n['IPV6'],
+                 'DROPPED': n['DROPPED'], 'DROPPED_BYTES': n['DROPPED_BYTES']})
 order = {'community': 0, 'curated': 1, 'custom': 2, 'other': 3, 'local': 4}
 rows.sort(key=lambda r: (order.get(r['KIND'], 9), -r['TOTAL']))
 result = {
     'LISTS': rows,
     'BLOCKED': sum(r['TOTAL'] for r in rows if r['KIND'] != 'local'),
     'LOCAL': sum(r['TOTAL'] for r in rows if r['KIND'] == 'local'),
+    'DROPPED': sum(r.get('DROPPED', 0) for r in rows),
+    'FIREWALL': [{'NAME': r['NAME'], 'LABEL': r['LABEL'], 'TOTAL': r['TOTAL'], 'DROPPED': r['DROPPED'],
+                  'DROPPED_BYTES': r['DROPPED_BYTES']} for r in rows if r.get('MODE') == 'firewall'],
     'CAPI_KINDS': dict(sorted(kinds.items(), key=lambda kv: -kv[1])),
     'CAPI_STATUS': capi,
 }

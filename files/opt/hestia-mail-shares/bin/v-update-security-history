@@ -22,6 +22,8 @@
 # addresses in the mail logs and bans where they came from.
 # Every 15 minutes it also takes what Cloudflare's firewall stopped for the zones kept in step
 # with it (v-update-cloudflare-zones); their token needs Zone > Analytics > Read for that.
+# When CrowdSec's firewall bouncer runs but its rules are gone (its bans unenforced), it starts
+# the bouncer again, at most once an hour.
 import os
 import subprocess
 import sys
@@ -34,6 +36,9 @@ try:
     new = sec.collect(full='--full' in sys.argv[1:])
     cloudflare = sec.cloudflare_collect(full='--full' in sys.argv[1:])
     ours = sec.trusted()
+    # CrowdSec's bans unenforced (its firewall rules gone): its bouncer started again
+    if sec.crowdsec_mend():
+        print("CrowdSec's firewall rules were missing: its bouncer was started again")
     tried, banned = sec.decoy_run(ours)
     repeat = sec.repeat_run(ours)
     web = None
