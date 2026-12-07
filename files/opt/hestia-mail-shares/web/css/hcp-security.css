@@ -448,3 +448,12 @@ label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; 
 .map.pin svg { min-width: 0; }
 .map .pin-area { fill: rgb(94 231 255 / 14%); stroke: #5ee7ff; stroke-width: 0.6; stroke-dasharray: 2 2; }
 .map .pin-dot { fill: #ff5d5d; stroke: #fff; stroke-width: 1; }
+/* trusted devices (passkeys) */
+label.check { display: flex; gap: 10px; align-items: center; cursor: pointer; }
+label.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent, #3b7cf5); }
+/* the computer check's commands (Devices) */
+.howto:empty { display: none; }
+.howto { margin-top: 14px; }
+.howto h3 { margin: 12px 0 4px; font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
+pre.cmd { margin: 0; padding: 9px 11px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--surface); font: 0.82rem/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; user-select: all; }
+td .vi-change { color: var(--warn, #a15c00); }

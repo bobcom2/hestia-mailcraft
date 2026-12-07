@@ -27,7 +27,9 @@ if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
 		header("Location: /list/crowdsec/");
 		exit();
 	}
-	http_response_code(403);
+	// not a 403: the panel's nginx shows its own "Page Not Found" in place of a 403, and this
+	// page is what says why and offers to sign out
+	http_response_code(200);
 	header("Content-Type: text/html; charset=utf-8");
 	header("Cache-Control: no-store");
 	echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' .
@@ -69,6 +71,7 @@ header("Referrer-Policy: same-origin");
 		document.documentElement.setAttribute("data-theme", t);
 	})();
 </script>
+<script defer src="/js/hcp-passkey.js?v=<?= (int) @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/hcp-passkey.js") ?>"></script>
 <script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
 <script defer src="/js/custom_scripts/hcp-footprint.js?v=<?= (int) @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/custom_scripts/hcp-footprint.js") ?>"></script>
 </head>
@@ -90,6 +93,7 @@ header("Referrer-Policy: same-origin");
 			<li><a href="#visitors" data-view="visitors"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200s4.900 1.900 5.500 5.200"/><path d="M15.500 5.200a3 3 0 010 5.600M17.500 13.900c1.700.700 2.700 2.400 3 5.100"/></svg>Visitors</a></li>
 			<li><a href="#patterns" data-view="patterns"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.600 8.300l3 7M16.400 8.300l-3 7M8 7h8"/></svg>Patterns</a></li>
 			<li><a href="#bans" data-view="bans"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.400 6.400l11.200 11.200"/></svg>Bans</a></li>
+			<li><a href="#devices" data-view="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.200"/><path d="M10.500 17.500h3"/><circle cx="12" cy="10.500" r="2.300"/></svg>Devices</a></li>
 			<li><a href="#allowlist" data-view="allowlist"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.500 12.300l2.300 2.300 4.700-5"/></svg>Allowlist</a></li>
 			<li><a href="#blocklists" data-view="blocklists"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg>Blocklists</a></li>
 			<li><a href="#cloudflare" data-view="cloudflare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10.500a3.500 3.500 0 00.400-7A5.500 5.500 0 007.300 9.600 4.200 4.200 0 007 18z"/></svg>Cloudflare</a></li>

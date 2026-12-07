@@ -1,0 +1,217 @@
+"""The computer check (v-add-user-device): a small script the user runs on a computer, with their
+consent, that reads what a browser can't, namely the hardware (MAC) addresses of its network
+adapters, its serial number, maker, model and system, and registers the computer to their panel
+account. It shows what it will send and asks before sending.
+
+Registering takes a one-time code from the security dashboard (v-add-user-device-code, 10
+minutes). The script then keeps a secret of its own on the computer; running it again sends a
+fresh check with that secret, and a serial number or adapter that changed is noted.
+
+Stored per account in data/users/USER/computers.json (root only):
+  [{ID, SECRET (sha256 of it), HOST, MAKER, MODEL, SERIAL, OS, ADAPTERS [{NAME, MAC, KIND, PERMANENT}],
+    CREATED, LAST_CHECK, LAST_IP, CHECKS, CHANGES [{TS, WHAT}]}]
+Codes waiting: /var/lib/hestia-security/device-codes.json.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+
+import hcp_security as sec
+
+HESTIA = sec.HESTIA
+CODES = '/var/lib/hestia-security/device-codes.json'
+CODE_MINUTES = 10
+ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+MAX_DEVICES = 30
+
+
+class Fail(sec.Fail):
+    pass
+
+
+def _user_dir(user):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,30}', user or ''):
+        raise Fail(sec.E_INVALID, 'not a user name')
+    d = os.path.join(HESTIA, 'data', 'users', user)
+    if not os.path.isdir(d):
+        raise Fail(sec.E_NOTEXIST, "user %s doesn't exist" % user)
+    return d
+
+
+def _write(path, data, mode=0o600):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.new', 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=1)
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+
+
+def load(user):
+    try:
+        with open(os.path.join(_user_dir(user), 'computers.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save(user, devices):
+    _write(os.path.join(_user_dir(user), 'computers.json'), devices)
+
+
+def public(user):
+    return {'USER': user, 'DEVICES': [{k: v for k, v in d.items() if k != 'SECRET'} for d in load(user)]}
+
+
+def users():
+    base = os.path.join(HESTIA, 'data', 'users')
+    return [public(u) for u in sorted(os.listdir(base)) if os.path.isfile(os.path.join(base, u, 'user.conf'))]
+
+
+# ------------------------------------------------------------------ one-time codes
+
+def _codes():
+    try:
+        with open(CODES, encoding='utf-8') as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        c = {}
+    now = time.time()
+    return {k: v for k, v in c.items() if isinstance(v, dict) and v.get('EXPIRES', 0) > now}
+
+
+def new_code(user):
+    _user_dir(user)
+    c = _codes()
+    code = ''.join(secrets.choice(ALPHABET) for _ in range(10))
+    c[code] = {'USER': user, 'EXPIRES': int(time.time()) + CODE_MINUTES * 60}
+    _write(CODES, c)
+    return {'CODE': code, 'USER': user, 'MINUTES': CODE_MINUTES}
+
+
+def code_user(code):
+    """The account a code that is still waiting is for, else ''."""
+    code = re.sub(r'[^A-Z0-9]', '', str(code or '').upper())
+    for k, v in _codes().items():
+        if hmac.compare_digest(k, code):
+            return v['USER']
+    return ''
+
+
+def _take_code(code):
+    code = re.sub(r'[^A-Z0-9]', '', str(code or '').upper())
+    c = _codes()
+    for k in list(c):
+        if hmac.compare_digest(k, code):
+            user = c.pop(k)['USER']
+            _write(CODES, c)
+            return user
+    _write(CODES, c)
+    return ''
+
+
+# ------------------------------------------------------------------ what the script sends
+
+MAC = re.compile(r'^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$', re.I)
+
+
+def _text(v, n=120):
+    return re.sub(r'[\x00-\x1f\x7f<>]+', ' ', str(v or '')).strip()[:n]
+
+
+def _mac(v):
+    v = str(v or '').strip()
+    if not MAC.match(v):
+        return ''
+    v = v.upper().replace('-', ':')
+    return '' if v in ('00:00:00:00:00:00', 'FF:FF:FF:FF:FF:FF') else v
+
+
+def clean(info):
+    if not isinstance(info, dict):
+        raise Fail(sec.E_INVALID, 'not an object')
+    adapters = []
+    for a in (info.get('adapters') or [])[:24]:
+        if not isinstance(a, dict):
+            continue
+        mac = _mac(a.get('mac'))
+        if not mac:
+            continue
+        perm = _mac(a.get('permanent'))
+        adapters.append({'NAME': _text(a.get('name'), 80), 'MAC': perm or mac, 'CURRENT': mac if perm and perm != mac else '',
+                         'KIND': _text(a.get('kind'), 40), 'PERMANENT': 'yes' if perm else 'no',
+                         'RANDOM': 'yes' if int((perm or mac)[:2], 16) & 0x02 else 'no'})
+    out = {'HOST': _text(info.get('host'), 80), 'MAKER': _text(info.get('maker'), 80), 'MODEL': _text(info.get('model'), 120),
+           'SERIAL': _text(info.get('serial'), 80), 'OS': _text(info.get('os'), 120), 'PLATFORM': _text(info.get('platform'), 20),
+           'ADAPTERS': adapters, 'AGENT': _text(info.get('agent'), 40)}
+    if out['SERIAL'].lower() in ('to be filled by o.e.m.', 'default string', 'system serial number', 'none', '0', '00000000'):
+        out['SERIAL'] = ''
+    if not out['ADAPTERS'] and not out['SERIAL']:
+        raise Fail(sec.E_INVALID, 'nothing to identify the computer by')
+    return out
+
+
+def _changes(old, new):
+    out = []
+    if old.get('SERIAL') and new['SERIAL'] and old['SERIAL'] != new['SERIAL']:
+        out.append('serial number %s became %s' % (old['SERIAL'], new['SERIAL']))
+    before = {a['MAC'] for a in old.get('ADAPTERS') or []}
+    after = {a['MAC'] for a in new['ADAPTERS']}
+    for m in sorted(after - before):
+        out.append('new adapter %s' % m)
+    for m in sorted(before - after):
+        out.append('adapter %s gone' % m)
+    for k, what in (('MODEL', 'model'), ('HOST', 'name')):
+        if old.get(k) and new[k] and old[k] != new[k]:
+            out.append('%s %s became %s' % (what, old[k], new[k]))
+    return out
+
+
+def register(code, info, ip=''):
+    """A new computer for the account the code is for: returns {ID, SECRET, USER}."""
+    data = clean(info)
+    user = _take_code(code)
+    if not user:
+        raise Fail(sec.E_FORBIDEN, 'the code is wrong or has expired: make a new one in the security dashboard')
+    devices = load(user)
+    if len(devices) >= MAX_DEVICES:
+        raise Fail(sec.E_INVALID, 'an account holds at most %d computers' % MAX_DEVICES)
+    secret = secrets.token_urlsafe(32)
+    now = int(time.time())
+    dev = dict(data, ID=secrets.token_hex(8), SECRET=hashlib.sha256(secret.encode()).hexdigest(), CREATED=now,
+               LAST_CHECK=now, LAST_IP=_text(ip, 64), CHECKS=1, CHANGES=[])
+    # the same computer again (same serial, or an adapter it had): noted, kept apart
+    same = [d for d in devices if (data['SERIAL'] and d.get('SERIAL') == data['SERIAL'])
+            or ({a['MAC'] for a in data['ADAPTERS']} & {a['MAC'] for a in d.get('ADAPTERS') or []})]
+    if same:
+        dev['CHANGES'].append({'TS': now, 'WHAT': 'registered again (it was already registered as %s)' % (same[0].get('HOST') or same[0]['ID'])})
+    devices.append(dev)
+    save(user, devices)
+    return {'ID': dev['ID'], 'SECRET': secret, 'USER': user}
+
+
+def check(user, did, secret, info, ip=''):
+    """A computer that is registered, checking in again: returns what changed."""
+    data = clean(info)
+    devices = load(user)
+    dev = next((d for d in devices if d['ID'] == did), None)
+    if not dev or not hmac.compare_digest(dev['SECRET'], hashlib.sha256(str(secret or '').encode()).hexdigest()):
+        raise Fail(sec.E_FORBIDEN, 'this computer is not registered (or was removed): register it again')
+    now = int(time.time())
+    changes = _changes(dev, data)
+    dev.update(data, LAST_CHECK=now, LAST_IP=_text(ip, 64), CHECKS=int(dev.get('CHECKS') or 0) + 1)
+    dev['CHANGES'] = ((dev.get('CHANGES') or []) + [{'TS': now, 'WHAT': w} for w in changes])[-40:]
+    save(user, devices)
+    return {'ID': did, 'USER': user, 'CHANGES': changes}
+
+
+def delete(user, did):
+    devices = load(user)
+    keep = [d for d in devices if d['ID'] != did]
+    if len(keep) == len(devices):
+        raise Fail(sec.E_NOTEXIST, 'no such computer')
+    save(user, keep)

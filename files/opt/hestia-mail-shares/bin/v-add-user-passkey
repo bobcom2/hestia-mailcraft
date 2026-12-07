@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+# info: add a passkey to an account
+# options: USER CHALLENGE RESPONSE_B64 [NAME] [DEVICE]
+#
+# example: v-add-user-passkey alice Q2hh... eyJpZCI6... "My phone"
+#
+# This function checks the answer of navigator.credentials.create() (RESPONSE_B64: its JSON,
+# base64) against the challenge the panel made, and keeps the new passkey's public key. The
+# panel calls it after the account's password was asked again.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_passkey as pk
+
+try:
+    a = sys.argv[1:] + ['', '']
+    if len(sys.argv) < 4:
+        raise pk.Fail(pk.sec.E_ARGS, 'usage: v-add-user-passkey USER CHALLENGE RESPONSE_B64 [NAME] [DEVICE]')
+    import base64
+    text = base64.b64decode(a[2], validate=True).decode('utf-8') if len(a[2]) < 65536 else ''
+    print(json.dumps({'ID': pk.add(a[0], a[1], text, a[3], a[4])}))
+except pk.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

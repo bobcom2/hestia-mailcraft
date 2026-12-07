@@ -51,7 +51,7 @@
 		let data = {};
 		try { data = await r.json(); } catch (e) { data = { error: "The server did not answer. Reload the page and try again." }; }
 		say(data.error || data.ok || "Done.", !!data.error);
-		return !data.error;
+		return data.error ? false : data;
 	}
 	/* the same, for a form with a file in it */
 	async function send(form) {
@@ -1103,6 +1103,91 @@
 			};
 		},
 
+		async devices() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Trusted devices</h2>", wait());
+			const [d, pcs] = await Promise.all([get("passkeys"), get("computers").catch(() => null)]);
+			if (mine !== state.token) return;
+			const P = window.HcpPasskey;
+			const can = P && P.supported();
+			const me = d.USERS.find((u) => u.USER === d.ME) || { KEYS: [], REQUIRE: "no" };
+			const others = d.USERS.filter((u) => u.USER !== d.ME && u.KEYS.length);
+			const when = (t) => (t ? esc(stamp(t)) : "never");
+			const rows = (u) => u.KEYS.map((k) => `<tr><td><b>${esc(k.NAME)}</b>${k.DEVICE ? `<span class="sub">${esc(k.DEVICE)}</span>` : ""}${k.BACKUP === "yes" ? `<span class="sub">synced passkey (kept in the device's password manager)</span>` : ""}</td><td class="when">${when(k.CREATED)}</td><td class="when">${when(k.LAST_USED)}${k.LAST_IP ? `<span class="sub">${ipLink(k.LAST_IP)}</span>` : ""}</td><td><span class="actions"><button class="btn" data-pk-name="${esc(k.ID)}" data-user="${esc(u.USER)}" data-current="${esc(k.NAME)}">Rename</button><button class="btn" data-pk-drop="${esc(k.ID)}" data-user="${esc(u.USER)}">Remove</button></span></td></tr>`).join("");
+			const table = (u) => (u.KEYS.length
+				? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Passkey and device</th><th>Added</th><th>Last sign-in</th><th></th></tr></thead><tbody>${rows(u)}</tbody></table></div></div>`
+				: `<p class="empty"><b>No passkeys yet.</b>Add one on each phone or computer you sign in from.</p>`);
+			const requireBox = (u) => `<div class="body"><label class="check"><input type="checkbox" data-pk-require="${esc(u.USER)}"${u.REQUIRE === "yes" ? " checked" : ""}${u.KEYS.length ? "" : " disabled"}> Only trusted devices can sign in to <b>${esc(u.USER)}</b></label><p class="note">${u.REQUIRE === "yes" ? "A device without one of these passkeys can't sign in, even with the password and a code." : "A device without a passkey can still sign in with the password and a code from the authenticator app or by email."}</p></div>`;
+			main.innerHTML = `<p class="lede">A passkey turns a phone or computer into a trusted device: signing in from it takes its fingerprint, face or PIN, and the server checks a key that never leaves the device. It can't be phished or copied, and each one shows here with the device it was made on.</p>
+				<div class="grid">${block(`<h2>Add this device</h2><p>to ${esc(d.ME)}</p>`, can
+					? `<div class="body"><form class="field" id="pk-add"><label class="sr" for="pk-name">Name</label><input id="pk-name" placeholder="Name, e.g. My phone" maxlength="60" autocomplete="off" required><label class="sr" for="pk-pass">Password of ${esc(d.ME)}</label><input id="pk-pass" type="password" placeholder="Password of ${esc(d.ME)}" autocomplete="current-password" required><button class="btn primary">Add passkey</button></form><p class="note" style="margin-top:10px">The password is asked again so that a session left open can't add a device. The browser then asks for this device's fingerprint, face or PIN.</p></div>`
+					: `<p class="empty"><b>This browser can't make passkeys.</b>Use a current browser on the phone or computer you want to trust.</p>`)}</div>
+				<div class="grid">${block(`<h2>${esc(d.ME)}</h2><p>${plural(me.KEYS.length, "trusted device", "trusted devices")}</p>${me.REQUIRE === "yes" ? pill("good", "ok", "Passkey required") : ""}`, table(me) + requireBox(me))}</div>
+				${others.map((u) => `<div class="grid">${block(`<h2>${uLink(u.USER)}</h2><p>${plural(u.KEYS.length, "trusted device", "trusted devices")}</p>${u.REQUIRE === "yes" ? pill("good", "ok", "Passkey required") : ""}`, table(u) + requireBox(u))}</div>`).join("")}
+				${pcs ? computers(pcs, when) : ""}`;
+			if ($("#pc-code")) $("#pc-code").onsubmit = async (e) => {
+				e.preventDefault();
+				const btn = e.target.querySelector("button");
+				btn.disabled = true;
+				const r = await act({ action: "device-code", user: $("#pc-user").value });
+				btn.disabled = false;
+				if (!r) return;
+				const c = r.CODE, base = `${location.origin}/device-check/?code=${encodeURIComponent(c.CODE)}&script=`;
+				$("#pc-howto").innerHTML = `<p>Run one of these on the computer within ${c.MINUTES} minutes, as the person who uses it. The script shows everything it read and sends nothing until they answer yes. The code works once.</p>
+					<h3>Windows (PowerShell)</h3><pre class="cmd" tabindex="0">irm '${esc(base)}windows' | iex</pre>
+					<h3>Mac or Linux (Terminal)</h3><pre class="cmd" tabindex="0">curl -fsSL '${esc(base)}unix' | sh</pre>
+					<p class="note">On Linux, <code>| sudo sh</code> includes the serial number, which only root can read. To check the computer in later, run the same line without <code>code=…&amp;</code>. Code <b class="mono">${esc(c.CODE)}</b> is for <b>${esc(c.USER)}</b>.</p>`;
+			};
+			if ($("#pk-add")) $("#pk-add").onsubmit = async (e) => {
+				e.preventDefault();
+				const btn = e.target.querySelector("button");
+				btn.disabled = true;
+				let answer;
+				try {
+					answer = await P.create(d.ADD);
+				} catch (err) {
+					say(P.why(err), true);
+					btn.disabled = false;
+					return;
+				}
+				const ok = await act({ action: "passkey-add", name: $("#pk-name").value.trim(), password: $("#pk-pass").value, response: JSON.stringify(answer) });
+				refocus = "#pk-name";
+				route();
+				if (!ok) btn.disabled = false;
+			};
+			main.onclick = async (e) => {
+				const drop = e.target.closest("[data-pk-drop]"), name = e.target.closest("[data-pk-name]"), pc = e.target.closest("[data-pc-drop]");
+				if (pc) {
+					if (!pc.classList.contains("sure")) {
+						pc.classList.add("sure", "danger");
+						pc.textContent = "Yes, remove it";
+						setTimeout(() => { if (pc.isConnected) { pc.classList.remove("sure", "danger"); pc.textContent = "Remove"; } }, 5000);
+						return;
+					}
+					pc.disabled = true;
+					if (await act({ action: "device-delete", user: pc.dataset.user, id: pc.dataset.pcDrop })) route(); else pc.disabled = false;
+				} else if (drop) {
+					if (!drop.classList.contains("sure")) {
+						drop.classList.add("sure", "danger");
+						drop.textContent = "Yes, remove it";
+						setTimeout(() => { if (drop.isConnected) { drop.classList.remove("sure", "danger"); drop.textContent = "Remove"; } }, 5000);
+						return;
+					}
+					drop.disabled = true;
+					if (await act({ action: "passkey-delete", user: drop.dataset.user, id: drop.dataset.pkDrop })) route(); else drop.disabled = false;
+				} else if (name) {
+					const to = prompt("New name for this passkey", name.dataset.current);
+					if (to && to.trim()) { if (await act({ action: "passkey-name", user: name.dataset.user, id: name.dataset.pkName, name: to.trim() })) route(); }
+				}
+			};
+			main.onchange = async (e) => {
+				const box = e.target.closest("[data-pk-require]");
+				if (!box) return;
+				box.disabled = true;
+				if (await act({ action: "passkey-require", user: box.dataset.pkRequire, to: box.checked ? "require" : "offer" })) route(); else { box.checked = !box.checked; box.disabled = false; }
+			};
+		},
+
 		async allowlist() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Allowlist</h2>", wait());
@@ -1281,9 +1366,27 @@
 	};
 
 	/* ---- frame ---- */
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
+	/* the Devices view's computers: those registered with the computer check (v-add-user-device) */
+	function computers(pcs, when) {
+		const users = pcs.USERS.map((u) => u.USER);
+		const adapter = (a) => `<span class="sub"><span class="mono">${esc(a.MAC)}</span> ${esc(a.KIND || a.NAME)}${a.RANDOM === "yes" ? " · locally assigned (may be random)" : ""}${a.CURRENT ? ` · now using <span class="mono">${esc(a.CURRENT)}</span>` : ""}</span>`;
+		const row = (u, c) => `<tr><td><b>${esc(c.HOST || c.ID)}</b><span class="sub">${esc([c.MAKER, c.MODEL].filter(Boolean).join(" "))}</span><span class="sub">${esc(c.OS)}</span></td>
+			<td>${c.SERIAL ? `<span class="mono">${esc(c.SERIAL)}</span>` : `<span class="sub">not read</span>`}</td>
+			<td>${(c.ADAPTERS || []).map(adapter).join("") || `<span class="sub">none</span>`}</td>
+			<td class="when">${when(c.LAST_CHECK)}${c.LAST_IP ? `<span class="sub">${ipLink(c.LAST_IP)}</span>` : ""}<span class="sub">${plural(c.CHECKS || 0, "check", "checks")}, since ${when(c.CREATED)}</span>${(c.CHANGES || []).slice(-3).map((x) => `<span class="sub vi-change">${esc(stamp(x.TS))}: ${esc(x.WHAT)}</span>`).join("")}</td>
+			<td><button class="btn" data-pc-drop="${esc(c.ID)}" data-user="${esc(u.USER)}">Remove</button></td></tr>`;
+		const has = pcs.USERS.filter((u) => u.DEVICES.length);
+		return `<div class="grid">${block(`<h2>Register a computer</h2><p>its hardware addresses and serial number, with the owner's consent</p>`,
+			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read, asks before sending, and keeps nothing running.</p>
+			<form class="field" id="pc-code"><label class="sr" for="pc-user">Account</label><select id="pc-user">${users.map((u) => `<option${u === pcs.ME ? " selected" : ""}>${esc(u)}</option>`).join("")}</select><button class="btn primary">Make a code</button></form><div id="pc-howto" class="howto"></div></div>`)}</div>
+			${has.length ? has.map((u) => `<div class="grid">${block(`<h2>${u.USER === pcs.ME ? esc(u.USER) : uLink(u.USER)}</h2><p>${plural(u.DEVICES.length, "registered computer", "registered computers")}</p>`,
+				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>Serial number</th><th>Network adapters</th><th>Last check</th><th></th></tr></thead><tbody>${u.DEVICES.map((c) => row(u, c)).join("")}</tbody></table></div></div>`)}</div>`).join("")
+				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
+	}
+
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "blocklists", "cloudflare", "status"];
+	const NOW = ["address", "bans", "allowlist", "devices", "blocklists", "cloudflare", "status"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
@@ -1292,6 +1395,7 @@
 		const view = views[name] ? name : "overview", arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
 		redraw = null;
+		main.onclick = main.onchange = null;
 		hideTip();
 		title.textContent = TITLES[view];
 		document.title = `${TITLES[view]} · ${document.body.dataset.name || "Security"} · ${document.body.dataset.host}`;

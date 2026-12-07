@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# info: remove a passkey from an account
+# options: USER ID
+#
+# example: v-delete-user-passkey alice 3q2-7w
+#
+# This function removes one of an account's passkeys: that device can no longer sign in with
+# it. Removing the last one also stops the account needing one.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_passkey as pk
+
+try:
+    if len(sys.argv) < 3:
+        raise pk.Fail(pk.sec.E_ARGS, 'usage: v-delete-user-passkey USER ID')
+    pk.delete(sys.argv[1], sys.argv[2])
+except pk.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

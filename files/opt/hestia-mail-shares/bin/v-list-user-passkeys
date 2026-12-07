@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: list the passkeys of an account
+# options: USER|all [json]
+#
+# example: v-list-user-passkeys alice json
+#
+# This function lists an account's passkeys (sign-in keys kept on its devices): name, device,
+# when added and last used, and whether the account signs in only with one. "all" lists every
+# account. "options" (as the second argument) prints what the sign-in page needs.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_passkey as pk
+
+try:
+    a = sys.argv[1:] + ['', '']
+    if not a[0]:
+        raise pk.Fail(pk.sec.E_ARGS, 'usage: v-list-user-passkeys USER|all [json|options]')
+    if a[1] == 'options':
+        print(json.dumps(pk.options(a[0])))
+    elif a[0] == 'all':
+        d = pk.users()
+        print(json.dumps(d) if a[1] == 'json' else '\n'.join('%s: %d passkeys%s' % (u['USER'], len(u['KEYS']), ', required' if u['REQUIRE'] == 'yes' else '') for u in d))
+    else:
+        d = pk.public(a[0])
+        if a[1] == 'json':
+            print(json.dumps(d))
+        else:
+            print('%s: %d passkeys%s (relying party %s)' % (d['USER'], len(d['KEYS']), ', required' if d['REQUIRE'] == 'yes' else '', d['RP_ID']))
+            for k in d['KEYS']:
+                print('  %s  %s  %s' % (k['ID'][:16], k['NAME'], k['DEVICE']))
+except pk.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

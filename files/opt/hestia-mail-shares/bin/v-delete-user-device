@@ -1,0 +1,21 @@
+#!/usr/bin/python3
+# info: remove a registered computer
+# options: USER ID
+#
+# example: v-delete-user-device alice 3f9a0c2b7d1e4a65
+#
+# This function removes a computer registered with the computer check script; its checks are
+# refused from then on.
+import base64
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_device as dv
+
+try:
+    if len(sys.argv) < 3:
+        raise dv.Fail(dv.sec.E_ARGS, 'usage: v-delete-user-device USER ID')
+    dv.delete(sys.argv[1], sys.argv[2])
+except dv.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

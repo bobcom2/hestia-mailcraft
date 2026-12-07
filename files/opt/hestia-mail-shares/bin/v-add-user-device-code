@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: make a one-time code to register a computer
+# options: USER|CODE [json]
+#
+# example: v-add-user-device-code alice json
+#
+# This function makes a code, good for 10 minutes and one use, that the computer check script
+# takes to register a computer to USER's account (v-add-user-device). Given a CODE that is
+# waiting, it prints the account it is for instead.
+import base64
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_device as dv
+
+try:
+    a = sys.argv[1:] + ['', '']
+    if not a[0]:
+        raise dv.Fail(dv.sec.E_ARGS, 'usage: v-add-user-device-code USER|CODE [json]')
+    if a[0] == 'lookup':
+        u = dv.code_user(a[1])
+        if not u:
+            raise dv.Fail(dv.sec.E_NOTEXIST, 'no such code')
+        print(json.dumps({'USER': u}))
+    else:
+        r = dv.new_code(a[0])
+        print(json.dumps(r) if a[1] == 'json' else r['CODE'])
+except dv.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -626,7 +626,7 @@ if ($host != "%(domain)s") { return 404; }
 location = / { return 302 /list/security/; }
 # not in the web domain's log, which its owner can read: the session's token, the addresses looked up
 location ~ ^/(logout/|list/security/data[.]php) { access_log off; proxy_pass https://127.0.0.1:%(port)s; }
-location ~ ^/(login|list/security|footprint)/ { proxy_pass https://127.0.0.1:%(port)s; }
+location ~ ^/(login|list/security|footprint|device-check)/ { proxy_pass https://127.0.0.1:%(port)s; }
 location ~ ^/(css|js|images|fonts|webfonts)/ { proxy_pass https://127.0.0.1:%(port)s; }
 # where the panel sends somebody after the login
 location ~ ^/list/(user|web|crowdsec)/ { return 302 /list/security/; }

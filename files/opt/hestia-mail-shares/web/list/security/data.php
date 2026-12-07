@@ -144,6 +144,72 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			}
 			hcp_bl_done($path);
 		}
+	} elseif (in_array($action, ["passkey-add", "passkey-delete", "passkey-require", "passkey-name"], true)) {
+		// passkeys (v-add-user-passkey and the others): an account's sign-in keys on its devices
+		$who = $action === "passkey-add" ? (string) $_SESSION["user"] : (string) ($_POST["user"] ?? "");
+		$id = (string) ($_POST["id"] ?? "");
+		if (!preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who)) {
+			sd_out(["error" => "Unknown account."], 400);
+		}
+		if (in_array($action, ["passkey-delete", "passkey-name"], true) && !preg_match('/^[A-Za-z0-9_-]{16,1400}$/', $id)) {
+			sd_out(["error" => "Unknown passkey."], 400);
+		}
+		if ($action === "passkey-add") {
+			$challenge = (string) ($_SESSION["passkey_add_challenge"] ?? "");
+			unset($_SESSION["passkey_add_challenge"]);
+			$answer = (string) ($_POST["response"] ?? "");
+			if ($challenge === "" || $answer === "" || strlen($answer) > 48000) {
+				sd_out(["error" => "The page is out of date. Reload it and try again."], 400);
+			}
+			// the account's password again: a session left open can't add a key of its own
+			$fp = tmpfile();
+			fwrite($fp, (string) ($_POST["password"] ?? "") . "
+");
+			$ip = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : "";
+			sd_run("v-check-user-password " . quoteshellarg($who) . " " . quoteshellarg(stream_get_meta_data($fp)["uri"]) . " " . quoteshellarg($ip), $ok);
+			fclose($fp);
+			if ($ok !== 0) {
+				sleep(2);
+				sd_out(["error" => "That is not the password of " . $who . "."], 403);
+			}
+			// what footprints know of this device: its type, model and system
+			$device = "";
+			if (function_exists("hcp_fp_cookie") && hcp_fp_cookie() !== "") {
+				$fpdata = json_decode(sd_run("v-list-footprint " . quoteshellarg(hcp_fp_cookie()) . " json", $fpcode), true);
+				$device = $fpcode === 0 && is_array($fpdata) ? (string) ($fpdata[0]["DEVICE"]["LABEL"] ?? "") : "";
+			}
+			$name = trim(preg_replace("/[ -<>]+/", " ", (string) ($_POST["name"] ?? "")));
+			$text = sd_run("v-add-user-passkey " . quoteshellarg($who) . " " . quoteshellarg($challenge) . " " . quoteshellarg(base64_encode($answer)) . " " . quoteshellarg(mb_substr($name, 0, 60)) . " " . quoteshellarg(mb_substr($device, 0, 160)), $code);
+			$done = "The passkey on this device is added to " . $who . ".";
+		} elseif ($action === "passkey-delete") {
+			$text = sd_run("v-delete-user-passkey " . quoteshellarg($who) . " " . quoteshellarg($id), $code);
+			$done = "The passkey is removed: that device can no longer sign in with it.";
+		} elseif ($action === "passkey-name") {
+			$name = trim(preg_replace("/[ -<>]+/", " ", (string) ($_POST["name"] ?? "")));
+			$text = sd_run("v-change-user-passkey " . quoteshellarg($who) . " name " . quoteshellarg($id) . " " . quoteshellarg(mb_substr($name, 0, 60)), $code);
+			$done = "Renamed.";
+		} else {
+			$to = ($_POST["to"] ?? "") === "require" ? "require" : "offer";
+			$text = sd_run("v-change-user-passkey " . quoteshellarg($who) . " " . $to, $code);
+			$done = $to === "require" ? $who . " now signs in only with a passkey." : $who . " can sign in with a passkey or a code.";
+		}
+	} elseif (in_array($action, ["device-code", "device-delete"], true)) {
+		// the computer check (v-add-user-device-code, v-delete-user-device): a one-time code to
+		// register a computer to an account, or a registered computer removed
+		$who = (string) ($_POST["user"] ?? "");
+		if (!preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who)) {
+			sd_out(["error" => "Unknown account."], 400);
+		}
+		if ($action === "device-code") {
+			$data = sd_json("v-add-user-device-code " . quoteshellarg($who) . " json");
+			sd_out(["ok" => "A code for " . $who . " is ready.", "CODE" => $data]);
+		}
+		$id = (string) ($_POST["id"] ?? "");
+		if (!preg_match('/^[0-9a-f]{16}$/', $id)) {
+			sd_out(["error" => "Unknown computer."], 400);
+		}
+		$text = sd_run("v-delete-user-device " . quoteshellarg($who) . " " . quoteshellarg($id), $code);
+		$done = "The computer is removed: it can no longer check in.";
 	} elseif ($action === "switch") {
 		$commands = [
 			"repeat" => "v-change-sys-repeat-bans",
@@ -183,6 +249,27 @@ if ($view === "land") {
 	include_once $sd_world;
 	header("Cache-Control: private, max-age=86400");
 	sd_out(["W" => CS_WORLD_W, "H" => CS_WORLD_H, "LAND" => CS_WORLD_LAND]);
+}
+// passkeys (v-list-user-passkeys): every account's, and what this browser needs to add one
+if ($view === "passkeys") {
+	if (!is_file("/usr/local/hestia/bin/v-list-user-passkeys")) {
+		sd_out(["error" => "Passkeys are not installed."], 404);
+	}
+	$me = (string) $_SESSION["user"];
+	$all = sd_json("v-list-user-passkeys all json");
+	$mine = sd_json("v-list-user-passkeys " . quoteshellarg($me) . " options");
+	$_SESSION["passkey_add_challenge"] = rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "=");
+	sd_out(["USERS" => $all, "ME" => $me, "ADD" => [
+		"challenge" => $_SESSION["passkey_add_challenge"], "rp" => $mine["RP_ID"], "userId" => $mine["USER_ID"],
+		"user" => $me, "ids" => $mine["IDS"],
+	]]);
+}
+// computers registered with the computer check (v-list-user-devices), every account's
+if ($view === "computers") {
+	if (!is_file("/usr/local/hestia/bin/v-list-user-devices")) {
+		sd_out(["error" => "The computer check is not installed."], 404);
+	}
+	sd_out(["USERS" => sd_json("v-list-user-devices all json"), "ME" => (string) $_SESSION["user"]]);
 }
 // the address this page is being looked at from
 if ($view === "me") {

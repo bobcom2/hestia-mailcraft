@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: list the computers registered to an account
+# options: USER|all [json]
+#
+# example: v-list-user-devices alice json
+#
+# This function lists the computers registered with the computer check script: name, maker,
+# model, serial number, system, network adapters (hardware addresses), when registered and
+# last checked, and what changed. "all" lists every account's.
+import base64
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_device as dv
+
+try:
+    a = sys.argv[1:] + ['', '']
+    if not a[0]:
+        raise dv.Fail(dv.sec.E_ARGS, 'usage: v-list-user-devices USER|all [json]')
+    d = dv.users() if a[0] == 'all' else [dv.public(a[0])]
+    if a[1] == 'json':
+        print(json.dumps(d if a[0] == 'all' else d[0]))
+    else:
+        for u in d:
+            for c in u['DEVICES']:
+                print('%s  %s  %s %s  serial %s  %s' % (u['USER'], c['ID'], c['MAKER'], c['MODEL'], c['SERIAL'] or '-', ', '.join(x['MAC'] for x in c['ADAPTERS'])))
+except dv.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

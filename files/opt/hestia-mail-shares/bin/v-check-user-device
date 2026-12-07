@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: a registered computer checking in again
+# options: USER ID SECRET INFO_B64 [IP]
+#
+# example: v-check-user-device alice 3f9a0c2b7d1e4a65 s3cr3t eyJob3N0Ijo...
+#
+# This function takes a new check from a registered computer (v-add-user-device) and notes what
+# changed since the last one: a serial number, model, name or network adapter.
+import base64
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_device as dv
+
+try:
+    def info(arg):
+        try:
+            return json.loads(base64.b64decode(arg, validate=True).decode('utf-8')) if len(arg) < 65536 else None
+        except ValueError:
+            raise dv.Fail(dv.sec.E_INVALID, 'INFO_B64 is not base64 JSON')
+    a = sys.argv[1:] + ['']
+    if len(sys.argv) < 5:
+        raise dv.Fail(dv.sec.E_ARGS, 'usage: v-check-user-device USER ID SECRET INFO_B64 [IP]')
+    print(json.dumps(dv.check(a[0], a[1], a[2], info(a[3]), a[4])))
+except dv.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

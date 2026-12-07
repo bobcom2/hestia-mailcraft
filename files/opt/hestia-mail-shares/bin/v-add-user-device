@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: register a computer (the computer check script)
+# options: CODE INFO_B64 [IP]
+#
+# example: v-add-user-device K7QW2M9XPT eyJob3N0Ijo... 203.0.113.9
+#
+# This function registers a computer to the account a one-time code (v-add-user-device-code) is
+# for: INFO_B64 is what the computer check script read, as base64 JSON (its name, maker, model,
+# serial number, system and the hardware addresses of its network adapters). Prints the
+# computer's id and the secret the script keeps for its later checks.
+import base64
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_device as dv
+
+try:
+    def info(arg):
+        try:
+            return json.loads(base64.b64decode(arg, validate=True).decode('utf-8')) if len(arg) < 65536 else None
+        except ValueError:
+            raise dv.Fail(dv.sec.E_INVALID, 'INFO_B64 is not base64 JSON')
+    a = sys.argv[1:] + ['']
+    if len(sys.argv) < 3:
+        raise dv.Fail(dv.sec.E_ARGS, 'usage: v-add-user-device CODE INFO_B64 [IP]')
+    print(json.dumps(dv.register(a[0], info(a[1]), a[2])))
+except dv.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+# info: rename a passkey, or make an account sign in only with one
+# options: USER require|offer|name [ID NAME]
+#
+# example: v-change-user-passkey alice require
+#
+# This function makes an account sign in only with a passkey (require: codes from an app or by
+# email are no longer enough, and a device without one of its passkeys can't sign in) or with
+# one as a choice (offer). "name ID NAME" renames a passkey.
+import json
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_passkey as pk
+
+try:
+    a = sys.argv[1:] + ['', '', '']
+    if a[1] in ('require', 'offer'):
+        pk.require(a[0], a[1] == 'require')
+    elif a[1] == 'name' and a[2]:
+        pk.rename(a[0], a[2], a[3])
+    else:
+        raise pk.Fail(pk.sec.E_ARGS, 'usage: v-change-user-passkey USER require|offer|name [ID NAME]')
+except pk.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
