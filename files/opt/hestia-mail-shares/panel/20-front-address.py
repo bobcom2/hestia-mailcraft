@@ -3,7 +3,7 @@ own address (v-change-sys-security-dashboard). The web server asks the panel fro
 without this every login there would count as coming from the server itself: no ban for a
 password guesser, no allowed-addresses check, no session tied to an address. The web server
 passes the visitor's address on with a secret only it and the panel can read
-(conf/security-dashboard.conf); a request without that secret is taken as before. Run with the
+(data/security-dashboard.panel); a request without that secret is taken as before. Run with the
 web/ directory."""
 import sys
 
@@ -32,7 +32,7 @@ FRONT = '''	// The security dashboard's own address (v-change-sys-security-dashb
 		filter_var($_SERVER["HTTP_X_REAL_IP"], FILTER_VALIDATE_IP) &&
 		preg_match(
 			"/^SECRET='([0-9a-f]{32,})'/m",
-			(string) @file_get_contents("/usr/local/hestia/conf/security-dashboard.conf"),
+			(string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel"),
 			$hcp_front_secret,
 		) &&
 		hash_equals($hcp_front_secret[1], (string) $_SERVER["HTTP_X_HESTIA_FRONT"])

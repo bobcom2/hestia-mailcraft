@@ -515,7 +515,7 @@ other web domain's. Anyone can open it and gets the panel's login; an administra
 the dashboard, under NAME when one was given. Nothing else of the panel is reachable there: the web
 server passes on the login, the dashboard and the files those pages load, and answers "not found" to
 the rest. Panel step `20-front-address.py` lets the panel take the visitor's real address from the
-web server (proven with a secret in `conf/security-dashboard.conf` that only the two can read), so a
+web server (proven with a secret in `data/security-dashboard.panel` that only the two can read), so a
 password guesser at that address is banned like one at the panel's own port.
 
 

@@ -944,10 +944,10 @@ def security_dashboard():
     conf = os.path.join(HESTIA, 'conf', 'security-dashboard.conf')
     if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
         return
-    if os.path.exists(os.path.join(HESTIA, 'conf', 'security-dashboard.nginx')):
+    if os.path.exists(os.path.join(HESTIA, 'conf', 'security-dashboard.nginx')) and os.path.exists(os.path.join(HESTIA, 'data', 'security-dashboard.panel')):
         return
     if STATUS:
-        say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx)")
+        say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx, data/security-dashboard.panel)")
         return
     done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
     if done.returncode == 0:

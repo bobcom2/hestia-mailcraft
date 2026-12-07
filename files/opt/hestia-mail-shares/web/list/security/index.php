@@ -30,7 +30,7 @@ if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
 	exit();
 }
 // the name it was given (v-change-sys-security-dashboard on DOMAIN NAME)
-$sd_name = preg_match("/^NAME='([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})'/m", (string) @file_get_contents("/usr/local/hestia/conf/security-dashboard.conf"), $sd_m)
+$sd_name = preg_match("/^NAME='([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})'/m", (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel"), $sd_m)
 	? $sd_m[1]
 	: "Security";
 $sd_v = @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/hcp-security.js") ?: 1;

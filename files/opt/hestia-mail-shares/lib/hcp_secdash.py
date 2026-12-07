@@ -438,6 +438,8 @@ def world(days=7):
 # ---- the dashboard on an address of its own (v-change-sys-security-dashboard) ----
 FRONT_CONF = os.path.join(sec.HESTIA, 'conf', 'security-dashboard.conf')
 FRONT_NGINX = os.path.join(sec.HESTIA, 'conf', 'security-dashboard.nginx')
+# what the panel reads (its PHP user cannot open conf/): the secret and the name
+FRONT_PANEL = os.path.join(sec.HESTIA, 'data', 'security-dashboard.panel')
 FRONT_TPL = 'hestia-security'
 FRONT_NGINX_TEXT = '''# Written by v-change-sys-security-dashboard: what the dashboard's own address lets through to
 # the panel. Its login, the dashboard and the files those two pages load; nothing else.
@@ -510,19 +512,25 @@ def _parent_owner(domain):
 
 
 def front_write(conf):
-    """The settings (the panel reads the secret: its group may read the file) and what nginx lets through."""
+    """The settings, the copy of the secret and the name for the panel (its group may read that
+    file, nobody else), and what nginx lets through."""
     import grp
     import secrets
     if not re.fullmatch(r'[0-9a-f]{32,}', conf.get('SECRET', '')):
         conf['SECRET'] = secrets.token_hex(24)
     with open(FRONT_CONF + '.new', 'w', encoding='utf-8') as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in ('ON', 'DOMAIN', 'NAME', 'SECRET') if k in conf))
+    os.replace(FRONT_CONF + '.new', FRONT_CONF)
+    with open(FRONT_PANEL + '.new', 'w', encoding='utf-8') as f:
         os.fchmod(f.fileno(), 0o640)
         try:
             os.fchown(f.fileno(), 0, grp.getgrnam('hestiaweb').gr_gid)
         except (KeyError, OSError):
             pass
-        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in ('ON', 'DOMAIN', 'NAME', 'SECRET') if k in conf))
-    os.replace(FRONT_CONF + '.new', FRONT_CONF)
+        # off: the name stays, the secret goes (the panel then takes no address from anyone)
+        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in (('NAME', 'SECRET') if conf.get('ON') == 'yes' else ('NAME',)) if k in conf))
+    os.replace(FRONT_PANEL + '.new', FRONT_PANEL)
     if conf.get('ON') == 'yes':
         with open(FRONT_NGINX + '.new', 'w', encoding='utf-8') as f:
             os.fchmod(f.fileno(), 0o600)
@@ -557,8 +565,8 @@ def front_change(state, domain='', name=''):
     if "X_HESTIA_FRONT" not in open(os.path.join(sec.HESTIA, 'web', 'inc', 'helpers.php'), encoding='utf-8').read():
         raise sec.Fail(sec.E_NOTEXIST, 'the panel does not take the visitor\'s address from the web server yet (panel step 20-front-address.py: run reapply.py). '
                        'Without it a password guesser at the new address could not be banned.')
-    for name in ('.tpl', '.stpl'):
-        if not os.path.exists(os.path.join(sec.HESTIA, 'data', 'templates', 'web', 'nginx', FRONT_TPL + name)):
+    for ext in ('.tpl', '.stpl'):
+        if not os.path.exists(os.path.join(sec.HESTIA, 'data', 'templates', 'web', 'nginx', FRONT_TPL + ext)):
             raise sec.Fail(sec.E_NOTEXIST, 'the nginx template %s is not installed (run reapply.py)' % FRONT_TPL)
     if domain == os.uname().nodename.lower():
         raise sec.Fail(sec.E_INVALID, '%s is the name of this server, where the panel itself answers: pick another' % domain)

@@ -17,7 +17,7 @@
 # sees the dashboard. Nothing else of the panel is reachable there: the web server lets through
 # the login, the dashboard and the files those two pages load, and answers "not found" to the
 # rest. The panel is told each visitor's real address (with a secret only the web server and the
-# panel can read, conf/security-dashboard.conf), so a password guesser there is banned like one
+# panel can read, data/security-dashboard.panel), so a password guesser there is banned like one
 # at the panel's own port.
 # off makes the address answer "not found" again and leaves the web domain; the dashboard stays
 # in the panel.
