@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# info: let users open the security dashboard for their own websites
+# options: yes|no
+#
+# example: v-change-sys-security-dashboard-users yes
+#
+# This function lets panel users (not only administrators) open the security dashboard, or stops
+# them. A user sees only their own: the attacks aimed at their websites, the visitors of their
+# websites (only what was recorded there) and the accounts that signed in there, their own
+# sign-ins, passkeys and registered computers. Bans, allowlists, blocklists, Cloudflare, traps
+# and the server's wider history stay with administrators. Off at first.
+import grp
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+PANEL = os.path.join(sec.HESTIA, 'data', 'security-dashboard.users')
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    state = (sys.argv[1] if len(sys.argv) > 1 else '').lower()
+    if state not in ('yes', 'no'):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard-users yes|no')
+    with open(PANEL + '.new', 'w', encoding='utf-8') as f:
+        os.fchmod(f.fileno(), 0o640)
+        try:
+            os.fchown(f.fileno(), 0, grp.getgrnam('hestiaweb').gr_gid)
+        except (KeyError, OSError):
+            pass
+        f.write("USERS='%s'\n" % state)
+    os.replace(PANEL + '.new', PANEL)
+    print('Users %s open the security dashboard for their own websites.' % ('can' if state == 'yes' else "can't"))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

@@ -1,7 +1,8 @@
 <?php
 // The security dashboard's data (GET: one view as json, from v-list-security-dashboard or the
 // CrowdSec and Cloudflare lists) and its actions (POST, with the session's token: ban, lift,
-// allow, unallow, switch a trap, upload, replace or delete a blocklist). Administrators only.
+// allow, unallow, switch a trap, upload, replace or delete a blocklist). Administrators; and when
+// v-change-sys-security-dashboard-users is on, users, for their own websites, visitors and devices.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
 ob_start();
@@ -18,7 +19,13 @@ function sd_out($data, $code = 200) {
 	exit();
 }
 
-if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
+$sd_admin = ($_SESSION["userContext"] ?? "") === "admin" && empty($_SESSION["look"]);
+// a user (users allowed): what is theirs only
+$sd_user = !$sd_admin && empty($_SESSION["look"]) && !empty($_SESSION["user"]) &&
+	str_contains((string) @file_get_contents("/usr/local/hestia/data/security-dashboard.users"), "USERS='yes'")
+	? (string) $_SESSION["user"]
+	: "";
+if (!$sd_admin && $sd_user === "") {
 	sd_out(["error" => "Sign in as an administrator."], 403);
 }
 
@@ -55,6 +62,15 @@ function sd_json($cmd) {
 	return $data;
 }
 
+// the user's own web domains (main names, as the security history names them)
+function sd_domains($user) {
+	static $list = null;
+	if ($list === null) {
+		$list = array_map("strtolower", array_keys(sd_json("v-list-web-domains " . quoteshellarg($user) . " json")));
+	}
+	return $list;
+}
+
 // An uploaded blocklist, moved to a folder of its own under the name it was uploaded with (the
 // name the lists show); "" if that fails. hcp_bl_done() removes it again.
 function hcp_bl_take($upload) {
@@ -83,6 +99,15 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		sd_out(["error" => "This page is out of date. Reload it and try again."], 400);
 	}
 	$action = (string) ($_POST["action"] ?? "");
+	if ($sd_user !== "") {
+		$who_asked = $action === "passkey-add" ? $sd_user : (string) ($_POST["user"] ?? "");
+		if (!in_array($action, ["passkey-add", "passkey-delete", "passkey-require", "passkey-name", "device-code", "device-delete"], true)) {
+			sd_out(["error" => "Only an administrator can do that."], 422);
+		}
+		if ($who_asked !== $sd_user) {
+			sd_out(["error" => "You can change only your own devices."], 422);
+		}
+	}
 	// the allowlist also takes ranges
 	$ip = in_array($action, ["allow", "unallow"], true) ? sd_range($_POST["ip"] ?? "") : sd_address($_POST["ip"] ?? "");
 	if (in_array($action, ["ban", "lift", "allow", "unallow"], true) && $ip === "") {
@@ -212,6 +237,13 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-delete-user-device " . quoteshellarg($who) . " " . quoteshellarg($id), $code);
 		$done = "The computer is removed: it can no longer check in.";
+	} elseif ($action === "users-access") {
+		$to = (string) ($_POST["to"] ?? "");
+		if (!in_array($to, ["yes", "no"], true)) {
+			sd_out(["error" => "Unknown setting."], 400);
+		}
+		$text = sd_run("v-change-sys-security-dashboard-users " . $to, $code);
+		$done = $to === "yes" ? "Users can open the dashboard for their own websites." : "Only administrators can open the dashboard.";
 	} elseif ($action === "switch") {
 		$commands = [
 			"repeat" => "v-change-sys-repeat-bans",
@@ -242,6 +274,9 @@ $view = (string) ($_GET["view"] ?? "");
 $arg = trim((string) ($_GET["arg"] ?? ""));
 $days = (int) ($_GET["days"] ?? 7);
 $days = max(1, min(400, $days));
+if ($sd_user !== "" && !in_array($view, ["land", "me", "passkeys", "computers", "visitors", "visitor", "sites", "site"], true)) {
+	sd_out(["error" => "This part is for administrators."], 422);
+}
 if ($view === "land") {
 	// the outline of the world the threat map is drawn on (the panel's own map uses the same)
 	$sd_world = $_SERVER["DOCUMENT_ROOT"] . "/templates/includes/crowdsec_world.php";
@@ -258,7 +293,9 @@ if ($view === "passkeys") {
 		sd_out(["error" => "Passkeys are not installed."], 404);
 	}
 	$me = (string) $_SESSION["user"];
-	$all = sd_json("v-list-user-passkeys all json");
+	$all = $sd_user !== ""
+		? array_values(array_filter(sd_json("v-list-user-passkeys all json"), fn($u) => ($u["USER"] ?? "") === $sd_user))
+		: sd_json("v-list-user-passkeys all json");
 	$mine = sd_json("v-list-user-passkeys " . quoteshellarg($me) . " options");
 	$_SESSION["passkey_add_challenge"] = rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "=");
 	sd_out(["USERS" => $all, "ME" => $me, "ADD" => [
@@ -271,7 +308,11 @@ if ($view === "computers") {
 	if (!is_file("/usr/local/hestia/bin/v-list-user-devices")) {
 		sd_out(["error" => "The computer check is not installed."], 404);
 	}
-	sd_out(["USERS" => sd_json("v-list-user-devices all json"), "ME" => (string) $_SESSION["user"]]);
+	$all = sd_json("v-list-user-devices all json");
+	if ($sd_user !== "") {
+		$all = array_values(array_filter($all, fn($u) => ($u["USER"] ?? "") === $sd_user));
+	}
+	sd_out(["USERS" => $all, "ME" => (string) $_SESSION["user"]]);
 }
 // the address this page is being looked at from
 if ($view === "me") {
@@ -287,7 +328,7 @@ if ($view === "visitors") {
 	if (!is_file("/usr/local/hestia/bin/v-list-footprint")) {
 		sd_out(["ON" => "missing"]);
 	}
-	sd_out(sd_json("v-list-footprint dashboard " . $days . " json"));
+	sd_out(sd_json("v-list-footprint dashboard " . $days . " json" . ($sd_user !== "" ? " " . quoteshellarg("for:" . $sd_user) : "")));
 }
 if ($view === "visitor") {
 	$key = $arg;
@@ -297,12 +338,12 @@ if ($view === "visitor") {
 	if (!$is_id && !$is_user && sd_address($key) === "") {
 		sd_out(["error" => "Look up a visitor id, an address or an account name."], 400);
 	}
-	$found = sd_json("v-list-footprint " . quoteshellarg($key) . " json");
+	$found = sd_json("v-list-footprint " . quoteshellarg($key) . " json" . ($sd_user !== "" ? " " . quoteshellarg("for:" . $sd_user) : ""));
 	sd_out([
 		"KEY" => $key,
 		"KIND" => $is_id ? "visitor" : ($is_user ? "user" : "address"),
 		"VISITORS" => $found,
-		"PROFILE" => $is_user ? sd_json("v-list-user-security-profile " . quoteshellarg($key) . " json") : null,
+		"PROFILE" => $is_user && ($sd_user === "" || $key === $sd_user) ? sd_json("v-list-user-security-profile " . quoteshellarg($key) . " json") : null,
 	]);
 }
 if ($view === "bans") {
@@ -328,7 +369,8 @@ if ($view === "blocklists") {
 	sd_out(sd_json("v-list-crowdsec-blocklists json"));
 }
 if ($view === "status") {
-	sd_out(["STATUS" => sd_json("v-list-crowdsec-status json"), "COLLECTIONS" => sd_json("v-list-crowdsec-collections json")]);
+	sd_out(["STATUS" => sd_json("v-list-crowdsec-status json"), "COLLECTIONS" => sd_json("v-list-crowdsec-collections json"),
+		"USERS" => str_contains((string) @file_get_contents("/usr/local/hestia/data/security-dashboard.users"), "USERS='yes'") ? "yes" : "no"]);
 }
 if ($view === "cloudflare") {
 	$cf = sd_json("v-list-sys-cloudflare json");
@@ -348,10 +390,17 @@ if (in_array($view, ["overview", "timeline", "geo", "world", "us"], true)) {
 	}
 	$cmd = "address " . quoteshellarg(sd_address($arg));
 } elseif ($view === "sites") {
+	if ($sd_user !== "") {
+		$mine = sd_domains($sd_user);
+		sd_out(array_values(array_filter(sd_json("v-list-security-dashboard sites"), fn($d) => in_array(strtolower((string) $d), $mine, true))));
+	}
 	$cmd = "sites";
 } elseif ($view === "site") {
 	if (!preg_match('/^[a-z0-9.-]{1,253}$/', strtolower($arg))) {
 		sd_out(["error" => "That is not a website of this server."], 400);
+	}
+	if ($sd_user !== "" && !in_array(strtolower($arg), sd_domains($sd_user), true)) {
+		sd_out(["error" => "That is not one of your websites."], 422);
 	}
 	$cmd = "site " . quoteshellarg(strtolower($arg)) . " " . $days;
 } else {

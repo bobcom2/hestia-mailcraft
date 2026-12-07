@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: list visitor footprints
-# options: [KEY|summary|recent|profiles|dashboard] [DAYS] [json]
+# options: [KEY|summary|recent|profiles|dashboard] [DAYS] [json] [for:USER]
 #
 # example: v-list-footprint 203.0.113.9
 # example: v-list-footprint alice json
@@ -12,7 +12,9 @@
 # visitors, guests, visitors linked to an account and linked back after losing their cookie, logins
 # and step ups, and the risk notes, in the last DAYS days (7). recent: the visitors seen in the
 # last DAYS days with their latest layers; profiles: every account's security profile in short;
-# dashboard: all three, for the security dashboard's Visitors view.
+# dashboard: all three, for the security dashboard's Visitors view. for:USER: only what panel user
+# USER may see (the visitors of their own websites, as seen there, and their own sign-ins), for
+# KEY or dashboard.
 import datetime
 import json
 import os
@@ -23,11 +25,22 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
-    args = [x for x in sys.argv[1:] if x != 'json']
+    scope = [x[4:] for x in sys.argv[1:] if x.startswith('for:')]
+    args = [x for x in sys.argv[1:] if x != 'json' and not x.startswith('for:')]
+    scope = scope[0] if scope else ''
+    if scope and (not fp.re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', scope) or
+                  not os.path.isdir(os.path.join(fp.HESTIA, 'data', 'users', scope))):
+        raise fp.Fail(fp.sec.E_NOTEXIST, 'no such user: %s' % scope[:64])
     as_json = 'json' in sys.argv[1:]
     key = args[0] if args else 'summary'
     days = max(1, min(400, int(args[1]) if len(args) > 1 and args[1].isdigit() else 7))
-    if key == 'summary':
+    if scope and key not in ('dashboard',):
+        data = fp.find_for(scope, key)
+        as_json = True
+    elif scope:
+        data = fp.dashboard_for(scope, days)
+        as_json = True
+    elif key == 'summary':
         data = fp.summary(days)
     elif key == 'recent':
         data = fp.recent(days)

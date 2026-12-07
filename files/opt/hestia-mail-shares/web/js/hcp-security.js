@@ -4,6 +4,9 @@
 	const $ = (s, r = document) => r.querySelector(s);
 	const main = $("#main"), title = $("#title"), tip = $("#tip"), toast = $("#toast");
 	const TOKEN = document.body.dataset.token;
+	/* a user (not an administrator): their own websites, visitors and devices only */
+	const USER_MODE = document.body.dataset.role === "user";
+	const USER_VIEWS = ["sites", "visitors", "devices"];
 	const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 	const num = (n) => Number(n || 0).toLocaleString("en");
 	const plural = (n, one, many) => `${num(n)} ${Number(n) === 1 ? one : many}`;
@@ -31,7 +34,7 @@
 	const state = { days: 7, token: 0 };
 	try { state.days = [1, 7, 30, 90].includes(+localStorage.getItem("hcpSecDays")) ? +localStorage.getItem("hcpSecDays") : 7; } catch (e) { /* private mode */ }
 	const period = () => (state.days === 1 ? "the last 24 hours" : `the last ${state.days} days`);
-	const ipLink = (ip) => `<a class="ip" href="#address/${encodeURIComponent(ip)}">${esc(ip)}</a>`;
+	const ipLink = (ip) => (USER_MODE ? `<span class="ip">${esc(ip)}</span>` : `<a class="ip" href="#address/${encodeURIComponent(ip)}">${esc(ip)}</a>`);
 
 	async function get(view, arg) {
 		const q = new URLSearchParams({ view, days: state.days });
@@ -619,8 +622,9 @@
 			return;
 		}
 		const s = d.SUMMARY, list = d.VISITORS, flags = Object.entries(s.FLAGS || {});
+		const scope = d.SCOPE ? `<p class="note">You see the visitors of your own websites (${d.SCOPE.DOMAINS.length ? esc(d.SCOPE.DOMAINS.join(", ")) : "none yet"}), with only what was recorded there, and your own sign-ins to the panel. Footprints are kept on a website once it is turned on there.</p>` : "";
 		const filters = [["all", "All", list.length], ["guest", "Guests", list.filter((v) => !v.USER).length], ["user", "Signed in", list.filter((v) => v.USER).length], ["flagged", "With risk notes", list.filter((v) => v.FLAGS.some((f) => f !== "relinked")).length]];
-		main.innerHTML = `<p class="lede">In ${period()}, <b>${plural(s.VISITORS, "visitor", "visitors")}</b>: ${plural(s.GUESTS, "guest", "guests")} and ${plural(s.LINKED, "visitor", "visitors")} linked to an account. <b>${plural(s.RELINKED, "visitor", "visitors")}</b> came back without the cookie and ${s.RELINKED === 1 ? "was" : "were"} linked back by the fingerprint. <b>${plural(s.LOGINS, "login", "logins")}</b>, ${plural(s.STEPUPS, "of them asked", "of them asked")} for a step up.</p>
+		main.innerHTML = `<p class="lede">In ${period()}, <b>${plural(s.VISITORS, "visitor", "visitors")}</b>: ${plural(s.GUESTS, "guest", "guests")} and ${plural(s.LINKED, "visitor", "visitors")} linked to an account. <b>${plural(s.RELINKED, "visitor", "visitors")}</b> came back without the cookie and ${s.RELINKED === 1 ? "was" : "were"} linked back by the fingerprint. <b>${plural(s.LOGINS, "login", "logins")}</b>, ${plural(s.STEPUPS, "of them asked", "of them asked")} for a step up.</p>${scope}
 			${flags.length ? `<p class="vi-flags">${flags.map(([f, n]) => `${flagPill(f)} <b>${num(n)}</b>`).join(" ")}</p>` : ""}
 			<div class="grid">${block(`<h2>Visitors</h2><p>newest first, ${list.length >= 300 ? "the last 300" : "all of them"}</p>`, `
 				<div class="vi-tools"><div class="seg" role="group" aria-label="Show">${filters.map((f, i) => `<button type="button" class="btn" data-f="${f[0]}" aria-pressed="${i === 0}">${f[1]} <span class="n">${num(f[2])}</span></button>`).join("")}</div>
@@ -1329,6 +1333,7 @@
 			const pull = (t) => (t ? new Date(t).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
 			const allOk = ok(s.CROWDSEC) && bouncers.length && bouncers.every((b) => ok(b.SERVICE_ACTIVE));
 			main.innerHTML = `<p class="lede">${allOk ? "CrowdSec and its bouncers are running." : "<b>Something is not running.</b> Look at the parts marked below."}</p>
+				<div class="grid">${block(`<h2>Users</h2><p>who else can open this dashboard</p>`, `<div class="body"><label class="check"><input type="checkbox" id="users-access"${d.USERS === "yes" ? " checked" : ""}> Users can sign in here for their own websites</label><p class="note">A user then sees only what is theirs: the attacks aimed at their websites, the visitors of their websites (only what was recorded there) and the accounts that signed in there, and their own sign-ins, passkeys and computers. Bans, allowlists, blocklists, Cloudflare, traps and the server's wider history stay with administrators.</p></div>`)}</div>
 				<div class="grid half">
 					${block(`<h2>CrowdSec</h2>`, `<div class="body"><dl class="facts">
 						<div><dt>Service</dt><dd>${ok(s.CROWDSEC) ? pill("good", "ok", "Running") : pill("bad", "warn", s.CROWDSEC || "Unknown")}</dd></div>
@@ -1346,6 +1351,11 @@
 						? `<div class="body flush"><div class="scroll"><table><tbody>${cols.map((c) => `<tr><td>${esc(c.NAME)}<span class="sub">${esc(c.DESCRIPTION || "")}</span></td><td class="when">${esc(c.VERSION || "")}${c.UPDATE === "yes" ? " " + pill("warn", "warn", "Update") : ""}</td></tr>`).join("")}</tbody></table></div></div>`
 						: `<p class="empty"><b>None on.</b>CrowdSec spots nothing without a collection.</p>`)}
 				</div>`;
+			$("#users-access").onchange = async (ev) => {
+				ev.target.disabled = true;
+				if (!(await act({ action: "users-access", to: ev.target.checked ? "yes" : "no" }))) ev.target.checked = !ev.target.checked;
+				ev.target.disabled = false;
+			};
 		},
 
 		async traps() {
@@ -1416,8 +1426,9 @@
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
 	async function route(e) {
-		const [name, ...rest] = (location.hash.slice(1) || "overview").split("/");
-		const view = views[name] ? name : "overview", arg = decodeURIComponent(rest.join("/") || "");
+		const [name, ...rest] = (location.hash.slice(1) || (USER_MODE ? "visitors" : "overview")).split("/");
+		const home = USER_MODE ? "visitors" : "overview";
+		const view = views[name] && (!USER_MODE || USER_VIEWS.includes(name)) ? name : home, arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
 		redraw = null;
 		main.onclick = main.onchange = null;
@@ -1432,7 +1443,7 @@
 			strip.scrollLeft += c.left - s.left - (s.width - c.width) / 2;
 		}
 		document.querySelector(".range").style.visibility = NOW.includes(view) ? "hidden" : "";
-		$("#lookup").hidden = view === "address";
+		$("#lookup").hidden = view === "address" || USER_MODE;
 		const back = refocus;
 		refocus = "";
 		main.setAttribute("aria-busy", "true");

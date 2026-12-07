@@ -1,6 +1,7 @@
 <?php
 // The security dashboard: a page of its own (no panel around it) over the security history.
-// Signed in through the panel's own login; administrators only. Its data comes from data.php.
+// Signed in through the panel's own login; administrators, and users for their own websites when
+// v-change-sys-security-dashboard-users is on. Its data comes from data.php.
 $TAB = "SECURITY";
 // With an address of its own (v-change-sys-security-dashboard), the dashboard opens there: the
 // panel's copy of the address sends this page on, before the panel looks at anything else.
@@ -22,7 +23,10 @@ $sd_host = htmlspecialchars((string) gethostname(), ENT_QUOTES);
 $sd_here = strtolower((string) preg_replace('/:\d+$/', "", (string) ($_SERVER["HTTP_HOST"] ?? "")));
 $sd_panel = $sd_here === strtolower((string) gethostname()) ? "" : "https://" . $sd_host . ":" . (int) ($_SERVER["SERVER_PORT"] ?? 8083);
 
-if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
+$sd_admin = ($_SESSION["userContext"] ?? "") === "admin" && empty($_SESSION["look"]);
+$sd_user = !$sd_admin && empty($_SESSION["look"]) && !empty($_SESSION["user"]) &&
+	str_contains((string) @file_get_contents("/usr/local/hestia/data/security-dashboard.users"), "USERS='yes'");
+if (!$sd_admin && !$sd_user) {
 	if ($sd_panel === "") {
 		header("Location: /list/crowdsec/");
 		exit();
@@ -75,30 +79,30 @@ header("Referrer-Policy: same-origin");
 <script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
 <script defer src="/js/custom_scripts/hcp-footprint.js?v=<?= (int) @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/custom_scripts/hcp-footprint.js") ?>"></script>
 </head>
-<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>" data-name="<?= $sd_name ?>" data-panel="<?= htmlspecialchars($sd_panel, ENT_QUOTES) ?>">
+<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>" data-name="<?= $sd_name ?>" data-panel="<?= htmlspecialchars($sd_panel, ENT_QUOTES) ?>" data-role="<?= $sd_admin ? "admin" : "user" ?>" data-user="<?= htmlspecialchars((string) $_SESSION["user"], ENT_QUOTES) ?>">
 <a class="skip" href="#main">Skip to the content</a>
 <div class="shell">
 	<nav class="rail" aria-label="Security">
-		<a class="brand" href="#overview">
+		<a class="brand" href="#<?= $sd_admin ? "overview" : "visitors" ?>">
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.600-7-5.200-7-9.500V6l7-3z"/><path d="M9 12l2.200 2.200L15.500 10"/></svg>
 			<span><?= $sd_name ?><small><?= $sd_host ?></small></span>
 		</a>
 		<ul class="nav">
-			<li><a href="#overview" data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg>Overview</a></li>
-			<li><a href="#time" data-view="time"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/></svg>Over time</a></li>
-			<li><a href="#sources" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/></svg>Where from</a></li>
-			<li><a href="#usmap" data-view="usmap"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 7.500l4.500-2 3 1.500 3.500-1.500 3 1 3 3-.500 3-2 2.500-.500 3-2.500-1-2.500 1.500-3-1.500-3.500.500-1.500-3L3 11z"/><circle cx="15" cy="11" r="1.300"/></svg>US metro map</a></li>
+			<?php if ($sd_admin): ?>			<li><a href="#overview" data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg>Overview</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#time" data-view="time"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/></svg>Over time</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#sources" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/></svg>Where from</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#usmap" data-view="usmap"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 7.500l4.500-2 3 1.500 3.500-1.500 3 1 3 3-.500 3-2 2.500-.500 3-2.500-1-2.500 1.500-3-1.500-3.500.500-1.500-3L3 11z"/><circle cx="15" cy="11" r="1.300"/></svg>US metro map</a></li><?php endif; ?>
 			<li><a href="#sites" data-view="sites"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M7 7.300h.01M9.500 7.300h.01"/></svg>Websites</a></li>
-			<li><a href="#address" data-view="address"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.300-4.300"/></svg>Look up an address</a></li>
+			<?php if ($sd_admin): ?>			<li><a href="#address" data-view="address"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.300-4.300"/></svg>Look up an address</a></li><?php endif; ?>
 			<li><a href="#visitors" data-view="visitors"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200s4.900 1.900 5.500 5.200"/><path d="M15.500 5.200a3 3 0 010 5.600M17.500 13.900c1.700.700 2.700 2.400 3 5.100"/></svg>Visitors</a></li>
-			<li><a href="#patterns" data-view="patterns"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.600 8.300l3 7M16.400 8.300l-3 7M8 7h8"/></svg>Patterns</a></li>
-			<li><a href="#bans" data-view="bans"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.400 6.400l11.200 11.200"/></svg>Bans</a></li>
+			<?php if ($sd_admin): ?>			<li><a href="#patterns" data-view="patterns"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.600 8.300l3 7M16.400 8.300l-3 7M8 7h8"/></svg>Patterns</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#bans" data-view="bans"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.400 6.400l11.200 11.200"/></svg>Bans</a></li><?php endif; ?>
 			<li><a href="#devices" data-view="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.200"/><path d="M10.500 17.500h3"/><circle cx="12" cy="10.500" r="2.300"/></svg>Devices</a></li>
-			<li><a href="#allowlist" data-view="allowlist"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.500 12.300l2.300 2.300 4.700-5"/></svg>Allowlist</a></li>
-			<li><a href="#blocklists" data-view="blocklists"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg>Blocklists</a></li>
-			<li><a href="#cloudflare" data-view="cloudflare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10.500a3.500 3.500 0 00.400-7A5.500 5.500 0 007.300 9.600 4.200 4.200 0 007 18z"/></svg>Cloudflare</a></li>
-			<li><a href="#status" data-view="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.500-6 5 12 2.500-6h4"/></svg>Status</a></li>
-			<li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li>
+			<?php if ($sd_admin): ?>			<li><a href="#allowlist" data-view="allowlist"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.500 12.300l2.300 2.300 4.700-5"/></svg>Allowlist</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#blocklists" data-view="blocklists"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg>Blocklists</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#cloudflare" data-view="cloudflare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10.500a3.500 3.500 0 00.400-7A5.500 5.500 0 007.300 9.600 4.200 4.200 0 007 18z"/></svg>Cloudflare</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#status" data-view="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.500-6 5 12 2.500-6h4"/></svg>Status</a></li><?php endif; ?>
+			<?php if ($sd_admin): ?>			<li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li><?php endif; ?>
 		</ul>
 		<div class="rail-foot">
 			<button type="button" class="ghost" id="theme" aria-label="Switch between light and dark" title="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8 8 0 019.500 4a8 8 0 1010.500 10.500z"/></svg><span>Theme</span></button>

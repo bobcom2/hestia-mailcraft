@@ -351,7 +351,8 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 				<?php if (in_array($cs_key, $cs_quiet_tabs ?? [], true) && $cs_section !== $cs_key) { continue; } ?>
 				<a class="toolbar-link<?= $cs_section === $cs_key ? " selected" : "" ?>"<?= $cs_section === $cs_key ? ' aria-current="page"' : "" ?> href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => $cs_key])) ?>"><?= tohtml($cs_label) ?></a>
 			<?php } ?>
-			<?php if (!empty($cs_dash)) { ?>
+			<?php if (!empty($cs_dash) || (empty($cs_admin_view) && file_exists($_SERVER["DOCUMENT_ROOT"] . "/list/security/index.php") &&
+				str_contains((string) @file_get_contents("/usr/local/hestia/data/security-dashboard.users"), "USERS='yes'"))) { ?>
 				<a class="toolbar-link" href="<?= tohtml(cs_dashboard_url()) ?>" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square icon-blue" aria-hidden="true"></i> <?= tohtml(_("Dashboard")) ?></a>
 			<?php } ?>
 		</nav>

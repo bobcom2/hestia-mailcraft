@@ -29,6 +29,7 @@ through the local service hestia-footprint.service (127.0.0.1:PORT) behind nginx
 (v-add-web-footprint), with a token per website for the server-side calls.
 """
 import base64
+import bisect
 import glob
 import hashlib
 import hmac
@@ -1126,13 +1127,18 @@ def visitors_of_computer(user, cid):
         'SELECT uuid, how, last FROM visitor_computers WHERE user = ? AND computer = ? ORDER BY last DESC', (user, cid))]
 
 
-def describe(db, vid):
+def describe(db, vid, f=None):
+    """One visitor in full; F (Scope.view): only what was recorded on a user's own websites."""
     vid = _root(db, vid)
     v = db.execute('SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
     if not v:
         return None
+    if f is not None:
+        shown = v[5] if v[5] in f['names'] else (f['me'] if f['me'] in f['names'] else None)
+        v = (v[0], f['ts'][0] if f['ts'] else v[1], f['ts'][-1] if f['ts'] else v[2], v[3] if v[3] in f['domains'] else (f['domains'] or [''])[0],
+             v[4] if shown else 'guest', shown, v[6], v[7])
     locs = [_on_maps(dict(json.loads(d or '{}'), tier=t, ts=ts)) for ts, t, d in
-            db.execute('SELECT ts, tier, data FROM locations WHERE uuid = ? ORDER BY ts DESC LIMIT 40', (vid,))]
+            db.execute('SELECT ts, tier, data FROM locations WHERE uuid = ? ORDER BY ts DESC LIMIT 400', (vid,)) if _near(f, ts)][:40]
     asked = 0
     for l in locs:
         if l.get('tier') == 'gps' and isinstance(l.get('lat'), (int, float)):
@@ -1147,14 +1153,15 @@ def describe(db, vid):
             if m:
                 l['METRO'] = m
     best = next((l['METRO'] for l in locs if l.get('tier') == 'gps' and l.get('METRO')), None)         or next((l['METRO'] for l in locs if l.get('tier') == 'ip' and l.get('METRO')), None)
-    return {'VISITOR': v[0], 'METRO': best or {}, 'COMPUTERS': computers_of(db, vid, v[5]), 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
+    return {'VISITOR': v[0], 'METRO': best or {}, 'COMPUTERS': computers_of(db, vid, v[5]) if f is None else [], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
             'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'), 'DEVICE': _device(db, vid),
-            'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
+            'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))] if f is None else [],
             'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
             'LOCATIONS': locs,
             'EVENTS': [{'TS': ts, 'KIND': k, 'IP': ip, 'ROUTE': r, 'SITE': s, 'HOST': _host_of(d, s), 'CONSENT': 'yes' if '"consent": "yes"' in (d or '') else ''}
                        for ts, k, ip, r, s, d in
-                       db.execute('SELECT ts, kind, ip, route, site, data FROM events WHERE uuid = ? ORDER BY ts DESC LIMIT 60', (vid,))]}
+                       db.execute('SELECT ts, kind, ip, route, site, data FROM events WHERE uuid = ?' + (f or {}).get('sql', '') +
+                                  ' ORDER BY ts DESC LIMIT 60', [vid] + list((f or {}).get('args') or []) if f else [vid])]}
 
 
 # where a place falls on the dashboard's maps: the world map (Equal Earth) and, inside the United
@@ -1247,49 +1254,252 @@ def profile(user):
             'LAST_PLACE': json.loads(p[3] or '{}') if p else {}, 'PLACES': places, 'VISITORS': visitors, 'RECENT': logins}
 
 
+class Scope:
+    """What a panel user (not an administrator) may see: the visitors of their own websites (only
+    what was recorded there, at those times) and their own visitors (their sign-ins)."""
+    NEAR = 5     # a location layer goes with a request recorded this many seconds from it
+
+    def __init__(self, db, user):
+        self.user = user
+        self.domains = sorted(user_domains(user))
+        # the browsers whose account is this user: all of them. A browser that signed in to this
+        # user and is now another account's: only those sign-ins (signed_in)
+        self.own = {u for (u,) in db.execute('SELECT uuid FROM visitors WHERE linked_user = ? AND merged_into IS NULL', (user,))}
+        self.signed_in = {_root(db, u) for (u,) in db.execute('SELECT uuid FROM user_visitors WHERE user = ?', (user,))} - self.own
+        self._q = ','.join('?' * len(self.domains))
+
+    def sql(self, col='site'):
+        """A condition on events: on these websites."""
+        return ' AND %s IN (%s)' % (col, self._q) if self.domains else ' AND 0'
+
+    def visitors(self, db, since):
+        if not self.domains:
+            return set()
+        return {_root(db, u) for (u,) in db.execute(
+            'SELECT DISTINCT uuid FROM events WHERE ts >= ?' + self.sql(), [since] + self.domains)} - self.own | self.signed_in
+
+    def view(self, db, vid):
+        """How VID is seen: None (all of it, the user's own), or {ts: the times of its requests on
+        the user's websites, names: the website accounts it signed in to there}."""
+        if vid in self.own:
+            return None
+        # its requests on the user's websites, and its sign-ins to the user's own account
+        sql = " AND (site IN (%s) OR (site = 'panel' AND kind = 'login' AND data LIKE ?))" % (self._q or "''")
+        args = self.domains + ['%%"user": %s,%%' % json.dumps(self.user)]
+        ts, names = [], set()
+        for t, k, d in db.execute('SELECT ts, kind, data FROM events WHERE uuid = ?' + sql, [vid] + args):
+            ts.append(t)
+            if k == 'login':
+                try:
+                    names.add(json.loads(d or '{}').get('user') or '')
+                except ValueError:
+                    pass
+        return {'ts': sorted(ts), 'names': names - {''}, 'domains': self.domains, 'sql': sql, 'args': args, 'me': self.user}
+
+
+def user_domains(user):
+    """The web domains of panel user USER, with their aliases."""
+    out = set()
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', user or ''):
+        return out
+    try:
+        text = open(os.path.join(HESTIA, 'data', 'users', user, 'web.conf'), encoding='utf-8').read()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        pairs = dict(re.findall(r"(\w+)='([^']*)'", line))
+        if pairs.get('DOMAIN'):
+            out.add(pairs['DOMAIN'].lower())
+            out.update(x.strip().lower() for x in pairs.get('ALIAS', '').split(',') if x.strip())
+    return out
+
+
+def _near(f, ts):
+    """Whether a location layer at TS was recorded with one of the requests F lets through."""
+    if f is None:
+        return True
+    i = bisect.bisect_left(f['ts'], ts - Scope.NEAR)
+    return i < len(f['ts']) and f['ts'][i] <= ts + Scope.NEAR
+
+
+def _layer(db, vid, tier, f=None):
+    """The newest location layer of TIER that F lets through: (ts, ip, data) or None."""
+    for r in db.execute('SELECT ts, ip, data FROM locations WHERE uuid = ? AND tier = ? ORDER BY ts DESC LIMIT 400', (vid, tier)):
+        if _near(f, r[0]):
+            return r
+    return None
+
+
+def _row(db, vid, created, last, site, role, user, gpc, risk, f=None):
+    """One visitor of the Visitors view. F (Scope.view) limits it to what a website's owner may see."""
+    ev = (f or {}).get('sql', '')
+    ea = list((f or {}).get('domains') or [])
+    eargs = list((f or {}).get('args') or [])
+    if f is not None:
+        shown = user if user in f['names'] else (f['me'] if f['me'] in f['names'] else '')
+        role = role if shown else 'guest'
+        user = shown
+        created, last = (f['ts'][0], f['ts'][-1]) if f['ts'] else (created, last)
+        site = site if site in ea else (ea[0] if ea else '')
+    n_ = _layer(db, vid, 'ip', f)
+    net = dict(json.loads(n_[2] or '{}'), ts=n_[0], ip=n_[1]) if n_ else {}
+    b = _layer(db, vid, 'browser', f)
+    browser = json.loads(b[2] or '{}') if b else {}
+    gps = _layer(db, vid, 'gps', f)
+    try:
+        g = json.loads(gps[2] or '{}') if gps else {}
+        here = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False) if g else None
+        if g:
+            here = sharper(db, user, g['lat'], g['lng'], g.get('accuracy_meters'), here)
+    except (KeyError, TypeError, ValueError):
+        g, here = {}, None
+    metro = (g or {}).get('metro_area') or (net.get('metro_area') if not g else None) or metro_of(g, net) or {}
+    n = lambda sql, extra='': db.execute(sql + extra, [vid] + (eargs if extra else [])).fetchone()[0]
+    ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != ''" + ev + ' ORDER BY ts DESC LIMIT 1', [vid] + eargs).fetchone()
+    try:
+        r = json.loads(risk or '{}')
+    except ValueError:
+        r = {}
+    hosts = _hosts(db, vid)
+    if f is not None:
+        hosts = [h for h in hosts if h in ea or (h == 'panel' and f['names'])]
+        addresses = len({ip for t, ip in db.execute("SELECT ts, ip FROM locations WHERE uuid = ? AND tier = 'ip'", (vid,)) if _near(f, t)})
+    else:
+        addresses = n("SELECT COUNT(DISTINCT ip) FROM locations WHERE uuid = ? AND tier = 'ip'")
+    return {'VISITOR': vid, 'CREATED': created, 'LAST_SEEN': last, 'SITE': site or '', 'ROLE': role or 'guest',
+            'USER': user or '', 'GPC': 'yes' if gpc else 'no', 'FLAGS': r.get('flags') or [],
+            'IP': net.get('ip', ''), 'COUNTRY': net.get('country', ''), 'REGION': net.get('region', ''),
+            'CITY': net.get('city', ''), 'METRO': metro.get('NAME', ''),
+            'METRO_KIND': metro.get('KIND', ''), 'METRO_HOW': metro.get('HOW', ''), 'ASN': net.get('asn', ''),
+            'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
+            'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
+            'STREET': (here or {}).get('address', ''),
+            'STREET_VIA': ((here or {}).get('via') or {}).get('device') or ('another device' if (here or {}).get('via') else ''),
+            'UA': (ua[0] if ua else '')[:160], 'DEVICE': _device(db, vid),
+            'COMPUTER': (computers_of(db, vid, user, brief=True) or [{}])[0] if f is None else {},
+            'HOSTS': hosts,
+            'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?', ev),
+            'COOKIES': n('SELECT COUNT(*) FROM cookies WHERE uuid = ?'),
+            'FINGERPRINTS': n('SELECT COUNT(DISTINCT hash) FROM fingerprints WHERE uuid = ?'),
+            'ADDRESSES': addresses}
+
+
 def recent(days=7, limit=300):
     """The visitors seen in the last DAYS days, newest first, each with its latest network and
     browser layers: for the security dashboard's Visitors view."""
     db = connect()
     since = int(time.time()) - int(days) * 86400
-    out = []
-    for vid, created, last, site, role, user, gpc, risk in db.execute(
-            'SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors '
-            'WHERE last_seen >= ? AND merged_into IS NULL ORDER BY last_seen DESC LIMIT ?', (since, int(limit))).fetchall():
-        net = _last_net(db, vid) or {}
-        b = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'browser' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
-        browser = json.loads(b[0] or '{}') if b else {}
-        gps = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'gps' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+    return [_row(db, *v) for v in db.execute(
+        'SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors '
+        'WHERE last_seen >= ? AND merged_into IS NULL ORDER BY last_seen DESC LIMIT ?', (since, int(limit))).fetchall()]
+
+
+def _site_profiles(db, sc, since=0):
+    """The accounts of a user's websites that signed in there (their logins on those websites only)."""
+    if not sc.domains:
+        return []
+    by = {}
+    for vid, ts, ip, d in db.execute("SELECT uuid, ts, ip, data FROM events WHERE kind = 'login' AND ts >= ?" + sc.sql() +
+                                      ' ORDER BY ts', [since] + sc.domains):
         try:
-            g = json.loads(gps[0] or '{}') if gps else {}
-            here = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False) if g else None
-            if g:
-                here = sharper(db, user, g['lat'], g['lng'], g.get('accuracy_meters'), here)
-        except (KeyError, TypeError, ValueError):
-            g, here = {}, None
-        metro = (g or {}).get('metro_area') or (net.get('metro_area') if not g else None) or metro_of(g, net) or {}
-        n = lambda sql: db.execute(sql, (vid,)).fetchone()[0]
-        ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
-        try:
-            r = json.loads(risk or '{}')
+            d = json.loads(d or '{}')
         except ValueError:
-            r = {}
-        out.append({'VISITOR': vid, 'CREATED': created, 'LAST_SEEN': last, 'SITE': site or '', 'ROLE': role or 'guest',
-                    'USER': user or '', 'GPC': 'yes' if gpc else 'no', 'FLAGS': r.get('flags') or [],
-                    'IP': net.get('ip', ''), 'COUNTRY': net.get('country', ''), 'REGION': net.get('region', ''),
-                    'CITY': net.get('city', ''), 'METRO': metro.get('NAME', ''),
-                    'METRO_KIND': metro.get('KIND', ''), 'METRO_HOW': metro.get('HOW', ''), 'ASN': net.get('asn', ''),
-                    'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
-                    'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
-                    'STREET': (here or {}).get('address', ''),
-                    'STREET_VIA': ((here or {}).get('via') or {}).get('device') or ('another device' if (here or {}).get('via') else ''),
-                    'UA': (ua[0] if ua else '')[:160], 'DEVICE': _device(db, vid),
-                    'COMPUTER': (computers_of(db, vid, user, brief=True) or [{}])[0],
-                    'HOSTS': _hosts(db, vid),
-                    'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?'),
-                    'COOKIES': n('SELECT COUNT(*) FROM cookies WHERE uuid = ?'),
-                    'FINGERPRINTS': n('SELECT COUNT(DISTINCT hash) FROM fingerprints WHERE uuid = ?'),
-                    'ADDRESSES': n("SELECT COUNT(DISTINCT ip) FROM locations WHERE uuid = ? AND tier = 'ip'")})
+            continue
+        name = d.get('user') or ''
+        if not name:
+            continue
+        p = by.setdefault(name, {'USER': name, 'CREATED': ts, 'LOGINS': 0, 'STEPUPS': 0, 'places': set(), 'COUNTRIES': [],
+                                 'visitors': set()})
+        p['LOGINS'] += 1
+        p['LAST_LOGIN'], p['LAST_IP'] = ts, ip or ''
+        p['visitors'].add(_root(db, vid))
+        if d.get('reasons') and not d.get('first'):
+            p['STEPUPS'] += 1
+        net = _layer(db, vid, 'ip', {'ts': [ts]})
+        net = json.loads(net[2] or '{}') if net else {}
+        p['places'].add((net.get('city'), net.get('region'), net.get('country')))
+        if net.get('country') and net['country'] not in p['COUNTRIES']:
+            p['COUNTRIES'].append(net['country'])
+        p['LAST_PLACE'] = ', '.join(x for x in (net.get('city'), net.get('region'), net.get('country')) if x)
+        p['LAST_NETWORK'] = net.get('as_org') or net.get('asn') or ''
+    out = []
+    for p in by.values():
+        p['PLACES'], p['VISITORS'] = len(p.pop('places')), len(p.pop('visitors'))
+        p['SITE'] = 'website'
+        out.append(p)
+    return sorted(out, key=lambda p: -p['LAST_LOGIN'])
+
+
+def dashboard_for(user, days=7):
+    """The Visitors view for panel user USER: their websites' visitors and their own."""
+    db = connect()
+    sc = Scope(db, user)
+    since = int(time.time()) - int(days) * 86400
+    rows = []
+    for vid in sc.own | sc.visitors(db, since):
+        v = db.execute('SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
+        if not v:
+            continue
+        row = _row(db, *v, f=sc.view(db, vid))
+        if row['LAST_SEEN'] >= since:
+            rows.append(row)
+    rows.sort(key=lambda r: -r['LAST_SEEN'])
+    rows = rows[:300]
+    flags = {}
+    for r in rows:
+        for x in r['FLAGS']:
+            flags[x] = flags.get(x, 0) + 1
+    logins = [d for (d,) in db.execute("SELECT data FROM events WHERE kind = 'login' AND ts >= ?" + sc.sql(), [since] + sc.domains)]
+    logins += [d for (d,) in db.execute("SELECT e.data FROM events e JOIN user_visitors u ON u.uuid = e.uuid AND u.user = ? "
+                                        "WHERE e.kind = 'login' AND e.site = 'panel' AND e.ts >= ?", (user, since))]
+    mine = [p for p in profiles() if p['USER'] == user]
+    c = conf()
+    return {'ON': 'yes' if c.get('ON') == 'yes' else 'no', 'SCOPE': {'USER': user, 'DOMAINS': sc.domains},
+            'SUMMARY': {'DAYS': days, 'VISITORS': len(rows), 'GUESTS': sum(r['ROLE'] == 'guest' for r in rows),
+                        'LINKED': sum(r['ROLE'] != 'guest' for r in rows), 'RELINKED': 0, 'LOGINS': len(logins),
+                        'STEPUPS': sum('"reasons": ["' in (d or '') for d in logins), 'FLAGS': flags,
+                        'SITES': [d for d in sorted(sites()) if d in sc.domains],
+                        'CONF': {k: c[k] for k in ('ON', 'GPC', 'PANEL_GPS', 'KEEP_DAYS') if k in c}},
+            'VISITORS': rows, 'PROFILES': mine + [p for p in _site_profiles(db, sc) if p['USER'] != user]}
+
+
+def find_for(user, key):
+    """find(), for panel user USER: their own visitors in full (KEY is their name), else a visitor
+    id, an address or a website account name, only as seen on their websites."""
+    db = connect()
+    sc = Scope(db, user)
+    if key == user:
+        return [describe(db, v, sc.view(db, v)) for v in [_root(db, u) for (u,) in db.execute(
+            'SELECT uuid FROM user_visitors WHERE user = ? ORDER BY last DESC', (user,))]] if sc.signed_in else find(key)
+    ids = []
+    if re.fullmatch(r'[0-9a-f-]{36}', key or ''):
+        ids.append(_root(db, key))
+    elif sec._network(key) is not None:
+        if sc.domains:
+            ids += [_root(db, u) for (u,) in db.execute('SELECT DISTINCT uuid FROM events WHERE ip = ?' + sc.sql() +
+                                                        ' ORDER BY ts DESC LIMIT 50', [key] + sc.domains)]
+        ids += [u for (u,) in db.execute('SELECT DISTINCT uuid FROM events WHERE ip = ? ORDER BY ts DESC LIMIT 50', (key,))
+                if _root(db, u) in sc.own | sc.signed_in]
+    elif re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', key or '') and sc.domains:
+        # a website account: the visitors that signed in to it on this user's websites
+        for vid, d in db.execute("SELECT uuid, data FROM events WHERE kind = 'login'" + sc.sql(), sc.domains).fetchall():
+            try:
+                if json.loads(d or '{}').get('user') == key:
+                    ids.append(_root(db, vid))
+            except ValueError:
+                pass
+    out, seen = [], set()
+    for vid in ids:
+        vid = _root(db, vid)
+        if vid in seen:
+            continue
+        seen.add(vid)
+        f = sc.view(db, vid)
+        if f is not None and not f['ts']:
+            continue
+        d = describe(db, vid, f)
+        if d:
+            out.append(d)
     return out
 
 
