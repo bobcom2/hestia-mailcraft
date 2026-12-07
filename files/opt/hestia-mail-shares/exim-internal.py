@@ -5,6 +5,7 @@ A message is internal when a signed-in mailbox sent it under an address of its o
 Exim marks such a message `X-Hestia-Internal: yes` as it takes it in, and removes that header
 from every message it takes in any other way (from the internet, or from a script on this
 server), so that nobody can write it themselves. MailCraft shows Internal only with the mark.
+The mark is for this server alone: the transports that hand mail to other servers take it off.
 
     exim-internal.py            add the rules to /etc/exim4/exim4.conf.template (nothing when there)
     exim-internal.py --status   say whether they are there, change nothing
@@ -36,7 +37,14 @@ NOT_SMTP = BEGIN + '''
   warn   remove_header  = X-Hestia-Internal
 ''' + END + '\n\n'
 
+# As a message leaves for another server: the mark stays here (removed before DKIM signs it)
+LEAVING = BEGIN + '''
+  headers_remove = X-Hestia-Internal
+''' + END + '\n'
+
 ANCHORS = (('acl_check_data:\n', DATA), ('acl_not_smtp:\n', NOT_SMTP))
+# the SMTP transports of HestiaCP's template; one a server doesn't have is left out
+TRANSPORTS = tuple(('%s:\n  driver = smtp\n' % t, LEAVING) for t in ('smtp_relay_smtp', 'remote_smtp', 'remote_forwarded_smtp'))
 
 
 def without(text):
@@ -64,13 +72,15 @@ def main():
         text = open(TEMPLATE, encoding='utf-8').read()
     except OSError as e:
         sys.exit(f'{TEMPLATE}: {e}')
-    there = text.count(BEGIN) == len(ANCHORS)
+    base = without(text)
+    transports = tuple(a for a in TRANSPORTS if base.count('\n' + a[0]) == 1)
+    there = text.count(BEGIN) == len(ANCHORS) + len(transports)
     if '--status' in sys.argv:
         print('the rules are in place' if there else 'the rules are MISSING')
         return
-    wanted = without(text)
+    wanted = base
     if '--remove' not in sys.argv:
-        for anchor, block in ANCHORS:
+        for anchor, block in ANCHORS + transports:
             # (The ACL itself, a line of its own; not the option that names it)
             at = wanted.find('\n' + anchor)
             if at < 0 or wanted.count('\n' + anchor) != 1:
