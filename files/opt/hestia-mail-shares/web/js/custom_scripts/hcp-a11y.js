@@ -22,7 +22,11 @@
 		// the row's actions and its check box: 24px to hit; on a touch screen the actions
 		// are 44px and the check box keeps 10px clear around it
 		".units-table-row-action-link{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:24px;min-height:24px}",
-		".units-table input[type=checkbox]{width:24px;height:24px;margin:0}",
+		// the check box is drawn here, so it reads as one at this size in every theme: an
+		// outline in the text colour, filled with a tick when checked
+		".units-table input[type=checkbox]{-webkit-appearance:none;appearance:none;width:24px;height:24px;margin:0;color:inherit;border:2px solid currentColor;border-radius:5px;background:transparent center/16px 16px no-repeat;vertical-align:middle;cursor:pointer}",
+		".units-table input[type=checkbox]:checked{border-color:#2370cd;background-color:#2370cd;background-image:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.8' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")}",
+		"@media (forced-colors:active){.units-table input[type=checkbox]{-webkit-appearance:auto;appearance:auto}}",
 		"@media (pointer:coarse){.units-table-row-action-link,.toolbar-sorting-toggle{min-height:44px}.units-table-row-action-link{min-width:44px}.units-table input[type=checkbox]{margin:10px}}",
 		// the row's actions on a wide screen: always there for the keyboard and a screen reader,
 		// seen while the row is hovered or holds the focus, and always seen on a touch screen

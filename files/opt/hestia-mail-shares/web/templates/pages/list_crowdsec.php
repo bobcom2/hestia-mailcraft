@@ -1,6 +1,8 @@
 <?php
 // The dark theme needs lighter status and secondary text colours than the light ones
-$cs_dark = (!empty($_SESSION["userTheme"]) ? $_SESSION["userTheme"] : $_SESSION["THEME"] ?? "") === "dark";
+// (the built-in dark theme, or a custom one whose name ends in -dark)
+$cs_theme = (string) (!empty($_SESSION["userTheme"]) ? $_SESSION["userTheme"] : $_SESSION["THEME"] ?? "");
+$cs_dark = $cs_theme === "dark" || substr($cs_theme, -5) === "-dark";
 ?>
 <style>
 	/* Security page: summary cards, collapsible forms, table filters and domain cards */

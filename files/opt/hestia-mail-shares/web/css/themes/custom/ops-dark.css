@@ -1,0 +1,146 @@
+/*
+    Theme Name:  Ops Dark
+    A dark theme in the colours of the security dashboard: near-black page,
+    cool grey text and lines, one blue accent. Loads on top of the default theme.
+*/
+:root{--color-text:#cfd3d8;--color-text-link:#7fb0f5;--color-text-link-hover:#7fb0f5;--color-text-heading:#eceef0;--color-background:#0e1012;--alert-border-color:#0b0d0f;--alert-danger-color:#f07a7b;--icon-color-purple:#c9a0f5;--icon-color-maroon:#7fb0f5;--icon-color-green:#53c556;--icon-color-blue:#5a9ff0;--top-bar-background:#222426;--top-bar-box-shadow:0 8px 15px #00000040;--top-bar-border-bottom:1px solid #2c2f33;--chart-label-color:#cfd3d8;--chart-grid-color:#212324}
+.top-bar-usage-inner{color:#858c96}
+.top-bar-usage-item{color:#cbcfd5}
+.top-bar-usage-item .fas{color:#858c96}
+.top-bar-notifications-panel{background-color:#151718fc}
+@media (width>=480px){.top-bar-notifications-panel{border-color:#1f2122}
+}
+.top-bar-notifications-empty{color:#dfe2e6}
+.top-bar-notifications-empty .fas{color:#dfe2e6}
+.top-bar-notification-item{text-shadow:0 1px #00000080;color:#dfe2e6;border-bottom-color:#0e1012}
+.top-bar-notification-item.unseen .top-bar-notification-title{color:#ffffff}
+.top-bar-notification-delete .fas{color:#7fb0f5}
+.top-bar-notifications-delete-all{border-top-color:#0e1012}
+.top-bar-menu-panel{background-color:var(--top-bar-background)}
+.top-bar-menu-link:hover{color:#dfe2e6;text-shadow:1px 1px #00000080;box-shadow:none;background:linear-gradient(#06070899 0%,#111315bf 30%,#1d1e1f 95%)}
+.top-bar-menu-link:active{color:#ffffff;text-shadow:0 -1px 1px #00000080;background:linear-gradient(#060708b3 0%,#111315d9 30%,#151718 95%)}
+.top-bar-menu-link.active{color:#dfe2e6;text-shadow:0 1px #00000080;background:linear-gradient(#06070899 0%,#111315bf 30%,#1d1e1f 95%);border-left-color:#191919;border-right-color:#191919}
+.top-bar-menu-link-logout{color:#ebedef}
+.main-menu-toggle:hover .main-menu-toggle-label{color:#dbdfe3}
+.main-menu-toggle .fas{color:#dbdfe3}
+.main-menu-toggle-label{color:#babfc7}
+.main-menu-list{border-top-color:#222426}
+.main-menu-item-link:hover .main-menu-item-label{color:#dbdfe3}
+.main-menu-item-link.active .main-menu-item-label{color:#7fb0f5}
+.main-menu-item-link.active .main-menu-item-label .fas{color:#dbdfe3}
+@media (width>=768px){.main-menu-item-link{border-bottom-color:#0e1012}
+.main-menu-item-link:hover{border-bottom-color:#dbdfe3}
+.main-menu-item-link.active{border-bottom-color:#7fb0f5}
+}
+.main-menu-item-label{color:#babfc7;font-weight:500}
+.main-menu-item-label .fas{color:#5a6068}
+.toolbar{background-color:#0e1012;border-color:#222426}
+.toolbar.active{box-shadow:0 4px 6px #00000040}
+.toolbar .form-select{background-color:#0b0d0f;border-color:#222426}
+.toolbar .form-select:hover{background-color:#0b0d0f}
+.toolbar .form-control{background-color:#0b0d0f;border-color:#222426}
+.toolbar .form-control:hover{background-color:#0b0d0f;border-right-color:#2370cd}
+.toolbar .form-control:focus{border-right-color:#1b62bb}
+.toolbar-sorting-toggle:hover{color:#a3aab4}
+.toolbar-sorting-toggle:hover span{color:#a3aab4}
+.toolbar-sorting-menu{background-color:#0e1012f2;border-color:#3a3e43;box-shadow:0 2px 16px #08090aa6}
+.toolbar-sorting-menu li{color:#dfe2e6;border-bottom:1px solid #222426}
+.toolbar-sorting-menu span:hover{color:#ffffff;text-shadow:0 -1px 1px #00000080;background:linear-gradient(#090b0c99 0%,#1a1a1bbf 30%,#232527 95%);box-shadow:inset 0 0 1px #00000066,inset -1px -1px 4px #0e101266}
+.toolbar-sorting-menu span:active,.toolbar-sorting-menu span:focus{color:#ffffff;text-shadow:0 -1px 1px #00000080;background:linear-gradient(#0c0e1099 0%,#202123bf 30%,#2c2f33 95%);box-shadow:inset 0 0 1px #00000066,inset -1px -1px 4px #0e101266}
+.toolbar-sorting-menu span.active{color:#ffffff;text-shadow:0 1px #000000cc;background:linear-gradient(#06070899 0%,#111315bf 30%,#1d1e1f 95%),#222426}
+.toolbar-input-submit{text-shadow:1px 1px #000000e6;color:#cbcfd5;background-color:#202224;border-color:#222426;box-shadow:0 1px 1px #00000066}
+.toolbar-input-submit:hover{color:#2b7bd6;background-color:#222426}
+.toolbar-input-submit:active{color:#1757ac;text-shadow:0 -1px #ffffff33;box-shadow:inset 1px 1px #00000033}
+.toolbar-link{color:#dfe2e6}
+.toolbar-link.selected,.toolbar-link:hover{color:#7fb0f5}
+.card{background-color:#222426;border-color:#43474d;box-shadow:0 1px 4px #00000033,inset 0 0 60px #00000040}
+.card-content{color:#fbfbfc;text-shadow:0 1px #000000f2}
+.clipboard .clipboard-input{border-color:#43474d}
+.clipboard-button{background-color:#191919}
+.server-summary-icon{color:#5a6068}
+.panel{background-color:#222426;border-color:#43474d;box-shadow:0 1px 4px #00000059}
+.box-collapse-header{text-shadow:0 1px #00000066;color:#ffffff;background:#222426;border-color:#2c2f33;box-shadow:inset 0 0 2px #00000080,0 2px 6px #00000066}
+.collapse-header{border-bottom-color:#25272a}
+@media (width>=1024px){.units-table-header{box-shadow:none;text-shadow:0 1px #000000f2;background:#1f2122;border-color:#0b0d0f}
+}
+.units-table-row{background-color:#131517;border-color:#0e1012}
+.units-table-row.selected{box-shadow:none;background-color:#222426}
+.units-table-row.disabled{color:#43474d;background-color:#0d0f11}
+.units-table-row.disabled.selected{color:#171718;background-color:#222426}
+.units-table-row.focus{background-color:#191919}
+@media (width>=1024px){.units-table-row:hover{box-shadow:none;background-color:#191919;border-color:#0e1012}
+.units-table-row.selected{border-left-color:#0b0d0f;border-right-color:#0b0d0f}
+.units-table-row.selected:hover{background-color:#33363b}
+.units-table-row.disabled:hover{background-color:#0d0f11}
+.units-table-row.disabled.selected:hover{color:#171718;background-color:#222426}
+}
+.units-table-cell a{color:#fbfbfc}
+.units-table-cell a:hover{color:#fbfbfc}
+.units-table-row-action-link{background-color:#0e1012;border-color:#222426}
+@media (width>=1024px){.units-table-row-action-link{background-color:#00000000}
+}
+@media (width>=1024px){.units-table-badge{color:#dfe2e6;text-shadow:0 1px #000000b3;background-color:#0d0f11;border-color:#0b0d0f;box-shadow:0 1px 2px #23252780,inset 0 2px 2px #000000a6}
+}
+.stats-item{border-bottom-color:#1f2122}
+@media (width>=1024px){.stats-item:hover{background-color:#191919;border-left-color:#191919;border-right-color:#191919;box-shadow:0 2px 10px #00000033}
+}
+.stats-item-header-title{color:#f1f2f4}
+.stats-item-summary-title{border-bottom-color:#383b40}
+.form-label,.form-check label{color:#d8dbe0}
+.form-control{color:#d8dbe0;background-color:#222426;border-color:#43474d;box-shadow:0 1px 4px #00000059}
+.form-control:hover{background-color:#26282b;border-color:#2370cd}
+.form-control:focus{color:#ffffff;background-color:#0b0d0f;border-color:#1b62bb;box-shadow:0 1px 6px #0e3d7ebf}
+.form-control.list-editor:focus{box-shadow:none;background-color:#0b0d0f}
+.form-select{color:#d8dbe0;text-shadow:0 0 #d8dbe0;background-color:#222426;border-color:#43474d;box-shadow:0 1px 4px #00000059}
+.form-select:hover{background-color:#26282b;border-color:#2370cd}
+.form-select:focus{color:#ffffff;background-color:#0b0d0f;border-color:#1b62bb;box-shadow:0 1px 6px #0e3d7ebf}
+.form-control:disabled,.form-select:disabled{text-shadow:1px 1px #0000004d;color:#a6acb6;background-color:#131517;border-color:#43474d}
+:is(.form-control:disabled,.form-select:disabled):hover{border-color:#43474d}
+.form-link{color:#2b7bd6}
+.form-link-danger:hover{background-color:#7fb0f5}
+.form-link-danger:active{background-color:#5b97ea}
+.unlimited-toggle .fas{color:#d8dbe0}
+.hint{color:#9aa1ab}
+.button{color:#f1f2f4;text-shadow:0 1px 1px #00000059;background:linear-gradient(#222426 0%,#191919 65%,#131517 100%),#131517;border-color:#5a6068;font-weight:400;box-shadow:0 1px 4px #00000033,inset 0 0 1px #08090a,inset 0 0 3px #00000080}
+.button:hover{color:#ffffff;text-shadow:1px 1px #00000040;background:linear-gradient(#2b2e32 0%,#212325 65%,#1c1c1d 100%),#222426;border-color:#2b7bd6;box-shadow:0 1px 3px #00000059,inset 0 0 1px #000000,inset 0 0 3px #000000a6}
+.button:active{color:#d8dbe0;text-shadow:0 -1px 1px #0000008c;background:linear-gradient(#131517 0%,#191919 65%,#222426 100%);border-color:#134a94;box-shadow:0 1px 3px #0000004d,inset 0 0 1px #000000,inset -1px -1px 4px #0a0c0e66}
+.button-secondary{background:linear-gradient(#222426 0%,#191919 0%,#131517 100%),#181819;border-color:#222426}
+.button-secondary:hover{background:linear-gradient(#222426 0%,#191919 0%,#131517 100%),#181819}
+.button-danger:hover{color:#ffffff;text-shadow:0 1px #00000073;background:linear-gradient(#cb0000 0%,#850000 100%),#850000;border-color:#aa0000}
+.button-danger:active,.button-danger:focus{color:#4d0000;text-shadow:0 -1px 1px #ffffff4d;background:linear-gradient(#850000 0%,#cb0000 100%),#850000;border-color:#fb4733}
+.page-login,.page-reset{background:radial-gradient(circle,#292c2f 0%,#0b0c0e 100%),#131517}
+.login .error{color:#c9a0f5}
+@media (width>=480px){.login{background-color:#0e1012;box-shadow:0 8px 25px #0000004d,inset 0 0 2px #00000040}
+.login .form-label{color:#ffffff}
+}
+.login-title{color:#ffffff}
+.login-form-link{color:#f1f2f4;text-transform:initial;font-weight:400}
+.login-form-link:hover{color:#7fb0f5}
+.qr-code{border:1px solid #1c1d1e;box-shadow:0 1px 4px #00000059}
+.console-output{color:#dfe2e6}
+.spinner-overlay .fas{box-shadow:0 0 25px #000000e6}
+.icon-highlight{color:#dfe2e6}
+.icon-highlight:hover{color:#dfe2e6}
+.icon-dim{color:gray;text-shadow:1px 1px #0000004d}
+.modal{background-color:#101214;border-color:#2c2f33f7;box-shadow:inset 0 1px 3px #00000040,0 8px 25px #000000e6}
+.modal-title{color:#7fb0f5}
+.modal-message{color:#dfe2e6}
+.modal-options{border-top:1px solid #1f2122}
+.shortcuts{background-color:#101214;border-color:#1f2122;box-shadow:0 8px 25px #000000e6}
+.shortcuts-header{border-bottom:1px solid #191919}
+.tabs{background-color:#222426;border-color:#43474d;box-shadow:0 1px 4px #00000040}
+.tabs-item{color:#cbcfd5}
+.tabs-item:hover,.tabs-item[aria-selected=true]{color:#7fb0f5}
+.app-footer{color:#cfd3d8;border-color:#222426}
+.app-footer-link{color:#cfd3d8}
+.inline-alert-success a{color:#ffffff}
+.inline-alert-success a:hover{color:#7fb0f5}
+.debug-panel-content{background-color:#0e1012}
+
+/* Browser surfaces and the accent, in the dashboard's colours */
+:root{color-scheme:dark;--color-text-link-hover:#b6d5f8;--icon-color-maroon:#f07a7b;scrollbar-color:#43474d transparent;accent-color:#338ced}
+body{caret-color:#7fb0f5}
+::selection{background:#7fb0f5;color:#0e1012}
+
+/* Field edges that can be told from the page */
+.form-control,.form-select,.toolbar .form-control,.toolbar .form-select{border-color:#6b7280}
