@@ -416,6 +416,7 @@ CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-cro
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
 MAINTENANCE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-check-sys-maintenance'
+SECURITY_HISTORY_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-security-history'
 
 
 def cloudflare():
@@ -767,6 +768,44 @@ def maintenance():
         once('maintenance' + done.stderr, 'the maintenance notices could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+
+def security_history():
+    """The 5-minute run of v-update-security-history (CrowdSec's alerts kept for
+    v-list-security-patterns) in Hestia's system crontab."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-security-history')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-update-security-history' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the security history (v-update-security-history) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + SECURITY_HISTORY_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the security history (v-update-security-history) back into the crontab of hestiaweb')
+    else:
+        once('sechistory' + done.stderr, 'the security history could not be scheduled: ' + done.stderr.strip()[:200])
+
+
+def ssh_decoy():
+    """The decoy SSH door (v-change-sys-ssh-decoy), started again when its settings say it is on
+    and its service is gone or stopped: a server built again keeps the settings, not the service."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-ssh-decoy')
+    if not os.path.exists(cmd) or not os.path.exists(os.path.join(HESTIA, 'conf', 'ssh-decoy.conf')):
+        return
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-ssh-decoy.service']).returncode == 0:
+        return
+    if STATUS:
+        say('MISSING  the decoy SSH door (hestia-ssh-decoy.service) is not running')
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('started the decoy SSH door (hestia-ssh-decoy.service) again')
+    else:
+        once('sshdecoy' + done.stdout, 'the decoy SSH door could not be started: ' + (done.stdout + done.stderr).strip()[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -815,7 +854,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

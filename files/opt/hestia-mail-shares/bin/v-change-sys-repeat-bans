@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: turn the automatic bans for repeat offenders on or off
+# options: STATE
+#
+# example: v-change-sys-repeat-bans on
+#
+# This function makes the 5-minute run of the security history (v-update-security-history) ban
+# the addresses that keep coming back: one CrowdSec caught on 3 separate occasions in 90 days
+# (each at least 4 hours after the last, so after its ban ran out) is banned from the whole
+# server for 30 days, and for good when it is caught again after that. Alerts about DNS questions
+# do not count (their sender can be faked). Our own addresses never
+# are: CrowdSec's allowlists and every address somebody really logged in from (SSH, or the panel
+# in the last 90 days). A ban lifted on the panel's Bans tab stays lifted until that address is
+# caught again. off stops new bans and leaves the ones made as they are.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) != 2 or sys.argv[1] not in ('on', 'off'):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-repeat-bans on|off')
+    sec.repeat_change(sys.argv[1])
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

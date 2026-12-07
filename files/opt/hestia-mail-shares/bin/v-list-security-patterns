@@ -1,0 +1,81 @@
+#!/usr/bin/python3
+# info: list what the attacks on this server show together
+# options: [DAYS] [FORMAT]
+#
+# example: v-list-security-patterns 30 json
+#
+# This function reads the security history (v-update-security-history) of the last DAYS days
+# (7 when not given) and lists the patterns in it: REPEAT (addresses caught 3 times or more),
+# RANGES and PROVIDERS (4 or more attacking addresses in one), CAMPAIGNS (3 or more addresses
+# with the same tool or the same list of usernames), what they go after (USERNAMES, PATHS,
+# SITES), CROSS (addresses attacking more than one service), and the counts per day and hour.
+# It only reports.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+
+def day(t):
+    return time.strftime('%d %b %H:%M', time.localtime(t))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:]
+    fmt = 'json' if 'json' in args else 'shell'
+    args = [a for a in args if a != 'json']
+    days = args[0] if args else '7'
+    if not days.isdigit() or not 1 <= int(days) <= sec.KEEP_DAYS:
+        raise sec.Fail(sec.E_INVALID, 'DAYS is a number from 1 to %d' % sec.KEEP_DAYS)
+    p = sec.patterns(int(days))
+    if fmt == 'json':
+        print(json.dumps(p, indent=4))
+        sys.exit(0)
+    print('Last %d days: %d alerts from %d addresses (history since %s)' % (
+        p['DAYS'], p['ALERTS'], p['ADDRESSES'], day(p['SINCE']) if p['SINCE'] else 'now'))
+    print('By service: ' + ', '.join('%s %d' % kv for kv in p['SERVICES'].items()))
+    print('\nRepeat offenders (caught %d times or more): %d' % (sec.REPEAT_MIN, len(p['REPEAT'])))
+    for r in p['REPEAT'][:10]:
+        print('  %-16s %3d times on %d days  %-2s %-28.28s %s' % (r['IP'], r['ALERTS'], r['DAYS'], r['COUNTRY'], r['NETWORK'], ', '.join(r['ATTACKS'])))
+    print('\nRanges with %d or more attacking addresses: %d' % (sec.NETWORK_MIN, len(p['RANGES'])))
+    for r in p['RANGES'][:10]:
+        print('  %-20s %3d addresses %4d alerts  %-2s %-28.28s %s' % (r['RANGE'], r['ADDRESSES'], r['ALERTS'], r['COUNTRY'], r['NETWORK'], ', '.join(r['ATTACKS'])))
+    print('\nProviders with %d or more attacking addresses: %d' % (sec.NETWORK_MIN, len(p['PROVIDERS'])))
+    for r in p['PROVIDERS'][:10]:
+        print('  %-40.40s %3d addresses %4d alerts  %s' % (r['PROVIDER'], r['ADDRESSES'], r['ALERTS'], ', '.join(r['ATTACKS'])))
+    print('\nCampaigns (%d or more addresses, same tool or list): %d' % (sec.CAMPAIGN_MIN, len(p['CAMPAIGNS'])))
+    for r in p['CAMPAIGNS'][:10]:
+        print('  %3d addresses %4d alerts  %-22s %.70s' % (r['ADDRESSES'], r['ALERTS'], r['ATTACK'], r['MARK']))
+    print('\nUsernames tried: ' + ', '.join('%s (%d)' % kv for kv in list(p['USERNAMES'].items())[:12]))
+    print('Paths probed: ' + ', '.join('%s (%d)' % kv for kv in list(p['PATHS'].items())[:10]))
+    print('Sites probed: ' + ', '.join('%s (%d)' % kv for kv in list(p['SITES'].items())[:10]))
+    print('\nMore than one service: %d' % len(p['CROSS']))
+    for r in p['CROSS'][:8]:
+        print('  %-16s %s  %d alerts  %-2s %.30s' % (r['IP'], '+'.join(r['SERVICES']), r['ALERTS'], r['COUNTRY'], r['NETWORK']))
+    d = p['DECOY']
+    if d['ON'] == 'yes' or d['ATTEMPTS']:
+        print('\nDecoy SSH (port %s): %d passwords tried from %d addresses' % (d['PORT'] or '-', d['ATTEMPTS'], d['ADDRESSES']))
+        print('  Passwords: ' + ', '.join('%s (%d)' % kv for kv in list(d['PASSWORDS'].items())[:15]))
+        print('  Usernames: ' + ', '.join('%s (%d)' % kv for kv in list(d['USERNAMES'].items())[:12]))
+        for r in d['LISTS'][:6]:
+            print('  One list from %d addresses, starting: %s' % (r['ADDRESSES'], ', '.join(r['STARTS'])))
+        for r in d['TARGETED'][:10]:
+            print('  Aimed at this server: %s / %s (%d times)' % (r['USER'], r['PASSWORD'], r['TIMES']))
+    c = p['CLOUDFLARE']
+    if c['ON'] == 'yes':
+        print('\nStopped at Cloudflare: %d requests from %d addresses (%d zones); %d of those addresses caught here too' % (
+            c['STOPPED'], c['ADDRESSES'], c['ZONES'], c['BOTH_COUNT']))
+        print('  Attacks: ' + ', '.join('%s (%d)' % kv for kv in list(c['RULES'].items())[:8]))
+        print('  Sites: ' + ', '.join('%s (%d)' % kv for kv in list(c['SITES'].items())[:10]))
+        for r in c['BOTH'][:8]:
+            print('  Both: %-16s %d stopped there, %d alerts here (%s)  %-2s %.30s' % (
+                r['IP'], r['EVENTS'], r['ALERTS'], '+'.join(r['SERVICES']), r['COUNTRY'], r['NETWORK']))
+        for zone, error in c['ERRORS'].items():
+            print('  %s could not be read: %s' % (zone, error))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

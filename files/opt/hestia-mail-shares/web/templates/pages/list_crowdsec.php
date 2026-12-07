@@ -565,7 +565,9 @@ function cs_alert_row($a, $ban_action) {
 					<div class="units-table-cell u-text-center-desktop">
 						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time Left")) ?>:</span>
 						<?php $cs_exp = (int) cs_str($d["EXPIRES"] ?? ""); ?>
-						<?php if ($cs_exp > 0) { ?>
+						<?php if ($cs_exp - time() > 365 * 86400) { ?>
+							<span class="cs-left" title="<?= tohtml(sprintf(_("Until %s"), date("Y-m-d", $cs_exp))) ?>"><?= tohtml(_("Permanent")) ?></span>
+						<?php } elseif ($cs_exp > 0) { ?>
 							<span class="cs-left js-cs-left" data-expires="<?= $cs_exp ?>" title="<?= tohtml(sprintf(_("Until %s"), date("Y-m-d H:i T", $cs_exp))) ?>"><?= tohtml(cs_time_left($cs_exp - time())) ?></span>
 						<?php } else { ?>
 							<?= tohtml(cs_str($d["DURATION"] ?? "")) ?>
@@ -624,6 +626,292 @@ function cs_alert_row($a, $ban_action) {
 			<p><?php printf(ngettext("%d alert", "%d alerts", $cs_count), $cs_count); ?></p>
 		</div>
 		<!-- End alerts -->
+	<?php } ?>
+
+	<?php if ($cs_section === "patterns" && $cs_admin_view) { ?>
+		<!-- Begin patterns -->
+		<style>
+			.cs-pat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+			.cs-pat-title { font-size: 1rem; font-weight: 600; margin: 26px 0 4px; }
+			.cs-pat-why { font-size: 0.85rem; opacity: 0.75; margin-bottom: 10px; }
+			.cs-pat-cols { display: grid; gap: 20px; }
+			.cs-pat-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+			.cs-pat-tag { display: inline-block; padding: 2px 10px; border-radius: 10px; border: 1px solid rgb(128 128 128 / 40%); font-size: 0.8rem; overflow-wrap: anywhere; }
+			.cs-pat-tag b { font-variant-numeric: tabular-nums; opacity: 0.7; font-weight: 600; margin-left: 4px; }
+			.cs-pat-tag.is-ours { color: var(--alert-danger-color); border-color: currentcolor; }
+			.cs-pat-more { margin-top: 8px; }
+			.cs-pat-more > summary { cursor: pointer; font-size: 0.85rem; opacity: 0.8; margin-bottom: 8px; }
+			@media (min-width: 900px) { .cs-pat-cols { grid-template-columns: 1fr 1fr 1fr; } }
+		</style>
+		<?php
+			$cs_p = is_array($cs_patterns) ? $cs_patterns : [];
+			$cs_p_rows = fn($key) => array_values(array_filter((array) ($cs_p[$key] ?? []), "is_array"));
+			$cs_p_n = fn($n) => number_format((int) $n);
+			$cs_p_tz = in_array($_COOKIE["hcp_tz"] ?? "", timezone_identifiers_list(), true) ? new DateTimeZone($_COOKIE["hcp_tz"]) : null;
+			$cs_p_day = function ($t) use ($cs_p_tz) {
+				$d = new DateTime("@" . (int) $t);
+				$d->setTimezone($cs_p_tz ?? new DateTimeZone(date_default_timezone_get()));
+				return $d->format("j M");
+			};
+			$cs_p_attacks = fn($list) => implode(", ", array_slice(array_unique(array_map(fn($s) => cs_alert_label(cs_str($s)), (array) $list)), 0, 4));
+			// One list of rows: the first $show as they are, the rest folded away
+			$cs_p_list = function ($rows, $show, $row) {
+				if (!$rows) {
+					echo '<p class="cs-empty">' . tohtml(_("Nothing in this period.")) . "</p>";
+					return;
+				}
+				echo '<div class="cs-alerts">';
+				array_map($row, array_slice($rows, 0, $show));
+				echo "</div>";
+				if (count($rows) > $show) {
+					echo '<details class="cs-pat-more"><summary>' . tohtml(sprintf(_("Show %d more"), count($rows) - $show)) . '</summary><div class="cs-alerts">';
+					array_map($row, array_slice($rows, $show));
+					echo "</div></details>";
+				}
+			};
+			$cs_p_row = function ($icon, $name, $small, $meta, $side) {
+				?>
+				<div class="cs-alert">
+					<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= tohtml($icon) ?>"></i></div>
+					<div class="cs-alert-title"><span class="cs-alert-name"><?= tohtml($name) ?></span><span class="cs-alert-scenario"><?= tohtml($small) ?></span></div>
+					<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml($meta) ?></span></div>
+					<div class="cs-alert-side"><?= $side ?></div>
+				</div>
+				<?php
+			};
+			$cs_p_tags = function ($map, $ours = []) {
+				if (!$map) {
+					echo '<p class="cs-empty">' . tohtml(_("Nothing in this period.")) . "</p>";
+					return;
+				}
+				echo '<div class="cs-pat-tags">';
+				foreach ((array) $map as $k => $n) {
+					echo '<span class="cs-pat-tag' . (in_array((string) $k, $ours, true) ? " is-ours" : "") . '">' . tohtml((string) $k) . "<b>" . (int) $n . "</b></span>";
+				}
+				echo "</div>";
+			};
+			$cs_p_decoy = is_array($cs_p["DECOY"] ?? null) ? $cs_p["DECOY"] : [];
+			$cs_p_since = (int) ($cs_p["SINCE"] ?? 0);
+		?>
+		<div class="cs-block u-mt20">
+			<div class="cs-pat-head">
+				<h2><?= tohtml(_("What the attacks show together")) ?></h2>
+				<div class="cs-chips" role="group" aria-label="<?= tohtml(_("Period")) ?>">
+					<?php foreach ([7, 30, 90] as $d) { ?>
+						<a class="cs-chip<?= $cs_days === $d ? " is-active" : "" ?>" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "patterns", "days" => $d])) ?>"><?= tohtml(sprintf(_("%d days"), $d)) ?></a>
+					<?php } ?>
+				</div>
+			</div>
+			<?php if (!$cs_p) { ?>
+				<p class="cs-empty u-mt10"><?= tohtml(_("The security history could not be read. It is collected every 5 minutes (v-update-security-history).")) ?></p>
+			<?php } else { ?>
+			<p class="cs-pat-why">
+				<?= tohtml(sprintf(_("%s alerts from %s addresses in the last %d days, %s of them banned."), $cs_p_n($cs_p["ALERTS"] ?? 0), $cs_p_n($cs_p["ADDRESSES"] ?? 0), $cs_days, $cs_p_n($cs_p["BANNED"] ?? 0))) ?>
+				<?php if ($cs_p_since > time() - $cs_days * 86400 + 86400) { ?>
+					<?= tohtml(sprintf(_("The history starts on %s: longer periods fill up as time passes."), $cs_p_day($cs_p_since))) ?>
+				<?php } ?>
+			</p>
+
+			<h3 class="cs-pat-title"><?= tohtml(_("Repeat offenders")) ?></h3>
+			<?php
+				$cs_p_auto = is_array($cs_p["AUTO"] ?? null) ? $cs_p["AUTO"] : [];
+				$cs_p_auto_bans = (array) ($cs_p_auto["BANNED"] ?? []);
+			?>
+			<p class="cs-pat-why">
+				<?= tohtml(_("Addresses caught 3 times or more. Each ban ran out and they came back.")) ?>
+				<?php if (($cs_p_auto["ON"] ?? "") === "yes") { ?>
+					<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(_("Banned automatically")) ?></span>
+					<?= tohtml(sprintf(_("One caught on 3 separate occasions is banned for 30 days, and for good if it is caught again after that. %d are banned this way now. Your own addresses never are."), count($cs_p_auto_bans))) ?>
+				<?php } else { ?>
+					<?= tohtml(_("A longer ban stops that (v-change-sys-repeat-bans on does it automatically).")) ?>
+				<?php } ?>
+			</p>
+			<?php $cs_p_list($cs_p_rows("REPEAT"), 8, function ($r) use ($cs_p_row, $cs_p_attacks, $cs_p_day, $cs_p_auto_bans) {
+				$ip = cs_str($r["IP"] ?? "");
+				if (isset($cs_p_auto_bans[$ip])) {
+					$side = '<span class="cs-status is-banned"><i class="fas fa-ban"></i> ' . tohtml((int) $cs_p_auto_bans[$ip] > 0 ? sprintf(_("Banned until %s"), $cs_p_day($cs_p_auto_bans[$ip])) : _("Banned for good")) . "</span>";
+				} else {
+					$side = filter_var($ip, FILTER_VALIDATE_IP) ? '<a class="button button-secondary" href="/list/crowdsec/?' . tohtml(http_build_query(["section" => "bans", "ban" => $ip, "reason" => "repeat offender"])) . '"><i class="fas fa-ban icon-red"></i> ' . tohtml(_("Ban")) . "</a>" : "";
+				}
+				$cs_p_row("fa-rotate-right icon-red", $ip, cs_str($r["COUNTRY"] ?? "") . " · " . cs_str($r["NETWORK"] ?? ""),
+					(int) ($r["DAYS"] ?? 0) > 1
+						? sprintf(_("Caught %d times on %d days (%s to %s): %s"), (int) ($r["ALERTS"] ?? 0), (int) ($r["DAYS"] ?? 0), $cs_p_day($r["FIRST"] ?? 0), $cs_p_day($r["LAST"] ?? 0), $cs_p_attacks($r["ATTACKS"] ?? []))
+						: sprintf(_("Caught %d times on %s: %s"), (int) ($r["ALERTS"] ?? 0), $cs_p_day($r["FIRST"] ?? 0), $cs_p_attacks($r["ATTACKS"] ?? [])),
+					$side);
+			}); ?>
+
+			<h3 class="cs-pat-title"><?= tohtml(_("Campaigns")) ?></h3>
+			<p class="cs-pat-why"><?= tohtml(_("Several addresses using the same tool or the same list of usernames: one attacker behind many addresses.")) ?></p>
+			<?php $cs_p_list($cs_p_rows("CAMPAIGNS"), 6, function ($r) use ($cs_p_row, $cs_p_day) {
+				$cs_p_row(($r["KIND"] ?? "") === "login" ? "fa-key icon-orange" : "fa-robot icon-orange",
+					sprintf(_("%d addresses"), (int) ($r["ADDRESSES"] ?? 0)), cs_alert_label(cs_str($r["ATTACK"] ?? "")),
+					cs_str($r["MARK"] ?? ""),
+					'<span class="cs-left">' . tohtml(sprintf(_("%d alerts, %s to %s"), (int) ($r["ALERTS"] ?? 0), $cs_p_day($r["FIRST"] ?? 0), $cs_p_day($r["LAST"] ?? 0))) . "</span>");
+			}); ?>
+
+			<h3 class="cs-pat-title"><?= tohtml(_("Networks")) ?></h3>
+			<p class="cs-pat-why"><?= tohtml(_("Ranges and providers with 4 or more attacking addresses. Blocking a whole range also blocks its honest users, so nothing here is blocked automatically.")) ?></p>
+			<?php $cs_p_list($cs_p_rows("RANGES"), 5, function ($r) use ($cs_p_row, $cs_p_attacks) {
+				$cs_p_row("fa-network-wired icon-blue", cs_str($r["RANGE"] ?? ""), cs_str($r["COUNTRY"] ?? "") . " · " . cs_str($r["NETWORK"] ?? ""),
+					$cs_p_attacks($r["ATTACKS"] ?? []),
+					'<span class="cs-left">' . tohtml(sprintf(_("%d addresses, %d alerts"), (int) ($r["ADDRESSES"] ?? 0), (int) ($r["ALERTS"] ?? 0))) . "</span>");
+			}); ?>
+			<div class="u-mt10"></div>
+			<?php $cs_p_list($cs_p_rows("PROVIDERS"), 5, function ($r) use ($cs_p_row, $cs_p_attacks) {
+				$cs_p_row("fa-building icon-blue", cs_str($r["PROVIDER"] ?? ""), cs_str($r["COUNTRY"] ?? ""),
+					$cs_p_attacks($r["ATTACKS"] ?? []),
+					'<span class="cs-left">' . tohtml(sprintf(_("%d addresses, %d alerts"), (int) ($r["ADDRESSES"] ?? 0), (int) ($r["ALERTS"] ?? 0))) . "</span>");
+			}); ?>
+
+			<?php if ($cs_p_rows("CROSS")) { ?>
+				<h3 class="cs-pat-title"><?= tohtml(_("Attacking more than one service")) ?></h3>
+				<p class="cs-pat-why"><?= tohtml(_("The same address going after, say, SSH and the websites: aimed at this server, not a passing scan.")) ?></p>
+				<?php $cs_p_list($cs_p_rows("CROSS"), 6, function ($r) use ($cs_p_row) {
+					$cs_p_row("fa-crosshairs icon-red", cs_str($r["IP"] ?? ""), cs_str($r["COUNTRY"] ?? "") . " · " . cs_str($r["NETWORK"] ?? ""),
+						implode(" + ", array_map("cs_str", (array) ($r["SERVICES"] ?? []))),
+						'<span class="cs-left">' . tohtml(sprintf(_("%d alerts"), (int) ($r["ALERTS"] ?? 0))) . "</span>");
+				}); ?>
+			<?php } ?>
+
+			<h3 class="cs-pat-title"><?= tohtml(_("What they go after")) ?></h3>
+			<p class="cs-pat-why"><?= tohtml(_("The number is how many alerts it appeared in.")) ?></p>
+			<div class="cs-pat-cols">
+				<div>
+					<div class="cs-list-title"><?= tohtml(_("Usernames tried")) ?></div>
+					<?php $cs_p_tags($cs_p["USERNAMES"] ?? []); ?>
+				</div>
+				<div>
+					<div class="cs-list-title"><?= tohtml(_("Paths probed")) ?></div>
+					<?php $cs_p_tags($cs_p["PATHS"] ?? []); ?>
+				</div>
+				<div>
+					<div class="cs-list-title"><?= tohtml(_("Sites probed")) ?></div>
+					<?php $cs_p_tags($cs_p["SITES"] ?? []); ?>
+				</div>
+			</div>
+
+			<?php
+				$cs_p_cf = is_array($cs_p["CLOUDFLARE"] ?? null) ? $cs_p["CLOUDFLARE"] : [];
+				$cs_p_cf_rows = fn($key) => array_values(array_filter((array) ($cs_p_cf[$key] ?? []), "is_array"));
+				$cs_p_cf_names = [
+					"firewallManaged" => _("Managed rules (WAF)"), "firewallCustom" => _("Your custom rules"), "botFight" => _("Bot Fight Mode"),
+					"botManagement" => _("Bot management"), "bic" => _("Browser Integrity Check"), "linkMaze" => _("AI Labyrinth"),
+					"securitylevel" => _("Security level"), "ratelimit" => _("Rate limiting"), "firewallrules" => _("Firewall rules"),
+					"l7ddos" => _("DDoS protection"), "hot" => _("Hotlink protection"), "ip" => _("IP access rules"), "country" => _("Country rules"),
+					"asn" => _("Network rules"), "uaBlock" => _("User agent blocking"), "zoneLockdown" => _("Zone lockdown"), "validation" => _("Request validation"),
+					"block" => _("Blocked"), "managed_challenge" => _("Challenged"), "challenge" => _("Challenged (captcha)"), "jschallenge" => _("Challenged (JavaScript)"),
+					"link_maze_injected" => _("Sent into the AI Labyrinth"), "link_maze_visited" => _("Followed the AI Labyrinth"), "log" => _("Logged only"),
+					"skip" => _("Let through by a rule"), "allow" => _("Allowed"), "challenge_solved" => _("Challenge solved"), "challenge_failed" => _("Challenge failed"),
+				];
+				$cs_p_cf_named = function ($map) use ($cs_p_cf_names) {
+					$out = [];
+					foreach ((array) $map as $k => $n) {
+						$out[$cs_p_cf_names[$k] ?? $k] = $n;
+					}
+					return $out;
+				};
+			?>
+			<?php if (($cs_p_cf["ON"] ?? "") === "yes") { ?>
+				<h3 class="cs-pat-title"><?= tohtml(_("Stopped at Cloudflare")) ?></h3>
+				<p class="cs-pat-why">
+					<?= tohtml(sprintf(_("Requests Cloudflare blocked or challenged before they reached this server: %s from %s addresses, across %d zones."), $cs_p_n($cs_p_cf["STOPPED"] ?? 0), $cs_p_n($cs_p_cf["ADDRESSES"] ?? 0), (int) ($cs_p_cf["ZONES"] ?? 0))) ?>
+					<?= tohtml(_("Read from Cloudflare every 15 minutes; it keeps about 8 days itself, the history keeps them longer.")) ?>
+				</p>
+				<?php foreach ((array) ($cs_p_cf["ERRORS"] ?? []) as $cs_p_cf_zone => $cs_p_cf_error) { ?>
+					<p class="cs-pat-why"><span class="cs-status is-banned"><i class="fas fa-triangle-exclamation"></i> <?= tohtml($cs_p_cf_zone) ?></span> <?= tohtml(sprintf(_("could not be read: %s"), cs_str($cs_p_cf_error))) ?></p>
+				<?php } ?>
+
+				<?php if ($cs_p_cf_rows("BOTH")) { ?>
+					<div class="cs-list-title"><?= tohtml(sprintf(_("Caught by Cloudflare and by this server too (%d addresses)"), (int) ($cs_p_cf["BOTH_COUNT"] ?? 0))) ?></div>
+					<p class="cs-pat-why"><?= tohtml(_("Cloudflare stopped some of what these sent, and the rest still set off an alert here: they got part of the way through, or went around Cloudflare.")) ?></p>
+					<?php $cs_p_list($cs_p_cf_rows("BOTH"), 5, function ($r) use ($cs_p_row, $cs_p_cf_names) {
+						$cs_p_row("fa-crosshairs icon-red", cs_str($r["IP"] ?? ""), cs_str($r["COUNTRY"] ?? "") . " · " . cs_str($r["NETWORK"] ?? ""),
+							sprintf(_("Cloudflare: %s. Here: %s"), implode(", ", array_map(fn($x) => $cs_p_cf_names[cs_str($x)] ?? cs_str($x), (array) ($r["RULES"] ?? []))), implode(", ", array_map("cs_str", (array) ($r["SERVICES"] ?? [])))),
+							'<span class="cs-left">' . tohtml(sprintf(_("%d stopped there, %d alerts here"), (int) ($r["EVENTS"] ?? 0), (int) ($r["ALERTS"] ?? 0))) . "</span>");
+					}); ?>
+					<div class="u-mt20"></div>
+				<?php } ?>
+
+				<div class="cs-list-title"><?= tohtml(_("Most stopped addresses")) ?></div>
+				<?php $cs_p_list($cs_p_cf_rows("TOP"), 5, function ($r) use ($cs_p_row, $cs_p_cf_names) {
+					$cs_p_row("fa-cloud icon-orange", cs_str($r["IP"] ?? ""), cs_str($r["COUNTRY"] ?? "") . " · " . cs_str($r["NETWORK"] ?? ""),
+						implode(", ", array_map(fn($x) => $cs_p_cf_names[cs_str($x)] ?? cs_str($x), (array) ($r["RULES"] ?? []))),
+						'<span class="cs-left">' . tohtml(sprintf(_("%d requests, %d sites"), (int) ($r["EVENTS"] ?? 0), (int) ($r["SITES"] ?? 0))) . "</span>");
+				}); ?>
+
+				<div class="cs-pat-cols u-mt20">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("What Cloudflare did")) ?></div>
+						<?php $cs_p_tags($cs_p_cf_named($cs_p_cf["ACTIONS"] ?? [])); ?>
+						<div class="cs-list-title u-mt20"><?= tohtml(_("Which protection")) ?></div>
+						<?php $cs_p_tags($cs_p_cf_named($cs_p_cf["SOURCES"] ?? [])); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Attacks recognised")) ?></div>
+						<?php $cs_p_tags($cs_p_cf["RULES"] ?? []); ?>
+						<div class="cs-list-title u-mt20"><?= tohtml(_("Sites aimed at")) ?></div>
+						<?php $cs_p_tags($cs_p_cf["SITES"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Paths asked for")) ?></div>
+						<?php $cs_p_tags($cs_p_cf["PATHS"] ?? []); ?>
+					</div>
+				</div>
+			<?php } ?>
+
+			<h3 class="cs-pat-title"><?= tohtml(_("Decoy SSH")) ?></h3>
+			<?php if (($cs_p_decoy["ON"] ?? "") !== "yes" && empty($cs_p_decoy["ATTEMPTS"])) { ?>
+				<p class="cs-pat-why"><?= tohtml(_("Off. The decoy is a fake SSH door that lets nobody in and records the passwords attackers type (v-change-sys-ssh-decoy on).")) ?></p>
+			<?php } else { ?>
+				<p class="cs-pat-why">
+					<?php if (($cs_p_decoy["ON"] ?? "") === "yes") { ?>
+						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(sprintf(_("On, port %s"), cs_str($cs_p_decoy["PORT"] ?? ""))) ?></span>
+					<?php } else { ?>
+						<span class="cs-status is-open"><?= tohtml(_("Off")) ?></span>
+					<?php } ?>
+					<?= tohtml(sprintf(_("A fake SSH door that lets nobody in. %s passwords tried from %s addresses."), $cs_p_n($cs_p_decoy["ATTEMPTS"] ?? 0), $cs_p_n($cs_p_decoy["ADDRESSES"] ?? 0))) ?>
+					<?= tohtml(($cs_p_decoy["BAN"] ?? "") === "yes" ? _("Whoever tries one is banned for good.") : _("Nobody is banned for it.")) ?>
+					<?= tohtml(($cs_p_decoy["REDIRECT"] ?? "") === "yes" ? _("Banned addresses that keep trying the real SSH end up here too.") : "") ?>
+					<?= tohtml(_("Your own addresses are never banned by it.")) ?>
+				</p>
+				<?php
+					$cs_p_targeted = array_values(array_filter((array) ($cs_p_decoy["TARGETED"] ?? []), "is_array"));
+					$cs_p_ours = array_map(fn($r) => cs_str($r["PASSWORD"] ?? ""), $cs_p_targeted);
+				?>
+				<?php if ($cs_p_targeted) { ?>
+					<div class="cs-alert u-mb10">
+						<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-crosshairs icon-red"></i></div>
+						<div class="cs-alert-title"><span class="cs-alert-name"><?= tohtml(_("Guesses built from your own names")) ?></span></div>
+						<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml(_("These contain a user, domain or host name of this server: the attacker looked it up first. Never use a password of this shape.")) ?>
+							<?= tohtml(implode(", ", array_map(fn($r) => cs_str($r["USER"] ?? "") . " / " . cs_str($r["PASSWORD"] ?? ""), array_slice($cs_p_targeted, 0, 12)))) ?></span></div>
+					</div>
+				<?php } ?>
+				<div class="cs-pat-cols">
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Passwords tried")) ?></div>
+						<?php $cs_p_tags($cs_p_decoy["PASSWORDS"] ?? [], $cs_p_ours); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Usernames tried")) ?></div>
+						<?php $cs_p_tags($cs_p_decoy["USERNAMES"] ?? []); ?>
+					</div>
+					<div>
+						<div class="cs-list-title"><?= tohtml(_("Attack tools")) ?></div>
+						<?php $cs_p_tags($cs_p_decoy["CLIENTS"] ?? []); ?>
+					</div>
+				</div>
+				<?php $cs_p_lists = array_values(array_filter((array) ($cs_p_decoy["LISTS"] ?? []), "is_array")); ?>
+				<?php if ($cs_p_lists) { ?>
+					<div class="cs-list-title u-mt20"><?= tohtml(_("The same password list from several addresses")) ?></div>
+					<?php $cs_p_list($cs_p_lists, 5, function ($r) use ($cs_p_row) {
+						$cs_p_row("fa-list-ol icon-orange", sprintf(_("%d addresses"), (int) ($r["ADDRESSES"] ?? 0)), "",
+							sprintf(_("It starts: %s"), implode(", ", array_map("cs_str", (array) ($r["STARTS"] ?? [])))), "");
+					}); ?>
+				<?php } ?>
+			<?php } ?>
+			<?php } ?>
+		</div>
+		<!-- End patterns -->
 	<?php } ?>
 
 	<?php if ($cs_section === "allowlist" && $cs_admin_view && $cs_installed) { ?>

@@ -97,6 +97,9 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | `v-add-sys-maintenance`, `v-list-sys-maintenance`, `v-change-sys-maintenance`, `v-delete-sys-maintenance`, `v-check-sys-maintenance` | Maintenance notices: tell every user about a planned restart or update (email, panel notification, banner), remind them, restart the server at the start if asked, and say when it is over (checked every minute, cron); also shown to website visitors |
 | `v-update-web-app-notice` | Sets up the maintenance notice of existing web apps, without a deploy (`--missing`: only what is missing; run by the repair) |
 | `v-change-user-timezone` | Keeps the time zone of a user's device (set by the panel), for the times in maintenance emails and notifications |
+| `v-update-security-history`, `v-list-security-patterns` | Keeps CrowdSec's alerts (and what Cloudflare's firewall stopped) for 400 days, and lists what they show together: repeat offenders, campaigns, networks |
+| `v-change-sys-repeat-bans` | Bans addresses that keep coming back: 30 days, then for good |
+| `v-change-sys-ssh-decoy` | A decoy SSH door that lets nobody in, records the passwords attackers type and bans them |
 
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
 whole server (or tick Server settings › Mail › Allow personal accounts in MailCraft); add a user, a
@@ -362,6 +365,42 @@ maintenance notice, never cached", for paths starting with `/.well-known/hestia-
 cached, and the server's own browser headers kept (a zone's Browser Cache TTL would otherwise keep the
 script for hours). The API token needs the permission **Zone › Cache Rules › Edit**; without it the
 zone says why (`CACHE_RULE` in `v-list-cloudflare-zones '' json`) and the DNS copy goes on.
+
+## Security history and patterns (optional, needs CrowdSec)
+
+CrowdSec forgets an alert after a week. `v-update-security-history` (every 5 minutes, in the
+crontab of `hestiaweb`) copies its alerts into `/var/lib/hestia-security/history.db` (root only) and
+keeps them 400 days. `v-list-security-patterns [DAYS] [json]`, and the **Patterns** tab of the
+SECURITY page (administrator), show what no single alert does:
+
+- **Repeat offenders**: addresses caught 3 times or more.
+- **Campaigns**: 3 or more addresses with the same tool or the same list of usernames.
+- **Networks**: ranges and providers with 4 or more attacking addresses. Nothing is blocked by range.
+- **What they go after**: usernames, paths and sites.
+- **Stopped at Cloudflare**: for the zones the kit keeps there, what Cloudflare's firewall blocked or
+  challenged (read every 15 minutes), and which of those addresses also set off an alert on the
+  server. The API token needs **Zone › Analytics › Read**.
+
+All of it is off until asked for, except the history itself.
+
+`v-change-sys-repeat-bans on` bans an address CrowdSec caught on 3 separate occasions in 90 days
+(each at least 4 hours after the last) for 30 days, and for good when it is caught again after
+that. Alerts about DNS questions don't count: their sender can be faked.
+
+`v-change-sys-ssh-decoy on [PORT]` runs a decoy SSH door (port 2222): it shows the banner of the
+real SSH, lets nobody in, and records the usernames and passwords typed (the real SSH never shows
+them). Whoever tries a password there is banned for good, and the SSH connections of addresses
+CrowdSec has banned are sent to the decoy, so what they keep typing is recorded too. It runs as a
+systemd service with no rights of its own (`hestia-ssh-decoy.service`, needs `python3-paramiko`);
+the passwords stay in the root-only history. Guesses built from the server's own user, domain or
+host names are pointed out.
+
+Neither ever bans, or sends to the decoy, an address of your own: CrowdSec's allowlists, every
+address somebody really logged in from (SSH, or the panel in the last 90 days), and the list given
+to `v-change-sys-ssh-decoy` as its fifth argument. A password typed at the decoy from one of those
+is not kept. A ban lifted on the Bans tab stays lifted until that address is caught again. CrowdSec
+has no endless ban: "for good" is ten years. Addresses change hands, so look at the Bans tab now
+and then.
 
 ## Moving users to another server
 

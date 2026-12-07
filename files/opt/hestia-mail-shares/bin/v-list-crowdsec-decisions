@@ -302,6 +302,19 @@ for alert in alerts:
 			'DOMAINS': domains,
 		})
 
+# A ban made by hand or by the kit's own rules (the decoy, repeat offenders) has no country and
+# network: CrowdSec only notes them on what it detected itself. Looked up for those.
+bare = [r for r in rows if not (r['COUNTRY'] and r['AS']) and r['SCOPE'].lower() == 'ip']
+if bare:
+	try:
+		sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+		import hcp_security
+		for r in bare[:500]:
+			cn, net = hcp_security.where(r['IP'])
+			r['COUNTRY'], r['AS'] = r['COUNTRY'] or cn, r['AS'] or net
+	except Exception:
+		pass
+
 rows.sort(key=lambda r: number(r['ID']), reverse=True)
 emit(rows, ['ID', 'IP', 'SCOPE', 'TYPE', 'REASON', 'ORIGIN', 'COUNTRY', 'AS', 'DURATION', 'EXPIRES', 'DOMAINS'], os.environ['HCP_FORMAT'])
 PYEOF

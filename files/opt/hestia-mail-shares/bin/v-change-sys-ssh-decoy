@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: turn the decoy SSH door on or off
+# options: STATE [PORT] [BAN] [REDIRECT] [TRUSTED]
+#
+# example: v-change-sys-ssh-decoy on
+# example: v-change-sys-ssh-decoy on 2222 yes yes
+# example: v-change-sys-ssh-decoy on 2222 yes yes 203.0.113.7,198.51.100.0/24
+# example: v-change-sys-ssh-decoy off
+#
+# This function runs a decoy SSH door on PORT (2222 when not given): it looks like the server's
+# SSH, lets nobody in, and records the usernames and passwords attackers type (the real SSH never
+# shows them). No real user connects there, so no genuine password is ever recorded. The port is
+# opened in Hestia's firewall. What was typed goes into the security history
+# (v-list-security-patterns) every 5 minutes. BAN=yes (default): whoever tries a password there is
+# banned from the whole server for good through CrowdSec (lift one on the panel's Bans tab). REDIRECT=yes (default): the SSH
+# connections of addresses CrowdSec has banned are sent to the decoy instead of being dropped, so
+# what they keep typing is recorded too. Our own addresses are never banned by the decoy and never
+# sent to it, and a password typed there from one of them is not kept: the TRUSTED list (commas),
+# CrowdSec's allowlists, and every address somebody really logged in from (SSH, or the panel in
+# the last 90 days). off stops it and takes the port and the rules away (the history stays).
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:] + [None] * 5
+    if args[0] not in ('on', 'off'):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-ssh-decoy on|off [PORT] [BAN] [REDIRECT] [TRUSTED]')
+    sec.decoy_change(args[0], args[1], args[2], args[3], args[4])
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -292,6 +292,7 @@ if ($cs_admin_view) {
 		"overview" => _("Overview"),
 		"bans" => _("Bans"),
 		"alerts" => _("Alerts"),
+		"patterns" => _("Patterns"),
 		"allowlist" => _("Allowlist"),
 		"blocklists" => _("Blocklists"),
 		"cloudflare" => _("Cloudflare"),
@@ -307,6 +308,14 @@ if ($cs_admin_view) {
 		"cloudflare" => _("Cloudflare"),
 	];
 }
+// Patterns: the kit's security history (v-update-security-history), when it is installed
+$cs_has_patterns = file_exists("/usr/local/hestia/bin/v-list-security-patterns");
+if (!$cs_has_patterns) {
+	unset($cs_sections["patterns"]);
+}
+$cs_days = (int) ($_GET["days"] ?? 7);
+$cs_days = in_array($cs_days, [7, 30, 90], true) ? $cs_days : 7;
+$cs_patterns = null;
 $cs_default_section = "overview";
 $cs_section = $_GET["section"] ?? "";
 if (!is_string($cs_section) || !array_key_exists($cs_section, $cs_sections)) {
@@ -376,6 +385,9 @@ if ($cs_installed) {
 if ($cs_section === "firewall") {
 	$cs_pre[] = "v-list-web-firewall " . $user . " '' json";
 }
+if ($cs_section === "patterns" && $cs_admin_view) {
+	$cs_pre[] = "v-list-security-patterns " . $cs_days . " json";
+}
 if ($cs_section === "cloudflare") {
 	if ($cs_admin_view) {
 		$cs_pre[] = "v-list-sys-cloudflare json";
@@ -412,6 +424,10 @@ if ($cs_installed) {
 			}
 		}
 	}
+}
+// Patterns in the security history: its own store, read without CrowdSec
+if ($cs_section === "patterns" && $cs_admin_view) {
+	$cs_patterns = cs_cmd("v-list-security-patterns " . $cs_days . " json");
 }
 // Cloudflare (Hestia's DNS zones copied there): doesn't need CrowdSec
 if ($cs_section === "cloudflare") {

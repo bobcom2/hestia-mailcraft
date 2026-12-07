@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: keep CrowdSec's alerts in the security history
+# options: [--full]
+#
+# example: v-update-security-history
+#
+# This function copies the alerts CrowdSec raised on this server since the last run into
+# /var/lib/hestia-security/history.db (cron, every 5 minutes). CrowdSec itself forgets alerts
+# after a week; the history keeps them (400 days), so that v-list-security-patterns can see what
+# no single alert shows: addresses that keep coming back, networks, campaigns. --full reads
+# everything CrowdSec still has again (the first run does). With the decoy
+# SSH door on (v-change-sys-ssh-decoy) it also takes what was typed there into the history, bans
+# those addresses through CrowdSec and puts the decoy's firewall rules right. With the bans for
+# repeat offenders on (v-change-sys-repeat-bans) it bans the addresses that keep coming back.
+# Every 15 minutes it also takes what Cloudflare's firewall stopped for the zones kept in step
+# with it (v-update-cloudflare-zones); their token needs Zone > Analytics > Read for that.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    new = sec.collect(full='--full' in sys.argv[1:])
+    cloudflare = sec.cloudflare_collect(full='--full' in sys.argv[1:])
+    ours = sec.trusted()
+    tried, banned = sec.decoy_run(ours)
+    repeat = sec.repeat_run(ours)
+    if sys.stdout.isatty() or '--full' in sys.argv[1:]:
+        print('%d new alerts kept' % new)
+        if sec.decoy_conf().get('PORT'):
+            print('decoy: %d attempts taken, %d addresses banned' % (tried, banned))
+        if cloudflare is not None:
+            print('Cloudflare: %d new firewall events kept' % cloudflare)
+        if sec.repeat_on():
+            print('repeat offenders: %d addresses banned' % repeat)
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
