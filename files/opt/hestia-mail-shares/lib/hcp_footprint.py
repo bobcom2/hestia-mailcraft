@@ -832,6 +832,44 @@ def _device(db, vid):
 
 # ------------------------------------------------------------------ reading it back, keeping it small
 
+# the US metro or micro area (Census CBSA) of a place: every visitor in the United States gets one,
+# from the GPS it shared when it did (exact), else from its address's GeoIP position: placed the
+# way attackers are when GeoIP is sure to 100 km, else where the middle of its circle falls
+# (marked rough: the real place can be a neighbouring area)
+ROUGH_KM = 500
+
+
+def _area_at(lat, lon):
+    try:
+        import hcp_cbsa
+        return hcp_cbsa.area_at(float(lat), float(lon))
+    except Exception:
+        return None
+
+
+def metro_of(gps=None, net=None):
+    """{NAME, KIND, HOW: gps|ip|ip-rough} or None (outside the United States, or not placed)."""
+    g = gps or {}
+    if isinstance(g.get('lat'), (int, float)) and isinstance(g.get('lng', g.get('lon')), (int, float)):
+        a = _area_at(g['lat'], g.get('lng', g.get('lon')))
+        if a:
+            return dict(a, HOW='gps')
+    n = net or {}
+    if n.get('country') and n.get('country') != 'US':
+        return None
+    if not isinstance(n.get('lat'), (int, float)) or not isinstance(n.get('lon', n.get('lng')), (int, float)):
+        return None
+    # GeoIP that only knows "the United States" puts it in the middle of the country (Kansas),
+    # 1000 km either way: no area at all, rather than the wrong one
+    if not isinstance(n.get('accuracy_km'), int) or n['accuracy_km'] > ROUGH_KM:
+        return None
+    a = _area_at(n['lat'], n.get('lon', n.get('lng')))
+    if not a:
+        return None
+    sure = isinstance(n.get('accuracy_km'), int) and n['accuracy_km'] <= 100
+    return dict(a, HOW='ip' if sure else 'ip-rough')
+
+
 def describe(db, vid):
     vid = _root(db, vid)
     v = db.execute('SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
@@ -846,7 +884,13 @@ def describe(db, vid):
             asked += a is None or bool(a.get('fresh'))
             if a and a.get('address'):
                 l['ADDRESS'] = a
-    return {'VISITOR': v[0], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
+    for l in locs:
+        if l.get('tier') in ('gps', 'ip'):
+            m = metro_of(l if l['tier'] == 'gps' else None, l if l['tier'] == 'ip' else None)
+            if m:
+                l['METRO'] = m
+    best = next((l['METRO'] for l in locs if l.get('tier') == 'gps' and l.get('METRO')), None)         or next((l['METRO'] for l in locs if l.get('tier') == 'ip' and l.get('METRO')), None)
+    return {'VISITOR': v[0], 'METRO': best or {}, 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
             'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'), 'DEVICE': _device(db, vid),
             'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
             'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
@@ -961,7 +1005,8 @@ def recent(days=7, limit=300):
             g = json.loads(gps[0] or '{}') if gps else {}
             here = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False) if g else None
         except (KeyError, TypeError, ValueError):
-            here = None
+            g, here = {}, None
+        metro = metro_of(g, net) or {}
         n = lambda sql: db.execute(sql, (vid,)).fetchone()[0]
         ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
         try:
@@ -971,7 +1016,8 @@ def recent(days=7, limit=300):
         out.append({'VISITOR': vid, 'CREATED': created, 'LAST_SEEN': last, 'SITE': site or '', 'ROLE': role or 'guest',
                     'USER': user or '', 'GPC': 'yes' if gpc else 'no', 'FLAGS': r.get('flags') or [],
                     'IP': net.get('ip', ''), 'COUNTRY': net.get('country', ''), 'REGION': net.get('region', ''),
-                    'CITY': net.get('city', ''), 'METRO': net.get('metro', ''), 'ASN': net.get('asn', ''),
+                    'CITY': net.get('city', ''), 'METRO': metro.get('NAME', ''),
+                    'METRO_KIND': metro.get('KIND', ''), 'METRO_HOW': metro.get('HOW', ''), 'ASN': net.get('asn', ''),
                     'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
                     'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
                     'STREET': (here or {}).get('address', ''),

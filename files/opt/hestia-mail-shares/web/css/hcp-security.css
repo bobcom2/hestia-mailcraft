@@ -457,3 +457,6 @@ label.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--ac
 .howto h3 { margin: 12px 0 4px; font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
 pre.cmd { margin: 0; padding: 9px 11px; border: 1px solid var(--line-2); border-radius: 7px; background: var(--surface); font: 0.82rem/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; user-select: all; }
 td .vi-change { color: var(--warn, #a15c00); }
+/* a visitor's US metro area (Visitors) */
+td .vi-metro { color: var(--ink-2); }
+td .vi-metro.rough { color: var(--ink-3); font-style: italic; }

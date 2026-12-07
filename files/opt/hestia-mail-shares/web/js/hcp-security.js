@@ -592,6 +592,9 @@
 	};
 	const flagPill = (f) => pill((FLAG[f] || ["off"])[0], (FLAG[f] || ["off"])[0] === "off" ? "ok" : "warn", (FLAG[f] || [0, f])[1]);
 	const placeOf = (v) => [v.CITY, v.REGION, v.COUNTRY && country(v.COUNTRY)].filter(Boolean).join(", ");
+	/* how a visitor was placed in its US metro area (hcp_footprint.metro_of) */
+	const METRO_HOW = { gps: "from the GPS it shared", ip: "from its address", "ip-rough": "from its address, roughly: GeoIP is vague here" };
+	const metroLine = (name, kind, how) => (name ? `<span class="sub vi-metro${how === "ip-rough" ? " rough" : ""}" title="US ${esc((kind || "metro").toLowerCase())} area (Census CBSA), ${esc(METRO_HOW[how] || "")}">${esc(name)}${how === "gps" ? " · GPS" : how === "ip-rough" ? " · rough" : ""}</span>` : "");
 	const stamp = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 	const browserOf = (ua) => {
 		if (!ua) return "";
@@ -623,6 +626,14 @@
 				<div class="vi-tools"><div class="seg" role="group" aria-label="Show">${filters.map((f, i) => `<button type="button" class="btn" data-f="${f[0]}" aria-pressed="${i === 0}">${f[1]} <span class="n">${num(f[2])}</span></button>`).join("")}</div>
 				<label class="sr" for="vi-q">Filter</label><input id="vi-q" class="vi-q" type="search" placeholder="Filter by address, place, network, account…"></div>
 				<div class="body flush" id="vi-rows"></div>`)}</div>
+			${(() => {
+				const by = {};
+				list.forEach((v) => { if (!v.METRO) return; const m = by[v.METRO] || (by[v.METRO] = { NAME: v.METRO, KIND: v.METRO_KIND, N: 0, GPS: 0, ROUGH: 0, USERS: new Set(), LAST: 0 }); m.N++; m.GPS += v.METRO_HOW === "gps"; m.ROUGH += v.METRO_HOW === "ip-rough"; if (v.USER) m.USERS.add(v.USER); m.LAST = Math.max(m.LAST, v.LAST_SEEN); });
+				const rows = Object.values(by).sort((a, b) => b.N - a.N || b.LAST - a.LAST);
+				const us = list.filter((v) => v.COUNTRY === "US").length;
+				return `<div class="grid">${block(`<h2>US metro areas</h2><p>${plural(rows.length, "area", "areas")} · ${num(list.filter((v) => v.METRO).length)} of ${plural(us, "US visitor", "US visitors")} placed, by the GPS they shared or else their address, in the Census Bureau's metro and micro areas (CBSA)</p>`,
+					`<div class="body flush">${rows.length ? `<div class="scroll"><table><thead><tr><th>Area</th><th class="num">Visitors</th><th class="num">By GPS</th><th>Accounts</th><th>Last seen</th></tr></thead><tbody id="vi-metros">${rows.map((m) => `<tr class="pick" tabindex="0" data-metro="${esc(m.NAME)}"><td>${esc(m.NAME)}<span class="sub">${esc(m.KIND || "")}${m.ROUGH ? ` · ${num(m.ROUGH)} placed roughly` : ""}</span></td><td class="num">${num(m.N)}</td><td class="num">${num(m.GPS)}</td><td>${esc([...m.USERS].join(", "))}</td><td class="when">${esc(stamp(m.LAST))}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty"><b>None placed.</b>${us ? "The Census metro area boundaries are not fetched yet, or no US visitor has a position." : `No visitor from the United States in ${period()}.`}</p>`}</div>`)}</div>`;
+			})()}
 			<div class="grid">${block(`<h2>Accounts</h2><p>the places each account signs in from: a new one asks for a step up</p>`, `<div class="body flush">${d.PROFILES.length ? `<div class="scroll"><table><thead><tr><th>Account</th><th class="num">Logins</th><th class="num">Places</th><th class="num">Browsers</th><th class="num">Step ups</th><th>Last login</th></tr></thead><tbody>${d.PROFILES.map((p) => `<tr><td>${uLink(p.USER)}<span class="sub">${esc(p.COUNTRIES.map(country).join(", "))}</span></td><td class="num">${num(p.LOGINS)}</td><td class="num">${num(p.PLACES)}</td><td class="num">${num(p.VISITORS)}</td><td class="num">${p.STEPUPS ? pill("warn", "warn", String(p.STEPUPS)) : "0"}</td><td class="when">${esc(stamp(p.LAST_LOGIN))}<span class="sub">${esc([p.LAST_PLACE, p.LAST_IP].filter(Boolean).join(" · "))}</span></td></tr>`).join("")}</tbody></table></div>` : `<p class="empty"><b>No logins yet.</b>An account gets its profile at its first login after footprints were turned on.</p>`}</div>`)}</div>`;
 		let mode = "all";
 		const draw = () => {
@@ -633,7 +644,7 @@
 				<td class="when">${esc(stamp(v.LAST_SEEN))}<span class="sub">first ${esc(day(v.CREATED))}</span></td>
 				<td>${v.USER ? `${uLink(v.USER)} <span class="sub">${vLink(v.VISITOR)} · ${esc(v.ROLE)}</span>` : `${vLink(v.VISITOR)} <span class="sub">guest</span>`}</td>
 				<td class="vi-hosts">${hostsOf(v)}</td>
-				<td>${v.IP ? ipLink(v.IP) : ""}<span class="sub">${esc([placeOf(v), v.NETWORK].filter(Boolean).join(" · ").slice(0, 70))}</span></td>
+				<td>${v.IP ? ipLink(v.IP) : ""}<span class="sub">${esc([placeOf(v), v.NETWORK].filter(Boolean).join(" · ").slice(0, 70))}</span>${metroLine(v.METRO, v.METRO_KIND, v.METRO_HOW)}</td>
 				<td>${v.DEVICE && v.DEVICE.LABEL ? `<span class="vi-dev">${esc(v.DEVICE.LABEL)}</span>` : ""}${esc(browserOf(v.UA)) ? `<span class="${v.DEVICE && v.DEVICE.LABEL ? "sub" : ""}">${esc(browserOf(v.UA))}</span>` : '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span>${v.STREET ? `<span class="sub vi-street" title="Street address of the GPS position the visitor shared">${esc(v.STREET)}</span>` : ""}</td>
 				<td class="vi-notes">${v.FLAGS.map(flagPill).join(" ")}</td>
 				<td class="num">${num(v.REQUESTS)}${v.ADDRESSES > 1 ? `<span class="sub">${num(v.ADDRESSES)} addresses</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`
@@ -647,6 +658,17 @@
 			draw();
 		};
 		$("#vi-q").oninput = draw;
+		if ($("#vi-metros")) {
+			const pick = (e) => {
+				const r = e.target.closest("[data-metro]");
+				if (!r || (e.type === "keydown" && e.key !== "Enter")) return;
+				$("#vi-q").value = r.dataset.metro;
+				draw();
+				$("#vi-q").scrollIntoView({ block: "center", behavior: "smooth" });
+			};
+			$("#vi-metros").onclick = pick;
+			$("#vi-metros").onkeydown = pick;
+		}
 		draw();
 	}
 	/* where a visitor's coordinates were: GPS the visitor shared (with how sure the browser was) and
@@ -716,9 +738,9 @@
 			const net = v.LOCATIONS.find((l) => l.tier === "ip") || {};
 			const tier = { ip: ["off", "Network"], browser: ["off", "Browser"], gps: ["good", "GPS"] };
 			const layer = (l) => l.tier === "ip"
-				? `${l.ip ? ipLink(l.ip) : ""} <span class="sub">${esc([[l.city, l.region, l.country && country(l.country)].filter(Boolean).join(", "), l.metro, [l.asn, l.as_org].filter(Boolean).join(" "), l.accuracy_km ? `within ${l.accuracy_km} km` : "", l.hosting ? "hosting/VPN network" : "", l.attacked ? `${l.attacked} alerts in 90 days` : "", l.cf_country ? `Cloudflare: ${l.cf_country}` : ""].filter(Boolean).join(" · "))}</span>`
+				? `${l.ip ? ipLink(l.ip) : ""} <span class="sub">${esc([[l.city, l.region, l.country && country(l.country)].filter(Boolean).join(", "), l.METRO ? l.METRO.NAME + (l.METRO.HOW === "ip-rough" ? " (rough)" : "") : l.metro, [l.asn, l.as_org].filter(Boolean).join(" "), l.accuracy_km ? `within ${l.accuracy_km} km` : "", l.hosting ? "hosting/VPN network" : "", l.attacked ? `${l.attacked} alerts in 90 days` : "", l.cf_country ? `Cloudflare: ${l.cf_country}` : ""].filter(Boolean).join(" · "))}</span>`
 				: l.tier === "browser" ? esc([l.tz, l.language, l.languages && l.languages !== l.language ? l.languages : ""].filter(Boolean).join(" · ") || "nothing sent")
-				: `${l.ADDRESS ? `<b>${esc(l.ADDRESS.address)}</b> <span class="sub">` : ""}${esc(`${l.lat}, ${l.lng} · within ${Math.round(l.accuracy_meters)} m`)}${l.ADDRESS ? ` · <a href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(l.lat)}&amp;mlon=${encodeURIComponent(l.lng)}#map=18/${encodeURIComponent(l.lat)}/${encodeURIComponent(l.lng)}" target="_blank" rel="noopener noreferrer">map</a></span>` : ""}`;
+				: `${l.ADDRESS ? `<b>${esc(l.ADDRESS.address)}</b> <span class="sub">` : ""}${esc(`${l.lat}, ${l.lng} · within ${Math.round(l.accuracy_meters)} m${l.METRO ? ` · ${l.METRO.NAME}` : ""}`)}${l.ADDRESS ? ` · <a href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(l.lat)}&amp;mlon=${encodeURIComponent(l.lng)}#map=18/${encodeURIComponent(l.lat)}/${encodeURIComponent(l.lng)}" target="_blank" rel="noopener noreferrer">map</a></span>` : ""}`;
 			const note = (n) => {
 				const t = { tz_mismatch: `browser says ${n.browser_tz}, the address is in ${n.ip_place || n.ip_tz} (${n.ip_tz})`, impossible_travel: `${num(n.km)} km in ${n.hours} h, ${n.from} to ${n.to}`, hosting_network: `${n.as_org || ""} ${n.asn || ""}`, known_attacker: `${n.ip}: ${n.alerts} alerts in 90 days`, country_disagrees: `GeoIP ${n.geoip}, Cloudflare ${n.cloudflare}`, gps_far_from_ip: `${num(n.km)} km apart`, relinked: `came back without its cookie, linked back by ${String(n.by || "").replace("+", " and ")}` }[n.kind] || "";
 				return `<li>${flagPill(n.kind)} <span>${esc(t)}</span> <span class="when">${esc(stamp(n.ts))}</span></li>`;
@@ -731,6 +753,7 @@
 				<div><dt>First seen</dt><dd>${esc(stamp(v.CREATED))}</dd></div>
 				<div><dt>Last seen</dt><dd>${esc(stamp(v.LAST_SEEN))}</dd></div>
 				<div><dt>Last place</dt><dd>${esc([net.city, net.region, net.country && country(net.country)].filter(Boolean).join(", ") || "Unknown")}</dd></div>
+				${v.METRO && v.METRO.NAME ? `<div><dt>US metro area</dt><dd>${esc(v.METRO.NAME)}<span class="sub">${esc(v.METRO.KIND || "")} area · ${esc(METRO_HOW[v.METRO.HOW] || "")}</span></dd></div>` : ""}
 				${(() => { const g = v.LOCATIONS.find((l) => l.tier === "gps" && l.ADDRESS); if (!g) return ""; const A = g.ADDRESS, acc = Math.round(g.accuracy_meters || 0);
 					return `<div class="vi-addr"><dt>${A.precision === "house" ? "Address (GPS)" : "Area (GPS)"}</dt><dd>${esc(A.address)}<span class="sub">${A.precision === "house" ? `browser sure to ${acc} m` : `browser only sure to ${acc} m, too rough for one house`} · ${esc(stamp(g.ts))}</span>${A.precision !== "house" && A.nearby && A.nearby.length ? `<span class="sub">Houses nearest the point: ${esc(A.nearby.slice(0, 3).join("; "))}</span>` : ""}<span class="sub">${esc(A.source)}</span></dd></div>`; })()}
 				<div><dt>Cookies</dt><dd>${num(v.COOKIES.length)}</dd></div>
