@@ -98,6 +98,9 @@ STEPS = [
     ('19-maintenance-banner.py', 'web/templates/includes/panel.php', 'v-change-user-timezone',
      ['web/templates/includes/panel.php'],
      'the maintenance banner on every panel page', None),
+    ('20-front-address.py', 'web/inc/helpers.php', 'HTTP_X_HESTIA_FRONT',
+     ['web/inc/helpers.php'],
+     "the visitor's address when the panel is reached through the security dashboard's own address", None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -540,12 +543,13 @@ def skel_page():
 
 
 def app_templates():
-    """The nginx proxy template of web apps (hestia-app), in HestiaCP's templates."""
+    """The kit's nginx proxy templates (hestia-app of web apps, hestia-security of the security
+    dashboard's own address), in HestiaCP's templates."""
     target = os.path.join(HESTIA, 'data', 'templates', 'web', 'nginx')
     if not os.path.isdir(target):
         return
     changed = False
-    for name in ('hestia-app.tpl', 'hestia-app.stpl'):
+    for name in ('hestia-app.tpl', 'hestia-app.stpl', 'hestia-security.tpl', 'hestia-security.stpl'):
         source = os.path.join(HERE, 'templates', 'nginx', name)
         dest = os.path.join(target, name)
         if not os.path.exists(source) or (os.path.exists(dest) and filecmp.cmp(source, dest, shallow=False)):
@@ -565,13 +569,13 @@ def app_templates():
     for conf in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'web.conf')):
         user = conf.split(os.sep)[-2]
         for line in read(conf).splitlines():
-            if "PROXY='hestia-app'" in line and "DOMAIN='" in line:
+            if ("PROXY='hestia-app'" in line or "PROXY='hestia-security'" in line) and "DOMAIN='" in line:
                 domain = line.split("DOMAIN='", 1)[1].split("'", 1)[0]
                 if subprocess.run([os.path.join(HESTIA, 'bin', 'v-rebuild-web-domain'), user, domain, 'no'], capture_output=True).returncode == 0:
                     rebuilt.append(domain)
     if rebuilt:
         subprocess.run([os.path.join(HESTIA, 'bin', 'v-restart-proxy')], capture_output=True)
-        say('hestia-app template changed: rebuilt ' + ', '.join(rebuilt))
+        say('nginx template changed: rebuilt ' + ', '.join(rebuilt))
 
 
 def apps():
@@ -933,6 +937,25 @@ def panel_decoy():
         once('paneldecoy' + done.stdout, 'the decoy panel login could not be started: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+def security_dashboard():
+    """The security dashboard's own address (v-change-sys-security-dashboard): what nginx lets
+    through to the panel, written again when its settings say it is on and the file is gone."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-security-dashboard')
+    conf = os.path.join(HESTIA, 'conf', 'security-dashboard.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if os.path.exists(os.path.join(HESTIA, 'conf', 'security-dashboard.nginx')):
+        return
+    if STATUS:
+        say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx)")
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say("put the security dashboard's own address back")
+    else:
+        once('secdash' + done.stdout, "the security dashboard's own address could not be put back: " + (done.stdout + done.stderr).strip()[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -981,7 +1004,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, security_dashboard, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

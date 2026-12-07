@@ -29,6 +29,10 @@ if (($_SESSION["userContext"] ?? "") !== "admin" || !empty($_SESSION["look"])) {
 		htmlspecialchars((string) ($_SESSION["token"] ?? ""), ENT_QUOTES) . '">Sign out</a></p></body></html>';
 	exit();
 }
+// the name it was given (v-change-sys-security-dashboard on DOMAIN NAME)
+$sd_name = preg_match("/^NAME='([A-Za-z0-9][A-Za-z0-9 ._-]{0,39})'/m", (string) @file_get_contents("/usr/local/hestia/conf/security-dashboard.conf"), $sd_m)
+	? $sd_m[1]
+	: "Security";
 $sd_v = @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/hcp-security.js") ?: 1;
 header("Cache-Control: no-store");
 header("X-Frame-Options: DENY");
@@ -38,7 +42,7 @@ header("Referrer-Policy: same-origin");
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Security · <?= $sd_host ?></title>
+<title><?= $sd_name ?> · <?= $sd_host ?></title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
@@ -54,13 +58,13 @@ header("Referrer-Policy: same-origin");
 </script>
 <script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
 </head>
-<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>">
+<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>" data-name="<?= $sd_name ?>">
 <a class="skip" href="#main">Skip to the content</a>
 <div class="shell">
 	<nav class="rail" aria-label="Security">
 		<a class="brand" href="#overview">
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.600-7-5.200-7-9.500V6l7-3z"/><path d="M9 12l2.200 2.200L15.500 10"/></svg>
-			<span>Security<small><?= $sd_host ?></small></span>
+			<span><?= $sd_name ?><small><?= $sd_host ?></small></span>
 		</a>
 		<ul class="nav">
 			<li><a href="#overview" data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg>Overview</a></li>

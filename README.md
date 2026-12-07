@@ -506,6 +506,18 @@ prints what the page shows as JSON. With the dashboard installed, the panel's Se
 short version for administrators: no Alerts tab, and Patterns as a summary with a link to the
 dashboard (`?full=1` shows the full detail there as before).
 
+The dashboard can have an address of its own: `v-change-sys-security-dashboard on watch.example.com
+[NAME]` (`off` takes it away). `install.sh` asks for that address and the name when it is run by hand
+(`--security-domain=`, `--security-name=`, `--no-security-domain` for a run without questions). The
+address becomes a web domain on the nginx template `hestia-security`, owned by the user who has the
+domain it is under (else the administrator), so its DNS record and certificate are made like any
+other web domain's. Anyone can open it and gets the panel's login; an administrator who signs in gets
+the dashboard, under NAME when one was given. Nothing else of the panel is reachable there: the web
+server passes on the login, the dashboard and the files those pages load, and answers "not found" to
+the rest. Panel step `20-front-address.py` lets the panel take the visitor's real address from the
+web server (proven with a secret in `conf/security-dashboard.conf` that only the two can read), so a
+password guesser at that address is banned like one at the panel's own port.
+
 
 ## Moving users to another server
 

@@ -491,6 +491,24 @@ def _owner(domain):
     return None, '', ''
 
 
+def _parent_owner(domain):
+    """The user who has the domain DOMAIN is a subdomain of (its DNS zone, else its website), or ''.
+    The dashboard's web domain is made for that user: the DNS record of a new web domain goes
+    into its owner's zone, and the administrator's own package often allows one website only."""
+    import glob
+    labels = domain.split('.')
+    for i in range(1, len(labels) - 1):
+        parent = '.'.join(labels[i:])
+        for kind in ('dns.conf', 'web.conf'):
+            for conf in sorted(glob.glob(os.path.join(sec.HESTIA, 'data', 'users', '*', kind))):
+                try:
+                    if "DOMAIN='%s'" % parent in open(conf, encoding='utf-8').read():
+                        return conf.split(os.sep)[-2]
+                except OSError:
+                    pass
+    return ''
+
+
 def front_write(conf):
     """The settings (the panel reads the secret: its group may read the file) and what nginx lets through."""
     import grp
@@ -503,7 +521,7 @@ def front_write(conf):
             os.fchown(f.fileno(), 0, grp.getgrnam('hestiaweb').gr_gid)
         except (KeyError, OSError):
             pass
-        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in ('ON', 'DOMAIN', 'SECRET') if k in conf))
+        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in ('ON', 'DOMAIN', 'NAME', 'SECRET') if k in conf))
     os.replace(FRONT_CONF + '.new', FRONT_CONF)
     if conf.get('ON') == 'yes':
         with open(FRONT_NGINX + '.new', 'w', encoding='utf-8') as f:
@@ -514,9 +532,9 @@ def front_write(conf):
         os.remove(FRONT_NGINX)
 
 
-def front_change(state, domain=''):
-    """on DOMAIN: the dashboard at https://DOMAIN/ (a web domain of the administrator, made here
-    when it is not there yet). off: that address answers "not found" again."""
+def front_change(state, domain='', name=''):
+    """on DOMAIN: the dashboard at https://DOMAIN/ (a web domain, made here when it is not there
+    yet: of the user who has the domain it is under, else of the administrator). off: that address answers "not found" again."""
     state, domain = (state or '').lower(), (domain or '').lower().strip().rstrip('.')
     conf = front_conf()
     hv = lambda name, *args: sec._run([os.path.join(sec.HESTIA, 'bin', name)] + list(args), 300)
@@ -527,7 +545,10 @@ def front_change(state, domain=''):
         return 'The dashboard has no address of its own any more; it stays in the panel (Security > Dashboard).' + (
             ' The web domain %s is still there: v-delete-web-domain removes it.' % conf['DOMAIN'] if conf.get('DOMAIN') else '')
     if state != 'on':
-        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard on DOMAIN | off')
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard on DOMAIN [NAME] | off')
+    name = (name or '').strip()
+    if name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}', name):
+        raise sec.Fail(sec.E_INVALID, 'NAME is up to 40 letters, digits, spaces, dots, dashes')
     domain = domain or conf.get('DOMAIN', '')
     if not re.fullmatch(r'(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', domain):
         raise sec.Fail(sec.E_INVALID, 'give the address the dashboard should have, such as watch.example.com')
@@ -541,8 +562,8 @@ def front_change(state, domain=''):
             raise sec.Fail(sec.E_NOTEXIST, 'the nginx template %s is not installed (run reapply.py)' % FRONT_TPL)
     if domain == os.uname().nodename.lower():
         raise sec.Fail(sec.E_INVALID, '%s is the name of this server, where the panel itself answers: pick another' % domain)
-    root = _hestia('ROOT_USER') or 'admin'
     owner, proxy, main = _owner(domain)
+    root = owner or _parent_owner(domain) or _hestia('ROOT_USER') or 'admin'
     if owner and (owner != root or main != domain or proxy not in (FRONT_TPL, '') and conf.get('DOMAIN') != domain):
         raise sec.Fail(sec.E_INVALID, '%s is already a website of this server (user %s): pick a name that is not in use' % (domain, owner))
     made = False
@@ -552,6 +573,8 @@ def front_change(state, domain=''):
             raise sec.Fail(sec.E_INVALID, 'the web domain could not be made: ' + (out + err).strip()[:300])
         made = True
     conf.update(ON='yes', DOMAIN=domain)
+    if name:
+        conf['NAME'] = name
     front_write(conf)
     code, out, err = hv('v-change-web-domain-proxy-tpl', root, domain, FRONT_TPL, '', 'yes')
     if code != 0:

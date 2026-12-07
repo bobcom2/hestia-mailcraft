@@ -454,7 +454,7 @@
 		redraw = null;
 		hideTip();
 		title.textContent = TITLES[view];
-		document.title = `${TITLES[view]} · Security · ${document.body.dataset.host}`;
+		document.title = `${TITLES[view]} · ${document.body.dataset.name || "Security"} · ${document.body.dataset.host}`;
 		document.querySelectorAll(".nav a").forEach((a) => (a.dataset.view === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
 		document.querySelector(".range").style.visibility = view === "address" ? "hidden" : "";
 		$("#lookup").hidden = view === "address";
