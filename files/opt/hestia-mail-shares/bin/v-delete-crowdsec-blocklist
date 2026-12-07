@@ -4,8 +4,8 @@
 #
 # example: v-delete-crowdsec-blocklist spamhaus-drop
 #
-# This function deletes a blocklist added with v-add-crowdsec-blocklist and lifts the bans
-# CrowdSec holds for it.
+# This function deletes a blocklist added with v-add-crowdsec-blocklist, with the copy kept of an
+# uploaded one, and lifts the bans CrowdSec holds for it.
 import fcntl
 import json
 import os
@@ -43,6 +43,11 @@ with open(CONF + '.lock', 'w') as lock:
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2, sort_keys=True)
     os.replace(CONF + '.new', CONF)
+if entry.get('FILE'):
+    try:
+        os.unlink(os.path.join('/usr/local/hestia/data/crowdsec/lists', os.path.basename(str(entry['FILE']))))
+    except OSError:
+        pass
 
 cscli = shutil.which('cscli') or '/usr/bin/cscli'
 if os.path.exists(cscli):
@@ -55,4 +60,11 @@ if os.path.exists(cscli):
 for f in os.listdir('/var/cache/hestia-crowdsec') if os.path.isdir('/var/cache/hestia-crowdsec') else []:
     if f.endswith('.out'):
         os.unlink(os.path.join('/var/cache/hestia-crowdsec', f))
+if entry.get('MODE') == 'firewall':
+    # a very large list: its copy and its firewall sets go
+    try:
+        os.unlink('/usr/local/hestia/data/crowdsec/lists/%s.addrs' % name)
+    except OSError:
+        pass
+    subprocess.run(['/usr/local/hestia/bin/v-update-crowdsec-blocklists', '--firewall'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 subprocess.run(['/usr/local/hestia/bin/v-log-action', 'system', 'Info', 'Firewall', 'CrowdSec: deleted blocklist %s.' % name])

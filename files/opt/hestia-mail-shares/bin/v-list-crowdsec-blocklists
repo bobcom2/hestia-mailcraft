@@ -129,6 +129,8 @@ for name, e in sorted((custom if isinstance(custom, dict) else {}).items()):
         continue
     rows.append({'NAME': name, 'KIND': 'custom', 'LABEL': str(e.get('DESCRIPTION') or name),
                  'DESCRIPTION': str(e.get('URL', '')), 'URL': str(e.get('URL', '')),
+                 'SOURCE': 'file' if e.get('FILE') else 'url', 'SHOWN': str(e.get('SHOWN') or ''),
+                 'MODE': 'firewall' if e.get('MODE') == 'firewall' else 'crowdsec',
                  'IPV4': 0, 'IPV6': 0, 'IPS': int(e.get('IPS') or 0), 'RANGES': int(e.get('RANGES') or 0),
                  'TOTAL': int(e.get('IPS') or 0) + int(e.get('RANGES') or 0),
                  'UPDATED': int(e.get('UPDATED') or 0), 'ERROR': str(e.get('ERROR') or '')})

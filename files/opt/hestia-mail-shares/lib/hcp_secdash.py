@@ -270,7 +270,69 @@ def address(ip):
             'EVENTS': len(es), 'FIRST': es[-1]['TS'] if es else 0, 'LAST': es[0]['TS'] if es else 0,
             'KINDS': {dict(KINDS)[k]: n for k, n in kinds.most_common()},
             'SITES': dict(collections.Counter(e['SITE'] for e in es if e['SITE']).most_common(12)),
-            'LIST': [_stamp(e) for e in es[:400]]}
+            'LIST': [_stamp(e) for e in es[:400]], 'GEO': geo(ip)}
+
+
+def _hostname(ip, wait=2.0):
+    """The name the address gives itself (reverse DNS), or '' when it has none or takes too long."""
+    import socket
+    import threading
+    found = []
+
+    def ask():
+        try:
+            found.append(socket.gethostbyaddr(ip)[0])
+        except (OSError, UnicodeError, ValueError):
+            pass
+    t = threading.Thread(target=ask, daemon=True)
+    t.start()
+    t.join(wait)
+    name = found[0] if found else ''
+    return name if re.fullmatch(r'[A-Za-z0-9._-]{1,253}', name) else ''
+
+
+def geo(ip):
+    """What the GeoIP databases CrowdSec keeps (GeoLite2 City and ASN) say about an address, the
+    way echoip (ifconfig.co) shows it: place, time zone, network and name. '' for what is not known."""
+    import ipaddress
+    import struct
+    a = ipaddress.ip_address(ip)
+    out = {'VERSION': a.version, 'DECIMAL': str(int(a)), 'CITY': '', 'REGION': '', 'REGION_CODE': '', 'POSTAL': '',
+           'COUNTRY': '', 'COUNTRY_NAME': '', 'REGISTERED': '', 'CONTINENT': '', 'EU': 'no', 'TIME_ZONE': '',
+           'ACCURACY': 0, 'ASN': '', 'ASN_ORG': '', 'HOSTNAME': '', 'PUBLIC': 'yes' if a.is_global else 'no'}
+    en = lambda d: str(((d or {}).get('names') or {}).get('en') or '')
+    num = lambda v: struct.unpack('>d' if len(v) == 8 else '>f', v)[0] if isinstance(v, bytes) and len(v) in (4, 8) else v
+    try:
+        city = sec._geo('GeoLite2-City.mmdb')
+        rec = (city.get(ip) if city else None) or {}
+        country = rec.get('country') or {}
+        reg = rec.get('registered_country') or {}
+        sub = (rec.get('subdivisions') or [{}])[0] or {}
+        loc = rec.get('location') or {}
+        out.update({'CITY': en(rec.get('city')), 'REGION': en(sub), 'REGION_CODE': str(sub.get('iso_code') or ''),
+                    'POSTAL': str((rec.get('postal') or {}).get('code') or ''),
+                    'COUNTRY': str(country.get('iso_code') or reg.get('iso_code') or ''),
+                    'COUNTRY_NAME': en(country) or en(reg),
+                    'REGISTERED': str(reg.get('iso_code') or '') if country.get('iso_code') and reg.get('iso_code') != country.get('iso_code') else '',
+                    'CONTINENT': en(rec.get('continent')),
+                    'EU': 'yes' if country.get('is_in_european_union') is True else 'no',
+                    'TIME_ZONE': str(loc.get('time_zone') or ''),
+                    'ACCURACY': int(loc.get('accuracy_radius') or 0) if isinstance(loc.get('accuracy_radius'), int) else 0})
+        lat, lon = num(loc.get('latitude')), num(loc.get('longitude'))
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and not isinstance(lat, bool) \
+                and -90 <= lat <= 90 and -180 <= lon <= 180:
+            out.update({'LAT': round(float(lat), 4), 'LON': round(float(lon), 4)})
+            out['X'], out['Y'] = _xy(float(lat), float(lon))
+        asn = sec._geo('GeoLite2-ASN.mmdb')
+        arec = (asn.get(ip) if asn else None) or {}
+        if arec.get('autonomous_system_number'):
+            out['ASN'] = 'AS%d' % int(arec['autonomous_system_number'])
+        out['ASN_ORG'] = str(arec.get('autonomous_system_organization') or '')
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, struct.error):
+        pass
+    if a.is_global:
+        out['HOSTNAME'] = _hostname(ip)
+    return out
 
 
 def sites():
@@ -576,8 +638,9 @@ def front_write(conf):
             os.fchown(f.fileno(), 0, grp.getgrnam('hestiaweb').gr_gid)
         except (KeyError, OSError):
             pass
-        # off: the name stays, the secret goes (the panel then takes no address from anyone)
-        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in (('NAME', 'SECRET') if conf.get('ON') == 'yes' else ('NAME',)) if k in conf))
+        # off: the name stays, the secret and the address go (the panel then takes no address
+        # from anyone, and its links to the dashboard stay in the panel)
+        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in (('NAME', 'SECRET', 'DOMAIN') if conf.get('ON') == 'yes' else ('NAME',)) if k in conf))
     os.replace(FRONT_PANEL + '.new', FRONT_PANEL)
     if conf.get('ON') == 'yes':
         # under a name no "security-dashboard.nginx*" of an older template takes in as well

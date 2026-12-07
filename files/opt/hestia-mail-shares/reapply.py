@@ -965,7 +965,9 @@ def security_dashboard():
         return
     port = re.search(r"^BACKEND_PORT='(\d+)'", read(os.path.join(HESTIA, 'conf', 'hestia.conf')), re.M)
     want = 'proxy_pass https://127.0.0.1:%s;' % (port.group(1) if port else '8083')
-    if os.path.exists(nginx) and want in read(nginx) and os.path.exists(os.path.join(HESTIA, 'data', 'security-dashboard.panel')):
+    panel = os.path.join(HESTIA, 'data', 'security-dashboard.panel')
+    # (the panel's copy also names the address, for its links to the dashboard)
+    if os.path.exists(nginx) and want in read(nginx) and os.path.exists(panel) and "DOMAIN='" in read(panel):
         return
     if STATUS:
         say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx missing or on another panel port, data/security-dashboard.panel)")

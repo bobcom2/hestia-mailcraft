@@ -2,6 +2,16 @@
 // The security dashboard: a page of its own (no panel around it) over the security history.
 // Signed in through the panel's own login; administrators only. Its data comes from data.php.
 $TAB = "SECURITY";
+// With an address of its own (v-change-sys-security-dashboard), the dashboard opens there: the
+// panel's copy of the address sends this page on, before the panel looks at anything else.
+if (
+	preg_match("/^DOMAIN='([a-z0-9.-]{1,253})'/m", (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel"), $sd_d) &&
+	strtolower((string) preg_replace('/:\d+$/', "", (string) ($_SERVER["HTTP_HOST"] ?? ""))) !== $sd_d[1]
+) {
+	header("Location: https://" . $sd_d[1] . "/", true, 302);
+	header("Cache-Control: no-store");
+	exit();
+}
 ob_start();
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 ob_end_clean();

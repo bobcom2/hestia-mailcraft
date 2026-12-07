@@ -23,6 +23,7 @@
 # Every 15 minutes it also takes what Cloudflare's firewall stopped for the zones kept in step
 # with it (v-update-cloudflare-zones); their token needs Zone > Analytics > Read for that.
 import os
+import subprocess
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_security as sec
@@ -46,6 +47,9 @@ try:
     trip = sec.trip_run(ours)
     panel = sec.panel_run(ours)
     mail = sec.mail_run(ours)
+    if sec.bl_direct() or any(n.startswith('hcpbl-') for n in sec._ipsets()):
+        # the very large blocklists' firewall rules (lost when the firewall is built again)
+        subprocess.run(['/usr/local/hestia/bin/v-update-crowdsec-blocklists', '--firewall'], timeout=3600)
     if sys.stdout.isatty() or '--full' in sys.argv[1:]:
         print('%d new alerts kept' % new)
         if sec.decoy_conf().get('PORT'):

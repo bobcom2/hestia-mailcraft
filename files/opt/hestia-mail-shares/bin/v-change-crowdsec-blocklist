@@ -1,0 +1,100 @@
+#!/usr/bin/python3
+# info: replace the file of an uploaded blocklist
+# options: NAME FILE
+#
+# example: v-change-crowdsec-blocklist my-list /root/my-list.txt
+#
+# This function replaces the copy kept of a blocklist that was added from a file
+# (v-add-crowdsec-blocklist NAME FILE) with a new file, and has CrowdSec ban what it holds now:
+# addresses no longer in it are unblocked. If the new file holds no usable address, the old one
+# is kept.
+import fcntl
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+CONF = '/usr/local/hestia/data/crowdsec/blocklists.json'
+LISTS = '/usr/local/hestia/data/crowdsec/lists'
+BIN = '/usr/local/hestia/bin/'
+
+
+def fail(code, msg):
+    print('Error: ' + msg)
+    sys.exit(code)
+
+
+if os.geteuid() != 0:
+    fail(1, 'run as root')
+if len(sys.argv) < 3 or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,39}', sys.argv[1]) or not sys.argv[2].startswith('/'):
+    fail(1, 'Usage: v-change-crowdsec-blocklist NAME FILE (its full path)')
+name, path = sys.argv[1], sys.argv[2]
+if os.path.exists('/usr/local/hestia/conf/hestia.conf'):
+    with open('/usr/local/hestia/conf/hestia.conf') as f:
+        if re.search(r"^DEMO_MODE='?yes", f.read(), re.M):
+            fail(8, 'Unable to perform operation due to security restrictions that are in place.')
+
+with open(CONF + '.lock', 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        with open(CONF, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    entry = data.get(name)
+    if not isinstance(entry, dict):
+        fail(3, 'blocklist %s does not exist' % name)
+    if not entry.get('FILE'):
+        fail(2, 'blocklist %s is downloaded from an address, not uploaded' % name)
+    # the new file next to the old one; the old one is kept until the new one works
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        fail(3, 'the file could not be read: %s' % (e.strerror or e))
+    kept = os.path.join(LISTS, os.path.basename(str(entry['FILE'])))
+    old = kept + '.old'
+    os.makedirs(LISTS, mode=0o700, exist_ok=True)
+    with os.fdopen(fd, 'rb') as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            fail(2, 'not a file: %s' % path)
+        if os.path.exists(kept):
+            os.replace(kept, old)
+        out = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(out, 'wb') as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+    shown_before = str(entry.get('SHOWN') or '')
+    entry['SHOWN'] = re.sub(r'[\x00-\x1f\x7f]', '', os.path.basename(path))[:100]
+    fd = os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+    os.replace(CONF + '.new', CONF)
+
+# (the refresh takes the lock itself)
+r = subprocess.run([BIN + 'v-update-crowdsec-blocklists', name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+if r.returncode != 0:
+    if os.path.exists(old):
+        os.replace(old, kept)
+    # the old file stays in force: its name back, and no failed refresh to report
+    with open(CONF + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(CONF, encoding='utf-8') as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        if isinstance(data.get(name), dict):
+            data[name]['SHOWN'] = shown_before
+            data[name]['ERROR'] = ''
+            fd = os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, sort_keys=True)
+            os.replace(CONF + '.new', CONF)
+    fail(15, 'the new file could not be used, the old one is kept: ' + r.stdout.decode('utf-8', 'replace').strip()[-300:])
+try:
+    os.unlink(old)
+except OSError:
+    pass
+subprocess.run([BIN + 'v-log-action', 'system', 'Info', 'Firewall', 'CrowdSec: replaced the file of blocklist %s.' % name])

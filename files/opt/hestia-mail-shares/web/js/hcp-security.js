@@ -53,6 +53,15 @@
 		say(data.error || data.ok || "Done.", !!data.error);
 		return !data.error;
 	}
+	/* the same, for a form with a file in it */
+	async function send(form) {
+		form.set("token", TOKEN);
+		const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: form });
+		let data = {};
+		try { data = await r.json(); } catch (e) { data = { error: r.status === 413 ? "The file is larger than the web server takes." : "The server did not answer. Reload the page and try again." }; }
+		say(data.error || data.ok || "Done.", !!data.error);
+		return !data.error;
+	}
 	let toastTimer;
 	function say(text, bad) {
 		toast.textContent = text;
@@ -317,6 +326,42 @@
 		if (go) go.focus();
 	});
 
+	/* ---- one address on the map, with everything the GeoIP databases say about it (as echoip shows it) ---- */
+	function whereBlock(g) {
+		if (!g) return "";
+		if (g.PUBLIC !== "yes") return `<div class="grid">${block(`<h2>Where it is</h2>`, `<p class="empty"><b>A private address.</b>It belongs to a local network, not the internet, so it has no place or owner to look up.</p>`)}</div>`;
+		const place = [g.CITY, g.REGION_CODE || g.REGION, g.COUNTRY_NAME].filter(Boolean).join(", ");
+		let clock = "";
+		if (g.TIME_ZONE) { try { clock = new Date().toLocaleTimeString("en", { timeZone: g.TIME_ZONE, hour: "2-digit", minute: "2-digit" }); } catch (e) { clock = ""; } }
+		const facts = [
+			["Place", place || "Unknown"],
+			g.POSTAL ? ["Postcode", g.POSTAL] : null,
+			g.CONTINENT ? ["Continent", g.CONTINENT + (g.EU === "yes" ? " (EU)" : "")] : null,
+			g.REGISTERED ? ["Registered in", country(g.REGISTERED)] : null,
+			g.TIME_ZONE ? ["Time zone", g.TIME_ZONE + (clock ? ` · ${clock} there now` : "")] : null,
+			typeof g.LAT === "number" ? ["Coordinates", `${g.LAT}, ${g.LON}${g.ACCURACY ? ` · within about ${num(g.ACCURACY)} km` : ""}`] : null,
+			["Network", [g.ASN, g.ASN_ORG].filter(Boolean).join(" · ") || "Unknown"],
+			["Hostname", g.HOSTNAME || "None (no reverse DNS)"],
+			[`IPv${g.VERSION} as a number`, g.DECIMAL],
+		].filter(Boolean);
+		return `<div class="grid two">
+			${block(`<h2>Where it is</h2><p>from the GeoLite2 databases on this server</p>`, `<div class="body"><dl class="facts">${facts.map((f) => `<div><dt>${esc(f[0])}</dt><dd${f[0] === "Hostname" || f[0].endsWith("number") ? ' class="mono"' : ""}>${esc(f[1])}</dd></div>`).join("")}</dl>
+				<p class="note" style="margin-top:12px">A place is where the address is registered, not where its user sits: often a data centre or the provider's office, and for a country-level match the middle of the country.</p></div>`)}
+			${block(`<h2>On the map</h2>`, typeof g.X === "number" ? `<div class="map radar pin" id="pin">${wait(true)}</div>` : `<p class="empty"><b>No place to pin.</b>The databases know the country at most.</p>`)}
+		</div>`;
+	}
+	async function pinMap(g, mine) {
+		const el = $("#pin");
+		if (!el || !g || typeof g.X !== "number") return;
+		let shape;
+		try { shape = await land(); } catch (err) { if (mine === state.token && el.isConnected) el.innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`; return; }
+		if (mine !== state.token || !el.isConnected) return;
+		/* the map is 1000 wide for 360 degrees: about 111 km to a degree at the equator */
+		const ring = g.ACCURACY ? Math.min(60, Math.max(4, (g.ACCURACY / 111) * (shape.W / 360))) : 0;
+		const w = 260, h = Math.round(w * 0.62), x0 = Math.max(0, Math.min(shape.W - w, g.X - w / 2)), y0 = Math.max(0, Math.min(shape.H - h, g.Y - h / 2));
+		el.innerHTML = `<svg viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${w} ${h}" role="img" aria-label="${esc(`Map: ${[g.CITY, g.COUNTRY_NAME].filter(Boolean).join(", ") || "the address"}`)}"><path class="land" d="${shape.LAND}"/>${ring ? `<circle class="pin-area" cx="${g.X}" cy="${g.Y}" r="${ring.toFixed(1)}"/>` : ""}<circle class="pin-dot" cx="${g.X}" cy="${g.Y}" r="3.2"/></svg>`;
+	}
+
 	/* ---- views ---- */
 	const views = {
 		async overview() {
@@ -449,13 +494,23 @@
 
 		async address(arg) {
 			const mine = state.token;
-			const form = `<form class="field" id="find"><label class="sr" for="find-ip">Address</label><input id="find-ip" value="${esc(arg || "")}" placeholder="203.0.113.9" autocomplete="off" spellcheck="false"><button class="btn primary">Look up</button></form>`;
+			const form = `<form class="field" id="find"><label class="sr" for="find-ip">Address</label><input id="find-ip" value="${esc(arg || "")}" placeholder="203.0.113.9" autocomplete="off" spellcheck="false"><button class="btn primary">Look up</button><button type="button" class="btn" id="find-me">My address</button></form>`;
 			if (!arg) {
 				main.innerHTML = `<p class="lede">Type an address to see everything the server knows about it: where it is from, every attack recorded, every trap it touched, and its bans.</p><div style="margin-top:16px">${form}</div>`;
 			} else {
 				main.innerHTML = form + `<div class="grid">${block(`<h2 class="mono">${esc(arg)}</h2>`, wait())}</div>`;
 			}
-			const bind = () => { $("#find").onsubmit = (e) => { e.preventDefault(); const v = $("#find-ip").value.trim(); if (v) location.hash = "#address/" + encodeURIComponent(v); }; };
+			const bind = () => {
+				$("#find").onsubmit = (e) => { e.preventDefault(); const v = $("#find-ip").value.trim(); if (v) location.hash = "#address/" + encodeURIComponent(v); };
+				$("#find-me").onclick = async (e) => {
+					e.target.disabled = true;
+					try {
+						const me = await get("me");
+						if (me.IP) { refocus = "#find-me"; location.hash = "#address/" + encodeURIComponent(me.IP); } else say("Your address could not be told.", true);
+					} catch (err) { say(err.message || String(err), true); }
+					e.target.disabled = false;
+				};
+			};
 			bind();
 			if (!arg) { $("#find-ip").focus(); return; }
 			const a = await get("address", arg);
@@ -471,6 +526,7 @@
 				<div class="grid">${block(`<div class="who"><h2>${esc(a.IP)}</h2>${marks}</div>`, `<div class="body"><dl class="facts">${facts.map((f) => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl>
 					<div class="actions" style="margin-top:18px" id="doing">${doing}</div>
 					${a.OURS === "yes" ? `<p class="note" style="margin-top:10px">Somebody really logged in from this address, or it is on the allowlist, so the traps never ban it.</p>` : ""}</div>`)}</div>
+				${whereBlock(a.GEO)}
 				${a.EVENTS ? `<div class="grid half">
 					${block(`<h2>Caught by</h2>`, `<div class="body flush">${rank(Object.entries(a.KINDS), "--s-bans", "")}</div>`)}
 					${block(`<h2>Websites it went for</h2>`, `<div class="body flush">${rank(Object.entries(a.SITES).map(([k, v]) => [k, v, `<a href="#sites/${encodeURIComponent(k)}">${esc(k)}</a>`]), "--s-bans", "<b>None.</b>What it did was not aimed at a website: SSH, mail or a port.")}</div>`)}
@@ -478,6 +534,7 @@
 				${a.BANS.length ? `<div class="grid">${block(`<h2>Bans the traps made</h2>`, `<div class="body flush"><table><thead><tr><th>When</th><th>Why</th><th>Now</th></tr></thead><tbody>${a.BANS.map((b) => `<tr><td class="when">${esc(b.TIME)}</td><td>${esc(b.REASON)}</td><td>${esc(b.STATE)}</td></tr>`).join("")}</tbody></table></div>`)}</div>` : ""}
 				<div class="grid">${block(`<h2>Everything recorded</h2><p>${a.EVENTS > a.LIST.length ? `the newest ${a.LIST.length} of ${num(a.EVENTS)}` : "newest first"}</p>`, a.EVENTS ? `<div class="body flush">${feed(a.LIST, false)}</div>` : `<p class="empty"><b>Nothing on record.</b>This address never set off CrowdSec, Cloudflare's firewall or a trap in the 400 days the history keeps.</p>`)}</div>`;
 			bind();
+			pinMap(a.GEO, mine);
 			$("#doing").onclick = async (e) => {
 				const b = e.target.closest("[data-act]");
 				if (!b) return;
@@ -683,15 +740,57 @@
 			main.innerHTML = block("<h2>Blocklists</h2>", wait());
 			const b = await get("blocklists");
 			if (mine !== state.token) return;
-			const lists = Array.isArray(b.LISTS) ? b.LISTS : [];
+			const lists = Array.isArray(b.LISTS) ? b.LISTS.filter((l) => l.KIND !== "local") : [];
 			const kinds = Object.entries(b.CAPI_KINDS || {});
+			const KIND = { community: "Community", curated: "Curated", custom: "Added here", other: "Other" };
+			const from = (l) => (l.KIND !== "custom" ? esc(l.DESCRIPTION || l.NAME) : l.SOURCE === "file" ? `Uploaded: ${esc(l.SHOWN || "a file")}` : `<span class="mono">${esc(l.URL)}</span>`);
+			const doing = (l) => (l.KIND !== "custom" ? "" : `<span class="actions">${l.SOURCE === "file" ? `<label class="btn">Replace file<input type="file" class="sr" data-replace="${esc(l.NAME)}" accept=".txt,.list,.netset,.ipset,.csv,text/plain"></label>` : ""}<button class="btn" data-drop="${esc(l.NAME)}">Delete</button></span>`);
 			main.innerHTML = `<p class="lede"><b>${plural(b.BLOCKED, "address is", "addresses are")}</b> blocked before they reach the server by the lists below. Also blocked: ${plural(b.LOCAL, "address", "addresses")} banned on this server itself (see <a href="#bans">Bans</a>).</p>
 				<div class="grid two">
-					${block(`<h2>Lists</h2>${panelLink("blocklists", "Add or remove lists in the panel")}`, lists.length
-						? `<div class="body flush"><div class="scroll"><table><thead><tr><th>List</th><th>Kind</th><th class="num">IPv4</th><th class="num">IPv6</th><th class="num">In all</th></tr></thead><tbody>${lists.map((l) => `<tr><td>${esc(l.LABEL || l.NAME)}<span class="sub">${esc(l.DESCRIPTION || l.NAME)}</span></td><td>${esc(l.KIND)}</td><td class="num">${num(l.IPV4)}</td><td class="num">${num(l.IPV6)}</td><td class="num">${num(l.TOTAL)}</td></tr>`).join("")}</tbody></table></div></div>`
-						: `<p class="empty"><b>No lists.</b>Add one in the panel, under Security, Blocklists.</p>`)}
+					${block(`<h2>Lists</h2>${panelLink("blocklists", "Add one by its web address in the panel")}`, lists.length
+						? `<div class="body flush"><div class="scroll"><table><thead><tr><th>List</th><th>Kind</th><th class="num">Blocked</th><th></th></tr></thead><tbody id="bl-rows">${lists.map((l) => `<tr><td>${esc(l.LABEL || l.NAME)}<span class="sub">${from(l)}</span>${l.MODE === "firewall" ? `<span class="sub">Too large for CrowdSec: blocked straight in the firewall</span>` : ""}${l.ERROR ? `<span class="sub bad">Last refresh failed: ${esc(l.ERROR)}</span>` : ""}</td><td>${KIND[l.KIND] || esc(l.KIND)}</td><td class="num">${num(l.TOTAL)}</td><td>${doing(l)}</td></tr>`).join("")}</tbody></table></div></div>`
+						: `<p class="empty"><b>No lists.</b>Upload one here, or add one by its web address in the panel.</p>`)}
 					${block(`<h2>Community list</h2><p>what CrowdSec's users reported, by kind</p>${b.CAPI_STATUS ? (b.CAPI_STATUS === "ok" ? pill("good", "ok", "Connected") : pill("warn", "warn", b.CAPI_STATUS)) : ""}`, `<div class="body flush">${rank(kinds.sort((x, y) => y[1] - x[1]), "--s-crowdsec", "<b>Nothing yet.</b>The community list arrives once CrowdSec has talked to its central service.")}</div>`)}
-				</div>`;
+				</div>
+				<div class="grid">${block(`<h2>Upload a list</h2>`, `<div class="body"><p class="note">A plain list, one address or range per line; text after # or ; is left out. It is kept on the server and read again every 6 hours, so its addresses stay blocked until you delete it or upload a new version. Private addresses and this server's own are never blocked.</p>
+					<form class="field" id="bl-up" style="margin-top:12px"><label class="sr" for="bl-name">Name</label><input id="bl-name" placeholder="Name, e.g. my-list" maxlength="40" pattern="[a-z0-9][a-z0-9\-]{1,39}" autocomplete="off" spellcheck="false" required><label class="sr" for="bl-note">Description</label><input id="bl-note" placeholder="Description (optional)" maxlength="100" autocomplete="off"><label class="sr" for="bl-file">File</label><input id="bl-file" type="file" accept=".txt,.list,.netset,.ipset,.csv,text/plain" required><button class="btn primary">Upload</button></form></div>`)}</div>`;
+			const busy = (el, text) => { el.disabled = true; say(text); };
+			$("#bl-up").onsubmit = async (e) => {
+				e.preventDefault();
+				const f = new FormData();
+				f.set("action", "list-upload");
+				f.set("name", $("#bl-name").value.trim());
+				f.set("note", $("#bl-note").value.trim());
+				f.set("file", $("#bl-file").files[0]);
+				busy(e.target.querySelector("button"), "Uploading and blocking the addresses… a large list takes a while.");
+				if (await send(f)) { refocus = "#bl-name"; route(); } else e.target.querySelector("button").disabled = false;
+			};
+			if (!$("#bl-rows")) return;
+			$("#bl-rows").onchange = async (e) => {
+				const inp = e.target.closest("[data-replace]");
+				if (!inp || !inp.files[0]) return;
+				const f = new FormData();
+				f.set("action", "list-replace");
+				f.set("name", inp.dataset.replace);
+				f.set("file", inp.files[0]);
+				busy(inp, "Uploading the new file… a large list takes a while.");
+				if (await send(f)) { refocus = `#bl-rows [data-replace="${inp.dataset.replace}"]`; route(); } else inp.disabled = false;
+			};
+			$("#bl-rows").onclick = async (e) => {
+				const b = e.target.closest("[data-drop]");
+				if (!b) return;
+				if (!b.classList.contains("sure")) {
+					b.classList.add("sure", "danger");
+					b.textContent = "Yes, delete it";
+					setTimeout(() => { if (b.isConnected) { b.classList.remove("sure", "danger"); b.textContent = "Delete"; } }, 5000);
+					return;
+				}
+				b.disabled = true;
+				const f = new FormData();
+				f.set("action", "list-delete");
+				f.set("name", b.dataset.drop);
+				if (await send(f)) { refocus = "#bl-name"; route(); } else b.disabled = false;
+			};
 		},
 
 		async cloudflare() {

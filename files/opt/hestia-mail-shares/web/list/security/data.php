@@ -1,7 +1,7 @@
 <?php
 // The security dashboard's data (GET: one view as json, from v-list-security-dashboard or the
 // CrowdSec and Cloudflare lists) and its actions (POST, with the session's token: ban, lift,
-// allow, unallow, switch a trap). Administrators only.
+// allow, unallow, switch a trap, upload, replace or delete a blocklist). Administrators only.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
 ob_start();
@@ -55,6 +55,29 @@ function sd_json($cmd) {
 	return $data;
 }
 
+// An uploaded blocklist, moved to a folder of its own under the name it was uploaded with (the
+// name the lists show); "" if that fails. hcp_bl_done() removes it again.
+function hcp_bl_take($upload) {
+	$dir = sys_get_temp_dir() . "/hcp-bl-" . bin2hex(random_bytes(8));
+	if (!@mkdir($dir, 0700)) {
+		return "";
+	}
+	$name = preg_replace('/[^A-Za-z0-9._ -]+/', "_", basename((string) ($upload["name"] ?? "")));
+	$name = substr(trim((string) $name, ". "), 0, 100) ?: "list.txt";
+	$path = $dir . "/" . $name;
+	if (!move_uploaded_file((string) $upload["tmp_name"], $path)) {
+		@rmdir($dir);
+		return "";
+	}
+	return $path;
+}
+function hcp_bl_done($path) {
+	if ($path !== "") {
+		@unlink($path);
+		@rmdir(dirname($path));
+	}
+}
+
 if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	if (!verify_csrf($_POST, true)) {
 		sd_out(["error" => "This page is out of date. Reload it and try again."], 400);
@@ -87,6 +110,40 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	} elseif ($action === "unallow") {
 		$text = sd_run("v-delete-crowdsec-allowlist " . quoteshellarg($ip), $code);
 		$done = $ip . " is off the allowlist.";
+	} elseif (in_array($action, ["list-upload", "list-replace", "list-delete"], true)) {
+		$name = strtolower(trim((string) ($_POST["name"] ?? "")));
+		if (!preg_match('/^[a-z0-9][a-z0-9-]{1,39}$/', $name)) {
+			sd_out(["error" => "The name is 2 to 40 lowercase letters, digits and dashes, such as my-list."], 400);
+		}
+		if ($action === "list-delete") {
+			$text = sd_run("v-delete-crowdsec-blocklist " . quoteshellarg($name), $code);
+			$done = "The blocklist " . $name . " is deleted and its addresses are unblocked.";
+		} else {
+			$file = $_FILES["file"] ?? null;
+			$error = is_array($file) ? (int) ($file["error"] ?? UPLOAD_ERR_NO_FILE) : UPLOAD_ERR_NO_FILE;
+			if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+				sd_out(["error" => "The file is larger than the panel takes (" . ini_get("upload_max_filesize") . "). Copy it to the server and add it there: v-add-crowdsec-blocklist " . $name . " /path/to/the/file"], 413);
+			}
+			if ($error === UPLOAD_ERR_NO_FILE) {
+				sd_out(["error" => "Pick the file to upload."], 400);
+			}
+			if ($error !== UPLOAD_ERR_OK || !is_uploaded_file((string) $file["tmp_name"])) {
+				sd_out(["error" => "The file did not arrive. Try again."], 400);
+			}
+			$path = hcp_bl_take($file);
+			if ($path === "") {
+				sd_out(["error" => "The file did not arrive. Try again."], 400);
+			}
+			if ($action === "list-upload") {
+				$note = trim(preg_replace("/[\x00-\x1f\x7f]+/", " ", (string) ($_POST["note"] ?? "")));
+				$text = sd_run("v-add-crowdsec-blocklist " . quoteshellarg($name) . " " . quoteshellarg($path) . " " . quoteshellarg(mb_substr($note, 0, 100)), $code);
+				$done = "The blocklist " . $name . " is added and its addresses are blocked.";
+			} else {
+				$text = sd_run("v-change-crowdsec-blocklist " . quoteshellarg($name) . " " . quoteshellarg($path), $code);
+				$done = "The file of " . $name . " is replaced.";
+			}
+			hcp_bl_done($path);
+		}
 	} elseif ($action === "switch") {
 		$commands = [
 			"repeat" => "v-change-sys-repeat-bans",
@@ -126,6 +183,11 @@ if ($view === "land") {
 	include_once $sd_world;
 	header("Cache-Control: private, max-age=86400");
 	sd_out(["W" => CS_WORLD_W, "H" => CS_WORLD_H, "LAND" => CS_WORLD_LAND]);
+}
+// the address this page is being looked at from
+if ($view === "me") {
+	$me = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : (string) ($_SERVER["REMOTE_ADDR"] ?? "");
+	sd_out(["IP" => sd_address($me)]);
 }
 // what the panel's Security tab shows, as json
 if ($view === "patterns") {

@@ -256,8 +256,44 @@ def capi_health():
 				return 'the Central API could not be reached (network)'
 	return 'ok' if seen else 'unknown'
 
-# Console enrolment can't be read without logging in to the Central API: not asked
-status['ENROLLED'] = 'unknown'
+def enrolled():
+	"""Whether this server is enrolled in the CrowdSec Console. Finding out logs in to the
+	Central API, and too many logins get a server refused there, so the answer is kept for
+	12 hours (and the last one kept while the Central API can't be asked)."""
+	import time
+	path = os.path.join(CACHE_DIR, 'console-enrolled')
+	last = None
+	try:
+		st = os.stat(path)
+		with open(path, encoding='utf-8') as f:
+			last = f.read().strip()
+		if st.st_uid == 0 and time.time() - st.st_mtime < 43200 and last in ('yes', 'no'):
+			return last
+	except OSError:
+		pass
+	try:
+		r = subprocess.run([os.environ['HCP_CSCLI'], 'capi', 'status'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+		out = r.stdout.decode('utf-8', 'replace').lower()
+	except (OSError, subprocess.SubprocessError):
+		out = ''
+	if 'is enrolled in the console' in out:
+		answer = 'yes'
+	elif 'not enrolled' in out:
+		answer = 'no'
+	else:
+		return last if last in ('yes', 'no') else 'unknown'
+	if os.geteuid() == 0:
+		try:
+			os.makedirs(CACHE_DIR, exist_ok=True)
+			with open(path + '.new', 'w', encoding='utf-8') as f:
+				f.write(answer)
+			os.replace(path + '.new', path)
+		except OSError:
+			pass
+	return answer
+
+
+status['ENROLLED'] = enrolled()
 status['CAPI'] = capi_health()
 
 # Collections

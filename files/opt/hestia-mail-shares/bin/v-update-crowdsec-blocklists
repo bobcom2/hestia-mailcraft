@@ -1,18 +1,21 @@
 #!/usr/bin/python3
 # info: refresh the blocklists added in the panel
-# options: [NAME]
+# options: [NAME|--firewall]
 #
 # example: v-update-crowdsec-blocklists
 # example: v-update-crowdsec-blocklists spamhaus-drop
 #
-# This function downloads each blocklist added with v-add-crowdsec-blocklist (or only NAME) and
-# hands its addresses to CrowdSec as bans for 48 hours (reason "blocklist:NAME#N", N numbering
+# This function downloads each blocklist added with v-add-crowdsec-blocklist (or only NAME), or
+# reads it again from the copy kept of an uploaded one, and hands its addresses to CrowdSec as bans for 48 hours (reason "blocklist:NAME#N", N numbering
 # the refreshes), replacing the ones it gave before; the firewall bouncer then blocks them. The
 # new bans are made before the earlier ones are lifted, so an address still on the list is never
 # without a ban, and the bouncers only hear of the addresses added to or taken off the list. It
 # runs every 6 hours (cron), so a list that stops downloading keeps its last addresses for 2 days
 # and then ages out. Private, reserved and very wide ranges, and any range holding this server's
-# own addresses, are skipped.
+# own addresses, are skipped. A list of more than 50,000 addresses goes straight into the firewall
+# instead (ipsets, swapped in whole at each refresh), with the addresses of ours let through: too
+# many for CrowdSec, which keeps each as a ban of its own. --firewall only puts those firewall
+# rules right (v-update-security-history does, every 5 minutes).
 import fcntl
 import ipaddress
 import json
@@ -24,10 +27,12 @@ import tempfile
 import time
 import urllib.request
 
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec  # noqa: E402
+
 CONF = '/usr/local/hestia/data/crowdsec/blocklists.json'
+LISTS = '/usr/local/hestia/data/crowdsec/lists'
 DURATION = '48h'
-MAX_BYTES = 32 * 1024 * 1024
-MAX_ENTRIES = 200000
 
 
 def load():
@@ -68,9 +73,8 @@ def fetch(url):
     with urllib.request.urlopen(req, timeout=60) as r:
         if not r.geturl().startswith('https://'):
             raise ValueError('redirected away from https')
-        body = r.read(MAX_BYTES + 1)
-    if len(body) > MAX_BYTES:
-        raise ValueError('the list is larger than 32 MB')
+        # no size limit: a list is as large as its publisher makes it
+        body = r.read()
     return body.decode('utf-8', 'replace')
 
 
@@ -95,13 +99,12 @@ def parse(body, mine):
             ips.add(str(net.network_address))
         else:
             ranges.add(str(net))
-        if len(ips) + len(ranges) >= MAX_ENTRIES:
-            break
     return sorted(ips), sorted(ranges), skipped
 
 
 def cscli(cscli_bin, args):
-    r = subprocess.run([cscli_bin] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    # an hour: a list of a million addresses takes a while to hand over
+    r = subprocess.run([cscli_bin] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
     return r.returncode, r.stdout.decode('utf-8', 'replace').strip()
 
 
@@ -112,15 +115,37 @@ def reasons(name, entry):
     return ['blocklist:%s#%s' % (name, g) for g in gens] + ([] if entry.get('GEN') else ['blocklist:' + name])
 
 
+def read_file(name):
+    # an uploaded list: the copy v-add-crowdsec-blocklist kept
+    with open(os.path.join(LISTS, os.path.basename(name)), 'rb') as f:
+        return f.read().decode('utf-8', 'replace')
+
+
 def refresh(cscli_bin, name, entry, mine):
     try:
-        ips, ranges, skipped = parse(fetch(entry['URL']), mine)
+        ips, ranges, skipped = parse(read_file(entry['FILE']) if entry.get('FILE') else fetch(entry['URL']), mine)
     except Exception as e:  # keep the bans it gave last time; they age out after 48h
         entry['ERROR'] = str(e)[:200] or e.__class__.__name__
         return False
     if not ips and not ranges:
         entry['ERROR'] = 'the list holds no usable address'
         return False
+    if len(ips) + len(ranges) > sec.BL_DIRECT_OVER:
+        # straight into the firewall; bans it had through CrowdSec go after it is in
+        try:
+            sec.bl_load(name, ips + ranges)
+        except sec.Fail as e:
+            entry['ERROR'] = str(e)[:200]
+            return False
+        for old in reasons(name, entry):
+            cscli(cscli_bin, ['decisions', 'delete', '--origin', 'cscli-import', '--scenario', old])
+        entry.update({'MODE': 'firewall', 'GEN': '', 'OLD': [], 'IPS': len(ips), 'RANGES': len(ranges),
+                      'SKIPPED': skipped, 'UPDATED': int(time.time()), 'ERROR': ''})
+        return True
+    if entry.get('MODE') == 'firewall':
+        # small enough again: back through CrowdSec (bl_rules takes its sets away)
+        entry['MODE'] = 'crowdsec'
+        sec.bl_forget(name)
     # The new bans first, then the earlier ones go: an address still on the list always has a
     # ban, so CrowdSec tells the bouncers only of the addresses added to or taken off the list
     # (lifting one of two bans of an address isn't passed on)
@@ -162,6 +187,14 @@ def main():
     only = sys.argv[1] if len(sys.argv) > 1 else None
     os.makedirs(os.path.dirname(CONF), mode=0o700, exist_ok=True)
     lock = open(CONF + '.lock', 'w')
+    if only == '--firewall':
+        # a refresh running now puts them right itself
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        sec.bl_rules()
+        return
     fcntl.flock(lock, fcntl.LOCK_EX)
     data = load()
     if only is not None and only not in data:
@@ -173,6 +206,7 @@ def main():
         if only is None or name == only:
             ok = refresh(cscli_bin, name, data[name], mine) and ok
     save(data)
+    sec.bl_rules()
     for f in os.listdir('/var/cache/hestia-crowdsec') if os.path.isdir('/var/cache/hestia-crowdsec') else []:
         if f.endswith('.out'):
             os.unlink(os.path.join('/var/cache/hestia-crowdsec', f))

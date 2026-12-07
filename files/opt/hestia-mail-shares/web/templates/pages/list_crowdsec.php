@@ -188,6 +188,13 @@ function cs_alert_icon($group) {
 }
 
 // A CrowdSec scenario ("crowdsecurity/ssh-time-based-bf_user-enum") said plainly
+// Where the dashboard opens: its own address when it has one (v-change-sys-security-dashboard),
+// else its page in the panel
+function cs_dashboard_url() {
+	$panel = (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel");
+	return preg_match("/^DOMAIN='([a-z0-9.-]{1,253})'/m", $panel, $m) ? "https://" . $m[1] . "/" : "/list/security/";
+}
+
 function cs_alert_label($scenario) {
 	$s = strtolower(preg_replace("#^[^/]*/#", "", cs_str($scenario)));
 	if (preg_match("/(cve-\d{4}-\d+)/", $s, $m)) {
@@ -345,7 +352,7 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 				<a class="toolbar-link<?= $cs_section === $cs_key ? " selected" : "" ?>"<?= $cs_section === $cs_key ? ' aria-current="page"' : "" ?> href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => $cs_key])) ?>"><?= tohtml($cs_label) ?></a>
 			<?php } ?>
 			<?php if (!empty($cs_dash)) { ?>
-				<a class="toolbar-link" href="/list/security/" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square icon-blue" aria-hidden="true"></i> <?= tohtml(_("Dashboard")) ?></a>
+				<a class="toolbar-link" href="<?= tohtml(cs_dashboard_url()) ?>" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square icon-blue" aria-hidden="true"></i> <?= tohtml(_("Dashboard")) ?></a>
 			<?php } ?>
 		</nav>
 	</div>
@@ -782,7 +789,7 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 				<h3 class="cs-pat-title"><?= tohtml(_("Caught by the traps")) ?></h3>
 				<?php $cs_p_tags($cs_p_traps); ?>
 				<p class="u-mt20">
-					<a class="button" href="/list/security/" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square" aria-hidden="true"></i> <?= tohtml(_("Open the full dashboard")) ?></a>
+					<a class="button" href="<?= tohtml(cs_dashboard_url()) ?>" target="_blank" rel="noopener"><i class="fas fa-up-right-from-square" aria-hidden="true"></i> <?= tohtml(_("Open the full dashboard")) ?></a>
 					<a class="button button-secondary" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "patterns", "days" => $cs_days, "full" => 1])) ?>"><?= tohtml(_("Show all the detail here")) ?></a>
 				</p>
 			<?php } else { ?>
@@ -1323,7 +1330,7 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 		?>
 		<details class="cs-details cs-block u-mt20">
 			<summary class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add Blocklist")) ?></summary>
-			<p class="cs-empty"><?= tohtml(_("A list at an https address, one IP or CIDR range per line. It is downloaded now and every 6 hours; private ranges and this server's own addresses are never blocked. Pick a known list or enter your own:")) ?></p>
+			<p class="cs-empty"><?= tohtml(_("A list at an https address, one IP or CIDR range per line. It is downloaded now and every 6 hours; private ranges and this server's own addresses are never blocked. A list of more than 50,000 addresses is blocked straight in the firewall rather than through CrowdSec. Pick a known list or enter your own:")) ?></p>
 			<div class="cs-chips u-mb10">
 				<?php foreach ($cs_bl_presets as [$pn, $pu, $pd]) { if (in_array($pu, $cs_bl_have, true)) { continue; } ?>
 					<button type="button" class="cs-chip js-cs-bl-preset" data-name="<?= tohtml($pn) ?>" data-url="<?= tohtml($pu) ?>" data-desc="<?= tohtml($pd) ?>"><?= tohtml($pd) ?></button>
@@ -1350,6 +1357,29 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 					</div>
 				</div>
 			</form>
+			<p class="cs-empty u-mt20"><?= tohtml(sprintf(_("Or upload a list of your own: the same kind of plain list, as a file (up to %s here; a larger one can be copied to the server and added with v-add-crowdsec-blocklist NAME /path/to/the/file). It is kept on the server and read again every 6 hours, so its addresses stay blocked until you delete it or upload a new version."), ini_get("upload_max_filesize"))) ?></p>
+			<form method="post" action="/add/crowdsec/" enctype="multipart/form-data">
+				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+				<input type="hidden" name="action" value="blocklist">
+				<input type="hidden" name="v_source" value="file">
+				<div class="cs-form-row cs-form-row-2">
+					<div>
+						<label for="v_bl_fname" class="form-label"><?= tohtml(_("Name")) ?></label>
+						<input type="text" class="form-control" name="v_name" id="v_bl_fname" maxlength="40" pattern="[a-z0-9][a-z0-9\-]{1,39}" required>
+					</div>
+					<div>
+						<label for="v_bl_file" class="form-label"><?= tohtml(_("File")) ?></label>
+						<input type="file" class="form-control" name="v_file" id="v_bl_file" accept=".txt,.list,.netset,.ipset,.csv,text/plain" required>
+					</div>
+					<div>
+						<label for="v_bl_fdesc" class="form-label"><?= tohtml(_("Description")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span></label>
+						<input type="text" class="form-control" name="v_description" id="v_bl_fdesc" maxlength="100">
+					</div>
+					<div>
+						<button type="submit" class="button"><i class="fas fa-upload icon-green"></i><?= tohtml(_("Upload")) ?></button>
+					</div>
+				</div>
+			</form>
 			<script>
 				document.querySelectorAll(".js-cs-bl-preset").forEach(function (b) {
 					b.addEventListener("click", function () {
@@ -1371,20 +1401,37 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 						$cs_bl_name = cs_str($bl["NAME"] ?? "");
 				?>
 					<div class="cs-alert">
-						<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-link <?= $cs_bl_err === "" ? "icon-green" : "icon-red" ?>"></i></div>
+						<?php $cs_bl_file = cs_str($bl["SOURCE"] ?? "") === "file"; ?>
+						<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= $cs_bl_file ? "fa-file-lines" : "fa-link" ?> <?= $cs_bl_err === "" ? "icon-green" : "icon-red" ?>"></i></div>
 						<div class="cs-alert-title">
 							<span class="cs-alert-name"><?= tohtml(cs_str($bl["LABEL"] ?? "")) ?></span>
 							<span class="cs-alert-scenario"><?= tohtml($cs_bl_name) ?></span>
 						</div>
 						<div class="cs-alert-meta">
-							<span style="word-break:break-all"><i class="fas fa-globe icon-dim"></i><?= tohtml(cs_str($bl["URL"] ?? "")) ?></span>
+							<?php if ($cs_bl_file) { ?>
+								<span style="word-break:break-all"><i class="fas fa-upload icon-dim"></i><?= tohtml(sprintf(_("Uploaded: %s"), cs_str($bl["SHOWN"] ?? "") ?: _("a file"))) ?></span>
+							<?php } else { ?>
+								<span style="word-break:break-all"><i class="fas fa-globe icon-dim"></i><?= tohtml(cs_str($bl["URL"] ?? "")) ?></span>
+							<?php } ?>
 							<span><i class="fas fa-network-wired icon-dim"></i><?= tohtml(sprintf(_("%s IPs, %s ranges"), $cs_bl_n($bl["IPS"] ?? 0), $cs_bl_n($bl["RANGES"] ?? 0))) ?></span>
 							<?php if ((int) ($bl["UPDATED"] ?? 0) > 0) { ?><span><i class="fas fa-clock-rotate-left icon-dim"></i><?= tohtml(sprintf(_("Refreshed %s"), date("Y-m-d H:i", (int) $bl["UPDATED"]))) ?></span><?php } ?>
+							<?php if (cs_str($bl["MODE"] ?? "") === "firewall") { ?><span><i class="fas fa-shield-halved icon-dim"></i><?= tohtml(_("Too large for CrowdSec: blocked straight in the firewall")) ?></span><?php } ?>
 							<?php if ($cs_bl_err !== "") { ?><span class="is-bad"><i class="fas fa-triangle-exclamation"></i><?= tohtml(sprintf(_("Last refresh failed: %s"), $cs_bl_err)) ?></span><?php } ?>
 						</div>
 						<div class="cs-alert-side">
 							<span class="units-table-badge" title="<?= tohtml(_("Addresses blocked now")) ?>"><?= $cs_bl_n($bl["TOTAL"] ?? 0) ?></span>
-							<span class="cs-status"><?= tohtml(_("Added")) ?></span>
+							<span class="cs-status"><?= tohtml($cs_bl_file ? _("Uploaded") : _("Added")) ?></span>
+							<?php if ($cs_bl_file) { ?>
+								<form method="post" action="/add/crowdsec/" enctype="multipart/form-data" class="cs-bl-replace">
+									<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+									<input type="hidden" name="action" value="blocklist_replace">
+									<input type="hidden" name="v_name" value="<?= tohtml($cs_bl_name) ?>">
+									<label class="button button-secondary">
+										<i class="fas fa-file-arrow-up icon-blue"></i><?= tohtml(_("Replace file")) ?>
+										<input type="file" name="v_file" class="u-hidden" accept=".txt,.list,.netset,.ipset,.csv,text/plain" onchange="this.form.submit()" aria-label="<?= tohtml(sprintf(_("Upload a new file for blocklist %s"), $cs_bl_name)) ?>">
+									</label>
+								</form>
+							<?php } ?>
 							<form method="post" action="/add/crowdsec/" onsubmit="return confirm(this.dataset.confirm)" data-confirm="<?= tohtml(sprintf(_("Delete blocklist %s? Its addresses are unblocked."), $cs_bl_name)) ?>">
 								<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 								<input type="hidden" name="action" value="blocklist_delete">

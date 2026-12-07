@@ -2461,3 +2461,140 @@ def mail_patterns(days=7):
             'ADDRESSES': len(by_ip), 'TRIED': top((r[2] for r in rows if r[1] == 'login'), 25),
             'MAILED': top((r[2] for r in rows if r[1] == 'mail'), 15), 'SENDERS': top((r[3] for r in rows if r[1] == 'mail'), 15),
             'TOP': [address(ip) for ip in sorted(by_ip, key=lambda i: -len(by_ip[i]))[:15]]}
+
+
+# ---- Very large blocklists ----
+# A blocklist added with v-add-crowdsec-blocklist that holds more than BL_DIRECT_OVER addresses
+# doesn't go through CrowdSec, which keeps every address as a ban of its own and whose firewall
+# bouncer holds 131,072 per set: v-update-crowdsec-blocklists puts it straight into the firewall
+# instead, as ipsets behind one chain. The addresses of ours (trusted()) are let through first.
+# A copy of each such list is kept, so that its sets come back after a restart (bl_rules, run
+# every 5 minutes by v-update-security-history).
+BL_CONF = '/usr/local/hestia/data/crowdsec/blocklists.json'
+BL_DIR = '/usr/local/hestia/data/crowdsec/lists'
+BL_DIRECT_OVER = 50000
+BL_CHAIN = 'HCP-BLOCKLISTS'
+BL_TRUSTED = 'hcpbl-trusted-'
+
+
+def bl_sets(name):
+    """The ipsets of a list: {(4 or 6, 'ip' or 'net'): set name} (names fit ipset's 31 characters)."""
+    import hashlib
+    h = hashlib.sha1(name.encode()).hexdigest()[:8]
+    return {(v, k): 'hcpbl-%s-%d%s' % (h, v, k[0]) for v in (4, 6) for k in ('ip', 'net')}
+
+
+def _ipsets():
+    code, out, _ = _run(['ipset', 'list', '-n'])
+    return set(out.split()) if code == 0 else set()
+
+
+def _bl_fill(set_name, kind, family, values):
+    """Fills a set anew in one go: a new set is built beside it and swapped in."""
+    import tempfile
+    size = max(1024, len(values) + len(values) // 4)
+    hashsize = 1024
+    while hashsize * 8 < size:
+        hashsize *= 2
+    new = set_name + '-n'
+    _run(['ipset', 'destroy', new])
+    with tempfile.NamedTemporaryFile('w', suffix='.ipset', delete=False) as f:
+        f.write('create %s hash:%s family %s hashsize %d maxelem %d\n' % (new, kind, family, hashsize, size))
+        for v in values:
+            f.write('add %s %s\n' % (new, v))
+    try:
+        code, _, err = _run(['ipset', 'restore', '-exist', '-file', f.name], 1800)
+    finally:
+        os.unlink(f.name)
+    if code != 0:
+        _run(['ipset', 'destroy', new])
+        raise Fail(E_CONNECT, 'the firewall did not take the list: %s' % (err.strip().splitlines() or [''])[-1][:200])
+    if set_name not in _ipsets():
+        _run(['ipset', 'create', set_name, 'hash:' + kind, 'family', family])
+    _run(['ipset', 'swap', new, set_name])
+    _run(['ipset', 'destroy', new])
+
+
+def bl_load(name, entries):
+    """Puts a list's addresses and ranges in its sets, and keeps a copy for bl_rules."""
+    groups = {k: [] for k in bl_sets(name)}
+    for e in entries:
+        groups[(6 if ':' in e else 4, 'net' if '/' in e else 'ip')].append(e)
+    for key, set_name in bl_sets(name).items():
+        _bl_fill(set_name, key[1], 'inet6' if key[0] == 6 else 'inet', groups[key])
+    os.makedirs(BL_DIR, mode=0o700, exist_ok=True)
+    tmp = os.path.join(BL_DIR, '.%s.addrs' % name)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        for e in entries:
+            f.write(e + '\n')
+    os.replace(tmp, os.path.join(BL_DIR, name + '.addrs'))
+
+
+def bl_forget(name):
+    """The copy kept of a list that no longer goes straight into the firewall (its sets go in bl_rules)."""
+    try:
+        os.unlink(os.path.join(BL_DIR, name + '.addrs'))
+    except OSError:
+        pass
+
+
+def bl_direct():
+    """The names of the lists that go straight into the firewall."""
+    try:
+        with open(BL_CONF, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return sorted(n for n, e in (data if isinstance(data, dict) else {}).items()
+                  if isinstance(e, dict) and e.get('MODE') == 'firewall')
+
+
+def bl_rules(nets=None):
+    """The firewall rules of the very large lists, put right: their sets (back from the copy kept,
+    if a restart lost them), the addresses of ours let through, then a drop for each set."""
+    names = bl_direct()
+    have = _ipsets()
+    for name in names:
+        if any(s not in have for s in bl_sets(name).values()):
+            try:
+                with open(os.path.join(BL_DIR, name + '.addrs'), encoding='utf-8') as f:
+                    bl_load(name, [l.strip() for l in f if l.strip()])
+            except (OSError, Fail):
+                pass
+    have = _ipsets()
+    wanted = set()
+    for version, tool in ((4, 'iptables'), (6, 'ip6tables')):
+        family = 'inet6' if version == 6 else 'inet'
+        drops = [s for name in names for k, s in sorted(bl_sets(name).items()) if k[0] == version and s in have]
+        jump = ['-j', BL_CHAIN]
+        has_jump = _run([tool, '-w', '5', '-C', 'INPUT'] + jump)[0] == 0
+        if not drops:
+            if has_jump:
+                _run([tool, '-w', '5', '-D', 'INPUT'] + jump)
+            if _run([tool, '-w', '5', '-S', BL_CHAIN])[0] == 0:
+                _run([tool, '-w', '5', '-F', BL_CHAIN])
+                _run([tool, '-w', '5', '-X', BL_CHAIN])
+            _run(['ipset', 'destroy', BL_TRUSTED + str(version)])
+            continue
+        trusted_set = BL_TRUSTED + str(version)
+        ours = [str(n) for n in (trusted() if nets is None else nets) if n.version == version]
+        _bl_fill(trusted_set, 'net', family, ours)
+        wanted.add(trusted_set)
+        wanted.update(drops)
+        want = ['-A %s -m set --match-set %s src -j RETURN' % (BL_CHAIN, trusted_set)]
+        want += ['-A %s -m set --match-set %s src -j DROP' % (BL_CHAIN, s) for s in drops]
+        code, out, _ = _run([tool, '-w', '5', '-S', BL_CHAIN])
+        if code != 0:
+            _run([tool, '-w', '5', '-N', BL_CHAIN])
+            out = ''
+        if [l for l in out.splitlines() if l.startswith('-A ')] != want:
+            _run([tool, '-w', '5', '-F', BL_CHAIN])
+            for line in want:
+                _run([tool, '-w', '5'] + line.split())
+        if not has_jump:
+            _run([tool, '-w', '5', '-I', 'INPUT', '1'] + jump)
+    # sets of lists taken away or sent back through CrowdSec
+    for s in have:
+        if s.startswith('hcpbl-') and s not in wanted and not s.startswith(BL_TRUSTED):
+            _run(['ipset', 'destroy', s])

@@ -25,6 +25,30 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST") {
 // Check token
 verify_csrf($_POST);
 
+// An uploaded blocklist, moved to a folder of its own under the name it was uploaded with (the
+// name the lists show); "" if that fails. hcp_bl_done() removes it again.
+function hcp_bl_take($upload) {
+	$dir = sys_get_temp_dir() . "/hcp-bl-" . bin2hex(random_bytes(8));
+	if (!@mkdir($dir, 0700)) {
+		return "";
+	}
+	$name = preg_replace('/[^A-Za-z0-9._ -]+/', "_", basename((string) ($upload["name"] ?? "")));
+	$name = substr(trim((string) $name, ". "), 0, 100) ?: "list.txt";
+	$path = $dir . "/" . $name;
+	if (!move_uploaded_file((string) $upload["tmp_name"], $path)) {
+		@rmdir($dir);
+		return "";
+	}
+	return $path;
+}
+function hcp_bl_done($path) {
+	if ($path !== "") {
+		@unlink($path);
+		@rmdir(dirname($path));
+	}
+}
+
+
 $action = $_POST["action"] ?? "";
 $section = "bans";
 
@@ -114,12 +138,60 @@ if ($action === "ban") {
 			$_SESSION["error_msg"] = implode("; ", $failed);
 		}
 	}
-} elseif ($action === "blocklist" || $action === "blocklist_delete") {
-	// Add or delete a blocklist (an https URL of IPs and ranges) CrowdSec bans
+} elseif ($action === "blocklist" || $action === "blocklist_delete" || $action === "blocklist_replace") {
+	// Add or delete a blocklist (an https URL, or an uploaded file, of IPs and ranges) CrowdSec
+	// bans, or replace the file of an uploaded one
 	$section = "blocklists";
 	$v_name = strtolower(trim((string) ($_POST["v_name"] ?? "")));
-	if (!preg_match('/^[a-z0-9][a-z0-9-]{1,39}$/', $v_name)) {
+	$v_upload = $_FILES["v_file"] ?? null;
+	$v_upload_path = "";
+	if (is_array($v_upload) && ($v_upload["error"] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+		$v_upload_error = (int) $v_upload["error"];
+		if ($v_upload_error === UPLOAD_ERR_INI_SIZE || $v_upload_error === UPLOAD_ERR_FORM_SIZE) {
+			$_SESSION["error_msg"] = sprintf(
+				_("The file is larger than the panel takes (%s). Copy it to the server and add it there: v-add-crowdsec-blocklist NAME /path/to/the/file"),
+				ini_get("upload_max_filesize"),
+			);
+		} elseif ($v_upload_error !== UPLOAD_ERR_OK || !is_uploaded_file((string) $v_upload["tmp_name"])) {
+			$_SESSION["error_msg"] = _("The file did not arrive. Try again.");
+		} else {
+			$v_upload_path = hcp_bl_take($v_upload);
+			if ($v_upload_path === "") {
+				$_SESSION["error_msg"] = _("The file did not arrive. Try again.");
+			}
+		}
+	}
+	if (!empty($_SESSION["error_msg"])) {
+		// (said above)
+	} elseif (!preg_match('/^[a-z0-9][a-z0-9-]{1,39}$/', $v_name)) {
 		$_SESSION["error_msg"] = _("Name: 2-40 lowercase letters, digits and dashes.");
+	} elseif ($action === "blocklist_replace") {
+		if ($v_upload_path === "") {
+			$_SESSION["error_msg"] = _("Pick the file to upload.");
+		} else {
+			exec(HESTIA_CMD . "v-change-crowdsec-blocklist " . quoteshellarg($v_name) . " " . quoteshellarg($v_upload_path), $output, $return_var);
+			check_return_code($return_var, $output);
+			unset($output);
+			if (empty($_SESSION["error_msg"])) {
+				$_SESSION["ok_msg"] = sprintf(_("The file of blocklist %s has been replaced."), $v_name);
+			}
+		}
+	} elseif ($action === "blocklist" && ($_POST["v_source"] ?? "") === "file") {
+		if ($v_upload_path === "") {
+			$_SESSION["error_msg"] = _("Pick the file to upload.");
+		} else {
+			$v_description = trim((string) ($_POST["v_description"] ?? ""));
+			exec(
+				HESTIA_CMD . "v-add-crowdsec-blocklist " . quoteshellarg($v_name) . " " . quoteshellarg($v_upload_path) . " " . quoteshellarg($v_description),
+				$output,
+				$return_var,
+			);
+			check_return_code($return_var, $output);
+			unset($output);
+			if (empty($_SESSION["error_msg"])) {
+				$_SESSION["ok_msg"] = sprintf(_("Blocklist %s has been added."), $v_name);
+			}
+		}
 	} elseif ($action === "blocklist_delete") {
 		exec(HESTIA_CMD . "v-delete-crowdsec-blocklist " . quoteshellarg($v_name), $output, $return_var);
 		check_return_code($return_var, $output);
@@ -130,6 +202,8 @@ if ($action === "ban") {
 	} else {
 		$v_url = trim((string) ($_POST["v_url"] ?? ""));
 		$v_description = trim((string) ($_POST["v_description"] ?? ""));
+		// a web address only: files come through the upload
+		$v_url = str_starts_with(strtolower($v_url), "https://") ? $v_url : "-";
 		exec(
 			HESTIA_CMD . "v-add-crowdsec-blocklist " . quoteshellarg($v_name) . " " . quoteshellarg($v_url) . " " . quoteshellarg($v_description),
 			$output,
@@ -141,6 +215,7 @@ if ($action === "ban") {
 			$_SESSION["ok_msg"] = sprintf(_("Blocklist %s has been added."), $v_name);
 		}
 	}
+	hcp_bl_done($v_upload_path);
 } elseif ($action === "cloudflare_settings") {
 	// The Cloudflare API token (through a file: never in the list of processes) and automatic mode
 	$section = "cloudflare";
