@@ -66,6 +66,16 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 /opt/hestia-mail-shares/reapply.py --status     # is everything still in place?
 ```
 
+Before a new HestiaCP is installed, `check-hestia.py` says whether the kit still fits it: each
+panel step still applies, the hooks still find their place in Hestia's commands, and Hestia ships
+no file under a name the kit uses. It works on a copy of a HestiaCP source tree and changes
+nothing else.
+
+```
+git clone --depth 1 -b release https://github.com/hestiacp/hestiacp /tmp/hestiacp
+/opt/hestia-mail-shares/check-hestia.py /tmp/hestiacp      # exit status 1 when something no longer fits
+```
+
 ## Commands it adds
 
 | Command | Does |
