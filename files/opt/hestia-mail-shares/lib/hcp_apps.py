@@ -299,6 +299,14 @@ def write_service(user, domain, app):
     # The home folder is read-only for the app: caches (npm's, pip's, Next.js's...) go to its
     # private /tmp instead
     script += ': "${XDG_CACHE_HOME:=/tmp/.cache}"; : "${npm_config_cache:=/tmp/.npm}"; export XDG_CACHE_HOME npm_config_cache\n'
+    import hcp_scale
+    if hcp_scale.scaling(app):
+        # several workers from the start (uvicorn and gunicorn read WEB_CONCURRENCY), for the
+        # autoscaler to add to and take from; a worker being stopped gets 20 seconds to finish
+        script += ': "${WEB_CONCURRENCY:=%d}"; : "${UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN:=20}"; ' \
+                  'export WEB_CONCURRENCY UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN\n' % hcp_scale.workers(app)[2]
+    if hcp_scale.pooled(app):
+        script += 'export DB_POOL_HOST=127.0.0.1 DB_POOL_PORT=%d\n' % hcp_scale.PGB_PORT
     script += 'cd %s || exit 1\nexec %s\n' % (shlex.quote(app['ROOT']), app['START'])
     _write(launcher, script, 0o755)
     unit = '''[Unit]
@@ -331,6 +339,7 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryMax={memory}M
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
@@ -373,10 +382,15 @@ def status(user, domain):
     r = systemctl('show', unit_name(user, domain), '-p', 'ActiveState,SubState,MainPID,ActiveEnterTimestamp,MemoryCurrent,NRestarts,UnitFileState,Result')
     s = dict(line.split('=', 1) for line in r.stdout.splitlines() if '=' in line)
     mem = s.get('MemoryCurrent', '')
+    import hcp_scale
+    now = hcp_scale.live(domain)
     return {'STATE': s.get('ActiveState', ''), 'SUB': s.get('SubState', ''), 'PID': s.get('MainPID', '0'),
             'SINCE': s.get('ActiveEnterTimestamp', ''), 'MEMORY_MB': str(int(mem) // 1048576) if mem.isdigit() else '',
             'RESTARTS': s.get('NRestarts', '0'), 'BOOT': 'yes' if s.get('UnitFileState') == 'enabled' else 'no',
-            'RESULT': s.get('Result', '')}
+            'RESULT': s.get('Result', ''),
+            # what the autoscaler last saw (hestia-app-autoscale.service)
+            'WORKERS_NOW': now.get('WORKERS', ''), 'POOL_NOW': now.get('POOL', ''),
+            'POOL_IN_USE': now.get('POOL_IN_USE', ''), 'POOL_WAITING': now.get('POOL_WAITING', '')}
 
 
 CHAIN = 'HESTIA-APPS'
@@ -638,9 +652,11 @@ def check_root(user, root):
 
 
 SETTINGS = ('VERSION', 'ROOT', 'START', 'INSTALL', 'BUILD', 'MEMORY', 'GIT_URL', 'GIT_BRANCH', 'ROUTE', 'PATHS',
-            'MAINT_NOTICE', 'MAINT_BEFORE', 'MAINT_AFTER')
+            'MAINT_NOTICE', 'MAINT_BEFORE', 'MAINT_AFTER',
+            # heavy traffic (hcp_scale): workers that follow the load, a database pool
+            'SCALE', 'WORKERS', 'WORKERS_MIN', 'WORKERS_MAX', 'POOL', 'POOL_DB', 'POOL_SIZE', 'POOL_MAX')
 # The settings the running service is made from: changing one of these restarts the app
-SERVICE_SETTINGS = ('VERSION', 'ROOT', 'START', 'MEMORY')
+SERVICE_SETTINGS = ('VERSION', 'ROOT', 'START', 'MEMORY', 'SCALE', 'WORKERS', 'WORKERS_MIN', 'POOL')
 
 
 def check_setting(user, key, value):

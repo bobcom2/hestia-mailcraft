@@ -322,6 +322,74 @@
 			</form>
 		</div>
 
+		<?php
+			$ap_can_scale = $ap_rt === "python" && (bool) preg_match('/(^|[\s\/])(uvicorn|gunicorn)(\s|$)/', (string) ($ap_app["START"] ?? ""));
+			$ap_scale_on = $ap_can_scale && ($ap_app["SCALE"] ?? "") !== "no";
+			$ap_pool_on = ($ap_app["POOL"] ?? "") === "yes";
+		?>
+		<div class="ap-card">
+			<h2><i class="fas fa-gauge-high icon-blue"></i> <?= tohtml(_("Heavy traffic")) ?></h2>
+			<p class="ap-hint" style="margin:0 0 12px"><?= tohtml(_("For an app with many visitors at once: more workers while it is busy, and a database pool so thousands of connections share a few real ones.")) ?></p>
+			<form method="post" action="/add/apps/">
+				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+				<input type="hidden" name="action" value="settings">
+				<input type="hidden" name="v_domain" value="<?= tohtml($ap_domain) ?>">
+				<div class="ap-grid">
+					<div>
+						<label class="form-label" for="ap_sc"><?= tohtml(_("Workers follow the load")) ?></label>
+						<select class="form-select" name="v_scale" id="ap_sc"<?= $ap_can_scale ? "" : " disabled" ?>>
+							<option value="yes"<?= $ap_scale_on ? " selected" : "" ?>><?= tohtml(_("On")) ?></option>
+							<option value="no"<?= $ap_scale_on ? "" : " selected" ?>><?= tohtml(_("Off")) ?></option>
+						</select>
+						<div class="ap-hint">
+							<?php if (!$ap_can_scale) { ?>
+								<?= tohtml(_("Only for Python apps started with uvicorn or gunicorn: those can add and stop workers while running.")) ?>
+							<?php } elseif (($ap_app["WORKERS_NOW"] ?? "") !== "") { ?>
+								<?= tohtml(sprintf(_("%s workers running now."), $ap_app["WORKERS_NOW"])) ?>
+								<?= tohtml(_("One more when all are busy and the server has CPU to spare; one less after 5 idle minutes.")) ?>
+							<?php } else { ?>
+								<?= tohtml(_("One more when all are busy and the server has CPU to spare; one less after 5 idle minutes. Turn it off for an app that keeps things in its own memory (each worker has its own).")) ?>
+							<?php } ?>
+						</div>
+					</div>
+					<?php if ($ap_can_scale) { ?>
+						<div>
+							<label class="form-label" for="ap_wn"><?= tohtml(_("Workers: fewest, most, at the start")) ?></label>
+							<div style="display:flex;gap:8px">
+								<input class="form-control" name="v_workers_min" id="ap_wn" type="number" min="1" max="64" value="<?= tohtml($ap_app["WORKERS_MIN"] ?? "") ?>" placeholder="2" aria-label="<?= tohtml(_("Fewest workers")) ?>">
+								<input class="form-control" name="v_workers_max" type="number" min="1" max="64" value="<?= tohtml($ap_app["WORKERS_MAX"] ?? "") ?>" placeholder="<?= tohtml(_("2 per CPU core")) ?>" aria-label="<?= tohtml(_("Most workers")) ?>">
+								<input class="form-control" name="v_workers" type="number" min="1" max="64" value="<?= tohtml($ap_app["WORKERS"] ?? "") ?>" placeholder="<?= tohtml(_("the fewest")) ?>" aria-label="<?= tohtml(_("Workers at the start")) ?>">
+							</div>
+							<div class="ap-hint"><?= tohtml(_("Empty: chosen for you. Each worker needs memory: raise the memory limit above with them.")) ?></div>
+						</div>
+					<?php } ?>
+					<div>
+						<label class="form-label" for="ap_po"><?= tohtml(_("Database pool (PostgreSQL)")) ?></label>
+						<select class="form-select" name="v_pool" id="ap_po">
+							<option value="no"<?= $ap_pool_on ? "" : " selected" ?>><?= tohtml(_("Off")) ?></option>
+							<option value="yes"<?= $ap_pool_on ? " selected" : "" ?>><?= tohtml(_("On")) ?></option>
+						</select>
+						<div class="ap-hint">
+							<?php if ($ap_pool_on && ($ap_app["POOL_NOW"] ?? "") !== "") { ?>
+								<?= tohtml(sprintf(_("%s real connections now, %s in use, %s waiting."), $ap_app["POOL_NOW"], $ap_app["POOL_IN_USE"] ?? "0", $ap_app["POOL_WAITING"] ?? "0")) ?>
+							<?php } ?>
+							<?= tohtml(_("Point the app's database address at 127.0.0.1 port 6432 instead of 5432, same name and password (also given to it as DB_POOL_HOST and DB_POOL_PORT). The pool hands a connection out per transaction: an app that keeps session settings or advisory locks between queries can't use it.")) ?>
+						</div>
+					</div>
+					<div>
+						<label class="form-label" for="ap_pd"><?= tohtml(_("Database, and its connections: at rest, at most")) ?></label>
+						<div style="display:flex;gap:8px">
+							<input class="form-control" name="v_pool_db" id="ap_pd" maxlength="63" pattern="[A-Za-z0-9_]*" value="<?= tohtml($ap_app["POOL_DB"] ?? "") ?>" placeholder="<?= tohtml(_("database name")) ?>">
+							<input class="form-control" name="v_pool_size" type="number" min="1" max="1000" value="<?= tohtml($ap_app["POOL_SIZE"] ?? "") ?>" placeholder="20" aria-label="<?= tohtml(_("Connections at rest")) ?>" style="max-width:90px">
+							<input class="form-control" name="v_pool_max" type="number" min="1" max="1000" value="<?= tohtml($ap_app["POOL_MAX"] ?? "") ?>" placeholder="85" aria-label="<?= tohtml(_("Connections at most")) ?>" style="max-width:90px">
+						</div>
+						<div class="ap-hint"><?= tohtml(_("It grows while the app waits for a connection and shrinks back after 10 quiet minutes, and always leaves PostgreSQL room for everything else.")) ?></div>
+					</div>
+				</div>
+				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
+			</form>
+		</div>
+
 		<div class="ap-card">
 			<h2><i class="fas fa-bullhorn icon-orange"></i> <?= tohtml(_("Planned server maintenance")) ?></h2>
 			<p class="ap-hint" style="margin:0 0 12px"><?= tohtml(_("When the administrator plans a restart or an update of the server: what this app's visitors see, and what the app does before and after.")) ?></p>

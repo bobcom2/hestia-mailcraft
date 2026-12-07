@@ -788,6 +788,75 @@ def security_history():
         once('sechistory' + done.stderr, 'the security history could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+NGINX_CONNECTIONS = 16384    # per nginx worker (Hestia's own file says 1024)
+NGINX_FILES = 65536          # open files per nginx worker: two per proxied connection
+NGINX_CONF = '/etc/nginx/nginx.conf'
+
+
+def nginx_capacity():
+    """Room in nginx for many connections at once, for every site: worker_connections and
+    worker_rlimit_nofile raised to the kit's values when they are lower (never lowered)."""
+    try:
+        with open(NGINX_CONF, encoding='utf-8') as f:
+            old = f.read()
+    except OSError:
+        return
+
+    def at_least(n):
+        return lambda m: m.group(1) + str(max(int(m.group(2)), n)) + m.group(3)
+    text = re.sub(r'(?m)^(\s*worker_connections\s+)(\d+)(\s*;)', at_least(NGINX_CONNECTIONS), old)
+    if re.search(r'(?m)^\s*worker_rlimit_nofile\s+\d+\s*;', text):
+        text = re.sub(r'(?m)^(\s*worker_rlimit_nofile\s+)(\d+)(\s*;)', at_least(NGINX_FILES), text)
+    else:
+        text = re.sub(r'(?m)^(worker_processes\s[^\n]*\n)',
+                      lambda m: m.group(1) + 'worker_rlimit_nofile %d;\n' % NGINX_FILES, text, count=1)
+    if text == old:
+        return
+    if STATUS:
+        say('MISSING  room for many connections in nginx (worker_connections %d, worker_rlimit_nofile %d)' % (
+            NGINX_CONNECTIONS, NGINX_FILES))
+        return
+    with open(NGINX_CONF + '.hcp-before', 'w', encoding='utf-8') as f:
+        f.write(old)
+    with open(NGINX_CONF, 'w', encoding='utf-8') as f:
+        f.write(text)
+    test = subprocess.run(['nginx', '-t'], capture_output=True, text=True)
+    if test.returncode != 0:
+        with open(NGINX_CONF, 'w', encoding='utf-8') as f:
+            f.write(old)
+        once('nginxcapacity' + test.stderr, 'nginx would not take the higher connection limits: ' + test.stderr.strip()[-200:])
+        return
+    subprocess.run(['systemctl', 'reload', 'nginx'], capture_output=True)
+    say('raised nginx to %d connections and %d open files per worker' % (NGINX_CONNECTIONS, NGINX_FILES))
+
+
+def app_autoscale():
+    """The service that lets the web apps' workers and database pools follow the load
+    (hestia-app-autoscale.service), written and running once an app asks for either; pgbouncer's
+    files put right for the apps with a pool."""
+    lib = os.path.join(HERE, 'lib')
+    if not os.path.exists(os.path.join(lib, 'hcp_scale.py')) or not glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'apps', '*.conf')):
+        return
+    sys.path.insert(0, lib)
+    import hcp_apps as ap
+    import hcp_scale as sc
+    apps_ = [a for _, _, a in ap.all_apps()]
+    if not any(sc.scaling(a) or sc.pooled(a) for a in apps_):
+        return
+    if STATUS:
+        if subprocess.run(['systemctl', 'is-active', '--quiet', sc.SERVICE]).returncode != 0:
+            say('MISSING  the web apps\' autoscaler (%s) is not running' % sc.SERVICE)
+        return
+    try:
+        if any(sc.pooled(a) for a in apps_):
+            sc.pool_sync()
+        done = sc.ensure_service()
+        if done:
+            say('%s the web apps\' autoscaler (%s)' % (done, sc.SERVICE))
+    except Exception as e:  # noqa: BLE001 - reported, the other steps go on
+        once('appautoscale' + str(e), 'the web apps\' autoscaler could not be set up: %s' % str(e)[:200])
+
+
 def ssh_decoy():
     """The decoy SSH door (v-change-sys-ssh-decoy), started again when its settings say it is on
     and its service is gone or stopped: a server built again keeps the settings, not the service."""
@@ -854,7 +923,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_blocklists, cloudflare, app_templates, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

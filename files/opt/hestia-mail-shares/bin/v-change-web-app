@@ -13,13 +13,22 @@
 # bar on the app's pages; auto: chosen from its build, and a component for its framework written
 # into its folder, see hcp_appnotice; own: the app shows it, from /.well-known/hestia-maintenance.json or the
 # file in $HESTIA_MAINTENANCE_FILE; off), MAINT_BEFORE (a command run as the user 5 minutes before
-# the work) and MAINT_AFTER (one run once the server is back). The service is written again, and
-# restarted when it was running and VERSION, ROOT, START or MEMORY changed.
+# the work) and MAINT_AFTER (one run once the server is back). For heavy traffic (hcp_scale,
+# hestia-app-autoscale.service): SCALE (yes or no: workers are added while the app is busy and
+# given back when it is idle; on unless said otherwise for a Python app started with uvicorn or
+# gunicorn, the only ones that can), WORKERS_MIN, WORKERS_MAX and WORKERS (the fewest, the most,
+# and how many at the start; empty: 2, 2 per CPU core, the fewest), POOL (yes or no: the app
+# reaches its PostgreSQL database POOL_DB through pgbouncer on 127.0.0.1 port 6432, which is
+# installed when the first app asks for it; the app's own database address has to point there),
+# POOL_SIZE and POOL_MAX (the pool's real connections at rest and at most; empty: 20 and 85).
+# The service is written again, and restarted when it was running and VERSION, ROOT, START,
+# MEMORY, SCALE, WORKERS, WORKERS_MIN or POOL changed.
 import os
 import sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
 import hcp_apps as ap
 import hcp_appnotice as an
+import hcp_scale as sc
 
 
 def run(main):
@@ -54,6 +63,7 @@ def main(argv):
                 v = v or 'system'
                 ap.check_version(app['RUNTIME'], v)
             app[k] = ap.check_setting(user, k, v)
+        sc.check(app)
         app.setdefault('ROUTE', 'all')
         if app['ROUTE'] == 'paths' and not app.get('PATHS'):
             raise ap.Fail(ap.E_INVALID, 'ROUTE paths needs PATHS (like PATHS="/api/ =/sellers.json")')
@@ -63,6 +73,10 @@ def main(argv):
             an.adapt(user, domain, app)
         ap.write_app(user, domain, app)
         ap.write_service(user, domain, app)
+        if sc.pooled(app):
+            sc.pool_sync()
+        if sc.scaling(app) or sc.pooled(app):
+            sc.ensure_service()
         changed = [app.get(k, '') for k in ap.SERVICE_SETTINGS] != service_before
         if changed and ap.status(user, domain)['STATE'] in ('active', 'activating', 'reloading'):
             ap.systemctl('restart', ap.unit_name(user, domain))

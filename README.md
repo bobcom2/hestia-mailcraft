@@ -279,6 +279,31 @@ WEB › **Apps** (and an app icon on each web domain) runs a program behind a we
 | `v-list-sys-runtimes`, `v-add-sys-nodejs`, `v-delete-sys-nodejs` | Node.js, Python and Go versions; install or remove a Node.js version |
 | `v-add-sys-go`, `v-delete-sys-go` | Install (or update to the newest patch release) or remove a Go version, like `1.25` |
 
+### Heavy traffic: workers that follow the load, a database pool
+
+For an app with many visitors at once. Both are settings of the app (the **Heavy traffic** card of
+its page, or `v-change-web-app`), carried out by one service, `hestia-app-autoscale.service`, that
+looks at every app each 5 seconds.
+
+- **Workers follow the load** (`SCALE=yes|no`; on unless turned off for a Python app started with
+  uvicorn or gunicorn, the only ones that can add and stop workers while running). The app starts
+  with `WORKERS` workers; one is added when all are busy and the server still has CPU to spare,
+  one is given back after 5 idle minutes, between `WORKERS_MIN` and `WORKERS_MAX` (2, and 2 per
+  CPU core, when not said). A worker is only added while 250 MB are free under the app's memory
+  limit. Turn it off for an app that keeps things in its own memory: each worker has its own.
+- **Database pool** (`POOL=yes POOL_DB=name`; off unless turned on). The app reaches its PostgreSQL
+  database through pgbouncer on `127.0.0.1` port `6432` (also given to it as `DB_POOL_HOST` and
+  `DB_POOL_PORT`), so that thousands of app connections share `POOL_SIZE` real ones (20). The pool
+  grows towards `POOL_MAX` (85) while the app waits for a connection, shrinks back after 10 quiet
+  minutes, and always leaves PostgreSQL room for everything else. pgbouncer is installed when the
+  first app asks for a pool; its files are written by the kit, and a file made by hand is kept
+  beside them as `pgbouncer.ini.before-hestia`. The app's own database address has to point at
+  port 6432, with the same name and password. The pool hands out a connection per transaction: an
+  app that keeps session settings or advisory locks between queries can't use it.
+
+For every site, the repair also raises nginx to 16384 connections and 65536 open files per worker
+when it has less (HestiaCP's own file says 1024), and every app may hold 65536 open files.
+
 ## New web domains: DNS records and placeholder page
 
 - **Subdomains get their DNS records.** Stock HestiaCP adds no record for a web domain like
