@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# info: give the panel a Let's Encrypt certificate for the host name and the security dashboard
+# options: [force|status] [json]
+#
+# example: v-update-panel-ssl
+# example: v-update-panel-ssl status
+#
+# This function gets the panel's own certificate (port 2083, and mail's default certificate) from
+# Let's Encrypt, holding the host name and the security dashboard's own address, when the one in
+# place lacks one of them or ends within 30 days (force: now). It uses the Let's Encrypt account
+# HestiaCP made for admin, proves the names with DNS records made through the server's Cloudflare
+# token (removed afterwards), and puts the certificate in place with v-change-sys-hestia-ssl.
+# reapply.py runs it once a day. status: what the certificate in place holds.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_panelssl as ps
+
+try:
+    if os.geteuid() != 0:
+        raise ps.Fail(ps.sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    as_json = 'json' in sys.argv[1:]
+    mode = args[0] if args else ''
+    if mode not in ('', 'force', 'status'):
+        raise ps.Fail(ps.sec.E_ARGS, 'Usage: v-update-panel-ssl [force|status] [json]')
+    if mode == 'status':
+        have = ps.installed()
+        try:
+            last = json.load(open(ps.STATE))
+        except (OSError, ValueError):
+            last = {}
+        data = dict(have, WANT=ps.names(), DUE=ps.due(), LAST=last)
+        if as_json:
+            print(json.dumps(data, indent=1))
+        else:
+            print('names:     %s' % ', '.join(have['NAMES']))
+            print('issuer:    %s' % have['ISSUER'])
+            print('ends:      %s (%d days)' % (have['NOT_AFTER'], have['DAYS_LEFT']))
+            print('wanted:    %s' % ', '.join(data['WANT']))
+            print('renew:     %s' % (data['DUE'] or 'not yet'))
+            if last:
+                print('last run:  %s %s' % (last.get('RESULT'), last.get('ERROR', '')))
+        sys.exit(0)
+    why, have = ps.renew(force=mode == 'force')
+    if why:
+        print('new certificate (%s): %s, until %s' % (why, ', '.join(have['NAMES']), have['NOT_AFTER']))
+    else:
+        print('the certificate in place will do: %s, %d days left' % (', '.join(have['NAMES']), have['DAYS_LEFT']))
+except ps.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

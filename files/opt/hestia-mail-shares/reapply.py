@@ -1055,6 +1055,37 @@ def footprint():
         once('footprint-purge' + type(e).__name__, 'visitor footprints could not clear old guests: %s' % str(e)[:200])
 
 
+def panel_ssl():
+    """The panel's own certificate from Let's Encrypt, for the host name and the security
+    dashboard's own address (v-update-panel-ssl): looked at once a day, and asked for again when
+    it lacks one of the names or ends within 30 days. Only once the server has a Cloudflare token."""
+    if not os.path.exists(os.path.join(HESTIA, 'conf', 'cloudflare.conf')) or "TOKEN='" not in read(os.path.join(HESTIA, 'conf', 'cloudflare.conf')):
+        return
+    sys.path.insert(0, os.path.join(HERE, 'lib'))
+    try:
+        import hcp_panelssl
+    except Exception as e:
+        once('panel-ssl-import' + type(e).__name__, "the panel's certificate can't be looked at: %s" % str(e)[:200])
+        return
+    if STATUS:
+        why = hcp_panelssl.due()
+        if why:
+            say("MISSING  the panel's certificate is due for renewal (%s): v-update-panel-ssl" % why)
+        return
+    stamp = '/var/lib/hestia-security/panel-ssl.checked'
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 86400:
+        return
+    os.makedirs(os.path.dirname(stamp), mode=0o700, exist_ok=True)
+    with open(stamp, 'w') as f:
+        f.write(str(int(time.time())))
+    try:
+        why, have = hcp_panelssl.renew()
+        if why:
+            say("gave the panel a new certificate (%s): %s, until %s" % (why, ', '.join(have['NAMES']), have['NOT_AFTER']))
+    except Exception as e:
+        once('panel-ssl' + str(e)[:60], "the panel's certificate could not be renewed: %s" % str(e)[:200])
+
+
 def offsite():
     """The nightly run of the incremental (restic) backups, once a restic backup host is set
     (v-add-backup-host-restic): Hestia doesn't schedule it itself, and its updates may write the
@@ -1103,7 +1134,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, footprint, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, footprint, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -594,6 +594,16 @@ and prints a token. The page loads `/.well-known/hestia-footprint/fp.js`; the si
 `X-Footprint-Token`. Fingerprinting visitors usually belongs in the site's privacy notice, and needs
 consent for visitors in the EU.
 
+### The panel's certificate
+
+`v-update-panel-ssl` gives the panel (and mail's default certificate) a Let's Encrypt certificate
+for the host name and the security dashboard's own address together, which HestiaCP's own
+`UPDATE_HOSTNAME_SSL` can't: the dashboard has a web domain of its own. It uses the Let's Encrypt
+account HestiaCP made for admin, proves both names with DNS records made through the server's
+Cloudflare token (removed afterwards), and installs with `v-change-sys-hestia-ssl`. `reapply.py`
+looks once a day and renews when a name is missing or fewer than 30 days are left;
+`v-update-panel-ssl status` shows what the certificate in place holds.
+
 ## Moving users to another server
 
 `v-migrate-user USER HOST check|copy|sync|finish|rollback|cancel`, also under Users › **Migrate**
