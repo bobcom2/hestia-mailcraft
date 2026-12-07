@@ -9,7 +9,8 @@ points at the visitor id here. Layers, each adding to what is known:
               address is in the security history; Cloudflare's country and TLS fingerprints
               (JA3/JA4) when Cloudflare sends them
   2. browser  the browser's fingerprint (hash of user agent, screen, languages, time zone,
-              cores, memory, canvas and WebGL), its time zone and language
+              cores, memory, canvas and WebGL), its time zone and language, and the device
+              (phone, tablet or computer, OS, model: client hints, an iPhone's screen, the chip)
   3. gps      coordinates the visitor agreed to share (navigator.geolocation), on pages that ask,
               with the address there (county address points, the US National Address Database or
               OpenStreetMap; a house only when the browser was sure; cached; GEOCODE=off stops it)
@@ -469,6 +470,11 @@ def telemetry(site, cookie, ip, payload, ua='', cf_country='', gpc=False, host='
         net = _last_net(db, vid) or {}
         browser = {'tz': tz, 'tz_offset': offset, 'language': _clip(payload.get('language'), 64),
                    'languages': _clip(payload.get('languages'), 200)}
+        dev = payload.get('device') if isinstance(payload.get('device'), dict) else None
+        if dev and not (gpc and conf().get('GPC') == 'honor'):
+            browser['device'] = {k: _clip(dev.get(k), 64) for k in ('model', 'platform', 'platformVersion', 'architecture', 'bitness')}
+            browser['device']['mobile'] = bool(dev.get('mobile'))
+            browser['device']['formFactors'] = [_clip(x, 16) for x in (dev.get('formFactors') or [])[:4] if isinstance(x, str)]
         db.execute("INSERT INTO locations (uuid, ts, tier, ip, data) VALUES (?,?,'browser',?,?)", (vid, now, _clip(ip, 64), json.dumps(browser)))
         m = tz_mismatch(net, tz, offset)
         if m:
@@ -623,6 +629,148 @@ def tell(site, user, result, ip):
     return True
 
 
+# ------------------------------------------------------------------ the device
+
+# Samsung model codes (SM-xxxx, without the region letter) to their names
+SAMSUNG = {
+    'G981': 'Galaxy S20', 'G986': 'Galaxy S20+', 'G988': 'Galaxy S20 Ultra', 'G780': 'Galaxy S20 FE', 'G781': 'Galaxy S20 FE 5G',
+    'G991': 'Galaxy S21', 'G996': 'Galaxy S21+', 'G998': 'Galaxy S21 Ultra', 'G990': 'Galaxy S21 FE',
+    'S901': 'Galaxy S22', 'S906': 'Galaxy S22+', 'S908': 'Galaxy S22 Ultra',
+    'S911': 'Galaxy S23', 'S916': 'Galaxy S23+', 'S918': 'Galaxy S23 Ultra', 'S711': 'Galaxy S23 FE',
+    'S921': 'Galaxy S24', 'S926': 'Galaxy S24+', 'S928': 'Galaxy S24 Ultra', 'S721': 'Galaxy S24 FE',
+    'S931': 'Galaxy S25', 'S936': 'Galaxy S25+', 'S938': 'Galaxy S25 Ultra', 'S937': 'Galaxy S25 Edge', 'S731': 'Galaxy S25 FE',
+    'N970': 'Galaxy Note10', 'N975': 'Galaxy Note10+', 'N976': 'Galaxy Note10+ 5G', 'N981': 'Galaxy Note20', 'N986': 'Galaxy Note20 Ultra',
+    'F926': 'Galaxy Z Fold3', 'F711': 'Galaxy Z Flip3', 'F936': 'Galaxy Z Fold4', 'F721': 'Galaxy Z Flip4',
+    'F946': 'Galaxy Z Fold5', 'F731': 'Galaxy Z Flip5', 'F956': 'Galaxy Z Fold6', 'F741': 'Galaxy Z Flip6',
+    'F966': 'Galaxy Z Fold7', 'F766': 'Galaxy Z Flip7', 'F761': 'Galaxy Z Flip7 FE',
+    'A025': 'Galaxy A02s', 'A035': 'Galaxy A03s', 'A037': 'Galaxy A03s', 'A135': 'Galaxy A13', 'A136': 'Galaxy A13 5G',
+    'A145': 'Galaxy A14', 'A146': 'Galaxy A14 5G', 'A155': 'Galaxy A15', 'A156': 'Galaxy A15 5G', 'A165': 'Galaxy A16',
+    'A166': 'Galaxy A16 5G', 'A215': 'Galaxy A21', 'A217': 'Galaxy A21s', 'A225': 'Galaxy A22', 'A226': 'Galaxy A22 5G',
+    'A235': 'Galaxy A23', 'A236': 'Galaxy A23 5G', 'A245': 'Galaxy A24', 'A256': 'Galaxy A25 5G', 'A266': 'Galaxy A26 5G',
+    'A325': 'Galaxy A32', 'A326': 'Galaxy A32 5G', 'A336': 'Galaxy A33 5G', 'A346': 'Galaxy A34 5G', 'A356': 'Galaxy A35 5G',
+    'A366': 'Galaxy A36 5G', 'A515': 'Galaxy A51', 'A516': 'Galaxy A51 5G', 'A525': 'Galaxy A52', 'A526': 'Galaxy A52 5G',
+    'A528': 'Galaxy A52s 5G', 'A536': 'Galaxy A53 5G', 'A546': 'Galaxy A54 5G', 'A556': 'Galaxy A55 5G', 'A566': 'Galaxy A56 5G',
+    'A715': 'Galaxy A71', 'A716': 'Galaxy A71 5G', 'S134': 'Galaxy A03s', 'S135': 'Galaxy A13', 'S146': 'Galaxy A14 5G',
+    'S156': 'Galaxy A15 5G', 'S166': 'Galaxy A16 5G', 'S236': 'Galaxy A23 5G', 'S237': 'Galaxy A23 5G', 'S356': 'Galaxy A35 5G',
+}
+# an iPhone's screen (CSS pixels, portrait, and pixel ratio): which models it can be
+IPHONES = {
+    (320, 568, 2): 'iPhone SE (1st gen) or 5s', (375, 667, 2): 'iPhone SE (2nd/3rd gen), 8, 7 or 6s',
+    (414, 736, 3): 'iPhone 8 Plus, 7 Plus or 6s Plus', (375, 812, 3): 'iPhone 13 mini, 12 mini, 11 Pro, XS or X',
+    (414, 896, 2): 'iPhone 11 or XR', (414, 896, 3): 'iPhone 11 Pro Max or XS Max',
+    (390, 844, 3): 'iPhone 14, 13, 13 Pro, 12 or 12 Pro', (428, 926, 3): 'iPhone 14 Plus, 13 Pro Max or 12 Pro Max',
+    (393, 852, 3): 'iPhone 16, 15, 15 Pro or 14 Pro', (430, 932, 3): 'iPhone 16 Plus, 15 Plus, 15 Pro Max or 14 Pro Max',
+    (402, 874, 3): 'iPhone 17, 17 Pro or 16 Pro', (440, 956, 3): 'iPhone 17 Pro Max or 16 Pro Max', (420, 912, 3): 'iPhone Air',
+}
+VENDORS = (('SM-', 'Samsung'), ('Pixel', 'Google'), ('moto', 'Motorola'), ('motorola', 'Motorola'), ('CPH', 'OPPO or OnePlus'),
+           ('RMX', 'realme'), ('V2', 'vivo'), ('LM-', 'LG'), ('XT', 'Motorola'), ('Nokia', 'Nokia'), ('TCL', 'TCL'),
+           ('Redmi', 'Xiaomi'), ('POCO', 'Xiaomi'), ('Mi ', 'Xiaomi'), ('ONEPLUS', 'OnePlus'), ('NE2', 'OnePlus'),
+           ('KB2', 'OnePlus'), ('IN2', 'OnePlus'), ('HD1', 'OnePlus'), ('LE2', 'OnePlus'), ('CPH2', 'OnePlus or OPPO'))
+
+
+def _chip(renderer):
+    """What the WebGL renderer says of the graphics chip, short."""
+    r = renderer or ''
+    m = re.search(r'Apple (M\d+(?: (?:Pro|Max|Ultra))?)', r)
+    if m:
+        return 'Apple ' + m.group(1)
+    for pat, fmt in ((r'Adreno \(TM\) (\d+)|Adreno (\d+)', 'Adreno %s (Snapdragon)'), (r'(Mali-[\w-]+)', '%s'),
+                     (r'(Immortalis-[\w-]+)', '%s'), (r'(PowerVR [\w ]+?)(?:,|\)|$)', '%s'), (r'(Xclipse \d+)', '%s (Exynos)'),
+                     (r'(NVIDIA GeForce [\w ]+?)(?: \(|,|/|$)', '%s'), (r'(AMD Radeon[\w ()]*?)(?: \(0x|,|/|$)', '%s'),
+                     (r'(Intel\(R\) [\w ]+?Graphics(?: \d+)?)', '%s')):
+        m = re.search(pat, r)
+        if m:
+            return fmt % next(g for g in m.groups() if g).strip().replace('(R)', '')
+    return 'Apple GPU' if 'Apple GPU' in r else ''
+
+
+def _win_version(v):
+    try:
+        major = int((v or '').split('.')[0])
+    except ValueError:
+        return ''
+    return 'Windows 11' if major >= 13 else 'Windows 10' if major >= 1 else 'Windows 7 or 8'
+
+
+def device_of(ua, comp=None, hints=None):
+    """What the visitor's device is, from its user agent, the fingerprint's screen and graphics
+    chip, and the browser's client hints: {TYPE, OS, VENDOR, MODEL, CODE, CHIP, LABEL, HOW}."""
+    ua, comp, h = ua or '', comp or {}, hints or {}
+    out = {'TYPE': '', 'OS': '', 'VENDOR': '', 'MODEL': '', 'CODE': '', 'CHIP': _chip(comp.get('webgl_renderer')), 'HOW': ''}
+    if re.search(r'bot|spider|crawl|curl|wget|python|go-http|headless', ua, re.I):
+        out.update(TYPE='bot', LABEL='Script or bot')
+        return out
+    touch = int(comp.get('touch') or 0) if str(comp.get('touch') or '0').isdigit() else 0
+    plat = h.get('platform') or ''
+    pv = h.get('platformVersion') or ''
+    if 'iPhone' in ua or 'iPad' in ua or ('Macintosh' in ua and touch > 1):
+        m = re.search(r'OS (\d+)[_.](\d+)', ua)
+        ipad = 'iPad' in ua or 'Macintosh' in ua
+        out.update(TYPE='tablet' if ipad else 'phone', VENDOR='Apple', OS=(('iPadOS ' if ipad else 'iOS ') + ('%s.%s' % m.groups() if m and 'iPhone' in ua else '')).strip())
+        if ipad:
+            out['MODEL'] = 'iPad'
+        else:
+            try:
+                w, hh = [int(x) for x in str(comp.get('screen') or '').split('x')]
+                key = (min(w, hh), max(w, hh), int(round(float(comp.get('dpr') or 0))))
+                out['MODEL'] = IPHONES.get(key, 'iPhone')
+                out['HOW'] = 'by screen size' if key in IPHONES else ''
+            except ValueError:
+                out['MODEL'] = 'iPhone'
+    elif 'Android' in ua or plat == 'Android':
+        code = (h.get('model') or '').strip()
+        if not code:
+            m = re.search(r'Android [\d.]+; ([^;)]+?)(?: Build/|\))', ua)
+            code = m.group(1).strip() if m else ''
+        if code in ('K', 'k'):
+            code = ''           # the browser hides it (reduced user agent) and sent no hints
+        tablet = 'Tablet' in (h.get('formFactors') or []) or ('Mobile' not in ua and not h.get('mobile'))
+        ver = pv.split('.')[0] if pv else ''
+        if not ver:
+            m = re.search(r'Android (\d+)', ua)
+            ver = m.group(1) if m and not re.search(r'Android 10; K\)', ua) else ''
+        out.update(TYPE='tablet' if tablet else 'phone', OS=('Android ' + ver).strip(), CODE=code)
+        if code:
+            base = re.sub(r'^SM-([A-Z]\d{3}).*$', r'\1', code) if code.startswith('SM-') else ''
+            out['VENDOR'] = next((v for pre, v in VENDORS if code.startswith(pre)), '')
+            out['MODEL'] = SAMSUNG.get(base, '') or (code if not code.startswith('SM-') else '')
+            if out['MODEL'] == code:
+                out['CODE'] = ''
+            out['HOW'] = 'the browser said' if h.get('model') else 'user agent'
+    elif 'Windows' in ua or plat == 'Windows':
+        out.update(TYPE='computer', OS=_win_version(pv) if pv else 'Windows 10 or 11', HOW='the browser said' if pv else '')
+    elif 'Mac OS X' in ua or plat == 'macOS':
+        ver = '.'.join(pv.split('.')[:2]) if pv else ''
+        chip = out['CHIP']
+        out.update(TYPE='computer', VENDOR='Apple', OS=('macOS ' + ver).strip(),
+                   MODEL='Mac with ' + chip if chip.startswith('Apple M') else 'Mac (Intel)' if 'Intel' in chip else 'Mac')
+    elif 'CrOS' in ua or plat == 'Chrome OS':
+        out.update(TYPE='computer', OS='ChromeOS', MODEL='Chromebook')
+    elif 'Linux' in ua or plat == 'Linux':
+        out.update(TYPE='computer', OS='Linux')
+    name = ' '.join(x for x in (out['VENDOR'] if out['VENDOR'] and not out['MODEL'].startswith(('iPhone', 'iPad', 'Mac', out['VENDOR'])) else '', out['MODEL']) if x)
+    if out['CODE']:
+        name += ' (%s)' % out['CODE']
+    if out['TYPE'] == 'phone' and not name:
+        name = 'model hidden by the browser'
+    kind = {'phone': 'Phone', 'tablet': 'Tablet', 'computer': 'Computer'}.get(out['TYPE'], 'Device')
+    out['LABEL'] = ' · '.join(x for x in (kind, name, out['OS']) if x)
+    return out
+
+
+def _device(db, vid):
+    """A visitor's device, from what it sent last."""
+    ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+    fp = db.execute('SELECT components FROM fingerprints WHERE uuid = ? ORDER BY ts DESC LIMIT 1', (vid,)).fetchone()
+    br = db.execute("SELECT data FROM locations WHERE uuid = ? AND tier = 'browser' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
+    try:
+        comp = json.loads(fp[0] or '{}') if fp else {}
+        hints = (json.loads(br[0] or '{}') if br else {}).get('device') or {}
+    except ValueError:
+        comp, hints = {}, {}
+    return device_of((ua[0] if ua else '') or comp.get('ua', ''), comp, hints)
+
+
 # ------------------------------------------------------------------ reading it back, keeping it small
 
 def describe(db, vid):
@@ -640,7 +788,7 @@ def describe(db, vid):
             if a and a.get('address'):
                 l['ADDRESS'] = a
     return {'VISITOR': v[0], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
-            'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'),
+            'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'), 'DEVICE': _device(db, vid),
             'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
             'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
             'LOCATIONS': locs,
@@ -768,7 +916,7 @@ def recent(days=7, limit=300):
                     'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
                     'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
                     'STREET': (here or {}).get('address', ''),
-                    'UA': (ua[0] if ua else '')[:160],
+                    'UA': (ua[0] if ua else '')[:160], 'DEVICE': _device(db, vid),
                     'HOSTS': _hosts(db, vid),
                     'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?'),
                     'COOKIES': n('SELECT COUNT(*) FROM cookies WHERE uuid = ?'),

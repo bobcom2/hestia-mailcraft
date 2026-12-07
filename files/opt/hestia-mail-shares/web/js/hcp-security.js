@@ -628,13 +628,13 @@
 		const draw = () => {
 			const q = $("#vi-q").value.trim().toLowerCase();
 			const rows = list.filter((v) => (mode === "all" || (mode === "guest" && !v.USER) || (mode === "user" && v.USER) || (mode === "flagged" && v.FLAGS.some((f) => f !== "relinked")))
-				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, v.STREET, browserOf(v.UA), ...(v.HOSTS || [])].join(" ").toLowerCase().includes(q)));
-			$("#vi-rows").innerHTML = rows.length ? `<div class="scroll vi-table"><table><thead><tr><th>Last seen</th><th>Visitor</th><th>Domains</th><th>Where from</th><th>Browser</th><th>Risk notes</th><th class="num">Requests</th></tr></thead><tbody>${rows.map((v) => `<tr>
+				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, v.STREET, browserOf(v.UA), v.DEVICE && v.DEVICE.LABEL, v.DEVICE && v.DEVICE.CHIP, ...(v.HOSTS || [])].join(" ").toLowerCase().includes(q)));
+			$("#vi-rows").innerHTML = rows.length ? `<div class="scroll vi-table"><table><thead><tr><th>Last seen</th><th>Visitor</th><th>Domains</th><th>Where from</th><th>Device and browser</th><th>Risk notes</th><th class="num">Requests</th></tr></thead><tbody>${rows.map((v) => `<tr>
 				<td class="when">${esc(stamp(v.LAST_SEEN))}<span class="sub">first ${esc(day(v.CREATED))}</span></td>
 				<td>${v.USER ? `${uLink(v.USER)} <span class="sub">${vLink(v.VISITOR)} · ${esc(v.ROLE)}</span>` : `${vLink(v.VISITOR)} <span class="sub">guest</span>`}</td>
 				<td class="vi-hosts">${hostsOf(v)}</td>
 				<td>${v.IP ? ipLink(v.IP) : ""}<span class="sub">${esc([placeOf(v), v.NETWORK].filter(Boolean).join(" · ").slice(0, 70))}</span></td>
-				<td>${esc(browserOf(v.UA)) || '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span>${v.STREET ? `<span class="sub vi-street" title="Street address of the GPS position the visitor shared">${esc(v.STREET)}</span>` : ""}</td>
+				<td>${v.DEVICE && v.DEVICE.LABEL ? `<span class="vi-dev">${esc(v.DEVICE.LABEL)}</span>` : ""}${esc(browserOf(v.UA)) ? `<span class="${v.DEVICE && v.DEVICE.LABEL ? "sub" : ""}">${esc(browserOf(v.UA))}</span>` : '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span>${v.STREET ? `<span class="sub vi-street" title="Street address of the GPS position the visitor shared">${esc(v.STREET)}</span>` : ""}</td>
 				<td class="vi-notes">${v.FLAGS.map(flagPill).join(" ")}</td>
 				<td class="num">${num(v.REQUESTS)}${v.ADDRESSES > 1 ? `<span class="sub">${num(v.ADDRESSES)} addresses</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`
 				: `<p class="empty"><b>${list.length ? "No visitor matches." : "No visitors yet."}</b>${list.length ? "Change the filter above." : `Nobody without a session opened the panel in ${period()}.`}</p>`;
@@ -727,6 +727,7 @@
 				<div><dt>Role</dt><dd>${esc(v.ROLE)}</dd></div>
 				<div><dt>Domains</dt><dd>${esc([...new Set(v.EVENTS.map((e) => (e.HOST === "panel" ? "the panel" : e.HOST)).filter(Boolean))].join(", ") || "Unknown")}</dd></div>
 				<div><dt>Account</dt><dd>${v.USER ? uLink(v.USER) : "None yet"}</dd></div>
+				${v.DEVICE && v.DEVICE.LABEL ? `<div><dt>Device</dt><dd>${esc(v.DEVICE.LABEL)}${v.DEVICE.CHIP ? `<span class="sub">Graphics: ${esc(v.DEVICE.CHIP)}</span>` : ""}${v.DEVICE.HOW === "by screen size" ? `<span class="sub">iPhone model from its screen size: Apple doesn't let the browser say which</span>` : v.DEVICE.HOW === "the browser said" ? `<span class="sub">as the browser reported it</span>` : ""}</dd></div>` : ""}
 				<div><dt>First seen</dt><dd>${esc(stamp(v.CREATED))}</dd></div>
 				<div><dt>Last seen</dt><dd>${esc(stamp(v.LAST_SEEN))}</dd></div>
 				<div><dt>Last place</dt><dd>${esc([net.city, net.region, net.country && country(net.country)].filter(Boolean).join(", ") || "Unknown")}</dd></div>

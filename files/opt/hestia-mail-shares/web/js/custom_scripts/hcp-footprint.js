@@ -1,6 +1,7 @@
 /* HestiaCP kit: visitor footprints (v-change-sys-footprint). Sends the browser's layer once per
    browser session: a fingerprint (user agent, screen, languages, time zone, cores, memory, touch,
-   canvas and WebGL hashes), the time zone and language. Does nothing when the feature is off (the
+   canvas and WebGL hashes), the time zone and language, and the device where the browser tells it
+   (model, OS version: client hints). Does nothing when the feature is off (the
    server answers 404). On the panel it posts to /footprint/collect.php without asking (sign-in
    security). On a website (v-add-web-footprint; loaded from /.well-known/hestia-footprint/fp.js,
    posting to .../collect) it first asks the visitor, with a small bar, to share their location for
@@ -54,6 +55,18 @@
 			return {};
 		}
 	}
+	/* the device, where the browser tells it (Chromium's client hints): the model of an Android
+	   phone, the real Windows or macOS version, whether it is a phone or tablet */
+	async function device() {
+		try {
+			const u = navigator.userAgentData;
+			if (!u || !u.getHighEntropyValues) return null;
+			const h = await u.getHighEntropyValues(["model", "platform", "platformVersion", "architecture", "bitness", "formFactors"]);
+			return { model: String(h.model || "").slice(0, 64), platform: String(h.platform || u.platform || "").slice(0, 32), platformVersion: String(h.platformVersion || "").slice(0, 32), architecture: String(h.architecture || "").slice(0, 16), bitness: String(h.bitness || "").slice(0, 4), mobile: !!u.mobile, formFactors: (h.formFactors || []).slice(0, 4).map((x) => String(x).slice(0, 16)) };
+		} catch (e) {
+			return null;
+		}
+	}
 	async function collect(extra) {
 		const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || "").slice(0, 64);
 		const wg = webgl();
@@ -83,6 +96,7 @@
 			languages,
 			route: location.pathname.slice(0, 300),
 			referrer: document.referrer.slice(0, 300),
+			device: await device(),
 			...extra,
 		};
 		try {
