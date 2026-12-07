@@ -36,8 +36,13 @@ foreach ($mg_jobs as $mg_j) {
 	}
 }
 
+// The page's own request to follow progress: it must not use up what the next full page is to show
+$mg_follow = isset($_SERVER["HTTP_X_FOLLOW"]);
+
 render_page($user, $TAB, "list_migrate");
 
-// Flush session messages
-unset($_SESSION["error_msg"]);
-unset($_SESSION["ok_msg"]);
+// Flush session messages, unless the page only follows its own progress: that request shows none
+if (!$mg_follow) {
+	unset($_SESSION["error_msg"]);
+	unset($_SESSION["ok_msg"]);
+}

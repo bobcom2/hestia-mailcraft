@@ -65,12 +65,18 @@
 	const block = (head, body, more = "") => `<section class="block"><header>${head}</header>${more}${body}</section>`;
 
 	/* ---- hover ---- */
+	let tipHtml = "", tipW = 0, tipH = 0;
 	function showTip(html, x, y) {
-		tip.innerHTML = html;
-		tip.hidden = false;
-		const w = tip.offsetWidth, h = tip.offsetHeight;
-		tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - w - 8)) + "px";
-		tip.style.top = Math.max(8, y - h - 12 < 8 ? y + 18 : y - h - 12) + "px";
+		/* the same tip again (the pointer moved inside one bar or dot): only move it */
+		if (tip.hidden || html !== tipHtml) {
+			tip.innerHTML = html;
+			tip.hidden = false;
+			tipHtml = html;
+			tipW = tip.offsetWidth;
+			tipH = tip.offsetHeight;
+		}
+		const left = Math.max(8, Math.min(x + 14, innerWidth - tipW - 8)), top = Math.max(8, y - tipH - 12 < 8 ? y + 18 : y - tipH - 12);
+		tip.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
 	}
 	const hideTip = () => { tip.hidden = true; };
 
@@ -120,15 +126,20 @@
 		});
 		el.innerHTML = svg + "</svg>";
 		const cols = [...el.querySelectorAll(".col")];
+		let lit = -1;
 		const at = (e) => {
 			const box = el.querySelector("svg").getBoundingClientRect();
 			const i = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - box.left) / box.width * W - L) / band)));
-			cols.forEach((c, k) => c.classList.toggle("on", k === i));
+			if (i !== lit) {
+				if (cols[lit]) cols[lit].classList.remove("on");
+				cols[i].classList.add("on");
+				lit = i;
+			}
 			showTip(`<b>${esc(long(labels[i], hourly))}</b>` + series.map((s) => `<span><i style="--c:var(${s[1]})"></i>${esc(s[0])}<em>${num(s[2][i])}</em></span>`).join("")
 				+ (series.length > 1 ? `<span>Total<em>${num(totals[i])}</em></span>` : ""), e.clientX, e.clientY);
 		};
 		el.onpointermove = at;
-		el.onpointerleave = () => { cols.forEach((c) => c.classList.remove("on")); hideTip(); };
+		el.onpointerleave = () => { cols.forEach((c) => c.classList.remove("on")); lit = -1; hideTip(); };
 	}
 	const legend = (series) => `<div class="legend">${series.map((s) => `<span><i style="--c:var(${s[1]})"></i>${esc(s[0])} <b>${num(s[2].reduce((a, b) => a + b, 0))}</b></span>`).join("")}</div>`;
 	const numbers = (labels, series, hourly) => `<details class="numbers"><summary>Show the numbers</summary><div class="scroll"><table><thead><tr><th>${hourly ? "Hour" : "Day"}</th>${series.map((s) => `<th class="num">${esc(s[0])}</th>`).join("")}</tr></thead><tbody>${labels.map((l, i) => `<tr><td>${esc(long(l, hourly))}</td>${series.map((s) => `<td class="num">${num(s[2][i])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
@@ -145,11 +156,11 @@
 		<td class="when">${esc(e.TIME.slice(5))}</td>
 		${withIp ? `<td>${ipLink(e.IP)}<span class="sub">${esc([country(e.COUNTRY), e.NETWORK].filter(Boolean).join(" · ").slice(0, 46))}</span></td>` : ""}
 		<td><span class="kind"><i style="--c:${colour(e.KIND)}"></i>${esc(e.WHAT)}</span>${e.SITE ? `<span class="sub"><a href="#sites/${encodeURIComponent(e.SITE)}">${esc(e.SITE)}</a></span>` : ""}</td>
-		<td class="detail">${esc(e.DETAIL)}</td>
+		<td class="detail">${e.DETAIL ? `<span title="${esc(e.DETAIL)}">${esc(e.DETAIL)}</span>` : ""}</td>
 		<td>${e.BANNED === "yes" ? pill("bad", "ban", "Banned") : ""}</td></tr>`).join("")}</tbody></table></div>`;
 
 	/* ---- the threat map ---- */
-	let landShape = null;
+	let landShape = null, mapSeen = null;
 	const land = () => (landShape = landShape || get("land").catch((e) => { landShape = null; throw e; }));
 	const lead = (p) => (p.DECOYS >= p.CROWDSEC && p.DECOYS >= p.CLOUDFLARE && p.DECOYS ? "decoys" : p.CLOUDFLARE > p.CROWDSEC ? "cloudflare" : "crowdsec");
 	const placeName = (p) => [p.CITY, p.COUNTRY && p.COUNTRY !== "unknown" ? country(p.COUNTRY) : ""].filter(Boolean).join(", ");
@@ -171,7 +182,8 @@
 		el.innerHTML = svg + "</svg>";
 		el.classList.add("radar");
 		const svgEl = el.querySelector("svg");
-		const clear = () => { el.querySelectorAll(".pt.on").forEach((x) => x.classList.remove("on")); hideTip(); };
+		let lit = -1, litTip = "";
+		const clear = () => { el.querySelectorAll(".pt.on").forEach((x) => x.classList.remove("on")); lit = -1; hideTip(); };
 		/* the place under the pointer, by geometry: of the dots near enough, the one whose edge is nearest (a small dot's reach must not hide the big one under it) */
 		const under = (e) => {
 			const ctm = svgEl.getScreenCTM();
@@ -186,14 +198,18 @@
 		};
 		const over = (e) => {
 			const hit = under(e);
+			if (!hit) { if (lit !== -1) clear(); return false; }
+			/* still on the same dot: the tip only follows the pointer */
+			if (hit.i === lit) { showTip(litTip, e.clientX, e.clientY); return true; }
 			el.querySelectorAll(".pt.on").forEach((x) => x.classList.remove("on"));
-			if (!hit) { hideTip(); return false; }
 			const p = m.POINTS[hit.i];
 			el.querySelector(`.pt[data-i="${hit.i}"]`).classList.add("on");
-			showTip(`<b>${esc(placeName(p) || "Unknown place")}</b>`
+			lit = hit.i;
+			litTip = `<b>${esc(placeName(p) || "Unknown place")}</b>`
 				+ `<span>${plural(p.EVENTS, "attack", "attacks")} from ${plural(p.ADDRESSES, "address", "addresses")}${p.BANNED ? `, ${num(p.BANNED)} banned now` : ""}</span>`
 				+ SERIES.filter((x) => p[x[0].toUpperCase()]).map((x) => `<span><i style="--c:var(${x[2]})"></i>${x[1]}<em>${num(p[x[0].toUpperCase()])}</em></span>`).join("")
-				+ (p.NETWORK ? `<span>${esc(p.NETWORK.slice(0, 44))}</span>` : "") + `<span>last ${esc(p.LAST.slice(5))}</span>`, e.clientX, e.clientY);
+				+ (p.NETWORK ? `<span>${esc(p.NETWORK.slice(0, 44))}</span>` : "") + `<span>last ${esc(p.LAST.slice(5))}</span>`;
+			showTip(litTip, e.clientX, e.clientY);
 			return true;
 		};
 		el.onpointermove = (e) => { if (e.pointerType === "mouse") over(e); };
@@ -210,13 +226,17 @@
 			};
 			setTimeout(() => { document.addEventListener("pointerdown", off, true); addEventListener("scroll", off, true); });
 		};
+		/* the moving arcs repaint the map on every frame: they rest while it is scrolled out of view */
+		if (mapSeen) mapSeen.disconnect();
+		mapSeen = "IntersectionObserver" in window ? new IntersectionObserver((seen) => el.classList.toggle("resting", !seen[seen.length - 1].isIntersecting)) : null;
+		if (mapSeen) mapSeen.observe(el);
 	}
 	/* The map as a block: its skeleton at once, the map when its data is there. */
 	const mapBlock = (more) => block(`<h2>Threat map</h2><p>where attacks came from, ${period()}</p>${more ? `<a class="end" href="#sources">Countries and networks</a>` : ""}`, `<div class="map" id="c-map">${wait(true)}</div>`, `<div class="legend" id="map-key"></div>`);
 	async function fillMap(mine) {
 		let m, shape;
 		try { [m, shape] = await Promise.all([get("world"), land()]); } catch (err) {
-			if (mine === state.token && $("#c-map")) $("#c-map").innerHTML = `<p class="error">${esc(err.message || err)}</p>`;
+			if (mine === state.token && $("#c-map")) $("#c-map").innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`;
 			return;
 		}
 		const el = $("#c-map");
@@ -254,7 +274,6 @@
 				? `In ${period()}, <b>${plural(o.NOW.EVENTS, "attack", "attacks")}</b> ${o.NOW.EVENTS === 1 ? "was" : "were"} recorded from <b>${plural(o.NOW.ADDRESSES, "address", "addresses")}</b>${change(o.NOW.EVENTS, o.BEFORE.EVENTS)}. <b>${plural(o.BANS, "ban stands", "bans stand")}</b> right now, and ${on} of ${o.SWITCHES.length} traps are on.`
 				: `Nothing was recorded in ${period()}. <b>${plural(o.BANS, "ban stands", "bans stand")}</b> right now, and ${on} of ${o.SWITCHES.length} traps are on.`;
 			const reasons = Object.entries(o.BAN_REASONS);
-			main.insertAdjacentHTML("beforeend", "");
 			main.querySelector(".grid").outerHTML = `
 				<div class="grid">${block(`<h2>Activity</h2><p>${hourly ? "per hour" : "per day"}</p><a class="end" href="#time">More over time</a>`, `<div class="chart" id="c-activity"></div>${numbers(t.LABELS, series, hourly)}`, legend(series))}</div>
 				<div class="grid">${mapBlock(true)}</div>
@@ -271,26 +290,30 @@
 		},
 
 		async time() {
+			const mine = state.token;
 			main.innerHTML = `<div class="grid">${block("<h2>Attacks</h2>", wait(true))}</div>`;
 			const t = await get("timeline");
+			if (mine !== state.token) return;
 			const hourly = t.BUCKET === "hour", series = grouped(t), bans = [["Bans made", "--s-bans", t.BANS]];
 			const total = series.reduce((a, s) => a + s[2].reduce((x, y) => x + y, 0), 0);
 			if (!total && !t.BANS.some(Boolean)) {
 				main.innerHTML = `<p class="empty"><b>Nothing in ${period()}.</b>Pick a longer period above. The history keeps 400 days.</p>`;
 				return;
 			}
-			const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], peak = Math.max(1, ...t.WEEK.flat());
+			const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], fullDays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], peak = Math.max(1, ...t.WEEK.flat());
 			const step = (v) => (v ? Math.max(1, Math.ceil((v / peak) * 6)) : 0);
-			let heat = `<div class="heat"><span></span>${[...Array(24)].map((_, h) => `<span class="hour">${h % 3 ? "" : h}</span>`).join("")}`;
+			let heat = `<div class="heat" role="img" aria-label="Attacks by day of the week and hour of the day; the numbers are in the table below"><span></span>${[...Array(24)].map((_, h) => `<span class="hour">${h % 3 ? "" : h}</span>`).join("")}`;
 			t.WEEK.forEach((row, d) => { heat += `<span class="day">${days[d]}</span>` + row.map((v, h) => `<span class="cell" data-tip="${days[d]} ${h}:00, ${plural(v, "attack", "attacks")}" style="background:var(--heat-${step(v)})"></span>`).join(""); });
 			heat += `</div><div class="heatkey">fewer ${[0, 1, 2, 3, 4, 5, 6].map((s) => `<i style="background:var(--heat-${s})"></i>`).join("")} more · busiest hour: ${num(peak)}</div>`;
+			/* the colours as figures, for whoever cannot hover or tell the shades apart */
+			const heatNumbers = `<details class="numbers"><summary>Show the numbers</summary><div class="scroll"><table><thead><tr><th scope="col">Day</th>${[...Array(24)].map((_, h) => `<th class="num" scope="col">${h}:00</th>`).join("")}</tr></thead><tbody>${t.WEEK.map((row, d) => `<tr><th scope="row">${fullDays[d]}</th>${row.map((v) => `<td class="num">${num(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
 			const traps = Object.entries(t.SERIES).filter(([k]) => DECOYS.includes(k)).map(([k, v]) => [t.KINDS[k], v.reduce((a, b) => a + b, 0)]).filter((r) => r[1]).sort((a, b) => b[1] - a[1]);
 			const services = Object.entries(t.SERVICES).map(([k, v]) => [{ ssh: "SSH logins", http: "Websites", mail: "Mail", bind9: "DNS" }[k] || k, v]);
 			main.innerHTML = `
 				<div class="grid">${block(`<h2>Attacks</h2><p>${hourly ? "per hour" : "per day"}, ${period()}</p>`, `<div class="chart" id="c-a"></div>${numbers(t.LABELS, series, hourly)}`, legend(series))}</div>
 				<div class="grid">${block(`<h2>Bans made</h2><p>${hourly ? "per hour" : "per day"}: by CrowdSec, the traps and the repeat-offender rule</p>`, `<div class="chart" id="c-b"></div>${numbers(t.LABELS, bans, hourly)}`)}</div>
 				<div class="grid half">
-					${block(`<h2>When in the week</h2><p>server time</p>`, `<div class="body" id="heat">${heat}</div>`)}
+					${block(`<h2>When in the week</h2><p>server time</p>`, `<div class="body" id="heat">${heat}</div>${heatNumbers}`)}
 					<div class="grid" style="margin-top:0;align-content:start">
 						${block(`<h2>What CrowdSec caught</h2><p>alerts by service</p>`, `<div class="body flush">${rank(services, "--s-crowdsec", "<b>No alerts.</b>CrowdSec raised none in this period.")}</div>`)}
 						${block(`<h2>What the traps caught</h2>`, `<div class="body flush">${rank(traps, "--s-decoys", `<b>Nothing yet.</b>The traps caught nothing in ${period()}. Their switches are under <a href="#traps">Traps</a>.`)}</div>`)}
@@ -315,7 +338,7 @@
 				const max = r.CROWDSEC + r.CLOUDFLARE + r.DECOYS || 1;
 				const part = (v, k) => (v ? `<i style="--c:var(${k});width:${(v / max) * 100}%"></i>` : "");
 				return `<tr><td>${name(r.NAME)}</td><td class="num">${num(r.EVENTS)}</td><td class="num">${num(r.ADDRESSES)}</td><td class="num">${num(r.BANNED)}</td>
-					<td><span class="split" data-tip="CrowdSec ${num(r.CROWDSEC)} · Cloudflare ${num(r.CLOUDFLARE)} · traps ${num(r.DECOYS)}">${part(r.CROWDSEC, "--s-crowdsec")}${part(r.CLOUDFLARE, "--s-cloudflare")}${part(r.DECOYS, "--s-decoys")}</span></td></tr>`;
+					<td><span class="split" aria-hidden="true" data-tip="CrowdSec ${num(r.CROWDSEC)} · Cloudflare ${num(r.CLOUDFLARE)} · traps ${num(r.DECOYS)}">${part(r.CROWDSEC, "--s-crowdsec")}${part(r.CLOUDFLARE, "--s-cloudflare")}${part(r.DECOYS, "--s-decoys")}</span><span class="sr">CrowdSec ${num(r.CROWDSEC)}, Cloudflare ${num(r.CLOUDFLARE)}, traps ${num(r.DECOYS)}</span></td></tr>`;
 			}).join("")}</tbody></table></div>`;
 			const key = `<div class="legend" style="padding-bottom:8px">${SERIES.map((s) => `<span><i style="--c:var(${s[2]})"></i>${s[1]}</span>`).join("")}</div>`;
 			main.innerHTML = `<p class="lede">In ${period()}, attacks came from <b>${plural(g.ADDRESSES, "address", "addresses")}</b> in <b>${plural(g.COUNTRY_COUNT, "country", "countries")}</b> and <b>${plural(g.NETWORK_COUNT, "network", "networks")}</b>. A country says where an address is registered, not who is behind it.</p>
@@ -330,8 +353,10 @@
 		},
 
 		async sites(arg) {
+			const mine = state.token;
 			main.innerHTML = block("<h2>Websites</h2>", wait());
 			const list = await get("sites");
+			if (mine !== state.token) return;
 			const domain = arg && list.includes(arg) ? arg : "";
 			const pick = `<div class="field"><label class="sr" for="site">Website</label><select id="site" class="btn"><option value="">Pick a website…</option>${list.map((d) => `<option${d === domain ? " selected" : ""}>${esc(d)}</option>`).join("")}</select></div>`;
 			if (!domain) {
@@ -339,10 +364,11 @@
 			} else {
 				main.innerHTML = `${pick}<div class="grid">${block(`<h2>${esc(domain)}</h2>`, wait(true))}</div>`;
 			}
-			const bind = () => { $("#site").onchange = (e) => { location.hash = e.target.value ? "#sites/" + encodeURIComponent(e.target.value) : "#sites"; }; };
+			const bind = () => { $("#site").onchange = (e) => { refocus = "#site"; location.hash = e.target.value ? "#sites/" + encodeURIComponent(e.target.value) : "#sites"; }; };
 			bind();
 			if (!domain) return;
 			const s = await get("site", domain);
+			if (mine !== state.token) return;
 			const labels = Object.keys(s.PER_DAY), per = [["Attacks", "--s-crowdsec", Object.values(s.PER_DAY)]];
 			const lede = s.EVENTS
 				? `In ${period()}, <b>${plural(s.EVENTS, "attack", "attacks")}</b> from <b>${plural(s.ADDRESSES, "address", "addresses")}</b> ${s.EVENTS === 1 ? "was" : "were"} aimed at <b>${esc(domain)}</b>.`
@@ -360,6 +386,7 @@
 		},
 
 		async address(arg) {
+			const mine = state.token;
 			const form = `<form class="field" id="find"><label class="sr" for="find-ip">Address</label><input id="find-ip" value="${esc(arg || "")}" placeholder="203.0.113.9" autocomplete="off" spellcheck="false"><button class="btn primary">Look up</button></form>`;
 			if (!arg) {
 				main.innerHTML = `<p class="lede">Type an address to see everything the server knows about it: where it is from, every attack recorded, every trap it touched, and its bans.</p><div style="margin-top:16px">${form}</div>`;
@@ -370,6 +397,7 @@
 			bind();
 			if (!arg) { $("#find-ip").focus(); return; }
 			const a = await get("address", arg);
+			if (mine !== state.token) return;
 			const day = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 			const marks = (a.BANNED === "yes" ? pill("bad", "ban", "Banned") : pill("off", "off", "Not banned")) + (a.OURS === "yes" ? " " + pill("good", "ok", "One of yours") : "");
 			const facts = [["Country", country(a.COUNTRY)], ["Network", a.NETWORK || "Unknown"], ["Range", a.RANGE || "Unknown"], ["Attacks recorded", num(a.EVENTS)], ["First seen", day(a.FIRST)], ["Last seen", day(a.LAST)]];
@@ -402,13 +430,15 @@
 				if (b.dataset.act === "ban") ok = await act({ action: "ban", ip: a.IP, for: $("#for").value });
 				else if (b.dataset.act === "lift") ok = await act({ action: "lift", ip: a.IP });
 				else ok = (a.BANNED !== "yes" || (await act({ action: "lift", ip: a.IP }))) && (await act({ action: "allow", ip: a.IP }));
-				if (ok) route(); else b.disabled = false;
+				if (ok) { refocus = "#doing .btn"; route(); } else b.disabled = false;
 			};
 		},
 
 		async traps() {
+			const mine = state.token;
 			main.innerHTML = block("<h2>Traps</h2>", wait());
 			const [o, t] = await Promise.all([get("overview"), get("timeline")]);
+			if (mine !== state.token) return;
 			const caught = { ssh: "ssh-decoy", web: "web-decoy", bait: "bait", tripwire: "tripwire", panel: "panel-decoy", mail: "mail-trap" };
 			const what = {
 				repeat: "Bans an address CrowdSec catches on 3 separate occasions in 90 days for 30 days, and for good when it is caught again after that.",
@@ -439,6 +469,7 @@
 				b.disabled = true;
 				b.textContent = b.dataset.to === "on" ? "Turning on…" : "Turning off…";
 				await act({ action: "switch", key: b.dataset.key, to: b.dataset.to });
+				refocus = `#traps [data-key="${b.dataset.key}"]`;
 				route();
 			};
 		},
@@ -447,7 +478,9 @@
 	/* ---- frame ---- */
 	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", sites: "Websites", address: "Look up an address", traps: "Traps" };
 	let redraw = null;
-	async function route() {
+	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
+	let refocus = "";
+	async function route(e) {
 		const [name, ...rest] = (location.hash.slice(1) || "overview").split("/");
 		const view = views[name] ? name : "overview", arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
@@ -456,13 +489,29 @@
 		title.textContent = TITLES[view];
 		document.title = `${TITLES[view]} · ${document.body.dataset.name || "Security"} · ${document.body.dataset.host}`;
 		document.querySelectorAll(".nav a").forEach((a) => (a.dataset.view === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+		/* narrow screens: the sections scroll sideways, keep the current one in sight */
+		const strip = $(".nav"), cur = $('.nav a[aria-current="page"]');
+		if (cur && strip.scrollWidth > strip.clientWidth) {
+			const s = strip.getBoundingClientRect(), c = cur.getBoundingClientRect();
+			strip.scrollLeft += c.left - s.left - (s.width - c.width) / 2;
+		}
 		document.querySelector(".range").style.visibility = view === "address" ? "hidden" : "";
 		$("#lookup").hidden = view === "address";
+		const back = refocus;
+		refocus = "";
+		main.setAttribute("aria-busy", "true");
+		/* another view was opened: reading and tabbing go on from its top */
+		if (e && !back) main.focus({ preventScroll: true });
 		try {
 			await views[view](arg);
 		} catch (err) {
-			if (mine === state.token) main.innerHTML = `<p class="error">${esc(err.message || err)}</p>`;
+			if (mine === state.token) main.innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`;
 		}
+		if (mine !== state.token) return;
+		main.removeAttribute("aria-busy");
+		/* drawing the view again removed the control that was used: give the focus to the one in its place, unless it has moved on */
+		const now = document.activeElement;
+		if (back && (!now || now === document.body || main.contains(now))) ($(back) || main).focus({ preventScroll: true });
 	}
 	function ranges() {
 		document.querySelectorAll(".range button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.days === state.days)));
@@ -485,6 +534,12 @@
 		document.documentElement.dataset.theme = dark ? "light" : "dark";
 		try { localStorage.setItem("hcpSecTheme", document.documentElement.dataset.theme); } catch (err) { /* private mode */ }
 	};
+	/* no choice saved: keep following the system when it changes between light and dark */
+	matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+		let saved = null;
+		try { saved = localStorage.getItem("hcpSecTheme"); } catch (err) { /* private mode */ }
+		if (saved !== "light" && saved !== "dark") document.documentElement.dataset.theme = e.matches ? "dark" : "light";
+	});
 	let resizing;
 	addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => redraw && redraw(), 120); });
 	addEventListener("hashchange", route);

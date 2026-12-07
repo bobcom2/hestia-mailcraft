@@ -7,7 +7,7 @@
 		<!-- HestiaCP kit placeholder: the page reloads itself once this marker is gone -->
 		<meta name="hestia-placeholder" content="1" />
 		<meta name="color-scheme" content="dark light" />
-		<title>Be right back · %domain%</title>
+		<title>Not ready yet · %domain%</title>
 		<style>
 			:root {
 				--bg: #0b0d17;
@@ -19,6 +19,7 @@
 				--b: #00d4ff;
 				--c: #ff4fa3;
 				--ok: #3ddc97;
+				--warn: #ffb547;
 			}
 			@media (prefers-color-scheme: light) {
 				:root {
@@ -27,6 +28,9 @@
 					--line: rgba(20, 24, 60, 0.1);
 					--text: #14183c;
 					--muted: #5b6185;
+					/* Darker status colours: the bright ones fade out on a white card */
+					--ok: #12875a;
+					--warn: #b86e00;
 				}
 			}
 			* {
@@ -34,10 +38,15 @@
 			}
 			html,
 			body {
-				height: 100%;
 				margin: 0;
 			}
+			html {
+				height: 100%;
+			}
+			/* At least as tall as the window, so the card is centred when it fits and the page
+			   scrolls when it does not (short screens, zoom, large text). */
 			body {
+				min-height: 100%;
 				display: grid;
 				place-items: center;
 				padding: 24px;
@@ -46,10 +55,10 @@
 				font-family:
 					ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
 					Arial, sans-serif;
-				overflow: hidden;
 			}
 
-			/* Drifting colour glows behind everything */
+			/* Colour glows behind everything. They drift out and back once and then rest: the card
+			   blurs what is behind it, and a page left open should not redo that on every frame. */
 			.glow {
 				position: fixed;
 				width: 46vmax;
@@ -57,7 +66,7 @@
 				border-radius: 50%;
 				filter: blur(90px);
 				opacity: 0.35;
-				animation: drift 18s ease-in-out infinite alternate;
+				animation: drift 18s ease-in-out 2 alternate;
 				pointer-events: none;
 			}
 			.glow.a {
@@ -123,7 +132,7 @@
 				width: 8px;
 				height: 8px;
 				border-radius: 50%;
-				background: #ffb547;
+				background: var(--warn);
 				transition: background-color 0.3s ease-out;
 			}
 			.ready .dot {
@@ -202,6 +211,11 @@
 				font-size: 0.82rem;
 				color: var(--muted);
 			}
+			/* A long domain name breaks onto more lines instead of running out of the card */
+			.foot span {
+				min-width: 0;
+				overflow-wrap: anywhere;
+			}
 			.foot b {
 				color: var(--text);
 				font-weight: 600;
@@ -215,6 +229,19 @@
 				}
 			}
 		</style>
+		<!-- Without scripts nothing checks or reloads: hide the parts that say so -->
+		<noscript>
+			<style>
+				.needs-js {
+					display: none;
+				}
+				/* The bar keeps its place so the gap above the footer stays */
+				.bar.needs-js {
+					display: block;
+					visibility: hidden;
+				}
+			</style>
+		</noscript>
 	</head>
 	<body>
 		<div class="glow a"></div>
@@ -222,14 +249,14 @@
 		<div class="glow c"></div>
 
 		<main class="card">
-			<span class="status" id="status"><span class="dot"></span><span id="state">Maintenance in progress</span></span>
+			<span class="status" id="status" role="status"><span class="dot"></span><span id="state">Maintenance in progress</span></span>
 
 			<div class="gears" aria-hidden="true">
 				<svg width="0" height="0" style="position: absolute">
 					<defs>
 						<linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-							<stop offset="0" stop-color="#7c5cff" />
-							<stop offset="1" stop-color="#00d4ff" />
+							<stop offset="0" style="stop-color: var(--a)" />
+							<stop offset="1" style="stop-color: var(--b)" />
 						</linearGradient>
 					</defs>
 				</svg>
@@ -247,14 +274,14 @@
 				</svg>
 			</div>
 
-			<h1>We'll be right back.</h1>
-			<p>This site is getting some work done behind the scenes. It won't be long, and this page reloads by itself as soon as it's ready.</p>
+			<h1>This site isn't ready yet.</h1>
+			<p>This site is getting some work done behind the scenes. <span class="needs-js">This page reloads by itself once the site is up.</span><noscript>Refresh this page later to see the site.</noscript></p>
 
-			<div class="bar" aria-hidden="true"><span id="fill"></span></div>
+			<div class="bar needs-js" aria-hidden="true"><span id="fill"></span></div>
 
 			<div class="foot">
 				<span><b>%domain%</b></span>
-				<span id="checked">Checking for updates…</span>
+				<span id="checked"></span>
 			</div>
 		</main>
 
@@ -263,6 +290,8 @@
 			// longer this placeholder, the site is back: reload into it.
 			(function () {
 				var wait = 10,
+					missed = false,
+					barNote = "next check when the bar is full",
 					checked = document.getElementById("checked"),
 					fill = document.getElementById("fill");
 				// The bar runs from empty to full over the wait before the next look (a slow, steady
@@ -274,6 +303,24 @@
 					fill.style.transition = "transform " + seconds + "s linear";
 					fill.style.transform = "scaleX(1)";
 				}
+				// A tab nobody is looking at does not need to keep asking: note the missed look and
+				// make it when the tab is shown again.
+				function later() {
+					countdown(wait);
+					setTimeout(function () {
+						if (document.hidden) {
+							missed = true;
+							return;
+						}
+						check();
+					}, wait * 1000);
+				}
+				document.addEventListener("visibilitychange", function () {
+					if (!document.hidden && missed) {
+						missed = false;
+						check();
+					}
+				});
 				function check() {
 					fetch(location.href, { cache: "no-store", credentials: "same-origin" })
 						.then(function (r) {
@@ -286,23 +333,23 @@
 								checked.textContent = "Loading…";
 								fill.style.transition = "transform 0.3s ease-out";
 								fill.style.transform = "scaleX(1)";
+								// Long enough for a screen reader to start saying "Back online"
 								setTimeout(function () {
 									location.reload();
-								}, 600);
+								}, 1500);
 								return;
 							}
-							checked.textContent = "Last checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+							checked.textContent = "Last checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + " · " + barNote;
 							wait = Math.min(wait * 1.5, 120);
-							countdown(wait);
-							setTimeout(check, wait * 1000);
+							later();
 						})
 						.catch(function () {
-							countdown(wait);
-							setTimeout(check, wait * 1000);
+							later();
 						});
 				}
-				countdown(wait);
-				setTimeout(check, wait * 1000);
+				// Said from here, not in the markup, so it is only shown when the checking really runs.
+				checked.textContent = "Checking for updates · " + barNote;
+				later();
 			})();
 		</script>
 	</body>

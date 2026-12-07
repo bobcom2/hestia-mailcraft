@@ -505,32 +505,41 @@ def esc(text):
 def html_email(title, tone, lead, rows, message):
     """The email as an email-safe HTML page (tables and inline styles), in the alerts' design."""
     font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
-    head = {'plan': '#0f172a', 'now': '#b45309', 'done': '#16a34a', 'off': '#475569'}[tone]
-    out = [f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta name="color-scheme" content="light"><title>{esc(title)}</title></head>
-<body style="margin:0;padding:0;background:#f1f5f9;font-family:{font};color:#0f172a">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9"><tr><td align="center" style="padding:24px 12px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
+    # the header's colour and its small line (tinted from it, readable on it: 6:1 and more)
+    head, small = {'plan': ('#0f172a', '#cbd5e1'), 'now': ('#92400e', '#fef3c7'),
+                   'done': ('#166534', '#dcfce7'), 'off': ('#475569', '#e2e8f0')}[tone]
+    # mail apps that follow a dark setting get these in place of the inline (light) colours
+    dark = ('@media (prefers-color-scheme: dark){'
+            '.m-page{background:#0b1120!important}.m-card{background:#1e293b!important;border-color:#334155!important}'
+            '.m-text{color:#cbd5e1!important}.m-facts{background:#0f172a!important;border-color:#334155!important}'
+            '.m-label{color:#94a3b8!important}.m-value{color:#f1f5f9!important}'
+            '.m-foot{color:#94a3b8!important;border-top-color:#334155!important}}')
+    out = [f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>{esc(title)}</title>
+<style>{dark}</style></head>
+<body class="m-page" style="margin:0;padding:0;background:#f1f5f9;font-family:{font};color:#0f172a">
+<table class="m-page" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9"><tr><td align="center" style="padding:24px 12px">
+<table class="m-card" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
 <tr><td style="background:{head};padding:22px 28px">
-<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#e2e8f0">{esc(HOST)}</div>
-<div style="font-size:22px;font-weight:600;color:#ffffff;margin-top:4px">{esc(title)}</div>
+<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:{small}">{esc(HOST)}</div>
+<h1 style="margin:4px 0 0;font-size:22px;line-height:1.25;font-weight:600;color:#ffffff">{esc(title)}</h1>
 </td></tr>
-<tr><td style="padding:20px 28px 6px;font-size:15px;line-height:1.55;color:#334155">{esc(lead)}</td></tr>''']
+<tr><td class="m-text" style="padding:20px 28px 6px;font-size:15px;line-height:1.55;color:#334155">{esc(lead)}</td></tr>''']
     if rows:
-        out.append('<tr><td style="padding:8px 28px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        out.append('<tr><td style="padding:8px 28px"><table class="m-facts" role="presentation" width="100%" cellpadding="0" cellspacing="0" '
                    'style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">')
         for label, value in rows:
-            out.append(f'<tr><td style="padding:10px 16px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;'
+            out.append(f'<tr><td class="m-label" style="padding:10px 16px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;'
                        f'color:#64748b;width:120px;vertical-align:top">{esc(label)}</td>'
-                       f'<td style="padding:10px 16px;font-size:14px;color:#0f172a;line-height:1.45">{esc(value)}</td></tr>')
+                       f'<td class="m-value" style="padding:10px 16px;font-size:14px;color:#0f172a;line-height:1.45">{esc(value)}</td></tr>')
         out.append('</table></td></tr>')
     if message:
-        out.append(f'<tr><td style="padding:14px 28px 4px;font-size:14px;line-height:1.6;color:#334155">'
+        out.append(f'<tr><td class="m-text" style="padding:14px 28px 4px;font-size:14px;line-height:1.6;color:#334155">'
                    f'{esc(message).replace(chr(10), "<br>")}</td></tr>')
     out.append(f'''<tr><td style="padding:22px 28px 8px">
-<a href="{esc(panel_url())}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px">Open the control panel</a>
+<a href="{esc(panel_url())}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;line-height:16px;font-weight:600;padding:14px 20px;border-radius:8px">Open the control panel</a>
 </td></tr>
-<tr><td style="padding:14px 28px 24px;font-size:12px;line-height:1.5;color:#94a3b8;border-top:1px solid #f1f5f9">
+<tr><td class="m-foot" style="padding:14px 28px 24px;font-size:12px;line-height:1.5;color:#64748b;border-top:1px solid #f1f5f9">
 You get this because you have an account on {esc(HOST)}. Notices about planned work go to every account holder.</td></tr>
 </table></td></tr></table></body></html>''')
     return ''.join(out)

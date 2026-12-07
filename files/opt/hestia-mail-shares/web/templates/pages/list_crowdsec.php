@@ -1,5 +1,14 @@
+<?php
+// The dark theme needs lighter status and secondary text colours than the light ones
+$cs_dark = (!empty($_SESSION["userTheme"]) ? $_SESSION["userTheme"] : $_SESSION["THEME"] ?? "") === "dark";
+?>
 <style>
 	/* Security page: summary cards, collapsible forms, table filters and domain cards */
+	/* Text colours readable on the page and on cards (the panel's icon and alert colours are too pale for text) */
+	:root { --cs-dim: #6a6a6a; --cs-bad: #c02b2c; --cs-good: #1b7a2b; --cs-warn: #8a5a00; }
+	<?php if ($cs_dark) { ?>
+	:root { --cs-dim: #b4b4b4; --cs-bad: #ff9d9d; --cs-good: #37cf39; --cs-warn: #ffc043; }
+	<?php } ?>
 	.cs-cards { padding-left: 20px; padding-right: 20px; }
 	.cs-stat { display: block; text-decoration: none; transition: border-color 0.15s; }
 	.cs-stat:hover, .cs-stat:focus-visible { border-color: var(--color-text-link); }
@@ -7,9 +16,9 @@
 	.cs-stat .card-content { text-align: left; padding: 14px 16px; }
 	.cs-stat-label { font-size: 0.8rem; font-weight: 600; text-transform: uppercase; }
 	.cs-stat-value { font-size: 1.7rem; font-weight: 700; line-height: 1.3; margin-top: 4px; }
-	.cs-stat-value.is-bad { color: var(--alert-danger-color); }
-	.cs-stat-value.is-good { color: var(--icon-color-green); }
-	.cs-stat-note { font-size: 0.75rem; opacity: 0.8; min-height: 1.2em; }
+	.cs-stat-value.is-bad { color: var(--cs-bad); }
+	.cs-stat-value.is-good { color: var(--cs-good); }
+	.cs-stat-note { font-size: 0.75rem; color: var(--cs-dim); min-height: 1.2em; }
 	.cs-block { padding-left: 20px; padding-right: 20px; }
 	.cs-details > summary { list-style: none; }
 	.cs-details > summary::-webkit-details-marker { display: none; }
@@ -20,8 +29,8 @@
 	.cs-form-row { display: grid; gap: 12px 14px; }
 	.cs-form-row > div { min-width: 0; }
 	.cs-form-row .form-control, .cs-form-row .form-select { width: 100%; box-sizing: border-box; }
-	/* The submit button, as tall as the inputs beside it (set by the script below) */
-	.cs-form-row .button[type="submit"] { width: 100%; justify-content: center; box-sizing: border-box; }
+	/* The submit button, as tall as the panel's inputs beside it (16px text at 1.5 lines, 8px padding, 1px border) */
+	.cs-form-row .button[type="submit"] { width: 100%; height: calc(16px * 1.5 + 18px); padding-top: 0; padding-bottom: 0; justify-content: center; box-sizing: border-box; }
 	.cs-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 	.cs-filter[hidden] { display: none; }
 	.cs-filter .form-control { max-width: 320px; }
@@ -32,53 +41,57 @@
 	.cs-domain-name { font-size: 1rem; font-weight: 600; word-break: break-all; }
 	.cs-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 	.cs-pill { display: inline-block; padding: 1px 10px; border-radius: 10px; border: 1px solid rgb(128 128 128 / 40%); font-size: 0.75rem; font-weight: 600; text-decoration: none; }
-	.cs-pill.is-bad { color: var(--alert-danger-color); border-color: currentcolor; }
+	.cs-pill.is-bad { color: var(--cs-bad); border-color: currentcolor; }
 	.cs-lists { display: grid; gap: 15px; margin-bottom: 12px; }
 	.cs-list-title { font-size: 0.8rem; font-weight: 600; text-transform: uppercase; margin-bottom: 6px; }
 	.cs-rule { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid rgb(128 128 128 / 25%); font-size: 0.85rem; }
 	.cs-rule-main { flex: 1; min-width: 0; word-break: break-all; }
-	.cs-rule-meta { display: block; font-size: 0.75rem; opacity: 0.75; }
-	.cs-empty { font-size: 0.85rem; opacity: 0.75; }
+	.cs-rule-meta { display: block; font-size: 0.75rem; color: var(--cs-dim); }
+	/* Delete a rule: a full-size touch target that leaves the row as tall as it was */
+	.cs-rule-del { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 44px; min-height: 44px; margin: -6px -12px -6px 0; }
+	.cs-empty { font-size: 0.85rem; color: var(--cs-dim); }
 	/* Alerts: one two-line row per alert */
 	.cs-alerts { display: grid; gap: 8px; }
-	.cs-alert { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 12px 16px; border: 1px solid rgb(128 128 128 / 25%); border-radius: 6px; background: var(--units-table-row-background, transparent); }
+	.cs-alert { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 12px 16px; border: 1px solid rgb(128 128 128 / 25%); border-radius: 6px; }
 	.cs-alert:hover { border-color: rgb(128 128 128 / 50%); }
-	.cs-alert-title { grid-column: 2; grid-row: 1; }
+	.cs-alert-title { grid-column: 2; grid-row: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 	.cs-alert-meta { grid-column: 2; grid-row: 2; }
 	.cs-alert-side { grid-column: 2; grid-row: 3; }
 	.cs-alert-icon { grid-column: 1; grid-row: 1 / span 2; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgb(128 128 128 / 15%); font-size: 1rem; }
-	.cs-alert-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 	.cs-alert-name { font-weight: 600; }
-	.cs-alert-scenario { font-size: 0.75rem; opacity: 0.6; overflow-wrap: anywhere; }
+	.cs-alert-scenario { font-size: 0.75rem; color: var(--cs-dim); overflow-wrap: anywhere; }
 	.cs-alert-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 0.8rem; min-width: 0; }
-	.cs-alert-meta > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+	/* An item longer than the row wraps inside it (a long sentence, an IPv6 address) */
+	.cs-alert-meta > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+	.cs-alert-meta > .is-warn { color: var(--cs-warn); }
+	.cs-alert-meta > .is-bad { color: var(--cs-bad); }
 	.cs-alert-ip { font-weight: 700; font-size: 0.85rem; }
-	.cs-alert-as { opacity: 0.65; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
-	.cs-alert-side { display: flex; align-items: center; gap: 10px; }
+	.cs-alert-as { color: var(--cs-dim); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.cs-alert-side { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 	.cs-status { display: inline-block; padding: 1px 10px; border-radius: 10px; font-size: 0.75rem; font-weight: 600; border: 1px solid rgb(128 128 128 / 40%); white-space: nowrap; }
-	.cs-status.is-banned { color: var(--alert-danger-color); border-color: currentcolor; }
-	.cs-status.is-open { opacity: 0.7; }
-	.cs-status.is-ok { color: var(--icon-color-green); border-color: currentcolor; }
-	.cs-alert .button { padding: 2px 10px; min-height: 0; font-size: 0.75rem; }
+	.cs-status.is-banned { color: var(--cs-bad); border-color: currentcolor; }
+	.cs-status.is-open { color: var(--cs-dim); }
+	.cs-status.is-ok { color: var(--cs-good); border-color: currentcolor; }
+	.cs-alert .button { padding: 2px 10px; min-width: 0; min-height: 0; font-size: 0.75rem; }
 	.cs-left { font-variant-numeric: tabular-nums; white-space: nowrap; }
-	.cs-catalog-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); max-height: 520px; overflow-y: auto; padding: 2px; }
-	.cs-coll { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid rgb(128 128 128 / 30%); border-radius: 6px; cursor: pointer; margin: 0; }
+	.cs-catalog-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); max-height: 520px; overflow-y: auto; padding: 2px; }
+	.cs-coll { position: relative; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid rgb(128 128 128 / 30%); border-radius: 6px; cursor: pointer; margin: 0; }
 	.cs-coll[hidden] { display: none; }
 	.cs-coll:hover { border-color: rgb(128 128 128 / 60%); }
 	.cs-coll:has(input:checked) { border-color: var(--color-text-link); }
 	/* Hestia draws checkboxes absolutely positioned (for .form-check): keep them inside the card, so they scroll with it */
-	.cs-coll { position: relative; }
 	.cs-coll input.form-check-input { position: static; margin: 3px 0 0 0; flex: none; }
 	.cs-coll-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 	.cs-coll-name { font-weight: 600; overflow-wrap: anywhere; }
-	.cs-coll-desc { font-size: 0.8rem; opacity: 0.8; }
+	.cs-coll-desc { font-size: 0.8rem; color: var(--cs-dim); }
 	.cs-coll-why { font-size: 0.75rem; font-weight: 600; }
 	.cs-catalog-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgb(128 128 128 / 25%); font-size: 0.85rem; }
-	.cs-left.is-expired { opacity: 0.55; }
+	.cs-left.is-expired { color: var(--cs-dim); }
 	.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 	.cs-chip { padding: 3px 12px; border-radius: 14px; border: 1px solid rgb(128 128 128 / 40%); background: transparent; color: inherit; font: inherit; font-size: 0.8rem; cursor: pointer; }
 	.cs-chip.is-active { border-color: var(--color-text-link); color: var(--color-text-link); font-weight: 600; }
-	.cs-chip-count { opacity: 0.7; margin-left: 4px; }
+	.cs-chip-count { color: var(--cs-dim); margin-left: 4px; }
+	.cs-chip.is-active .cs-chip-count { color: inherit; }
 	@media (min-width: 768px) {
 		.cs-form-row { grid-template-columns: 2fr 1fr 2fr auto; align-items: end; }
 		.cs-form-row .button[type="submit"] { width: auto; min-width: 110px; }
@@ -104,9 +117,12 @@
 	.cs-map-hit { fill: none; stroke: var(--k); stroke-width: 0.15; transform-box: fill-box; transform-origin: center; }
 	.cs-map-dot { fill: var(--k); fill-opacity: 0.7; stroke: var(--k); stroke-width: 0.6; cursor: pointer; outline: none; }
 	.cs-map-dot:hover, .cs-map-dot:focus, .cs-map-dot.is-on { fill-opacity: 1; stroke: #fff; stroke-width: 1.2; }
+	.cs-map-dot:focus-visible { stroke-width: 2; outline: 2px solid #5ee7ff; outline-offset: 2px; }
 	.cs-map[data-range="24h"] .cs-map-trail:not(.is-24h), .cs-map[data-range="24h"] .cs-map-dot:not(.is-24h) { display: none; }
 	.cs-map-server-dot { fill: #e9fbff; }
-	.cs-map-server-ring { fill: none; stroke: #5ee7ff; stroke-width: 1; transform-box: fill-box; transform-origin: center; animation: cs-map-ring 2.4s ease-out infinite; }
+	/* The ring stands still until the script starts the motion (it does not for reduced motion, or when paused) */
+	.cs-map-server-ring { fill: none; stroke: #5ee7ff; stroke-width: 1; transform-box: fill-box; transform-origin: center; opacity: 0.5; transform: scale(2); }
+	.cs-map.is-playing .cs-map-server-ring { animation: cs-map-ring 2.4s ease-out infinite; }
 	@keyframes cs-map-ring { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(3.2); opacity: 0; } }
 	.cs-map-legend { position: absolute; left: 14px; top: 14px; padding: 10px 12px; border: 1px solid #17404b; border-radius: 6px; background: rgb(6 14 18 / 78%); min-width: 150px; }
 	.cs-map-legend-title { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #5ee7ff; margin-bottom: 6px; }
@@ -116,7 +132,12 @@
 	.cs-map-swatch { width: 9px; height: 9px; border-radius: 50%; background: var(--k); box-shadow: 0 0 6px var(--k); flex: none; }
 	.cs-map-swatch.is-server { background: #e9fbff; box-shadow: 0 0 0 2px #0b1c23, 0 0 0 3px #5ee7ff; }
 	.cs-map-top { position: absolute; right: 14px; top: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-	.cs-map-range { display: inline-flex; border: 1px solid #17404b; border-radius: 6px; overflow: hidden; background: rgb(6 14 18 / 78%); }
+	.cs-map-controls { display: flex; gap: 8px; }
+	.cs-map-pause { border: 1px solid #2a8696; border-radius: 6px; background: rgb(6 14 18 / 78%); color: #8fb4bd; font: inherit; font-size: 0.75rem; padding: 4px 10px; min-width: 32px; cursor: pointer; }
+	.cs-map-pause[hidden] { display: none; }
+	.cs-map-pause:hover { color: #e9fbff; }
+	.cs-map-pause:focus-visible { outline: 2px solid #5ee7ff; outline-offset: 2px; }
+	.cs-map-range { display: inline-flex; border: 1px solid #2a8696; border-radius: 6px; overflow: hidden; background: rgb(6 14 18 / 78%); }
 	.cs-map-range button { border: 0; background: transparent; color: #8fb4bd; font: inherit; font-size: 0.75rem; padding: 4px 12px; cursor: pointer; }
 	.cs-map-range button.is-active { background: #12353f; color: #e9fbff; font-weight: 600; }
 	.cs-map-range button:focus-visible { outline: 2px solid #5ee7ff; outline-offset: -2px; }
@@ -131,7 +152,7 @@
 	@media (max-width: 767px) {
 		.cs-map { display: flex; flex-direction: column; }
 		.cs-map-legend, .cs-map-top { position: static; margin: 0 10px 10px; }
-		.cs-map-top { order: -1; flex-direction: row; justify-content: space-between; align-items: center; margin-top: 10px; }
+		.cs-map-top { order: -1; flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; margin-top: 10px; }
 		.cs-map-total { padding: 0; background: none; }
 		.cs-map-total-n { font-size: 1.2rem; }
 		.cs-map-legend { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
@@ -232,11 +253,11 @@ function cs_time_left($s) {
 	return $m > 0 ? sprintf("%dm %ds", $m, $sec) : sprintf("%ds", $sec);
 }
 
-// "12 min ago" and the full local time, from CrowdSec's UTC time
+// "12 min ago", the full local time and the same for a datetime attribute, from CrowdSec's UTC time
 function cs_alert_time($time) {
 	$t = strtotime(cs_str($time));
 	if (!$t) {
-		return [cs_str($time), cs_str($time)];
+		return [cs_str($time), cs_str($time), ""];
 	}
 	$d = max(0, time() - $t);
 	if ($d < 60) {
@@ -248,14 +269,15 @@ function cs_alert_time($time) {
 	} else {
 		$ago = sprintf(ngettext("%d day ago", "%d days ago", intdiv($d, 86400)), intdiv($d, 86400));
 	}
-	return [$ago, date("Y-m-d H:i:s T", $t)];
+	return [$ago, date("Y-m-d H:i:s T", $t), date("c", $t)];
 }
 
 // One alert: what happened, from where, when, and whether it was banned
-function cs_alert_row($a, $ban_action) {
+// ($filter: the text the search box of the Alerts tab looks in)
+function cs_alert_row($a, $ban_action, $filter = null) {
 	$group = cs_alert_group($a);
 	$scenario = cs_str($a["SCENARIO"] ?? "");
-	[$ago, $when] = cs_alert_time($a["TIME"] ?? "");
+	[$ago, $when, $when_iso] = cs_alert_time($a["TIME"] ?? "");
 	$ip = cs_str($a["IP"] ?? "");
 	$country = cs_str($a["COUNTRY"] ?? "");
 	$as = cs_str($a["AS"] ?? "");
@@ -263,7 +285,7 @@ function cs_alert_row($a, $ban_action) {
 	$events = cs_str($a["EVENTS"] ?? "");
 	$banned = cs_is_banned_flag($a["BANNED"] ?? false);
 	?>
-	<div class="cs-alert" data-group="<?= tohtml($group) ?>">
+	<div class="cs-alert" data-group="<?= tohtml($group) ?>"<?php if ($filter !== null) { ?> data-filter="<?= tohtml($filter) ?>"<?php } ?>>
 		<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= tohtml(cs_alert_icon($group)) ?>"></i></div>
 		<div class="cs-alert-title">
 			<span class="cs-alert-name"><?= tohtml(cs_alert_label($scenario)) ?></span>
@@ -280,7 +302,8 @@ function cs_alert_row($a, $ban_action) {
 			<?php if ($domain !== "") { ?>
 				<span title="<?= tohtml(_("Domain")) ?>"><i class="fas fa-earth-americas icon-dim"></i><?= tohtml($domain) ?></span>
 			<?php } ?>
-			<span title="<?= tohtml($when) ?>"><i class="fas fa-clock icon-dim"></i><?= tohtml($ago) ?></span>
+			<?php // The exact time is in the tooltip; screen readers get it as text ?>
+			<span title="<?= tohtml($when) ?>"><i class="fas fa-clock icon-dim"></i><time<?php if ($when_iso !== "") { ?> datetime="<?= tohtml($when_iso) ?>"<?php } ?>><?= tohtml($ago) ?></time><?php if ($when !== $ago) { ?><span class="u-hidden-visually">(<?= tohtml($when) ?>)</span><?php } ?></span>
 		</div>
 		<div class="cs-alert-side">
 			<?php if ($events !== "") { ?>
@@ -569,10 +592,15 @@ function cs_alert_row($a, $ban_action) {
 					<div class="units-table-cell u-text-center-desktop">
 						<span class="u-hide-desktop u-text-bold"><?= tohtml(_("Time Left")) ?>:</span>
 						<?php $cs_exp = (int) cs_str($d["EXPIRES"] ?? ""); ?>
+						<?php // When the ban ends is in the tooltip; screen readers get it as text ?>
 						<?php if ($cs_exp - time() > 365 * 86400) { ?>
-							<span class="cs-left" title="<?= tohtml(sprintf(_("Until %s"), date("Y-m-d", $cs_exp))) ?>"><?= tohtml(_("Permanent")) ?></span>
+							<?php $cs_until = sprintf(_("Until %s"), date("Y-m-d", $cs_exp)); ?>
+							<span class="cs-left" title="<?= tohtml($cs_until) ?>"><?= tohtml(_("Permanent")) ?></span>
+							<span class="u-hidden-visually">(<?= tohtml($cs_until) ?>)</span>
 						<?php } elseif ($cs_exp > 0) { ?>
-							<span class="cs-left js-cs-left" data-expires="<?= $cs_exp ?>" title="<?= tohtml(sprintf(_("Until %s"), date("Y-m-d H:i T", $cs_exp))) ?>"><?= tohtml(cs_time_left($cs_exp - time())) ?></span>
+							<?php $cs_until = sprintf(_("Until %s"), date("Y-m-d H:i T", $cs_exp)); ?>
+							<span class="cs-left js-cs-left" data-expires="<?= $cs_exp ?>" title="<?= tohtml($cs_until) ?>"><?= tohtml(cs_time_left($cs_exp - time())) ?></span>
+							<span class="u-hidden-visually">(<?= tohtml($cs_until) ?>)</span>
 						<?php } else { ?>
 							<?= tohtml(cs_str($d["DURATION"] ?? "")) ?>
 						<?php } ?>
@@ -620,10 +648,7 @@ function cs_alert_row($a, $ban_action) {
 					// Also match the web domain an alias belongs to
 					$cs_alias_map[strtolower(cs_str($a["DOMAIN"] ?? ""))] ?? "",
 				])));
-				ob_start();
-				cs_alert_row($a, $cs_admin_view);
-				// The row with its search text
-				echo preg_replace('/^(\s*<div class="cs-alert")/', '$1 data-filter="' . tohtml($cs_filter) . '"', ob_get_clean(), 1);
+				cs_alert_row($a, $cs_admin_view, $cs_filter);
 			} ?>
 		</div>
 		<div class="units-table-footer">
@@ -637,14 +662,15 @@ function cs_alert_row($a, $ban_action) {
 		<style>
 			.cs-pat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 			.cs-pat-title { font-size: 1rem; font-weight: 600; margin: 26px 0 4px; }
-			.cs-pat-why { font-size: 0.85rem; opacity: 0.75; margin-bottom: 10px; }
+			.cs-pat-why { font-size: 0.85rem; color: var(--cs-dim); margin-bottom: 10px; }
 			.cs-pat-cols { display: grid; gap: 20px; }
 			.cs-pat-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 			.cs-pat-tag { display: inline-block; padding: 2px 10px; border-radius: 10px; border: 1px solid rgb(128 128 128 / 40%); font-size: 0.8rem; overflow-wrap: anywhere; }
-			.cs-pat-tag b { font-variant-numeric: tabular-nums; opacity: 0.7; font-weight: 600; margin-left: 4px; }
-			.cs-pat-tag.is-ours { color: var(--alert-danger-color); border-color: currentcolor; }
+			.cs-pat-tag b { font-variant-numeric: tabular-nums; color: var(--cs-dim); font-weight: 600; margin-left: 4px; }
+			.cs-pat-tag.is-ours { color: var(--cs-bad); border-color: currentcolor; }
+			.cs-pat-tag.is-ours b { color: inherit; }
 			.cs-pat-more { margin-top: 8px; }
-			.cs-pat-more > summary { cursor: pointer; font-size: 0.85rem; opacity: 0.8; margin-bottom: 8px; }
+			.cs-pat-more > summary { cursor: pointer; font-size: 0.85rem; color: var(--cs-dim); margin-bottom: 8px; }
 			@media (min-width: 900px) { .cs-pat-cols { grid-template-columns: 1fr 1fr 1fr; } }
 		</style>
 		<?php
@@ -678,7 +704,7 @@ function cs_alert_row($a, $ban_action) {
 				<div class="cs-alert">
 					<div class="cs-alert-icon" aria-hidden="true"><i class="fas <?= tohtml($icon) ?>"></i></div>
 					<div class="cs-alert-title"><span class="cs-alert-name"><?= tohtml($name) ?></span><span class="cs-alert-scenario"><?= tohtml($small) ?></span></div>
-					<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml($meta) ?></span></div>
+					<div class="cs-alert-meta"><span><?= tohtml($meta) ?></span></div>
 					<div class="cs-alert-side"><?= $side ?></div>
 				</div>
 				<?php
@@ -702,7 +728,7 @@ function cs_alert_row($a, $ban_action) {
 				<h2><?= tohtml(_("What the attacks show together")) ?></h2>
 				<div class="cs-chips" role="group" aria-label="<?= tohtml(_("Period")) ?>">
 					<?php foreach ([7, 30, 90] as $d) { ?>
-						<a class="cs-chip<?= $cs_days === $d ? " is-active" : "" ?>" href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "patterns", "days" => $d])) ?>"><?= tohtml(sprintf(_("%d days"), $d)) ?></a>
+						<a class="cs-chip<?= $cs_days === $d ? " is-active" : "" ?>"<?= $cs_days === $d ? ' aria-current="true"' : "" ?> href="/list/crowdsec/?<?= tohtml(http_build_query(["section" => "patterns", "days" => $d])) ?>"><?= tohtml(sprintf(_("%d days"), $d)) ?></a>
 					<?php } ?>
 				</div>
 			</div>
@@ -929,7 +955,7 @@ function cs_alert_row($a, $ban_action) {
 					<div class="cs-alert u-mb10">
 						<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-crosshairs icon-red"></i></div>
 						<div class="cs-alert-title"><span class="cs-alert-name"><?= tohtml(_("Guesses built from your own names")) ?></span></div>
-						<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml(_("These contain a user, domain or host name of this server: the attacker looked it up first. Never use a password of this shape.")) ?>
+						<div class="cs-alert-meta"><span><?= tohtml(_("These contain a user, domain or host name of this server: the attacker looked it up first. Never use a password of this shape.")) ?>
 							<?= tohtml(implode(", ", array_map(fn($r) => cs_str($r["USER"] ?? "") . " / " . cs_str($r["PASSWORD"] ?? ""), array_slice($cs_p_targeted, 0, 12)))) ?></span></div>
 					</div>
 				<?php } ?>
@@ -1086,7 +1112,7 @@ function cs_alert_row($a, $ban_action) {
 					<div class="cs-alert u-mb10">
 						<div class="cs-alert-icon" aria-hidden="true"><i class="fas fa-triangle-exclamation icon-red"></i></div>
 						<div class="cs-alert-title"><span class="cs-alert-name"><?= tohtml(sprintf(_("The real password of %s was typed at the decoy"), cs_str($cs_p_real["USER"] ?? ""))) ?></span></div>
-						<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml(sprintf(_("%s, from %s (%s). It was not kept and the address was not banned. If that was not them, a stranger knows the password: change it."), cs_str($cs_p_real["TIME"] ?? ""), cs_str($cs_p_real["IP"] ?? ""), trim(cs_str($cs_p_real["COUNTRY"] ?? "") . " " . cs_str($cs_p_real["NETWORK"] ?? "")))) ?></span></div>
+						<div class="cs-alert-meta"><span><?= tohtml(sprintf(_("%s, from %s (%s). It was not kept and the address was not banned. If that was not them, a stranger knows the password: change it."), cs_str($cs_p_real["TIME"] ?? ""), cs_str($cs_p_real["IP"] ?? ""), trim(cs_str($cs_p_real["COUNTRY"] ?? "") . " " . cs_str($cs_p_real["NETWORK"] ?? "")))) ?></span></div>
 					</div>
 				<?php } ?>
 				<?php
@@ -1269,7 +1295,7 @@ function cs_alert_row($a, $ban_action) {
 					<span class="cs-alert-name"><?= tohtml(sprintf(_("%s addresses blocked before they reach the server"), $cs_bl_n($cs_blocklists["BLOCKED"] ?? 0))) ?></span>
 				</div>
 				<div class="cs-alert-meta">
-					<span style="white-space:normal">
+					<span>
 						<?php if ($cs_bl_ok) { ?>
 							<?= tohtml(_("CrowdSec's Central API is reachable: the community blocklist is kept up to date.")) ?>
 						<?php } else { ?>
@@ -1349,10 +1375,10 @@ function cs_alert_row($a, $ban_action) {
 							<span class="cs-alert-scenario"><?= tohtml($cs_bl_name) ?></span>
 						</div>
 						<div class="cs-alert-meta">
-							<span style="white-space:normal;word-break:break-all"><i class="fas fa-globe icon-dim"></i><?= tohtml(cs_str($bl["URL"] ?? "")) ?></span>
+							<span style="word-break:break-all"><i class="fas fa-globe icon-dim"></i><?= tohtml(cs_str($bl["URL"] ?? "")) ?></span>
 							<span><i class="fas fa-network-wired icon-dim"></i><?= tohtml(sprintf(_("%s IPs, %s ranges"), $cs_bl_n($bl["IPS"] ?? 0), $cs_bl_n($bl["RANGES"] ?? 0))) ?></span>
 							<?php if ((int) ($bl["UPDATED"] ?? 0) > 0) { ?><span><i class="fas fa-clock-rotate-left icon-dim"></i><?= tohtml(sprintf(_("Refreshed %s"), date("Y-m-d H:i", (int) $bl["UPDATED"]))) ?></span><?php } ?>
-							<?php if ($cs_bl_err !== "") { ?><span class="icon-red" style="white-space:normal"><i class="fas fa-triangle-exclamation"></i><?= tohtml(sprintf(_("Last refresh failed: %s"), $cs_bl_err)) ?></span><?php } ?>
+							<?php if ($cs_bl_err !== "") { ?><span class="is-bad"><i class="fas fa-triangle-exclamation"></i><?= tohtml(sprintf(_("Last refresh failed: %s"), $cs_bl_err)) ?></span><?php } ?>
 						</div>
 						<div class="cs-alert-side">
 							<span class="units-table-badge" title="<?= tohtml(_("Addresses blocked now")) ?>"><?= $cs_bl_n($bl["TOTAL"] ?? 0) ?></span>
@@ -1373,7 +1399,7 @@ function cs_alert_row($a, $ban_action) {
 						<span class="cs-alert-scenario"><?= tohtml(cs_str($bl["NAME"] ?? "")) ?></span>
 					</div>
 					<div class="cs-alert-meta">
-						<?php if (cs_str($bl["DESCRIPTION"] ?? "") !== "") { ?><span style="white-space:normal"><?= tohtml(cs_str($bl["DESCRIPTION"])) ?></span><?php } ?>
+						<?php if (cs_str($bl["DESCRIPTION"] ?? "") !== "") { ?><span><?= tohtml(cs_str($bl["DESCRIPTION"])) ?></span><?php } ?>
 						<span><i class="fas fa-network-wired icon-dim"></i>IPv4 <?= $cs_bl_n($bl["IPV4"] ?? 0) ?> &middot; IPv6 <?= $cs_bl_n($bl["IPV6"] ?? 0) ?></span>
 					</div>
 					<div class="cs-alert-side">
@@ -1449,7 +1475,7 @@ function cs_alert_row($a, $ban_action) {
 							<span title="<?= tohtml($cs_b_version) ?>"><i class="fas fa-code-branch icon-dim"></i><?= tohtml($cs_b_short) ?></span>
 						<?php } ?>
 						<?php if (cs_str($b["LAST_PULL"] ?? "") !== "") { ?>
-							<span title="<?= tohtml($cs_b_when) ?>"><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Last pull %s"), $cs_b_ago)) ?></span>
+							<span title="<?= tohtml($cs_b_when) ?>"><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Last pull %s"), $cs_b_ago)) ?><?php if ($cs_b_when !== $cs_b_ago) { ?><span class="u-hidden-visually">(<?= tohtml($cs_b_when) ?>)</span><?php } ?></span>
 						<?php } ?>
 					</div>
 					<div class="cs-alert-side">
@@ -1569,7 +1595,7 @@ function cs_alert_row($a, $ban_action) {
 				</div>
 				<p class="cs-empty js-cs-cat-none" hidden><?= tohtml(_("No collection matches.")) ?></p>
 				<div class="cs-catalog-bar">
-					<span class="js-cs-cat-status" aria-live="polite"><?= tohtml(_("Tick the collections to enable.")) ?></span>
+					<span class="js-cs-cat-status" aria-live="polite" data-selected="<?= tohtml(_("%d selected")) ?>"><?= tohtml(_("Tick the collections to enable.")) ?></span>
 					<button type="submit" class="button js-cs-cat-submit" disabled><i class="fas fa-circle-plus icon-green"></i><span class="js-cs-cat-label"><?= tohtml(_("Enable selected")) ?></span></button>
 				</div>
 			</form>
@@ -1606,7 +1632,7 @@ function cs_alert_row($a, $ban_action) {
 					var n = form.querySelectorAll(".js-cs-pick:checked").length;
 					submit.disabled = n === 0;
 					label.textContent = n ? base + " (" + n + ")" : base;
-					status.textContent = n ? n + " selected" : idle;
+					status.textContent = n ? status.dataset.selected.replace("%d", n) : idle;
 				}
 				chips.forEach(function (chip) {
 					chip.addEventListener("click", function () {
@@ -1637,7 +1663,7 @@ function cs_alert_row($a, $ban_action) {
 						<span class="cs-alert-name"><?= tohtml($cs_cn) ?></span>
 						<?php if (cs_str($c["VERSION"] ?? "") !== "") { ?><span class="cs-alert-scenario">v<?= tohtml(cs_str($c["VERSION"])) ?></span><?php } ?>
 					</div>
-					<div class="cs-alert-meta"><span style="white-space:normal"><?= tohtml(cs_str($c["DESCRIPTION"] ?? "")) ?></span></div>
+					<div class="cs-alert-meta"><span><?= tohtml(cs_str($c["DESCRIPTION"] ?? "")) ?></span></div>
 					<div class="cs-alert-side">
 						<?php if (($c["UPDATE"] ?? "") === "yes") { ?><span class="cs-status" title="<?= tohtml(_("A newer version is in the hub")) ?>"><?= tohtml(_("Update available")) ?></span><?php } ?>
 						<span class="cs-status is-ok"><i class="fas fa-circle-check"></i> <?= tohtml(_("Enabled")) ?></span>
@@ -1652,17 +1678,6 @@ function cs_alert_row($a, $ban_action) {
 				</div>
 			<?php } ?>
 		</div>
-		<script>
-			// The picked collection's description
-			(function () {
-				var input = document.getElementById("v_collection");
-				var desc = document.querySelector(".js-cs-coll-desc");
-				if (!input || !desc) { return; }
-				var map = {};
-				document.querySelectorAll("#cs-collection-list option").forEach(function (o) { map[o.value] = o.textContent; });
-				input.addEventListener("input", function () { desc.textContent = map[input.value] || "—"; });
-			})();
-		</script>
 		<!-- End status -->
 	<?php } ?>
 
@@ -1697,11 +1712,11 @@ function cs_alert_row($a, $ban_action) {
 				</div>
 				<div class="cs-alert-meta">
 					<?php if (!$cs_admin_view) { ?>
-						<span style="white-space:normal"><?= tohtml($cf_server_auto && !$cf_has_token
+						<span><?= tohtml($cf_server_auto && !$cf_has_token
 							? _("Your administrator puts your new DNS domains on the server's Cloudflare account. Connect your own account to have them in yours instead.")
 							: _("Connect your own Cloudflare account to put your DNS domains in it; your token only ever reaches your own domains.")) ?></span>
 					<?php } ?>
-					<span style="white-space:normal"><?= tohtml(_("DNS zones are copied to Cloudflare and kept in step every 5 minutes. Websites on this server are proxied through Cloudflare (DDoS protection, its address hidden); mail and other records are DNS only. A domain goes through Cloudflare once its nameservers at the registrar are the two Cloudflare gives it.")) ?></span>
+					<span><?= tohtml(_("DNS zones are copied to Cloudflare and kept in step every 5 minutes. Websites on this server are proxied through Cloudflare (DDoS protection, its address hidden); mail and other records are DNS only. A domain goes through Cloudflare once its nameservers at the registrar are the two Cloudflare gives it.")) ?></span>
 					<?php if ($cf_has_token) { ?>
 						<span><i class="fas fa-circle-check icon-green"></i><?= tohtml(sprintf(_("%d through Cloudflare"), $cf_counts["active"])) ?></span>
 						<span><i class="fas fa-hourglass-half icon-orange"></i><?= tohtml(sprintf(_("%d waiting for nameservers"), $cf_counts["pending"])) ?></span>
@@ -1806,27 +1821,27 @@ function cs_alert_row($a, $ban_action) {
 					</div>
 					<div class="cs-alert-meta">
 						<?php if ($cf_points_text !== "") { ?>
-							<span<?= in_array($cf_points, ["elsewhere", "none", "mixed"], true) ? ' class="icon-orange"' : "" ?> style="white-space:normal"><i class="fas fa-server icon-dim"></i><?= tohtml($cf_points_text) ?></span>
+							<span<?= in_array($cf_points, ["elsewhere", "none", "mixed"], true) ? ' class="is-warn"' : "" ?>><i class="fas fa-server icon-dim"></i><?= tohtml($cf_points_text) ?></span>
 						<?php } ?>
 						<?php if ($cf_owner_text !== "") { ?><span><i class="fas fa-user icon-dim"></i><?= tohtml($cf_owner_text) ?></span><?php } ?>
 						<?php if ($cf_linked) { ?>
 							<?php if ($cf_status !== "active" && !empty($cf_ns)) { ?>
-								<span style="white-space:normal"><i class="fas fa-arrow-right icon-orange"></i><?= tohtml(_("Set at the registrar:")) ?> <strong><?= tohtml(implode(", ", $cf_ns)) ?></strong></span>
-								<span style="white-space:normal"><i class="fas fa-globe icon-dim"></i><?= tohtml(_("Now:")) ?> <?= tohtml(implode(", ", $cf_pub) ?: "?") ?></span>
+								<span><i class="fas fa-arrow-right icon-orange"></i><?= tohtml(_("Set at the registrar:")) ?> <strong><?= tohtml(implode(", ", $cf_ns)) ?></strong></span>
+								<span><i class="fas fa-globe icon-dim"></i><?= tohtml(_("Now:")) ?> <?= tohtml(implode(", ", $cf_pub) ?: "?") ?></span>
 							<?php } ?>
 							<span><i class="fas fa-list icon-dim"></i><?= tohtml(sprintf(_("%d records, %d proxied"), (int) ($z["RECORDS"] ?? 0), (int) ($z["PROXIED"] ?? 0))) ?></span>
 							<?php $cf_rule = cs_str($z["CACHE_RULE"] ?? ""); ?>
 							<?php if ($cf_rule === "yes") { ?>
 								<span title="<?= tohtml(_("A Cloudflare Cache Rule keeps /.well-known/hestia-maintenance.* out of Cloudflare's cache and visitors' browsers, so the maintenance bar on this zone's sites changes at once.")) ?>"><i class="fas fa-bolt icon-green"></i><?= tohtml(_("Cache rule: maintenance notice never cached")) ?></span>
 							<?php } elseif ($cf_rule !== "") { ?>
-								<span class="icon-orange" style="white-space:normal"><i class="fas fa-bolt"></i><?= tohtml(sprintf(_("Cache rule not set: %s"), $cf_rule)) ?></span>
+								<span class="is-warn"><i class="fas fa-bolt"></i><?= tohtml(sprintf(_("Cache rule not set: %s"), $cf_rule)) ?></span>
 							<?php } elseif ($cf_status === "active") { ?>
 								<span><i class="fas fa-bolt icon-dim"></i><?= tohtml(_("Cache rule: set on the next copy")) ?></span>
 							<?php } ?>
-							<?php if (cs_str($z["ACTIVATION_NOTE"] ?? "") !== "") { ?><span class="icon-orange" style="white-space:normal"><i class="fas fa-circle-info"></i><?= tohtml(sprintf(_("Cloudflare's check: %s"), cs_str($z["ACTIVATION_NOTE"]))) ?></span><?php } ?>
+							<?php if (cs_str($z["ACTIVATION_NOTE"] ?? "") !== "") { ?><span class="is-warn"><i class="fas fa-circle-info"></i><?= tohtml(sprintf(_("Cloudflare's check: %s"), cs_str($z["ACTIVATION_NOTE"]))) ?></span><?php } ?>
 							<?php if ((int) ($z["SYNCED"] ?? 0) > 0) { ?><span><i class="fas fa-rotate icon-dim"></i><?= tohtml(sprintf(_("Copied %s"), date("Y-m-d H:i", (int) $z["SYNCED"]))) ?></span><?php } ?>
-							<?php if ($cf_err !== "") { ?><span class="icon-red" style="white-space:normal"><i class="fas fa-triangle-exclamation"></i><?= tohtml($cf_err) ?></span><?php } ?>
-							<?php foreach (array_slice($cf_conf, 0, 5) as $c) { ?><span class="icon-orange" style="white-space:normal"><i class="fas fa-code-compare"></i><?= tohtml(sprintf(_("Kept Cloudflare's: %s"), $c)) ?></span><?php } ?>
+							<?php if ($cf_err !== "") { ?><span class="is-bad"><i class="fas fa-triangle-exclamation"></i><?= tohtml($cf_err) ?></span><?php } ?>
+							<?php foreach (array_slice($cf_conf, 0, 5) as $c) { ?><span class="is-warn"><i class="fas fa-code-compare"></i><?= tohtml(sprintf(_("Kept Cloudflare's: %s"), $c)) ?></span><?php } ?>
 						<?php } ?>
 					</div>
 					<div class="cs-alert-side">
@@ -1914,7 +1929,7 @@ function cs_alert_row($a, $ban_action) {
 														<span class="cs-rule-meta"><?= tohtml(trim($wf_comment . ($wf_comment !== "" && $wf_date !== "" ? " - " : "") . $wf_date)) ?></span>
 													</div>
 													<a
-														class="js-confirm-action"
+														class="js-confirm-action cs-rule-del"
 														href="/delete/web-firewall/?<?= tohtml(http_build_query(["id" => $wf_r["ID"], "token" => $_SESSION["token"]])) ?>"
 														title="<?= tohtml(_("Delete")) ?>"
 														aria-label="<?= tohtml(sprintf(_("Delete the rule for %s"), $wf_ip)) ?>"
@@ -1974,26 +1989,6 @@ function cs_alert_row($a, $ban_action) {
 </div>
 
 <script>
-	// Form rows: the submit button exactly as tall as the inputs beside it (themes differ)
-	(function () {
-		function fit() {
-			document.querySelectorAll(".cs-form-row").forEach(function (row) {
-				var field = row.querySelector(".form-control, .form-select");
-				var button = row.querySelector('.button[type="submit"]');
-				if (field && button && field.offsetHeight > 0) {
-					button.style.height = field.offsetHeight + "px";
-					button.style.paddingTop = "0";
-					button.style.paddingBottom = "0";
-				}
-			});
-		}
-		fit();
-		window.addEventListener("resize", fit);
-		document.querySelectorAll(".cs-details").forEach(function (d) {
-			d.addEventListener("toggle", fit);
-		});
-	})();
-
 	// Bans: count the time left down every second (the server's clock gives the start)
 	(function () {
 		var cells = document.querySelectorAll(".js-cs-left");
@@ -2081,7 +2076,8 @@ function cs_alert_row($a, $ban_action) {
 
 <script>
 	// Threat map: arcs fly from the places attacks came from to this server, as often as each
-	// place attacked (in the period picked); a dot shows its details when pointed at or tapped
+	// place attacked (in the period picked); a dot shows its details when pointed at, tapped or
+	// reached with the keyboard
 	(function () {
 		var map = document.querySelector(".js-cs-map");
 		if (!map) {
@@ -2090,11 +2086,17 @@ function cs_alert_row($a, $ban_action) {
 		var svg = map.querySelector(".cs-map-svg");
 		var fly = map.querySelector(".cs-map-fly");
 		var tip = map.querySelector(".cs-map-tip");
+		var pause = map.querySelector(".js-cs-map-pause");
 		var dots = Array.prototype.slice.call(map.querySelectorAll(".cs-map-dot"));
 		var NS = "http://www.w3.org/2000/svg";
 		var range = "7d";
 		var seen = true;
 		var flying = 0;
+		var canFly = typeof fly.animate === "function";
+		// Nothing moves for those who ask their system for less motion, until they press play
+		var playing = !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+		// The animations in flight, so that they can be stopped
+		var trips = [];
 
 		function weight(d) {
 			return Number(range === "24h" ? d.dataset.n24 : d.dataset.n) || 0;
@@ -2115,6 +2117,13 @@ function cs_alert_row($a, $ban_action) {
 			return null;
 		}
 
+		function landed(trip) {
+			var i = trips.indexOf(trip);
+			if (i !== -1) {
+				trips.splice(i, 1);
+			}
+		}
+
 		function shoot() {
 			var dot = pick();
 			if (!dot || flying > 24) {
@@ -2131,7 +2140,9 @@ function cs_alert_row($a, $ban_action) {
 			flying++;
 			var time = 900 + length * 2.2;
 			var trip = path.animate([{ strokeDashoffset: head }, { strokeDashoffset: -length }], { duration: time, easing: "cubic-bezier(.3,.1,.4,1)" });
+			trips.push(trip);
 			trip.onfinish = function () {
+				landed(trip);
 				path.remove();
 				flying--;
 				var end = path.getPointAtLength(length);
@@ -2141,26 +2152,108 @@ function cs_alert_row($a, $ban_action) {
 				hit.setAttribute("r", 1);
 				hit.setAttribute("class", "cs-map-hit k-" + kind);
 				fly.appendChild(hit);
-				hit.animate([{ transform: "scale(1)", opacity: 0.9 }, { transform: "scale(11)", opacity: 0 }], { duration: 700, easing: "ease-out" }).onfinish = function () { hit.remove(); };
+				var ring = hit.animate([{ transform: "scale(1)", opacity: 0.9 }, { transform: "scale(11)", opacity: 0 }], { duration: 700, easing: "ease-out" });
+				trips.push(ring);
+				ring.onfinish = function () {
+					landed(ring);
+					hit.remove();
+				};
 			};
 			dot.animate([{ fillOpacity: 1 }, { fillOpacity: 0.7 }], { duration: 600 });
 		}
 
-		// About three a second while the map is on screen and the page is open
+		// Take what is in flight off the map; a cancelled animation does not finish, so none
+		// of them counts down or draws a ring afterwards
+		function clear() {
+			trips.forEach(function (trip) { trip.cancel(); });
+			trips = [];
+			fly.textContent = "";
+			flying = 0;
+		}
+
+		// About three a second, and only while playing, on screen and with the page open:
+		// the loop stops otherwise
 		var last = 0;
+		var loop = 0;
 		function frame(now) {
-			if (seen && !document.hidden && now - last > 320) {
+			loop = requestAnimationFrame(frame);
+			if (now - last > 320) {
 				last = now;
 				shoot();
 			}
-			requestAnimationFrame(frame);
+		}
+		function run() {
+			var want = canFly && playing && seen && !document.hidden;
+			if (want && !loop) {
+				loop = requestAnimationFrame(frame);
+			} else if (!want && loop) {
+				cancelAnimationFrame(loop);
+				loop = 0;
+			}
 		}
 		if ("IntersectionObserver" in window) {
-			new IntersectionObserver(function (entries) { seen = entries[0].isIntersecting; }).observe(map);
+			new IntersectionObserver(function (entries) {
+				seen = entries[0].isIntersecting;
+				run();
+			}).observe(map);
 		}
-		if (typeof fly.animate === "function") {
-			requestAnimationFrame(frame);
+		document.addEventListener("visibilitychange", run);
+
+		// Pause and play (the ring around this server follows the same switch, in the styles)
+		function play(yes) {
+			playing = yes;
+			map.classList.toggle("is-playing", yes);
+			if (pause) {
+				var label = yes ? pause.dataset.pause : pause.dataset.play;
+				pause.setAttribute("aria-label", label);
+				pause.title = label;
+				pause.firstElementChild.className = "fas " + (yes ? "fa-pause" : "fa-play");
+			}
+			if (!yes) {
+				clear();
+			}
+			run();
 		}
+		if (pause) {
+			pause.hidden = false;
+			pause.addEventListener("click", function () { play(!playing); });
+		}
+		play(playing);
+
+		// Details of a place: the lines of its tooltip, which are also its name for screen readers
+		function shown(dot) {
+			return range !== "24h" || dot.classList.contains("is-24h");
+		}
+		function lines(dot) {
+			var t = JSON.parse(dot.dataset.tip || "{}");
+			var n = range === "24h" ? t.n24 : t.n;
+			var out = [
+				[t.place, "b"],
+				[t.kind + " · " + t.attack, "cs-map-tip-kind"],
+				[<?= json_encode(_("%n attacks from %a addresses")) ?>.replace("%n", n.toLocaleString()).replace("%a", t.ips) +
+					(t.banned ? " · " + <?= json_encode(_("%b banned now")) ?>.replace("%b", t.banned) : ""), ""],
+			];
+			if (t.as) {
+				out.push([t.as, "is-dim"]);
+			}
+			if (t.last) {
+				out.push([<?= json_encode(_("Last %s")) ?>.replace("%s", t.last), "is-dim"]);
+			}
+			return out;
+		}
+
+		// Tab reaches one dot; the arrow keys go from there to the others (most attacks first)
+		var stop = null;
+		function reach(dot) {
+			if (stop) {
+				stop.setAttribute("tabindex", "-1");
+			}
+			stop = dot;
+			if (stop) {
+				stop.setAttribute("tabindex", "0");
+			}
+		}
+		reach(dots[0] || null);
 
 		// 24 hours / 7 days
 		map.querySelectorAll(".js-cs-map-range").forEach(function (button) {
@@ -2176,13 +2269,21 @@ function cs_alert_row($a, $ban_action) {
 				});
 				var sub = map.querySelector(".js-cs-map-sub");
 				sub.textContent = range === "24h" ? sub.dataset.n24 : sub.dataset.n;
-				fly.textContent = "";
-				flying = 0;
+				// What screen readers are told follows the period too
+				var title = svg.querySelector("title");
+				title.textContent = title.getAttribute(range === "24h" ? "data-n24" : "data-n");
+				dots.forEach(function (dot) {
+					dot.setAttribute("aria-label", lines(dot).map(function (l) { return l[0]; }).join(", "));
+				});
+				// Also when the last period showed no dot at all, so Tab finds one again
+				if (!stop || !shown(stop)) {
+					reach(dots.filter(shown)[0] || null);
+				}
+				clear();
 				hide();
 			});
 		});
 
-		// Details of a place
 		var on = null;
 		function line(text, cls) {
 			var el = document.createElement(cls === "b" ? "b" : "span");
@@ -2193,7 +2294,6 @@ function cs_alert_row($a, $ban_action) {
 			tip.appendChild(el);
 		}
 		function show(dot) {
-			var t = JSON.parse(dot.dataset.tip || "{}");
 			if (on) {
 				on.classList.remove("is-on");
 			}
@@ -2201,17 +2301,7 @@ function cs_alert_row($a, $ban_action) {
 			dot.classList.add("is-on");
 			tip.textContent = "";
 			tip.className = "cs-map-tip k-" + ((dot.getAttribute("class").match(/k-(\w+)/) || [])[1] || "other");
-			line(t.place, "b");
-			line(t.kind + " · " + t.attack, "cs-map-tip-kind");
-			var n = range === "24h" ? t.n24 : t.n;
-			line(<?= json_encode(_("%n attacks from %a addresses")) ?>.replace("%n", n.toLocaleString()).replace("%a", t.ips) +
-				(t.banned ? " · " + <?= json_encode(_("%b banned now")) ?>.replace("%b", t.banned) : ""));
-			if (t.as) {
-				line(t.as, "is-dim");
-			}
-			if (t.last) {
-				line(<?= json_encode(_("Last %s")) ?>.replace("%s", t.last), "is-dim");
-			}
+			lines(dot).forEach(function (l) { line(l[0], l[1]); });
 			tip.hidden = false;
 			var box = map.getBoundingClientRect();
 			var at = dot.getBoundingClientRect();
@@ -2229,11 +2319,72 @@ function cs_alert_row($a, $ban_action) {
 				on = null;
 			}
 		}
-		dots.forEach(function (dot) {
-			dot.addEventListener("pointerenter", function () { show(dot); });
-			dot.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") { hide(); } });
-			dot.addEventListener("click", function (e) { e.stopPropagation(); on === dot && e.pointerType !== "mouse" ? hide() : show(dot); });
+
+		// A finger is wider than most dots: a tap takes the closest dot within reach of it
+		function nearest(x, y, reachPx) {
+			var best = null;
+			var gap = reachPx;
+			dots.filter(shown).forEach(function (dot) {
+				var at = dot.getBoundingClientRect();
+				var away = Math.sqrt(Math.pow(at.left + at.width / 2 - x, 2) + Math.pow(at.top + at.height / 2 - y, 2)) - at.width / 2;
+				if (away < gap) {
+					gap = away;
+					best = dot;
+				}
+			});
+			return best;
+		}
+
+		// Mouse: pointing at a dot shows it. Touch and pen: a tap shows it, a second tap hides it
+		var mouse = true;
+		var before = null;
+		svg.addEventListener("pointerdown", function (e) {
+			mouse = e.pointerType === "mouse";
+			before = on;
 		});
-		svg.addEventListener("click", hide);
+		svg.addEventListener("click", function (e) {
+			var dot = e.target.closest ? e.target.closest(".cs-map-dot") : null;
+			if (!dot && !mouse) {
+				dot = nearest(e.clientX, e.clientY, 22);
+			}
+			if (!dot || (!mouse && dot === before)) {
+				hide();
+			} else {
+				show(dot);
+			}
+		});
+		dots.forEach(function (dot) {
+			dot.addEventListener("pointerenter", function (e) { if (e.pointerType === "mouse") { show(dot); } });
+			dot.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") { hide(); } });
+			// Keyboard: the dot in focus shows its details
+			dot.addEventListener("focus", function () {
+				reach(dot);
+				show(dot);
+			});
+			dot.addEventListener("blur", hide);
+			dot.addEventListener("keydown", function (e) {
+				var list = dots.filter(shown);
+				var i = list.indexOf(dot);
+				var to = null;
+				if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+					to = list[i + 1];
+				} else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+					to = list[i - 1];
+				} else if (e.key === "Home") {
+					to = list[0];
+				} else if (e.key === "End") {
+					to = list[list.length - 1];
+				} else if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					on === dot ? hide() : show(dot);
+				} else if (e.key === "Escape") {
+					hide();
+				}
+				if (to) {
+					e.preventDefault();
+					to.focus();
+				}
+			});
+		});
 	})();
 </script>

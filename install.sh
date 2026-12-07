@@ -5,10 +5,12 @@
 #   ./install.sh webmail-domain.com          install (or install again: it keeps what is there)
 #   ./install.sh --no-crowdsec example.com   the same, without CrowdSec (the SECURITY menu)
 #   ./install.sh --no-apps example.com       the same, without installing Node.js for web apps
-#   ./install.sh --security-domain=watch.example.com [--security-name=Watchtower] example.com
+#   ./install.sh --security-name=Watchtower example.com
 #                                            the same, with the security dashboard at an address of
-#                                            its own (asked for when run by hand; --no-security-domain
-#                                            doesn't ask)
+#                                            its own: that name under the domain of this server's
+#                                            own name (asked for when run by hand; --no-security-domain
+#                                            doesn't ask; --security-domain=watch.example.com for
+#                                            another address)
 #   ./install.sh --check                     say whether this server can take it, change nothing
 #
 # webmail-domain.com is one of the server's mail domains: webmail.<it> is the address the mail
@@ -50,7 +52,7 @@ for arg in "$@"; do
 		--no-crowdsec) with_crowdsec=no ;;
 		--no-apps) with_apps=no ;;
 		--security-domain=*) security_domain=${arg#*=} ask_security=no ;;
-		--security-name=*) security_name=${arg#*=} ;;
+		--security-name=*) security_name=${arg#*=} ask_security=no ;;
 		--no-security-domain) ask_security=no ;;
 		-*) fail "unknown option $arg" ;;
 		*) domain=$arg ;;
@@ -63,13 +65,15 @@ source "$HESTIA/conf/hestia.conf"
 # panel's login and then the dashboard, and nothing else of the panel. Asked for here, before the
 # long part, when somebody is at the keyboard and it has none yet; set up at the end.
 if [ "$check" = no ] && [ "$with_crowdsec" = yes ] && [ "$ask_security" = yes ] && [ -t 0 ] 	&& ! grep -qs "^ON='yes'" "$HESTIA/conf/security-dashboard.conf"; then
-	echo "The security dashboard can have an address of its own, such as watch.example.com (a name under"
-	echo "one of this server's domains works best: its DNS record and certificate are then made for it)."
-	read -r -p "Address for the security dashboard [none]: " security_domain
-	if [ -n "$security_domain" ]; then
-		read -r -p "Name the dashboard shows [Security]: " security_name
-	fi
+	server_name=$(hostname -f 2> /dev/null || hostname)
+	server_base=${server_name#*.}
+	case "$server_base" in *.*) ;; *) server_base=$server_name ;; esac
+	echo "The security dashboard can have an address of its own, under this server's domain: name it"
+	echo "Watchtower and it is at watchtower.$server_base, and calls itself Watchtower."
+	read -r -p "Name for the security dashboard [none]: " security_name
 fi
+# a name alone: the command puts it under the domain of this server's own name
+[ -n "$security_domain" ] || security_domain=$security_name
 
 problems=()
 [[ "${MAIL_SYSTEM:-}" =~ exim ]] || problems+=("the mail server isn't Exim (MAIL_SYSTEM='${MAIL_SYSTEM:-}')")
@@ -275,12 +279,14 @@ say "The contact lists and the shares, as they are now"
 "$HESTIA/bin/v-rebuild-mail-directory"
 /opt/hestia-mail-shares/reapply.py
 
-if [ -n "$security_domain" ]; then
+if [ -n "$security_domain" ] && [ "$with_crowdsec" != yes ]; then
+	echo "--security-domain is left out with --no-crowdsec: the dashboard is CrowdSec's, and only CrowdSec bans a password guesser at that address"
+elif [ -n "$security_domain" ]; then
 	say "The security dashboard at an address of its own"
 	security_args=(on "$security_domain")
-	[ -z "$security_name" ] || security_args+=("$security_name")
+	[ -z "$security_name" ] || [ "$security_name" = "$security_domain" ] || security_args+=("$security_name")
 	"$HESTIA/bin/v-change-sys-security-dashboard" "${security_args[@]}" | sed 's/^/    /'
-	[ "${PIPESTATUS[0]}" = 0 ] || echo "    (not set up: v-change-sys-security-dashboard on DOMAIN [NAME] does it later)"
+	[ "${PIPESTATUS[0]}" = 0 ] || echo "    (not set up: v-change-sys-security-dashboard on NAME does it later)"
 fi
 
 echo
@@ -294,7 +300,7 @@ if command -v cscli > /dev/null; then
 	echo "    user's per-domain web firewall. Enroll the server in the CrowdSec Console (cscli console enroll KEY)"
 	echo "    to subscribe to its blocklists."
 	echo "  - Security dashboard: SECURITY > Dashboard. An address of its own for it, any time:"
-	echo "    v-change-sys-security-dashboard on watch.example.com [NAME]"
+	echo "    v-change-sys-security-dashboard on NAME   (its address: that name under this server's domain)"
 fi
 echo "  - Web apps: WEB > Apps runs a Node.js, Next.js, Python or other app behind a web domain; a domain's"
 echo "    Quick Install App page has NodeJS, NextJS and Flask with a starter app (more Node.js versions: WEB > Apps)."

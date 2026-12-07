@@ -101,6 +101,9 @@ STEPS = [
     ('20-front-address.py', 'web/inc/helpers.php', 'HTTP_X_HESTIA_FRONT',
      ['web/inc/helpers.php'],
      "the visitor's address when the panel is reached through the security dashboard's own address", None),
+    ('21-script-version.py', 'web/templates/includes/js.php', '$customScript->getMTime()',
+     ['web/templates/includes/js.php'],
+     'the change time in the address of the scripts in js/custom_scripts', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -944,10 +947,28 @@ def security_dashboard():
     conf = os.path.join(HESTIA, 'conf', 'security-dashboard.conf')
     if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
         return
-    if os.path.exists(os.path.join(HESTIA, 'conf', 'security-dashboard.nginx')) and os.path.exists(os.path.join(HESTIA, 'data', 'security-dashboard.panel')):
+    nginx = os.path.join(HESTIA, 'conf', 'security-dashboard.nginx')
+    # the panel has to take the visitor's address from that web server (panel step 20). When a
+    # HestiaCP update took that away, every visitor would look like this server itself and no
+    # password guesser could be banned: the address is closed until the step is back.
+    try:
+        patched = 'HTTP_X_HESTIA_FRONT' in read(os.path.join(HESTIA, 'web', 'inc', 'helpers.php'))
+    except OSError:
+        patched = False
+    if not patched:
+        if STATUS:
+            say("MISSING  the security dashboard's own address: the panel does not take the visitor's address (panel step 20-front-address.py)")
+        elif os.path.exists(nginx):
+            os.remove(nginx)
+            subprocess.run([os.path.join(HESTIA, 'bin', 'v-restart-proxy')], capture_output=True)
+            once('secdash-closed', "the security dashboard's own address is closed (every page \"not found\") until panel step 20-front-address.py can be applied again")
+        return
+    port = re.search(r"^BACKEND_PORT='(\d+)'", read(os.path.join(HESTIA, 'conf', 'hestia.conf')), re.M)
+    want = 'proxy_pass https://127.0.0.1:%s;' % (port.group(1) if port else '8083')
+    if os.path.exists(nginx) and want in read(nginx) and os.path.exists(os.path.join(HESTIA, 'data', 'security-dashboard.panel')):
         return
     if STATUS:
-        say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx, data/security-dashboard.panel)")
+        say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx missing or on another panel port, data/security-dashboard.panel)")
         return
     done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
     if done.returncode == 0:

@@ -28,7 +28,8 @@ server {
 		return 404;
 	}
 
-	include /usr/local/hestia/conf/security-dashboard.nginx*;
+	# one file by its exact name (the brackets only keep nginx from minding when it is not there)
+	include /usr/local/hestia/conf/security-dashboard.ngin[x];
 
 	include %home%/%user%/conf/web/%domain%/nginx.ssl.conf_*;
 }

@@ -65,6 +65,11 @@ if ($action === "add") {
 				: _("Notice added. Users are being told now."),
 		);
 	}
+	// A refused notice is shown again as it was written, not as an empty form
+	if (!empty($_SESSION["error_msg"])) {
+		$_SESSION["mt_form"] = ["kind" => $kind, "when" => $when, "start" => (string) ($_POST["v_start"] ?? ""), "minutes" => $minutes,
+			"title" => $title, "message" => $message, "reboot" => $reboot, "email" => $email, "bell" => $bell, "sites" => $sites];
+	}
 } elseif (in_array($action, ["finish", "cancel", "delete"], true) && preg_match('/^\d+$/', $id)) {
 	if ($action === "delete") {
 		mt_run("v-delete-sys-maintenance " . quoteshellarg($id), _("Notice removed."));

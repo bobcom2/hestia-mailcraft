@@ -27,8 +27,18 @@ $mt_active = array_values(array_filter($mt_notices, fn($n) => in_array($n["STATU
 $mt_past = array_values(array_filter($mt_notices, fn($n) => !in_array($n["STATUS"], ["scheduled", "in-progress"], true)));
 usort($mt_active, fn($a, $b) => $a["START"] <=> $b["START"]);
 
+// The page's own request to follow progress: it must not use up what the next full page is to show
+$mt_follow = isset($_SERVER["HTTP_X_FOLLOW"]);
+// What a refused notice held (kept by /add/maintenance/), shown once in the form
+$mt_form = isset($_SESSION["mt_form"]) && is_array($_SESSION["mt_form"]) ? $_SESSION["mt_form"] : [];
+if (!$mt_follow) {
+	unset($_SESSION["mt_form"]);
+}
+
 render_page($user, $TAB, "list_maintenance");
 
-// Flush session messages
-unset($_SESSION["error_msg"]);
-unset($_SESSION["ok_msg"]);
+// Flush session messages, unless the page only follows its own progress: that request shows none
+if (!$mt_follow) {
+	unset($_SESSION["error_msg"]);
+	unset($_SESSION["ok_msg"]);
+}

@@ -1,17 +1,20 @@
 #!/usr/bin/python3
 # info: give the security dashboard an address of its own, or take it away
-# options: STATE [DOMAIN] [NAME]
+# options: STATE [NAME|DOMAIN] [NAME]
 #
-# example: v-change-sys-security-dashboard on watch.example.com
+# example: v-change-sys-security-dashboard on Watchtower
 # example: v-change-sys-security-dashboard on watch.example.com Watchtower
 # example: v-change-sys-security-dashboard off
 #
 # This function puts the security dashboard (the panel's /list/security/) at https://DOMAIN/, on
 # the ordinary https port, so that it can be opened and bookmarked without the panel's port.
-# NAME, when given, is what the dashboard calls itself (in the panel too) in place of "Security".
-# DOMAIN becomes a web domain on the nginx template hestia-security: of the user who has the
-# domain it is under (its DNS zone or website), else of the administrator. It is made here when
-# it is not there; a name that is already a website with a site of its own is refused. Its DNS record
+# A name alone (Watchtower) is the usual way: the address is that name under the domain of this
+# server's own name (a server called webserver.example.com: watchtower.example.com), and the
+# dashboard calls itself that, in the panel too, in place of "Security". A whole address can be
+# given instead, with NAME after it for what the dashboard calls itself.
+# DOMAIN becomes a web domain of the administrator on the nginx template hestia-security (the
+# administrator's limit of websites goes up by one when it is full; under another user's domain
+# it is made for that user and then handed over). It is made here when it is not there; a name that is already a website with a site of its own is refused. Its DNS record
 # and its certificate come the way they do for any new web domain.
 # Anyone can open the address, and gets the panel's own login: only an administrator who signs in
 # sees the dashboard. Nothing else of the panel is reachable there: the web server lets through
@@ -32,7 +35,7 @@ try:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
     args = sys.argv[1:]
     if not 1 <= len(args) <= 3:
-        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard on DOMAIN [NAME] | off')
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard on NAME|DOMAIN [NAME] | off')
     print(dash.front_change(args[0], args[1] if len(args) > 1 else '', args[2] if len(args) > 2 else ''))
 except sec.Fail as e:
     print('Error: %s' % e)

@@ -1,32 +1,41 @@
 <style>
 	/* Maintenance notices page (HestiaCP kit) */
-	.mt-wrap { padding: 20px; display: grid; gap: 18px; }
-	.mt-card { padding: 16px 18px; border: 1px solid rgb(128 128 128 / 28%); border-radius: 8px; background: var(--units-table-row-background, transparent); }
+	.mt-wrap { padding: 20px; display: grid; gap: 18px; --mt-muted: var(--color-text-heading); }
+	/* Secondary text: a softer colour mixed from the theme's own, so it stays readable in the light and the dark themes */
+	@supports (color: color-mix(in srgb, red, blue)) { .mt-wrap { --mt-muted: color-mix(in srgb, var(--color-text-heading) 80%, var(--color-background)); } }
+	.mt-card { padding: 16px 18px; border: 1px solid rgb(128 128 128 / 28%); border-radius: 8px; }
 	.mt-card h2 { margin: 0 0 12px; font-size: 1.05rem; }
-	.mt-hint { font-size: 0.82rem; opacity: 0.75; margin: 4px 0 0; }
+	.mt-hint { font-size: 0.82rem; color: var(--mt-muted); margin: 4px 0 0; }
 	.mt-grid { display: grid; gap: 14px 18px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 	.mt-grid label, .mt-field { display: grid; gap: 4px; font-size: 0.85rem; align-content: start; }
+	/* the rule above would otherwise show a field that is marked hidden */
+	.mt-grid [hidden] { display: none; }
 	.mt-full { grid-column: 1 / -1; }
 	.mt-checks { display: flex; flex-wrap: wrap; gap: 8px 22px; }
 	.mt-checks label { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
 	.mt-seg { display: flex; gap: 6px; flex-wrap: wrap; }
 	.mt-seg label { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid rgb(128 128 128 / 35%); border-radius: 6px; cursor: pointer; font-size: 0.88rem; }
 	.mt-seg input { margin: 0; }
-	.mt-seg label:has(input:checked) { border-color: var(--color-primary, #2c54ac); box-shadow: inset 0 0 0 1px var(--color-primary, #2c54ac); }
+	.mt-seg label:has(input:checked) { border-color: var(--color-text-link); box-shadow: inset 0 0 0 1px var(--color-text-link); }
 	.mt-list { display: grid; gap: 10px; }
 	.mt-item { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-start; justify-content: space-between; padding: 12px 14px; border: 1px solid rgb(128 128 128 / 22%); border-radius: 8px; }
 	.mt-item h3 { margin: 0 0 4px; font-size: 0.98rem; }
-	.mt-meta { font-size: 0.82rem; opacity: 0.8; display: flex; flex-wrap: wrap; gap: 4px 14px; }
-	.mt-msg { font-size: 0.85rem; margin-top: 6px; white-space: pre-wrap; opacity: 0.9; }
-	.mt-err { font-size: 0.82rem; margin-top: 6px; color: var(--alert-danger-color, #d33); }
+	.mt-meta { font-size: 0.82rem; color: var(--mt-muted); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+	.mt-msg { font-size: 0.85rem; margin-top: 6px; white-space: pre-wrap; color: var(--color-text-heading); }
+	/* An error is read in the text colour; its icon carries the red */
+	.mt-err { font-size: 0.82rem; margin-top: 6px; color: var(--color-text-heading); }
+	.mt-err i { color: var(--alert-danger-color, #d33); }
 	.mt-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 	.mt-actions form { margin: 0; }
-	.mt-badge { display: inline-block; padding: 1px 10px; border-radius: 10px; font-size: 0.75rem; font-weight: 600; border: 1px solid currentcolor; white-space: nowrap; margin-left: 6px; vertical-align: 1px; }
-	.mt-badge.is-scheduled { color: #2c7be5; }
-	.mt-badge.is-in-progress { color: #c99a2e; }
-	.mt-badge.is-done { color: var(--icon-color-green, #2f9e44); }
-	.mt-badge.is-cancelled { color: #888; }
-	.mt-empty { font-size: 0.88rem; opacity: 0.7; margin: 0; }
+	/* The state colour is on the border; the word keeps the text colour, which is readable in every theme */
+	.mt-badge { display: inline-block; padding: 1px 10px; border-radius: 10px; font-size: 0.75rem; font-weight: 600; color: var(--color-text-heading); border: 1px solid rgb(128 128 128 / 40%); white-space: nowrap; margin-left: 6px; vertical-align: 1px; }
+	.mt-badge.is-scheduled { border-color: #2c7be5; }
+	.mt-badge.is-in-progress { border-color: #c99a2e; }
+	.mt-badge.is-done { border-color: var(--icon-color-green, #2f9e44); }
+	.mt-badge.is-cancelled { color: var(--mt-muted); border-color: #888; }
+	.mt-empty { font-size: 0.88rem; color: var(--mt-muted); margin: 0; }
+	/* a wrapper that is only there to be refreshed: its card stays a row of the page */
+	.mt-live { display: contents; }
 </style>
 <?php
 	$mt_kinds = ["reboot" => _("Server restart"), "update" => _("Server update"), "maintenance" => _("Maintenance")];
@@ -101,8 +110,17 @@
 		return $h . '</div></div>';
 	};
 	$mt_default_start = date("Y-m-d\TH:i", (int) (ceil((time() + 86400) / 1800) * 1800));
+	// The earliest start the form takes, on a five-minute mark like its steps
+	$mt_min_start = date("Y-m-d\TH:i", (int) (floor(time() / 300) * 300));
+	// What a refused notice held is shown again; else the defaults
+	$mt_form = is_array($mt_form ?? null) ? $mt_form : [];
+	$mt_f = fn($k, $d) => is_string($mt_form[$k] ?? null) ? $mt_form[$k] : $d;
+	$mt_on = fn($k, $d) => $mt_form ? ($mt_form[$k] ?? "") === "yes" : $d;
+	$mt_kind = isset($mt_kinds[$mt_f("kind", "")]) ? $mt_f("kind", "") : "update";
+	$mt_later = $mt_f("when", "now") === "later";
+	$mt_start = preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $mt_f("start", "")) ? $mt_f("start", "") : $mt_default_start;
+	$mt_following = (bool) array_filter($mt_active, fn($n) => $n["STATUS"] === "in-progress");
 ?>
-<?php if (array_filter($mt_active, fn($n) => $n["STATUS"] === "in-progress")) { ?><meta http-equiv="refresh" content="30"><?php } ?>
 
 <!-- Begin toolbar -->
 <div class="toolbar">
@@ -122,15 +140,19 @@
 <div class="container">
 	<h1 class="u-text-center u-hide-desktop u-mt20 u-pr30 u-mb20 u-pl30"><?= tohtml(_("Maintenance")) ?></h1>
 	<div class="mt-wrap">
+		<!-- Changes of state are said here for screen readers; marked while work in progress is being followed -->
+		<div id="mt-say" class="u-hidden-visually" role="status"<?= $mt_following ? " data-mt-follow" : "" ?>></div>
 
 		<!-- Now and coming up -->
 		<div class="mt-card">
 			<h2><i class="fas fa-calendar-check icon-blue"></i> <?= tohtml(_("Planned and in progress")) ?></h2>
+			<div data-mt-live="active">
 			<?php if ($mt_active) { ?>
 				<div class="mt-list"><?php foreach ($mt_active as $n) { echo $mt_item($n); } ?></div>
 			<?php } else { ?>
 				<p class="mt-empty"><?= tohtml(_("Nothing planned. Users see no banner.")) ?></p>
 			<?php } ?>
+			</div>
 		</div>
 
 		<!-- New notice -->
@@ -142,38 +164,38 @@
 				<input type="hidden" name="v_tz" id="mt-tz" value="">
 				<div class="mt-grid">
 					<div class="mt-field mt-full">
-						<span><?= tohtml(_("What kind")) ?></span>
-						<div class="mt-seg">
+						<span id="mt-kind-l"><?= tohtml(_("What kind")) ?></span>
+						<div class="mt-seg" role="radiogroup" aria-labelledby="mt-kind-l">
 							<?php foreach ($mt_kinds as $k => $label) { ?>
-								<label><input type="radio" name="v_kind" value="<?= tohtml($k) ?>" <?= $k === "update" ? "checked" : "" ?>> <?= tohtml($label) ?></label>
+								<label><input type="radio" name="v_kind" value="<?= tohtml($k) ?>" <?= $k === $mt_kind ? "checked" : "" ?>> <?= tohtml($label) ?></label>
 							<?php } ?>
 						</div>
 					</div>
 					<label class="mt-full"><?= tohtml(_("Title")) ?>
-						<input type="text" class="form-control" name="v_title" maxlength="120" required placeholder="<?= tohtml(_("Security updates")) ?>">
+						<input type="text" class="form-control" name="v_title" maxlength="120" required value="<?= tohtml($mt_f("title", "")) ?>" placeholder="<?= tohtml(_("Security updates")) ?>">
 					</label>
 					<div class="mt-field">
-						<span><?= tohtml(_("When")) ?></span>
-						<div class="mt-seg">
-							<label><input type="radio" name="v_when" value="now" checked> <?= tohtml(_("Now")) ?></label>
-							<label><input type="radio" name="v_when" value="later"> <?= tohtml(_("Later")) ?></label>
+						<span id="mt-when-l"><?= tohtml(_("When")) ?></span>
+						<div class="mt-seg" role="radiogroup" aria-labelledby="mt-when-l">
+							<label><input type="radio" name="v_when" value="now"<?= $mt_later ? "" : " checked" ?>> <?= tohtml(_("Now")) ?></label>
+							<label><input type="radio" name="v_when" value="later"<?= $mt_later ? " checked" : "" ?>> <?= tohtml(_("Later")) ?></label>
 						</div>
 					</div>
 					<label id="mt-start" hidden><?= tohtml(_("Starts")) ?> <span class="mt-hint" style="margin:0">(<?= tohtml(date("T")) ?>)</span>
-						<input type="datetime-local" class="form-control" name="v_start" value="<?= tohtml($mt_default_start) ?>" step="300">
+						<input type="datetime-local" class="form-control" name="v_start" value="<?= tohtml($mt_start) ?>" min="<?= tohtml($mt_min_start) ?>" step="300">
 					</label>
 					<label><?= tohtml(_("Expected to take (minutes)")) ?>
-						<input type="number" class="form-control" name="v_minutes" value="15" min="1" max="10080" required>
+						<input type="number" class="form-control" name="v_minutes" value="<?= tohtml((string) max(1, (int) $mt_f("minutes", "15"))) ?>" min="1" max="10080" required>
 					</label>
 					<label class="mt-full"><?= tohtml(_("Message to users (optional)")) ?>
-						<textarea class="form-control" name="v_message" rows="3" maxlength="2000" placeholder="<?= tohtml(_("What is changing and anything they should know.")) ?>"></textarea>
+						<textarea class="form-control" name="v_message" rows="3" maxlength="2000" placeholder="<?= tohtml(_("What is changing and anything they should know.")) ?>"><?= tohtml($mt_f("message", "")) ?></textarea>
 					</label>
 					<div class="mt-field mt-full">
 						<div class="mt-checks">
-							<label><input type="checkbox" name="v_reboot" value="1" id="mt-reboot"> <?= tohtml(_("Restart the server at the start")) ?></label>
-							<label><input type="checkbox" name="v_email" value="1" checked> <?= tohtml(_("Email every user")) ?></label>
-							<label><input type="checkbox" name="v_bell" value="1" checked> <?= tohtml(_("Add to their panel notifications")) ?></label>
-							<label><input type="checkbox" name="v_sites" value="1" checked> <?= tohtml(_("Show a notice to website visitors")) ?></label>
+							<label><input type="checkbox" name="v_reboot" value="1" id="mt-reboot"<?= $mt_on("reboot", false) ? " checked" : "" ?>> <?= tohtml(_("Restart the server at the start")) ?></label>
+							<label><input type="checkbox" name="v_email" value="1"<?= $mt_on("email", true) ? " checked" : "" ?>> <?= tohtml(_("Email every user")) ?></label>
+							<label><input type="checkbox" name="v_bell" value="1"<?= $mt_on("bell", true) ? " checked" : "" ?>> <?= tohtml(_("Add to their panel notifications")) ?></label>
+							<label><input type="checkbox" name="v_sites" value="1"<?= $mt_on("sites", true) ? " checked" : "" ?>> <?= tohtml(_("Show a notice to website visitors")) ?></label>
 						</div>
 						<p class="mt-hint"><?= tohtml(_("Every panel page shows a banner while it is planned or in progress. Website visitors see a small bar from a day before until it is over, with no title or message, only the time (leave domains out in /usr/local/hestia/conf/maintenance-sites-skip). Planned work gets a reminder an hour before; everyone is told when it is done (after a restart, as soon as the server is back).")) ?></p>
 					</div>
@@ -184,12 +206,14 @@
 			</form>
 		</div>
 
+		<div class="mt-live" data-mt-live="past">
 		<?php if ($mt_past) { ?>
 		<div class="mt-card">
 			<h2><i class="fas fa-clock-rotate-left icon-maroon"></i> <?= tohtml(_("Earlier")) ?></h2>
 			<div class="mt-list"><?php foreach ($mt_past as $n) { echo $mt_item($n); } ?></div>
 		</div>
 		<?php } ?>
+		</div>
 	</div>
 </div>
 
@@ -204,6 +228,8 @@
 			var later = form.querySelector('input[name="v_when"]:checked').value === "later";
 			var kind = form.querySelector('input[name="v_kind"]:checked').value;
 			start.hidden = !later;
+			// a hidden start is not sent and not checked
+			start.querySelector("input").disabled = !later;
 			if (kind === "reboot") { reboot.checked = true; }
 			reboot.disabled = kind === "reboot";
 		}
@@ -218,3 +244,44 @@
 		sync();
 	})();
 </script>
+<?php if ($mt_following) { ?>
+<script>
+	(function () {
+		// Follow the work in progress by refreshing only the two lists: reloading the page would wipe a notice being written
+		var say = document.getElementById("mt-say");
+		function state(doc) {
+			return Array.prototype.map.call(doc.querySelectorAll('[data-mt-live="active"] h3'), function (h) {
+				return Array.prototype.map.call(h.childNodes, function (n) { return n.textContent.trim(); }).join(" ");
+			}).join(". ");
+		}
+		var said = state(document);
+		// A form being sent ends the following: its answer must reach the page that comes next, not a request nobody reads
+		var gone = false;
+		document.addEventListener("submit", function (e) { if (!e.defaultPrevented) { gone = true; } });
+		function tick() {
+			if (gone) { return; }
+			fetch(location.href, {credentials: "same-origin", headers: {"X-Follow": "1"}})
+				.then(function (r) { return r.ok && !r.redirected ? r.text() : ""; })
+				.then(function (html) {
+					// signed out: nothing left to follow
+					if (html === "" || gone) { return; }
+					var doc = new DOMParser().parseFromString(html, "text/html");
+					var found = true, waiting = false;
+					document.querySelectorAll("[data-mt-live]").forEach(function (el) {
+						var now = doc.querySelector('[data-mt-live="' + el.getAttribute("data-mt-live") + '"]');
+						if (!now) { found = false; return; }
+						if (now.innerHTML === el.innerHTML) { return; }
+						// a list is left alone while one of its buttons has the focus, and done on a later round
+						if (el.contains(document.activeElement)) { waiting = true; return; }
+						el.innerHTML = now.innerHTML;
+					});
+					var is = state(doc);
+					if (is !== said) { say.textContent = is !== "" ? is : <?= json_encode(_("Nothing planned. Users see no banner.")) ?>; said = is; }
+					if (found && (waiting || doc.querySelector("[data-mt-follow]"))) { setTimeout(tick, 30000); }
+				})
+				.catch(function () { setTimeout(tick, 30000); });
+		}
+		setTimeout(tick, 30000);
+	})();
+</script>
+<?php } ?>

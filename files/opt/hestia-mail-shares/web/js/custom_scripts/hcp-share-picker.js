@@ -58,22 +58,22 @@
 		".hcp-sp-list{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}",
 		".hcp-sp-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:8px 10px;border:1px solid rgb(128 128 128 / 35%);border-radius:6px}",
 		".hcp-sp-row.is-flash{border-color:var(--color-text-link)}",
-		".hcp-sp-row.is-removed .hcp-sp-folder,.hcp-sp-row.is-removed .hcp-sp-person{opacity:.55;text-decoration:line-through}",
+		".hcp-sp-row.is-removed .hcp-sp-folder,.hcp-sp-row.is-removed .hcp-sp-person{text-decoration:line-through}",
+		".hcp-sp-row.is-removed .hcp-sp-avatar,.hcp-sp-row.is-removed .hcp-sp-folder .fas{opacity:.55}",
 		".hcp-sp-who{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;flex:1 1 140px;min-width:0}",
 		".hcp-sp-name,.hcp-sp-folder{overflow-wrap:anywhere;color:var(--color-text-heading);min-width:0}",
 		".hcp-sp-person,.hcp-sp-name{max-width:100%}",
-		".hcp-sp-name{overflow-wrap:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
 		".hcp-sp-folder{font-weight:600}",
-		".hcp-sp-folder .fas,.hcp-sp-arrow{margin-right:6px;color:var(--icon-color-orange)}",
-		".hcp-sp-arrow{color:inherit;opacity:.6;margin:0}",
+		".hcp-sp-folder .fas{margin-right:6px;color:var(--icon-color-orange)}",
+		".hcp-sp-arrow{opacity:.6}",
 		".hcp-sp-person{display:inline-flex;align-items:center;gap:8px;min-width:0}",
-		".hcp-sp-avatar{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;color:#fff;font-size:13px;font-weight:600;line-height:1;background-color:var(--icon-color-blue)}",
+		".hcp-sp-avatar{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;color:#fff;font-size:13px;font-weight:600;line-height:1}",
 		".hcp-sp-row .form-select{flex:0 1 210px;width:auto;min-width:0}",
-		".hcp-sp-badge{font-size:.75rem;line-height:1.4;padding:0 7px;border-radius:10px;border:1px solid var(--icon-color-orange);white-space:nowrap}",
+		".hcp-sp-badge{font-size:.75rem;line-height:1.4;color:var(--color-text-heading);padding:0 7px;border-radius:10px;border:1px solid var(--icon-color-orange);white-space:nowrap}",
 		".hcp-sp-icon-button{flex:none;width:34px;height:34px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;cursor:pointer;color:inherit}",
 		".hcp-sp-icon-button:hover,.hcp-sp-icon-button:focus-visible{background-color:rgb(128 128 128 / 18%)!important}",
 		".hcp-sp-undo{flex:none;cursor:pointer;color:var(--color-text-link);text-decoration:underline;padding:4px 6px!important}",
-		".hcp-sp-empty{margin:0 0 10px;font-style:italic}",
+		".hcp-sp-empty{margin:0 0 10px;font-style:italic;color:var(--color-text-heading)}",
 		".hcp-sp-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}",
 		".hcp-sp-add>.form-select{flex:0 1 200px;width:auto;min-width:0}",
 		".hcp-sp-add>.hcp-sp-folder-select{flex:1 1 180px}",
@@ -84,15 +84,20 @@
 		".hcp-sp-option{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;overflow-wrap:anywhere;color:var(--color-text-heading)}",
 		".hcp-sp-option .hcp-sp-avatar{width:24px;height:24px;font-size:11px}",
 		".hcp-sp-option[aria-selected=true],.hcp-sp-option:not([aria-disabled]):hover{background-color:rgb(128 128 128 / 22%)}",
+		".hcp-sp-option[aria-selected=true]{outline:2px solid var(--color-text-link);outline-offset:-2px}",
 		".hcp-sp-option[aria-disabled]{cursor:default;font-style:italic;color:var(--color-text)}",
-		".hcp-sp-note{margin:8px 0 0;font-size:.85rem}",
+		".hcp-sp-note{margin:8px 0 0;font-size:.85rem;color:var(--color-text-heading)}",
 		".hcp-sp-note .fas{margin-right:6px;color:var(--icon-color-orange)}",
-		".hcp-sp-error{margin:6px 0 0;font-size:.85rem;color:var(--alert-danger-color)}",
-		"@media (max-width:600px){.hcp-sp-who{flex-basis:100%}.hcp-sp-row .form-select{flex:1 1 0}.hcp-sp-add>.form-select,.hcp-sp-add>.hcp-sp-combo{flex:1 1 100%}.hcp-sp-add>.button{flex:1 1 auto;justify-content:center}}",
+		".hcp-sp-error{margin:6px 0 0;font-size:.85rem;color:var(--color-text-heading)}",
+		".hcp-sp-error .fas{margin-right:6px;color:var(--icon-color-red)}",
+		"@media (max-width:600px){.hcp-sp-who{flex-basis:100%}.hcp-sp-row .form-select{flex:1 1 0}.hcp-sp-add>.form-select,.hcp-sp-add>.hcp-sp-combo{flex:1 1 100%}.hcp-sp-add>.button{flex:1 1 auto;justify-content:center}.hcp-sp-icon-button{width:44px;height:44px}.hcp-sp-undo{min-height:44px;padding:10px 8px!important}.hcp-sp-option{padding:10px}}",
 	].join("\n");
 
-	// White initials stay readable on these in both themes (green is too light for white text)
+	// White initials are readable on these in the light themes (green is too light for white text);
+	// the dark theme brightens them, so avatarInk() switches to dark initials there
 	var AVATAR_COLORS = ["--icon-color-blue", "--icon-color-purple", "--icon-color-maroon"];
+	var AVATAR_DARK_INK = "#1c1c1c";
+	var avatarInks = {};
 	var uid = 0;
 
 	function nextId(prefix) {
@@ -154,21 +159,55 @@
 		return (text || "?").toUpperCase();
 	}
 
+	/* Relative luminance (WCAG) of an "rgb(r, g, b)" colour, or null when it cannot be read. */
+	function luminance(rgb) {
+		var m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(rgb || "");
+		if (!m) return null;
+		var sum = 0;
+		var weights = [0.2126, 0.7152, 0.0722];
+		for (var i = 0; i < 3; i++) {
+			var c = Number(m[i + 1]) / 255;
+			sum += weights[i] * (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+		}
+		return sum;
+	}
+
+	/* The theme decides how bright each avatar colour is: white initials unless they would be too faint. */
+	function avatarInk(token) {
+		if (avatarInks[token] === undefined) {
+			var ink = "";
+			try {
+				var probe = el("span");
+				probe.style.setProperty("color", "var(" + token + ")");
+				probe.style.setProperty("display", "none");
+				document.body.appendChild(probe);
+				var lum = luminance(window.getComputedStyle(probe).color);
+				document.body.removeChild(probe);
+				if (lum !== null && 1.05 / (lum + 0.05) < 4.5) ink = AVATAR_DARK_INK;
+			} catch (e) {
+				/* keep the white from the stylesheet */
+			}
+			avatarInks[token] = ink;
+		}
+		return avatarInks[token];
+	}
+
 	function avatar(address) {
 		var node = el("span", "hcp-sp-avatar", initials(address));
 		node.setAttribute("aria-hidden", "true");
 		var hash = 0;
 		for (var i = 0; i < address.length; i++) hash = (hash * 31 + address.charCodeAt(i)) >>> 0;
-		node.style.setProperty("background-color", "var(" + AVATAR_COLORS[hash % AVATAR_COLORS.length] + ")");
+		var token = AVATAR_COLORS[hash % AVATAR_COLORS.length];
+		node.style.setProperty("background-color", "var(" + token + ")");
+		var ink = avatarInk(token);
+		if (ink) node.style.setProperty("color", ink);
 		return node;
 	}
 
 	function person(address) {
 		var node = el("span", "hcp-sp-person");
 		node.appendChild(avatar(address));
-		var name = el("span", "hcp-sp-name", address);
-		name.title = address;
-		node.appendChild(name);
+		node.appendChild(el("span", "hcp-sp-name", address));
 		return node;
 	}
 
@@ -253,12 +292,21 @@
 
 	function errorNode() {
 		var node = el("p", "hcp-sp-error u-hidden");
+		node.id = nextId("error");
 		node.setAttribute("role", "alert");
 		return node;
 	}
 
-	function setError(node, text) {
-		node.textContent = text || "";
+	/* Show (or, with no text, clear) the message; field is the control it is about. */
+	function setError(node, text, field) {
+		var linked = document.querySelectorAll('[aria-describedby="' + node.id + '"]');
+		for (var i = 0; i < linked.length; i++) linked[i].removeAttribute("aria-describedby");
+		while (node.firstChild) node.removeChild(node.firstChild);
+		if (text) {
+			node.appendChild(icon("fa-circle-exclamation"));
+			node.appendChild(document.createTextNode(text));
+			if (field) field.setAttribute("aria-describedby", node.id);
+		}
 		node.classList.toggle("u-hidden", !text);
 	}
 
@@ -395,6 +443,7 @@
 		input.addEventListener("input", function () {
 			chosen = null;
 			input.removeAttribute("aria-invalid");
+			if (opts.onInput) opts.onInput();
 			open();
 		});
 		input.addEventListener("click", function () {
@@ -421,6 +470,17 @@
 				}
 				var found = matches();
 				return found.length === 1 ? found[0].value : null;
+			},
+			/* Only a person picked from the list or typed out in full, never a partial match. */
+			confirmed: function () {
+				var candidates = opts.candidates();
+				var query = input.value.trim().toLowerCase();
+				if (!query) return null;
+				for (var i = 0; i < candidates.length; i++) {
+					if (chosen && chosen.label === input.value && candidates[i].value === chosen.value) return chosen.value;
+					if (candidates[i].label.toLowerCase() === query) return candidates[i].value;
+				}
+				return null;
 			},
 			clear: function () {
 				input.value = "";
@@ -551,6 +611,9 @@
 					});
 			},
 			onEnter: add,
+			onInput: function () {
+				setError(error, "");
+			},
 		});
 		var addLabel = el("label", "form-label u-mb5", T.addPeople);
 		addLabel.htmlFor = picker.input.id;
@@ -569,7 +632,7 @@
 				if (people[k].account === account) p = people[k];
 			}
 			if (!p) {
-				setError(error, T.pickPerson);
+				setError(error, T.pickPerson, picker.input);
 				picker.input.setAttribute("aria-invalid", "true");
 				picker.input.focus();
 				return;
@@ -623,9 +686,10 @@
 				people.forEach(function (p) {
 					p.origRow.classList.add("u-hidden");
 				});
-				// Someone picked but Add not clicked: the original form would have saved it
+				// Someone picked but Add not clicked: save it too. Half-typed text is left out, so
+				// nobody gets access from a partial match that was never shown as a row
 				beforeSubmit(form, function () {
-					if (!picker.input.disabled && picker.input.value.trim() !== "" && picker.value()) add();
+					if (!picker.input.disabled && picker.confirmed()) add();
 				});
 			} catch (e) {
 				if (ui.parentNode) ui.parentNode.removeChild(ui);
@@ -789,6 +853,9 @@
 				return accounts.slice();
 			},
 			onEnter: add,
+			onInput: function () {
+				setError(error, "");
+			},
 		});
 		var addRole = roleSelect(labels, ["read", "manage"], T.access);
 		var addBtn = addButton();
@@ -812,19 +879,19 @@
 			var folderValue = folderSelect.value;
 			var isNew = folderValue === NEW;
 			if (!folderValue) {
-				setError(error, T.pickFolder);
+				setError(error, T.pickFolder, folderSelect);
 				folderSelect.focus();
 				return;
 			}
 			var folderName = isNew ? create.value.trim() : folderValue;
 			if (!folderName) {
-				setError(error, T.nameFolder);
+				setError(error, T.nameFolder, create);
 				create.focus();
 				return;
 			}
 			var account = picker.value();
 			if (!account) {
-				setError(error, T.pickPerson);
+				setError(error, T.pickPerson, picker.input);
 				picker.input.setAttribute("aria-invalid", "true");
 				picker.input.focus();
 				return;
@@ -851,7 +918,7 @@
 			if (newAccount.value !== account || newLevel.value !== addRole.value) {
 				// Not offered by the original form: leave it as it was
 				cancelPending();
-				setError(error, T.pickPerson);
+				setError(error, T.pickPerson, picker.input);
 				return;
 			}
 			fire(newFolder);
@@ -974,12 +1041,15 @@
 							picker.input.focus();
 						}
 					});
+					create.addEventListener("input", function () {
+						if (newFolderBox.contains(create)) setError(error, "");
+					});
 				}
-				// A folder and person picked but Add not clicked: the original form would have saved it
+				// A folder and person picked but Add not clicked: save it too (half-typed text is left out)
 				beforeSubmit(form, function () {
-					if (pending || !folderSelect.value || picker.input.disabled || picker.input.value.trim() === "") return;
+					if (pending || !folderSelect.value || picker.input.disabled) return;
 					if (folderSelect.value === NEW && (!create || create.value.trim() === "")) return;
-					if (picker.value()) add();
+					if (picker.confirmed()) add();
 				});
 			} catch (e) {
 				if (create && create.parentNode !== createRow) {

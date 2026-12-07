@@ -50,10 +50,13 @@ header("Referrer-Policy: same-origin");
 <link rel="stylesheet" href="/css/hcp-security.css?v=<?= (int) $sd_v ?>">
 <script>
 	(function () {
+		// the saved choice, else what the system asks for: the stylesheet goes by data-theme alone
+		var t = null;
 		try {
-			var t = localStorage.getItem("hcpSecTheme");
-			if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+			t = localStorage.getItem("hcpSecTheme");
 		} catch (e) {}
+		if (t !== "light" && t !== "dark") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+		document.documentElement.setAttribute("data-theme", t);
 	})();
 </script>
 <script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
@@ -75,9 +78,9 @@ header("Referrer-Policy: same-origin");
 			<li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li>
 		</ul>
 		<div class="rail-foot">
-			<button type="button" class="ghost" id="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8 8 0 019.500 4a8 8 0 1010.500 10.500z"/></svg><span>Theme</span></button>
-			<a class="ghost" href="<?= $sd_panel ?>/list/crowdsec/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6H5v13h13v-5M13 4h7v7M20 4l-9 9"/></svg><span>Panel</span></a>
-			<a class="ghost" href="/logout/?token=<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></svg><span>Sign out</span></a>
+			<button type="button" class="ghost" id="theme" aria-label="Switch between light and dark" title="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8 8 0 019.500 4a8 8 0 1010.500 10.500z"/></svg><span>Theme</span></button>
+			<a class="ghost" href="<?= $sd_panel ?>/list/crowdsec/" title="Panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6H5v13h13v-5M13 4h7v7M20 4l-9 9"/></svg><span>Panel</span></a>
+			<a class="ghost" href="/logout/?token=<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" title="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></svg><span>Sign out</span></a>
 		</div>
 	</nav>
 	<div class="work">
@@ -94,12 +97,12 @@ header("Referrer-Policy: same-origin");
 				<button type="button" data-days="90">90 days</button>
 			</div>
 		</header>
-		<main id="main" tabindex="-1">
+		<main id="main" tabindex="-1" aria-labelledby="title">
 			<noscript><p class="note">This page needs JavaScript. The same information is in the panel under Security.</p></noscript>
 		</main>
 	</div>
 </div>
-<div id="tip" class="tip" role="status" hidden></div>
+<div id="tip" class="tip" aria-hidden="true" hidden></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

@@ -9,7 +9,8 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Results of the commands run for this request: command => [decoded json or null, exit code]
 $CS_RAN = [];
 
-// Run a Hestia command and decode its json output (null on failure)
+// Run a Hestia command and decode its json output (null on failure).
+// Each command runs at most once per request.
 function cs_exec_json($cmd, &$return_var = null) {
 	global $CS_RAN;
 	if (isset($CS_RAN[$cmd])) {
@@ -25,11 +26,6 @@ function cs_exec_json($cmd, &$return_var = null) {
 	}
 	$CS_RAN[$cmd] = [$data, $return_var];
 	return $data;
-}
-
-// Same, but each command runs at most once per request
-function cs_cmd($cmd) {
-	return cs_exec_json($cmd);
 }
 
 // Run the commands this page is about to need all at once (each takes up to a second; one
@@ -125,9 +121,9 @@ function cs_normalise_allowlist($allowlist) {
 
 // Web firewall rules of a user (null on failure)
 function cs_wf_rules($user) {
-	$rules = cs_cmd("v-list-web-firewall " . $user . " '' json");
+	$rules = cs_exec_json("v-list-web-firewall " . $user . " '' json");
 	if ($rules === null) {
-		$rules = cs_cmd("v-list-web-firewall " . $user . " json");
+		$rules = cs_exec_json("v-list-web-firewall " . $user . " json");
 	}
 	return $rules;
 }
@@ -186,7 +182,7 @@ function cs_gather_summary($admin_view, $installed, $user) {
 	];
 
 	// The viewed user's web domains (also scopes the per-domain counts)
-	$domains_data = cs_cmd("v-list-web-domains " . $user . " json");
+	$domains_data = cs_exec_json("v-list-web-domains " . $user . " json");
 	$map = [];
 	if (is_array($domains_data)) {
 		$s["domains"] = count($domains_data);
@@ -194,7 +190,7 @@ function cs_gather_summary($admin_view, $installed, $user) {
 	}
 
 	if ($installed) {
-		$alerts = cs_cmd("v-list-crowdsec-alerts " . $scope . " json");
+		$alerts = cs_exec_json("v-list-crowdsec-alerts " . $scope . " json");
 		if (is_array($alerts)) {
 			$rows = array_values(array_filter($alerts, "is_array"));
 			$s["alerts"] = count($rows);
@@ -221,7 +217,7 @@ function cs_gather_summary($admin_view, $installed, $user) {
 			}
 		}
 
-		$decisions = cs_cmd("v-list-crowdsec-decisions " . $scope . " json");
+		$decisions = cs_exec_json("v-list-crowdsec-decisions " . $scope . " json");
 		if (is_array($decisions)) {
 			$rows = array_values(array_filter($decisions, "is_array"));
 			$s["bans"] = count($rows);
@@ -240,11 +236,11 @@ function cs_gather_summary($admin_view, $installed, $user) {
 		}
 
 		if ($admin_view) {
-			$allowlist = cs_cmd("v-list-crowdsec-allowlist json");
+			$allowlist = cs_exec_json("v-list-crowdsec-allowlist json");
 			if (is_array($allowlist)) {
 				$s["allowlist"] = count(cs_normalise_allowlist($allowlist));
 			}
-			$status = cs_cmd("v-list-crowdsec-status json");
+			$status = cs_exec_json("v-list-crowdsec-status json");
 			if (is_array($status)) {
 				$ok = ($status["CROWDSEC"] ?? "") === "active";
 				foreach ((array) ($status["BOUNCERS"] ?? []) as $b) {
@@ -354,11 +350,13 @@ $cs_my_ip_admin_ban = false;
 $cs_my_ip_range = "";
 $cs_my_ip_valid = !empty($cs_my_ip) && filter_var($cs_my_ip, FILTER_VALIDATE_IP);
 
+// The summary cards are cached per viewed user and view (further down)
+$cs_cache_key = ($cs_admin_view ? "admin:" : "user:") . $cs_view_user;
+
 // Start every command this request will use at once (same command strings as below)
 $cs_pre_scope = $cs_admin_view ? "''" : $user;
-$cs_pre_key = ($cs_admin_view ? "admin:" : "user:") . $cs_view_user;
-$cs_pre_cached = empty($_SESSION["ok_msg"]) && is_array($_SESSION["cs_summary"][$cs_pre_key] ?? null)
-	&& time() - (int) ($_SESSION["cs_summary"][$cs_pre_key]["time"] ?? 0) < 60;
+$cs_pre_cached = empty($_SESSION["ok_msg"]) && is_array($_SESSION["cs_summary"][$cs_cache_key] ?? null)
+	&& time() - (int) ($_SESSION["cs_summary"][$cs_cache_key]["time"] ?? 0) < 60;
 $cs_pre = ["v-list-web-domains " . $user . " json"];
 if ($cs_installed && $cs_my_ip_valid) {
 	$cs_pre[] = "v-list-crowdsec-ip " . quoteshellarg($cs_my_ip) . " json";
@@ -432,17 +430,17 @@ if ($cs_installed) {
 }
 // Patterns in the security history: its own store, read without CrowdSec
 if ($cs_section === "patterns" && $cs_admin_view) {
-	$cs_patterns = cs_cmd("v-list-security-patterns " . $cs_days . " json");
+	$cs_patterns = cs_exec_json("v-list-security-patterns " . $cs_days . " json");
 }
 // Cloudflare (Hestia's DNS zones copied there): doesn't need CrowdSec
 if ($cs_section === "cloudflare") {
 	if ($cs_admin_view) {
-		$cf_settings = cs_cmd("v-list-sys-cloudflare json") ?? [];
-		$cf_users = array_keys(array_filter((array) (cs_cmd("v-list-users json") ?? []), "is_array"));
-		$cf_zones = cs_cmd("v-list-cloudflare-zones '' json");
+		$cf_settings = cs_exec_json("v-list-sys-cloudflare json") ?? [];
+		$cf_users = array_keys(array_filter((array) (cs_exec_json("v-list-users json") ?? []), "is_array"));
+		$cf_zones = cs_exec_json("v-list-cloudflare-zones '' json");
 	} else {
-		$cf_settings = cs_cmd("v-list-user-cloudflare " . quoteshellarg($cs_view_user) . " json") ?? [];
-		$cf_zones = cs_cmd("v-list-cloudflare-zones " . quoteshellarg($cs_view_user) . " json");
+		$cf_settings = cs_exec_json("v-list-user-cloudflare " . quoteshellarg($cs_view_user) . " json") ?? [];
+		$cf_zones = cs_exec_json("v-list-cloudflare-zones " . quoteshellarg($cs_view_user) . " json");
 	}
 	if ($cf_zones === null) {
 		$cf_zones = [];
@@ -452,7 +450,6 @@ if ($cs_section === "cloudflare") {
 $cs_my_ip_problem = $cs_my_ip_banned || $cs_my_ip_admin_ban || $cs_my_ip_range !== "";
 
 // Summary cards: cached for 60 seconds per viewed user and view, dropped after a change
-$cs_cache_key = ($cs_admin_view ? "admin:" : "user:") . $cs_view_user;
 if (!isset($_SESSION["cs_summary"]) || !is_array($_SESSION["cs_summary"])) {
 	$_SESSION["cs_summary"] = [];
 }
@@ -475,7 +472,7 @@ if ($cs_installed) {
 	$cs_scope = $cs_admin_view ? "''" : $user;
 
 	if ($cs_section === "bans") {
-		$decisions = cs_cmd("v-list-crowdsec-decisions " . $cs_scope . " json");
+		$decisions = cs_exec_json("v-list-crowdsec-decisions " . $cs_scope . " json");
 		if ($decisions === null) {
 			$decisions = [];
 			$cs_error = _("Could not read CrowdSec decisions.");
@@ -485,7 +482,7 @@ if ($cs_installed) {
 	}
 
 	if ($cs_section === "alerts") {
-		$alerts = cs_cmd("v-list-crowdsec-alerts " . $cs_scope . " json");
+		$alerts = cs_exec_json("v-list-crowdsec-alerts " . $cs_scope . " json");
 		if ($alerts === null) {
 			$alerts = [];
 			$cs_error = _("Could not read CrowdSec alerts.");
@@ -497,7 +494,7 @@ if ($cs_installed) {
 	}
 
 	if ($cs_section === "allowlist" && $cs_admin_view) {
-		$allowlist = cs_cmd("v-list-crowdsec-allowlist json");
+		$allowlist = cs_exec_json("v-list-crowdsec-allowlist json");
 		if ($allowlist === null) {
 			$allowlist = [];
 			$cs_error = _("Could not read the CrowdSec allowlist.");
@@ -508,7 +505,7 @@ if ($cs_installed) {
 	}
 
 	if ($cs_section === "blocklists" && $cs_admin_view) {
-		$cs_blocklists = cs_cmd("v-list-crowdsec-blocklists json");
+		$cs_blocklists = cs_exec_json("v-list-crowdsec-blocklists json");
 		if ($cs_blocklists === null) {
 			$cs_blocklists = [];
 			$cs_error = _("Could not read the blocklists.");
@@ -516,24 +513,24 @@ if ($cs_installed) {
 	}
 	// Threat map (Overview and Status): where the alerts of the last 7 days came from
 	if (($cs_section === "status" || $cs_section === "overview") && $cs_admin_view) {
-		$cs_map = cs_cmd("v-list-crowdsec-map json");
+		$cs_map = cs_exec_json("v-list-crowdsec-map json");
 		require_once $_SERVER["DOCUMENT_ROOT"] . "/templates/includes/crowdsec_world.php";
 	}
 	if ($cs_section === "status" && $cs_admin_view) {
-		$status = cs_cmd("v-list-crowdsec-status json");
+		$status = cs_exec_json("v-list-crowdsec-status json");
 		if ($status === null) {
 			$status = [];
 			$cs_error = _("Could not read the CrowdSec status.");
 		}
 		// Every collection of the hub, enabled ones first
-		$cs_collections = cs_cmd("v-list-crowdsec-collections json") ?? [];
+		$cs_collections = cs_exec_json("v-list-crowdsec-collections json") ?? [];
 	}
 }
 
 // Web firewall works without CrowdSec (plain nginx rules): one card per web domain
 $wf_cards = [];
 if ($cs_section === "firewall") {
-	$domains_data = cs_cmd("v-list-web-domains " . $user . " json");
+	$domains_data = cs_exec_json("v-list-web-domains " . $user . " json");
 	if (is_array($domains_data)) {
 		$wf_domains = array_map("strval", array_keys($domains_data));
 	}
@@ -604,7 +601,7 @@ if ($cs_section === "firewall") {
 // also finds the rows of its aliases, which the domain counts include
 $cs_alias_map = [];
 if ($cs_installed && ($cs_section === "alerts" || $cs_section === "bans")) {
-	$cs_alias_data = cs_cmd("v-list-web-domains " . $user . " json");
+	$cs_alias_data = cs_exec_json("v-list-web-domains " . $user . " json");
 	if (is_array($cs_alias_data)) {
 		$cs_alias_map = cs_domain_map($cs_alias_data);
 	}

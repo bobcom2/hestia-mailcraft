@@ -32,6 +32,16 @@ if ($ap_domain !== "" && !isset($ap_webs[$ap_domain])) {
 	header("Location: /list/apps/");
 	exit();
 }
+// The page's own request to follow progress: it must not use up what the next full page is to show
+$ap_follow = isset($_SERVER["HTTP_X_FOLLOW"]);
+// What a refused form held (kept by /add/apps/), shown once in place of the stored values
+$ap_kept = [];
+if (!$ap_follow && isset($_SESSION["ap_form"])) {
+	if (is_array($_SESSION["ap_form"]) && ($_SESSION["ap_form"]["domain"] ?? "") === $ap_domain) {
+		$ap_kept = $_SESSION["ap_form"];
+	}
+	unset($_SESSION["ap_form"]);
+}
 $ap_app = null;
 $ap_log = "";
 if ($ap_domain !== "" && isset($ap_list[$ap_domain])) {
@@ -43,6 +53,8 @@ if ($ap_domain !== "" && isset($ap_list[$ap_domain])) {
 
 render_page($user, $TAB, "list_apps");
 
-// Flush session messages
-unset($_SESSION["error_msg"]);
-unset($_SESSION["ok_msg"]);
+// Flush session messages, unless the page only follows its own progress: that request shows none
+if (!$ap_follow) {
+	unset($_SESSION["error_msg"]);
+	unset($_SESSION["ok_msg"]);
+}

@@ -453,8 +453,13 @@ proxy_set_header   Referer         "https://$host/";
 proxy_read_timeout 120s;
 add_header X-Robots-Tag "noindex, nofollow" always;
 
+# only the address the administrator chose: any other web domain put on this template shows nothing
+if ($host != "%(domain)s") { return 404; }
+
 location = / { return 302 /list/security/; }
-location ~ ^/(login|logout|list/security)/ { proxy_pass https://127.0.0.1:%(port)s; }
+# not in the web domain's log, which its owner can read: the session's token, the addresses looked up
+location ~ ^/(logout/|list/security/data[.]php) { access_log off; proxy_pass https://127.0.0.1:%(port)s; }
+location ~ ^/(login|list/security)/ { proxy_pass https://127.0.0.1:%(port)s; }
 location ~ ^/(css|js|images|fonts|webfonts)/ { proxy_pass https://127.0.0.1:%(port)s; }
 # where the panel sends somebody after the login
 location ~ ^/list/(user|web|crowdsec)/ { return 302 /list/security/; }
@@ -493,10 +498,42 @@ def _owner(domain):
     return None, '', ''
 
 
+def _room(user, hv):
+    """Room for one more website of USER (the administrator): HestiaCP's own package for that
+    account allows one, which the panel's own name has taken. The limit goes up by one, in the
+    package too when nobody else is on it (so that it stays). The sentence to say so, or ''."""
+    import glob
+    try:
+        pairs = dict(re.findall(r"^(\w+)='([^'\n]*)'", open(os.path.join(sec.HESTIA, 'data', 'users', user, 'user.conf'),
+                                                           encoding='utf-8').read(), re.M))
+    except OSError:
+        return ''
+    limit, used = pairs.get('WEB_DOMAINS', ''), pairs.get('U_WEB_DOMAINS', '0')
+    if not limit.isdigit() or not used.isdigit() or int(used) < int(limit):
+        return ''
+    new = str(int(used) + 1)
+    if hv('v-change-user-config-value', user, 'WEB_DOMAINS', new)[0] != 0:
+        return ''
+    package = pairs.get('PACKAGE', '')
+    pkg = os.path.join(sec.HESTIA, 'data', 'packages', package + '.pkg')
+    others = [c for c in glob.glob(os.path.join(sec.HESTIA, 'data', 'users', '*', 'user.conf'))
+              if c.split(os.sep)[-2] != user and "PACKAGE='%s'" % package in open(c, encoding='utf-8', errors='replace').read()]
+    if re.fullmatch(r'[\w.-]+', package) and os.path.isfile(pkg) and not others:
+        text = open(pkg, encoding='utf-8').read()
+        now = re.search(r"^WEB_DOMAINS='(\d+)'$", text, re.M)
+        if now and int(now.group(1)) < int(new):
+            with open(pkg + '.new', 'w', encoding='utf-8') as f:
+                os.fchmod(f.fileno(), os.stat(pkg).st_mode & 0o777)
+                f.write(text.replace(now.group(0), "WEB_DOMAINS='%s'" % new, 1))
+            os.replace(pkg + '.new', pkg)
+    return ' %s may now have %s websites (it was %s).' % (user, new, limit)
+
+
 def _parent_owner(domain):
     """The user who has the domain DOMAIN is a subdomain of (its DNS zone, else its website), or ''.
-    The dashboard's web domain is made for that user: the DNS record of a new web domain goes
-    into its owner's zone, and the administrator's own package often allows one website only."""
+    HestiaCP lets only that user add a website under it (ENFORCE_SUBDOMAIN_OWNERSHIP), and the DNS
+    record of a new web domain goes into its owner's zone: the dashboard's web domain is made
+    there when the administrator may not add it, and handed to the administrator afterwards."""
     import glob
     labels = domain.split('.')
     for i in range(1, len(labels) - 1):
@@ -511,6 +548,17 @@ def _parent_owner(domain):
     return ''
 
 
+def front_base():
+    """The domain this server's own name is under (webserver.example.com: example.com), where a
+    dashboard given by its name alone gets its address. A server named example.com: that."""
+    import socket
+    host = os.uname().nodename.lower().rstrip('.')
+    if '.' not in host:
+        host = socket.getfqdn().lower().rstrip('.')
+    labels = host.split('.')
+    return '.'.join(labels[1:]) if len(labels) > 2 else host if len(labels) == 2 else ''
+
+
 def front_write(conf):
     """The settings, the copy of the secret and the name for the panel (its group may read that
     file, nobody else), and what nginx lets through."""
@@ -520,7 +568,7 @@ def front_write(conf):
         conf['SECRET'] = secrets.token_hex(24)
     with open(FRONT_CONF + '.new', 'w', encoding='utf-8') as f:
         os.fchmod(f.fileno(), 0o600)
-        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in ('ON', 'DOMAIN', 'NAME', 'SECRET') if k in conf))
+        f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in ('ON', 'DOMAIN', 'NAME', 'OWNER', 'SECRET') if k in conf))
     os.replace(FRONT_CONF + '.new', FRONT_CONF)
     with open(FRONT_PANEL + '.new', 'w', encoding='utf-8') as f:
         os.fchmod(f.fileno(), 0o640)
@@ -532,18 +580,22 @@ def front_write(conf):
         f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in (('NAME', 'SECRET') if conf.get('ON') == 'yes' else ('NAME',)) if k in conf))
     os.replace(FRONT_PANEL + '.new', FRONT_PANEL)
     if conf.get('ON') == 'yes':
-        with open(FRONT_NGINX + '.new', 'w', encoding='utf-8') as f:
+        # under a name no "security-dashboard.nginx*" of an older template takes in as well
+        work = os.path.join(sec.HESTIA, 'conf', '.security-dashboard.tmp')
+        with open(work, 'w', encoding='utf-8') as f:
             os.fchmod(f.fileno(), 0o600)
-            f.write(FRONT_NGINX_TEXT % {'secret': conf['SECRET'], 'port': _hestia('BACKEND_PORT') or '8083'})
-        os.replace(FRONT_NGINX + '.new', FRONT_NGINX)
+            f.write(FRONT_NGINX_TEXT % {'secret': conf['SECRET'], 'port': _hestia('BACKEND_PORT') or '8083',
+                                        'domain': conf['DOMAIN']})
+        os.replace(work, FRONT_NGINX)
     elif os.path.exists(FRONT_NGINX):
         os.remove(FRONT_NGINX)
 
 
 def front_change(state, domain='', name=''):
-    """on DOMAIN: the dashboard at https://DOMAIN/ (a web domain, made here when it is not there
-    yet: of the user who has the domain it is under, else of the administrator). off: that address answers "not found" again."""
-    state, domain = (state or '').lower(), (domain or '').lower().strip().rstrip('.')
+    """on DOMAIN: the dashboard at https://DOMAIN/ (a web domain of the administrator, made here
+    when it is not there yet). off: that address answers "not found" again."""
+    state, word = (state or '').lower(), (domain or '').strip().rstrip('.')
+    domain = word.lower()
     conf = front_conf()
     hv = lambda name, *args: sec._run([os.path.join(sec.HESTIA, 'bin', name)] + list(args), 300)
     if state == 'off':
@@ -553,13 +605,23 @@ def front_change(state, domain='', name=''):
         return 'The dashboard has no address of its own any more; it stays in the panel (Security > Dashboard).' + (
             ' The web domain %s is still there: v-delete-web-domain removes it.' % conf['DOMAIN'] if conf.get('DOMAIN') else '')
     if state != 'on':
-        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard on DOMAIN [NAME] | off')
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-security-dashboard on NAME|DOMAIN [NAME] | off')
     name = (name or '').strip()
+    if word and '.' not in word:
+        # a name alone: its address is that name under the domain of this server's own name
+        base, label = front_base(), re.sub(r'[^a-z0-9]+', '-', domain).strip('-')[:40].strip('-')
+        if not label:
+            raise sec.Fail(sec.E_INVALID, 'the name needs a letter or a digit')
+        if not base:
+            raise sec.Fail(sec.E_INVALID, 'this server\'s name (%s) is not under a domain: give the whole address, such as %s.example.com'
+                           % (os.uname().nodename, label))
+        domain, name = label + '.' + base, name or word
     if name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}', name):
         raise sec.Fail(sec.E_INVALID, 'NAME is up to 40 letters, digits, spaces, dots, dashes')
     domain = domain or conf.get('DOMAIN', '')
     if not re.fullmatch(r'(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', domain):
-        raise sec.Fail(sec.E_INVALID, 'give the address the dashboard should have, such as watch.example.com')
+        raise sec.Fail(sec.E_INVALID, 'give the dashboard a name (Watch: its address is then watch.%s) or a whole address'
+                       % (front_base() or 'example.com'))
     if not os.path.exists(os.path.join(sec.HESTIA, 'web', 'list', 'security', 'index.php')):
         raise sec.Fail(sec.E_NOTEXIST, 'the dashboard is not installed in the panel (run reapply.py)')
     if "X_HESTIA_FRONT" not in open(os.path.join(sec.HESTIA, 'web', 'inc', 'helpers.php'), encoding='utf-8').read():
@@ -568,19 +630,52 @@ def front_change(state, domain='', name=''):
     for ext in ('.tpl', '.stpl'):
         if not os.path.exists(os.path.join(sec.HESTIA, 'data', 'templates', 'web', 'nginx', FRONT_TPL + ext)):
             raise sec.Fail(sec.E_NOTEXIST, 'the nginx template %s is not installed (run reapply.py)' % FRONT_TPL)
+    if conf.get('ON') != 'yes' and (not os.path.exists('/usr/bin/cscli') or
+                                    sec._run(['systemctl', '-q', 'is-active', 'crowdsec-firewall-bouncer'], 20)[0] != 0):
+        raise sec.Fail(sec.E_NOTEXIST, 'CrowdSec with its firewall bouncer is not running: without it a password guesser at the new '
+                       'address would be banned at the panel\'s own port only, not at this one (crowdsec.sh sets it up)')
     if domain == os.uname().nodename.lower():
         raise sec.Fail(sec.E_INVALID, '%s is the name of this server, where the panel itself answers: pick another' % domain)
     owner, proxy, main = _owner(domain)
-    root = owner or _parent_owner(domain) or _hestia('ROOT_USER') or 'admin'
-    if owner and (owner != root or main != domain or proxy not in (FRONT_TPL, '') and conf.get('DOMAIN') != domain):
+    admin = _hestia('ROOT_USER') or 'admin'
+    root = owner or admin
+    # a website that is there already is taken only when it was the dashboard's before, of the same user
+    ours = conf.get('DOMAIN') == domain and conf.get('OWNER', owner) == owner
+    if owner and (main != domain or proxy not in (FRONT_TPL, '') and not ours):
         raise sec.Fail(sec.E_INVALID, '%s is already a website of this server (user %s): pick a name that is not in use' % (domain, owner))
-    made = False
+    made, notes = False, ''
+    if root != admin or not owner:
+        notes += _room(admin, hv)
     if not owner:
-        code, out, err = hv('v-add-web-domain', root, domain)
+        code, out, err = hv('v-add-web-domain', admin, domain)
+        parent = _parent_owner(domain)
+        if code != 0 and parent and parent != admin:
+            # HestiaCP lets only the user who has the parent domain add a name under it: made there, moved below
+            first = '%s: %s' % (admin, (out + err).strip()[:150])
+            code, out, err = hv('v-add-web-domain', parent, domain)
+            if code == 0:
+                root = parent
+            else:
+                out, err = '%s / %s: %s' % (first, parent, (out + err).strip()[:150]), ''
         if code != 0:
-            raise sec.Fail(sec.E_INVALID, 'the web domain could not be made: ' + (out + err).strip()[:300])
+            raise sec.Fail(sec.E_INVALID, 'the web domain could not be made: ' + (out + err).strip()[:400])
         made = True
-    conf.update(ON='yes', DOMAIN=domain)
+    if root != admin:
+        # the address the administrator signs in at belongs to the administrator: its website, its
+        # certificate and its log are then out of any other account's reach
+        code, out, err = hv('v-change-domain-owner', domain, admin)
+        if _owner(domain)[0] == admin:
+            notes += ' The web domain was moved from user %s to %s.' % (root, admin)
+            root = admin
+        else:
+            notes += ' The web domain could not be moved to %s (%s).' % (admin, (out + err).strip()[-150:] or 'no reason given')
+    # the address it had before goes back to an ordinary website (it would show "not found" only)
+    old = conf.get('DOMAIN', '')
+    if old and old != domain:
+        o, p, m = _owner(old)
+        if o and m == old and p == FRONT_TPL:
+            hv('v-change-web-domain-proxy-tpl', o, old, 'default', '', 'no')
+    conf.update(ON='yes', DOMAIN=domain, OWNER=root)
     if name:
         conf['NAME'] = name
     front_write(conf)
@@ -593,7 +688,13 @@ def front_change(state, domain='', name=''):
     if not ssl:
         code, _, _ = hv('v-add-letsencrypt-domain', root, domain)
         ssl = code == 0
-    return 'The dashboard is at https://%s/ (the panel\'s login, then the dashboard).%s%s' % (
-        domain, ' The web domain was made for it.' if made else '',
+    try:
+        role = re.search(r"ROLE='(\w*)'", open(os.path.join(sec.HESTIA, 'data', 'users', root, 'user.conf'), encoding='utf-8').read())
+        plain = root != admin and not (role and role.group(1) == 'admin')
+    except OSError:
+        plain = False
+    return 'The dashboard is at https://%s/ (the panel\'s login, then the dashboard).%s%s The web domain belongs to user %s%s.%s' % (
+        domain, ' The web domain was made for it.' if made else '', notes, root,
+        ', who has the domain it is under and so can change this website and its certificate (fine when that account is yours; otherwise pick an address under a domain of your own)' if plain else '',
         '' if ssl else ' It has no certificate yet: the address has to point at this server first. '
         'It is tried again every 5 minutes (v-update-web-ssl-auto); until then the address shows nothing.')

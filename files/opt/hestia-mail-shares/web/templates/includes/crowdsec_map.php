@@ -50,6 +50,17 @@
 						$arc = sprintf("M%.1f %.1fQ%.1f %.1f %.1f %.1f", $x, $y, $cx, $cy, $sx, $sy);
 					}
 				}
+				$cs_tip = [
+					"place" => cs_str($p["COUNTRY_NAME"] ?? "") ?: cs_str($p["COUNTRY"] ?? ""),
+					"n" => $n,
+					"n24" => $n24,
+					"ips" => (int) ($p["IPS"] ?? 0),
+					"banned" => (int) ($p["BANNED"] ?? 0),
+					"as" => cs_str($p["AS"] ?? ""),
+					"attack" => cs_alert_label(cs_str($p["SCENARIO"] ?? "")),
+					"kind" => $cs_kinds[$kind],
+					"last" => cs_alert_time($p["LAST"] ?? "")[0],
+				];
 				$cs_points[] = [
 					"x" => $x,
 					"y" => $y,
@@ -58,29 +69,31 @@
 					"n" => $n,
 					"n24" => $n24,
 					"r" => round(min(7.5, 1.6 + sqrt($n) * 0.45), 1),
-					"tip" => [
-						"place" => cs_str($p["COUNTRY_NAME"] ?? "") ?: cs_str($p["COUNTRY"] ?? ""),
-						"n" => $n,
-						"n24" => $n24,
-						"ips" => (int) ($p["IPS"] ?? 0),
-						"banned" => (int) ($p["BANNED"] ?? 0),
-						"as" => cs_str($p["AS"] ?? ""),
-						"attack" => cs_alert_label(cs_str($p["SCENARIO"] ?? "")),
-						"kind" => $cs_kinds[$kind],
-						"last" => cs_alert_time($p["LAST"] ?? "")[0],
-					],
+					"tip" => $cs_tip,
+					// The same details in one line, for screen readers (the page's script keeps it in step with the period)
+					"label" => implode(", ", array_filter([
+						$cs_tip["place"],
+						$cs_tip["kind"] . " · " . $cs_tip["attack"],
+						str_replace(["%n", "%a"], [number_format($n), $cs_tip["ips"]], _("%n attacks from %a addresses"))
+							. ($cs_tip["banned"] ? " · " . str_replace("%b", $cs_tip["banned"], _("%b banned now")) : ""),
+						$cs_tip["as"],
+						$cs_tip["last"] !== "" ? sprintf(_("Last %s"), $cs_tip["last"]) : "",
+					], fn($part) => $part !== "")),
 				];
 			}
 			// Small places on top, so that none hides under a big one
 			usort($cs_points, fn($a, $b) => $b["n"] <=> $a["n"]);
 			$cs_n_countries = count(array_filter((array) ($cs_map["COUNTRIES"] ?? []), "is_array"));
+			$cs_n_places_24h = count(array_filter($cs_points, fn($cp) => $cp["n24"] > 0));
+			$cs_map_title = sprintf(_("Attacks on this server in the last 7 days, from %d places in %d countries"), count($cs_points), $cs_n_countries);
+			$cs_map_title_24h = sprintf(_("Attacks on this server in the last 24 hours, from %d places in %d countries"), $cs_n_places_24h, count($cs_countries_24h));
 			$cs_unplaced = max(0, (int) ($cs_map["TOTAL"] ?? 0) - (int) ($cs_map["LOCATED"] ?? 0));
 		?>
 			<h2 class="u-mt20 u-mb10 u-pl30"><?= tohtml(_("Threat Map")) ?></h2>
 			<div class="cs-block">
 				<div class="cs-map js-cs-map" data-range="7d">
-					<svg class="cs-map-svg" viewBox="0 0 <?= CS_WORLD_W ?> <?= CS_WORLD_H ?>" role="img" aria-labelledby="cs-map-title">
-						<title id="cs-map-title"><?= tohtml(sprintf(_("Attacks on this server in the last 7 days, from %d places in %d countries"), count($cs_points), $cs_n_countries)) ?></title>
+					<svg class="cs-map-svg" viewBox="0 0 <?= CS_WORLD_W ?> <?= CS_WORLD_H ?>" role="group" aria-labelledby="cs-map-title">
+						<title id="cs-map-title" data-n="<?= tohtml($cs_map_title) ?>" data-n24="<?= tohtml($cs_map_title_24h) ?>"><?= tohtml($cs_map_title) ?></title>
 						<defs>
 							<pattern id="cs-map-grid" width="25" height="25" patternUnits="userSpaceOnUse">
 								<path d="M25 0H0V25" fill="none" class="cs-map-gridline"/>
@@ -99,7 +112,7 @@
 						</g>
 						<g class="cs-map-fly" aria-hidden="true"></g>
 						<?php if ($cs_server !== null) { ?>
-							<g class="cs-map-server" transform="translate(<?= $cs_server[0] ?> <?= $cs_server[1] ?>)">
+							<g class="cs-map-server" aria-hidden="true" transform="translate(<?= $cs_server[0] ?> <?= $cs_server[1] ?>)">
 								<circle r="16" fill="url(#cs-map-glow)"/>
 								<circle class="cs-map-server-ring" r="5"/>
 								<circle class="cs-map-server-dot" r="2.6"/>
@@ -108,7 +121,7 @@
 						<g class="cs-map-dots">
 							<?php foreach ($cs_points as $i => $cp) { ?>
 								<circle class="cs-map-dot k-<?= $cp["kind"] ?><?= $cp["n24"] > 0 ? " is-24h" : "" ?>" cx="<?= $cp["x"] ?>" cy="<?= $cp["y"] ?>" r="<?= $cp["r"] ?>"
-									data-n="<?= $cp["n"] ?>" data-n24="<?= $cp["n24"] ?>" data-arc="<?= $cp["arc"] ?>" data-tip="<?= tohtml(json_encode($cp["tip"])) ?>" tabindex="-1"/>
+									data-n="<?= $cp["n"] ?>" data-n24="<?= $cp["n24"] ?>" data-arc="<?= $cp["arc"] ?>" data-tip="<?= tohtml(json_encode($cp["tip"])) ?>" role="button" aria-label="<?= tohtml($cp["label"]) ?>" tabindex="-1"/>
 							<?php } ?>
 						</g>
 					</svg>
@@ -127,9 +140,13 @@
 					</div>
 
 					<div class="cs-map-top">
-						<div class="cs-map-range" role="group" aria-label="<?= tohtml(_("Period")) ?>">
-							<button type="button" class="js-cs-map-range" data-range="24h" aria-pressed="false"><?= tohtml(_("24 hours")) ?></button>
-							<button type="button" class="js-cs-map-range is-active" data-range="7d" aria-pressed="true"><?= tohtml(_("7 days")) ?></button>
+						<div class="cs-map-controls">
+							<?php // Shown by the page's script, which also runs the motion it stops ?>
+							<button type="button" class="cs-map-pause js-cs-map-pause" aria-label="<?= tohtml(_("Pause the animation")) ?>" data-pause="<?= tohtml(_("Pause the animation")) ?>" data-play="<?= tohtml(_("Play the animation")) ?>" hidden><i class="fas fa-pause" aria-hidden="true"></i></button>
+							<div class="cs-map-range" role="group" aria-label="<?= tohtml(_("Period")) ?>">
+								<button type="button" class="js-cs-map-range" data-range="24h" aria-pressed="false"><?= tohtml(_("24 hours")) ?></button>
+								<button type="button" class="js-cs-map-range is-active" data-range="7d" aria-pressed="true"><?= tohtml(_("7 days")) ?></button>
+							</div>
 						</div>
 						<div class="cs-map-total">
 							<span class="cs-map-total-n js-cs-map-total" data-n="<?= $cs_count_7d ?>" data-n24="<?= $cs_count_24h ?>"><?= number_format($cs_count_7d) ?></span>
@@ -137,10 +154,11 @@
 						</div>
 					</div>
 
-					<div class="cs-map-tip" role="status" hidden></div>
+					<?php // The details shown here are also the dot's own name, so this box is for the eye only ?>
+					<div class="cs-map-tip" aria-hidden="true" hidden></div>
 				</div>
 				<p class="cs-empty u-mt10">
-					<?= tohtml(_("Where the attacks CrowdSec caught came from (by the place of the address, from GeoLite2). Point at a dot for details.")) ?>
+					<?= tohtml(_("Where the attacks CrowdSec caught came from (by the place of the address, from GeoLite2). Point at a dot or tap it for details; with the keyboard, Tab to the map and use the arrow keys.")) ?>
 					<?php if ($cs_unplaced > 0) { ?>
 						<?= tohtml(sprintf(_("%d more had no known place."), $cs_unplaced)) ?>
 					<?php } ?>
