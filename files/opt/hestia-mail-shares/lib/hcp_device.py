@@ -63,8 +63,35 @@ def save(user, devices):
     _write(os.path.join(_user_dir(user), 'computers.json'), devices)
 
 
+def _fp():
+    """The visitor footprints (hcp_footprint), or None where they are not installed."""
+    try:
+        import hcp_footprint
+        return hcp_footprint
+    except Exception:
+        return None
+
+
+def _link(user, did, ip, platform, visitor=''):
+    """The computer linked to the footprints of its browsers; never in the way of the check."""
+    fp = _fp()
+    try:
+        return fp.link_computer(user, did, ip, platform, visitor) if fp else []
+    except Exception:
+        return []
+
+
 def public(user):
-    return {'USER': user, 'DEVICES': [{k: v for k, v in d.items() if k != 'SECRET'} for d in load(user)]}
+    fp = _fp()
+    out = []
+    for d in load(user):
+        d = {k: v for k, v in d.items() if k != 'SECRET'}
+        try:
+            d['VISITORS'] = fp.visitors_of_computer(user, d['ID']) if fp else []
+        except Exception:
+            d['VISITORS'] = []
+        out.append(d)
+    return {'USER': user, 'DEVICES': out}
 
 
 def users():
@@ -84,11 +111,19 @@ def _codes():
     return {k: v for k, v in c.items() if isinstance(v, dict) and v.get('EXPIRES', 0) > now}
 
 
-def new_code(user):
+def new_code(user, cookie=''):
+    """A code for USER; COOKIE is the footprint cookie of the browser that asked for it, when that
+    browser is USER's own: the computer it registers is then linked to that browser."""
     _user_dir(user)
     c = _codes()
     code = ''.join(secrets.choice(ALPHABET) for _ in range(10))
-    c[code] = {'USER': user, 'EXPIRES': int(time.time()) + CODE_MINUTES * 60}
+    visitor = ''
+    if cookie and _fp():
+        try:
+            visitor = _fp().visitor_of_cookie(cookie)
+        except Exception:
+            visitor = ''
+    c[code] = {'USER': user, 'EXPIRES': int(time.time()) + CODE_MINUTES * 60, 'VISITOR': visitor}
     _write(CODES, c)
     return {'CODE': code, 'USER': user, 'MINUTES': CODE_MINUTES}
 
@@ -107,11 +142,11 @@ def _take_code(code):
     c = _codes()
     for k in list(c):
         if hmac.compare_digest(k, code):
-            user = c.pop(k)['USER']
+            entry = c.pop(k)
             _write(CODES, c)
-            return user
+            return entry
     _write(CODES, c)
-    return ''
+    return {}
 
 
 # ------------------------------------------------------------------ what the script sends
@@ -174,7 +209,8 @@ def _changes(old, new):
 def register(code, info, ip=''):
     """A new computer for the account the code is for: returns {ID, SECRET, USER}."""
     data = clean(info)
-    user = _take_code(code)
+    entry = _take_code(code)
+    user = entry.get('USER', '')
     if not user:
         raise Fail(sec.E_FORBIDEN, 'the code is wrong or has expired: make a new one in the security dashboard')
     devices = load(user)
@@ -191,6 +227,7 @@ def register(code, info, ip=''):
         dev['CHANGES'].append({'TS': now, 'WHAT': 'registered again (it was already registered as %s)' % (same[0].get('HOST') or same[0]['ID'])})
     devices.append(dev)
     save(user, devices)
+    _link(user, dev['ID'], ip, data['PLATFORM'], entry.get('VISITOR', ''))
     return {'ID': dev['ID'], 'SECRET': secret, 'USER': user}
 
 
@@ -206,6 +243,7 @@ def check(user, did, secret, info, ip=''):
     dev.update(data, LAST_CHECK=now, LAST_IP=_text(ip, 64), CHECKS=int(dev.get('CHECKS') or 0) + 1)
     dev['CHANGES'] = ((dev.get('CHANGES') or []) + [{'TS': now, 'WHAT': w} for w in changes])[-40:]
     save(user, devices)
+    _link(user, did, ip, data['PLATFORM'])
     return {'ID': did, 'USER': user, 'CHANGES': changes}
 
 
@@ -215,3 +253,9 @@ def delete(user, did):
     if len(keep) == len(devices):
         raise Fail(sec.E_NOTEXIST, 'no such computer')
     save(user, keep)
+    fp = _fp()
+    try:
+        if fp:
+            fp.unlink_computer(user, did)
+    except Exception:
+        pass

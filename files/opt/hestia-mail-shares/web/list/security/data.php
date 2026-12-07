@@ -201,7 +201,9 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			sd_out(["error" => "Unknown account."], 400);
 		}
 		if ($action === "device-code") {
-			$data = sd_json("v-add-user-device-code " . quoteshellarg($who) . " json");
+			// the browser asking, when the computer is for its own account: the computer gets linked to it
+			$cookie = $who === (string) $_SESSION["user"] && function_exists("hcp_fp_cookie") ? (string) hcp_fp_cookie() : "";
+			$data = sd_json("v-add-user-device-code " . quoteshellarg($who) . " json " . quoteshellarg($cookie));
 			sd_out(["ok" => "A code for " . $who . " is ready.", "CODE" => $data]);
 		}
 		$id = (string) ($_POST["id"] ?? "");

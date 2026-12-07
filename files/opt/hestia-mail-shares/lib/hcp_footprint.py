@@ -226,6 +226,11 @@ def connect():
         tz TEXT, first INTEGER, last INTEGER, count INTEGER, PRIMARY KEY (user, country, region, city, asn));
     CREATE TABLE IF NOT EXISTS user_visitors (user TEXT, uuid TEXT, first INTEGER, last INTEGER, PRIMARY KEY (user, uuid));
     CREATE TABLE IF NOT EXISTS addresses (key TEXT PRIMARY KEY, ts INTEGER, data TEXT);
+    CREATE TABLE IF NOT EXISTS profile_metros (user TEXT, code TEXT, name TEXT, first INTEGER, last INTEGER,
+        count INTEGER, PRIMARY KEY (user, code));
+    CREATE TABLE IF NOT EXISTS visitor_computers (uuid TEXT, user TEXT, computer TEXT, how TEXT, first INTEGER,
+        last INTEGER, PRIMARY KEY (uuid, computer));
+    CREATE INDEX IF NOT EXISTS vc_user ON visitor_computers (user, computer);
     ''')
     return db
 
@@ -422,6 +427,9 @@ def _network(db, vid, ip, cf_country, now):
     if last and last.get('ip') == ip and now - last['ts'] < IP_EVERY:
         return last
     net = ip_layer(ip, cf_country)
+    m = metro_of(None, net)
+    if m:
+        net['metro_area'] = m
     db.execute("INSERT INTO locations (uuid, ts, tier, ip, data) VALUES (?,?,'ip',?,?)", (vid, now, _clip(ip, 64), json.dumps(net)))
     t = travel(last, dict(net, ts=now))
     if t:
@@ -497,6 +505,9 @@ def telemetry(site, cookie, ip, payload, ua='', cf_country='', gpc=False, host='
                 lat, lng, acc = float(gps['lat']), float(gps['lng']), float(gps.get('accuracy_meters') or gps.get('accuracy') or 0)
                 if -90 <= lat <= 90 and -180 <= lng <= 180 and 0 <= acc < 1e6:
                     g = {'lat': round(lat, 6), 'lng': round(lng, 6), 'accuracy_meters': round(acc, 1), 'verified': True}
+                    m = metro_of(g)
+                    if m:
+                        g['metro_area'] = m
                     db.execute("INSERT INTO locations (uuid, ts, tier, ip, data) VALUES (?,?,'gps',?,?)", (vid, now, _clip(ip, 64), json.dumps(g)))
                     if net.get('lat') is not None:
                         km = _km((net['lat'], net['lon']), (lat, lng)) - (net.get('accuracy_km') or 0) - acc / 1000
@@ -560,6 +571,10 @@ def stitch(site, user, role, cookie, ip, ua=''):
         place = {k: net.get(k) or '' for k in ('country', 'region', 'city', 'asn', 'as_org', 'tz', 'metro')}
         place.update({'ip': ip, 'lat': net.get('lat'), 'lon': net.get('lon'), 'accuracy_km': net.get('accuracy_km'), 'ts': now})
         reasons = []
+        area = net.get('metro_area') or metro_of(None, net) or {}
+        sure = area.get('HOW') == 'ip'
+        if sure:
+            place['metro_area'] = area
         if not first:
             known = db.execute('SELECT country, region, asn FROM profile_places WHERE user = ?', (user,)).fetchall()
             if place['country'] and place['country'] not in {k[0] for k in known}:
@@ -568,6 +583,11 @@ def stitch(site, user, role, cookie, ip, ua=''):
                 reasons.append('new region: %s, %s' % (place['region'], place['country']))
             if place['asn'] and place['asn'] not in {k[2] for k in known}:
                 reasons.append('new network: %s %s' % (place['asn'], place['as_org']))
+            # a metro area the account never signed in from (only once it has some: an account
+            # from before the areas were kept starts with its next login's)
+            metros = {r[0] for r in db.execute('SELECT code FROM profile_metros WHERE user = ?', (user,))}
+            if sure and metros and area['CODE'] not in metros and not any(r.startswith('new country') for r in reasons):
+                reasons.append('new metro area: %s' % area['NAME'])
             try:
                 last = json.loads(prof[1] or '{}')
             except ValueError:
@@ -587,6 +607,10 @@ def stitch(site, user, role, cookie, ip, ua=''):
                    'VALUES (?,?,?,?,?,?,?,?,?,1) ON CONFLICT(user, country, region, city, asn) '
                    'DO UPDATE SET last = excluded.last, count = count + 1',
                    (user, place['country'], place['region'], place['city'], place['asn'], place['as_org'], place['tz'], now, now))
+        if sure:
+            db.execute('INSERT INTO profile_metros (user, code, name, first, last, count) VALUES (?,?,?,?,?,1) '
+                       'ON CONFLICT(user, code) DO UPDATE SET last = excluded.last, count = count + 1, name = excluded.name',
+                       (user, area['CODE'], area['NAME'], now, now))
         db.execute('INSERT INTO profiles (user, created, last_login, logins, last_place) VALUES (?,?,?,1,?) '
                    'ON CONFLICT(user) DO UPDATE SET last_login = excluded.last_login, logins = logins + 1, last_place = excluded.last_place',
                    (user, now, now, json.dumps(place)))
@@ -870,6 +894,124 @@ def metro_of(gps=None, net=None):
     return dict(a, HOW='ip' if sure else 'ip-rough')
 
 
+def store_metros(db=None):
+    """The metro area put in the network and GPS layers recorded before it was kept there, and
+    every account's sign-in areas from its logins so far. Returns how many layers got one."""
+    db = db or connect()
+    n = 0
+    rows = db.execute("SELECT id, tier, data FROM locations WHERE tier IN ('ip', 'gps') AND data NOT LIKE '%metro_area%'").fetchall()
+    with db:
+        for i, tier, d in rows:
+            try:
+                d = json.loads(d or '{}')
+            except ValueError:
+                continue
+            m = metro_of(d if tier == 'gps' else None, d if tier == 'ip' else None)
+            if m:
+                d['metro_area'] = m
+                db.execute('UPDATE locations SET data = ? WHERE id = ?', (json.dumps(d), i))
+                n += 1
+    # every account's sign-in areas, rebuilt from its logins (each one's network layer at the time)
+    logins = db.execute(
+        "SELECT e.ts, json_extract(e.data, '$.user'), (SELECT l.data FROM locations l WHERE l.uuid = e.uuid "
+        "AND l.tier = 'ip' AND l.ip = e.ip AND l.ts <= e.ts ORDER BY l.ts DESC LIMIT 1) "
+        "FROM events e WHERE e.kind = 'login'").fetchall()
+    with db:
+        db.execute('DELETE FROM profile_metros')
+        for ts, user, d in logins:
+            try:
+                m = (json.loads(d or '{}') or {}).get('metro_area') or {}
+            except ValueError:
+                continue
+            if user and m.get('HOW') == 'ip':
+                db.execute('INSERT INTO profile_metros (user, code, name, first, last, count) VALUES (?,?,?,?,?,1) '
+                           'ON CONFLICT(user, code) DO UPDATE SET first = min(first, excluded.first), '
+                           'last = max(last, excluded.last), count = count + 1', (user, m['CODE'], m['NAME'], ts, ts))
+    return n
+
+
+# ------------------------------------------------------------------ computers (the computer check)
+# A computer registered with the computer check (hcp_device: its hardware addresses and serial)
+# is linked to the visitors that are browsers on it: the one that made the registration code (when
+# the code is for its own account), and the account's visitors seen from the same address with the
+# same system when the computer registers or checks in.
+
+OS_OF_PLATFORM = {'windows': re.compile(r'Windows'), 'macos': re.compile(r'Mac OS X(?!.*(iPhone|iPad))'),
+                  'linux': re.compile(r'Linux(?!.*Android)|X11')}
+
+
+def visitor_of_cookie(cookie):
+    cid = unsign(cookie or '')
+    if not cid:
+        return ''
+    db = connect()
+    r = db.execute('SELECT uuid FROM cookies WHERE cookie_id = ?', (cid,)).fetchone()
+    return _root(db, r[0]) if r else ''
+
+
+def link_computer(user, cid, ip='', platform='', code_visitor='', days=3):
+    """Links computer CID of USER to its browsers' footprints; returns the visitors linked."""
+    db = connect()
+    now = int(time.time())
+    found = {}
+    if code_visitor:
+        v = _root(db, code_visitor)
+        if db.execute('SELECT 1 FROM visitors WHERE uuid = ?', (v,)).fetchone():
+            found[v] = 'made the registration code'
+    os_re = OS_OF_PLATFORM.get(platform)
+    if ip:
+        for vid, ua in db.execute(
+                "SELECT DISTINCT e.uuid, e.ua FROM events e JOIN user_visitors u ON u.uuid = e.uuid AND u.user = ? "
+                "WHERE e.ip = ? AND e.ts >= ?", (user, ip, now - days * 86400)).fetchall():
+            vid = _root(db, vid)
+            if vid not in found and (not os_re or os_re.search(ua or '')):
+                found[vid] = 'same address and system'
+    with db:
+        for vid, how in found.items():
+            db.execute('INSERT INTO visitor_computers (uuid, user, computer, how, first, last) VALUES (?,?,?,?,?,?) '
+                       'ON CONFLICT(uuid, computer) DO UPDATE SET last = excluded.last, how = CASE WHEN how = '
+                       "'made the registration code' THEN how ELSE excluded.how END", (vid, user, cid, how, now, now))
+    return sorted(found)
+
+
+def unlink_computer(user, cid):
+    db = connect()
+    with db:
+        db.execute('DELETE FROM visitor_computers WHERE user = ? AND computer = ?', (user, cid))
+
+
+def _computers_file(user):
+    try:
+        with open(os.path.join(HESTIA, 'data', 'users', user, 'computers.json'), encoding='utf-8') as f:
+            d = json.load(f)
+        return {c['ID']: c for c in d if isinstance(c, dict) and c.get('ID')} if isinstance(d, list) else {}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
+def computers_of(db, vid, user, brief=False):
+    """The registered computers a visitor is a browser on, newest link first."""
+    rows = db.execute('SELECT computer, user, how, first, last FROM visitor_computers WHERE uuid = ? ORDER BY last DESC',
+                      (vid,)).fetchall()
+    out, files = [], {}
+    for cid, owner, how, first, last in rows:
+        c = files.setdefault(owner, _computers_file(owner)).get(cid)
+        if not c:
+            continue   # removed from the account since
+        if brief:
+            out.append({'ID': cid, 'USER': owner, 'HOST': c.get('HOST', ''), 'SERIAL': c.get('SERIAL', ''), 'HOW': how})
+        else:
+            out.append({'ID': cid, 'USER': owner, 'HOW': how, 'FIRST': first, 'LAST': last,
+                        **{k: c.get(k) for k in ('HOST', 'MAKER', 'MODEL', 'SERIAL', 'OS', 'ADAPTERS', 'LAST_CHECK', 'LAST_IP')}})
+    return out
+
+
+def visitors_of_computer(user, cid):
+    db = connect()
+    return [{'VISITOR': v, 'HOW': h, 'LAST': t} for v, h, t in db.execute(
+        'SELECT uuid, how, last FROM visitor_computers WHERE user = ? AND computer = ? ORDER BY last DESC', (user, cid))]
+
+
 def describe(db, vid):
     vid = _root(db, vid)
     v = db.execute('SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
@@ -886,11 +1028,11 @@ def describe(db, vid):
                 l['ADDRESS'] = a
     for l in locs:
         if l.get('tier') in ('gps', 'ip'):
-            m = metro_of(l if l['tier'] == 'gps' else None, l if l['tier'] == 'ip' else None)
+            m = l.get('metro_area') or metro_of(l if l['tier'] == 'gps' else None, l if l['tier'] == 'ip' else None)
             if m:
                 l['METRO'] = m
     best = next((l['METRO'] for l in locs if l.get('tier') == 'gps' and l.get('METRO')), None)         or next((l['METRO'] for l in locs if l.get('tier') == 'ip' and l.get('METRO')), None)
-    return {'VISITOR': v[0], 'METRO': best or {}, 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
+    return {'VISITOR': v[0], 'METRO': best or {}, 'COMPUTERS': computers_of(db, vid, v[5]), 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
             'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'), 'DEVICE': _device(db, vid),
             'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
             'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
@@ -984,7 +1126,9 @@ def profile(user):
     logins = [dict(json.loads(d or '{}'), TS=ts, IP=ip) for ts, ip, d in db.execute(
         "SELECT e.ts, e.ip, e.data FROM events e JOIN user_visitors u ON u.uuid = e.uuid AND u.user = ? "
         "WHERE e.kind = 'login' ORDER BY e.ts DESC LIMIT 30", (user,))]
-    return {'USER': user, 'CREATED': p[0] if p else 0, 'LAST_LOGIN': p[1] if p else 0, 'LOGINS': p[2] if p else 0,
+    metros = [dict(zip(('CODE', 'NAME', 'FIRST', 'LAST', 'COUNT'), r)) for r in db.execute(
+        'SELECT code, name, first, last, count FROM profile_metros WHERE user = ? ORDER BY last DESC', (user,))]
+    return {'USER': user, 'METROS': metros, 'CREATED': p[0] if p else 0, 'LAST_LOGIN': p[1] if p else 0, 'LOGINS': p[2] if p else 0,
             'LAST_PLACE': json.loads(p[3] or '{}') if p else {}, 'PLACES': places, 'VISITORS': visitors, 'RECENT': logins}
 
 
@@ -1006,7 +1150,7 @@ def recent(days=7, limit=300):
             here = street(db, g['lat'], g['lng'], g.get('accuracy_meters'), fetch=False) if g else None
         except (KeyError, TypeError, ValueError):
             g, here = {}, None
-        metro = metro_of(g, net) or {}
+        metro = (g or {}).get('metro_area') or (net.get('metro_area') if not g else None) or metro_of(g, net) or {}
         n = lambda sql: db.execute(sql, (vid,)).fetchone()[0]
         ua = db.execute("SELECT ua FROM events WHERE uuid = ? AND ua != '' ORDER BY ts DESC LIMIT 1", (vid,)).fetchone()
         try:
@@ -1022,6 +1166,7 @@ def recent(days=7, limit=300):
                     'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
                     'STREET': (here or {}).get('address', ''),
                     'UA': (ua[0] if ua else '')[:160], 'DEVICE': _device(db, vid),
+                    'COMPUTER': (computers_of(db, vid, user, brief=True) or [{}])[0],
                     'HOSTS': _hosts(db, vid),
                     'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?'),
                     'COOKIES': n('SELECT COUNT(*) FROM cookies WHERE uuid = ?'),
@@ -1606,3 +1751,5 @@ if __name__ == '__main__':
         serve()
     elif sys.argv[1:2] == ['geocode']:
         print(geocode_pending(int(sys.argv[2]) if len(sys.argv) > 2 else 50, 400))
+    elif sys.argv[1:2] == ['metros']:
+        print('%d layers given their metro area' % store_metros())
