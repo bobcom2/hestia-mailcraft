@@ -255,6 +255,68 @@
 			+ `<details class="numbers"><summary>Show the ${plural(m.POINTS.length, "place", "places")}</summary><div class="scroll map-table"><table><thead><tr><th>Place</th><th class="num">Attacks</th><th class="num">Addresses</th><th class="num">Banned now</th>${SERIES.map((x) => `<th class="num">${x[1]}</th>`).join("")}<th>Network</th><th>Last seen</th></tr></thead><tbody>${m.POINTS.map((p) => `<tr><td>${esc(placeName(p) || "Unknown place")}</td><td class="num">${num(p.EVENTS)}</td><td class="num">${num(p.ADDRESSES)}</td><td class="num">${num(p.BANNED)}</td>${SERIES.map((x) => `<td class="num">${num(p[x[0].toUpperCase()])}</td>`).join("")}<td>${esc(p.NETWORK)}</td><td class="when">${esc(p.LAST)}</td></tr>`).join("")}</tbody></table></div></details>`);
 	}
 
+	/* ---- the parts the panel's Security tab also shows ---- */
+	const PANEL = document.body.dataset.panel || "";
+	const panelLink = (section, text) => `<a class="end" href="${esc(PANEL)}/list/crowdsec/?section=${section}">${text}</a>`;
+	const day = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString("en", { day: "numeric", month: "short" }) : "");
+	/* a CrowdSec scenario in plain words */
+	const ATTACK_NAMES = [["user-enum", "SSH user enumeration"], ["ssh-slow-bf", "SSH slow brute force"], ["ssh-time-based-bf", "SSH brute force"], ["ssh-bf", "SSH brute force"], ["ssh-cve", "SSH exploit attempt"],
+		["http-probing", "Web probing"], ["http-crawl-non_statics", "Aggressive crawling"], ["http-bad-user-agent", "Bad web client"], ["http-sensitive-files", "Sensitive file scan"], ["http-path-traversal", "Path traversal attempt"],
+		["http-sqli", "SQL injection attempt"], ["http-xss", "Cross-site scripting attempt"], ["http-backdoors", "Backdoor scan"], ["http-admin-interface", "Admin page probing"], ["http-wordpress", "WordPress scan"], ["wordpress", "WordPress scan"],
+		["http-generic-bf", "Web login brute force"], ["http-open-proxy", "Open proxy probing"], ["http-technology-probing", "Technology fingerprinting"], ["http-dos", "Web flood"], ["http-bf", "Web login brute force"], ["http-cve", "Exploit attempt"],
+		["postfix-spam", "Mail spam attempt"], ["postfix", "Mail login brute force"], ["dovecot", "Mail login brute force"], ["exim", "Mail login brute force"], ["smb-bf", "SMB brute force"], ["mysql-bf", "MySQL brute force"],
+		["ftp-bf", "FTP brute force"], ["vsftpd", "FTP brute force"], ["hestia", "Control panel brute force"], ["jmap", "Webmail login brute force"], ["port-scan", "Port scan"]];
+	const attack = (scenario) => {
+		const s = String(scenario || "").toLowerCase().replace(/^[^/]*\//, "");
+		const cve = /(cve-\d{4}-\d+)/.exec(s);
+		if (cve) return `Exploit attempt (${cve[1].toUpperCase()})`;
+		const hit = ATTACK_NAMES.find((a) => s.includes(a[0]));
+		if (hit) return hit[1];
+		const plain = s.replace(/[-_]+/g, " ").replace(/^http /, "web ").trim();
+		return plain ? plain[0].toUpperCase() + plain.slice(1) : "Unknown";
+	};
+	const attacks = (list) => [...new Set((Array.isArray(list) ? list : []).map(attack))].slice(0, 4).join(", ");
+	/* why a ban was made: a trap of this kit, by hand, or a CrowdSec scenario */
+	const TRAP_REASONS = { "ssh-decoy": "Decoy SSH", "web-decoy": "Decoy web path", bait: "Bait credentials", tripwire: "Tripwire port", "panel-decoy": "Decoy panel login", "mail-trap": "Mail trap", repeat: "Repeat offender" };
+	const reason = (r) => {
+		const s = String(r || "");
+		const t = /^hestia\/(.+)$/.exec(s);
+		if (t) return TRAP_REASONS[t[1]] || TRAP_REASONS[Object.keys(TRAP_REASONS).find((k) => t[1].includes(k))] || t[1].replace(/[-_]+/g, " ");
+		if (/repeat/i.test(s)) return "Repeat offender";
+		if (!s.includes("/")) return s || "Unknown";
+		return attack(s);
+	};
+	const CF_NAMES = { firewallManaged: "Managed rules (WAF)", firewallCustom: "Your custom rules", botFight: "Bot Fight Mode", botManagement: "Bot management", bic: "Browser Integrity Check", linkMaze: "AI Labyrinth",
+		securitylevel: "Security level", ratelimit: "Rate limiting", firewallrules: "Firewall rules", l7ddos: "DDoS protection", hot: "Hotlink protection", ip: "IP access rules", country: "Country rules",
+		asn: "Network rules", uaBlock: "User agent blocking", zoneLockdown: "Zone lockdown", validation: "Request validation", block: "Blocked", managed_challenge: "Challenged", challenge: "Challenged (captcha)",
+		jschallenge: "Challenged (JavaScript)", link_maze_injected: "Sent into the AI Labyrinth", link_maze_visited: "Followed the AI Labyrinth", log: "Logged only", skip: "Let through by a rule", allow: "Allowed",
+		challenge_solved: "Challenge solved", challenge_failed: "Challenge failed" };
+	/* an address with where it is from under it */
+	const who = (r) => `${ipLink(r.IP)}<span class="sub">${esc([country(r.COUNTRY), r.NETWORK].filter((x) => x && x !== "Unknown").join(" · ").slice(0, 46))}</span>`;
+	/* a table whose rows past the first few wait behind a button */
+	const rows = (head, cells, show = 8) => {
+		if (!cells.length) return `<p class="empty"><b>Nothing in ${period()}.</b></p>`;
+		return `<div class="scroll"><table><thead><tr>${head.map((h) => `<th${h[1] ? ' class="num"' : ""}>${h[0]}</th>`).join("")}</tr></thead><tbody>${cells.map((c, i) => `<tr${i >= show ? ' class="extra" hidden' : ""}>${c}</tr>`).join("")}</tbody></table></div>`
+			+ (cells.length > show ? `<p class="more"><button type="button" class="btn" data-more="${cells.length - show}">Show ${num(cells.length - show)} more</button></p>` : "");
+	};
+	/* names with how often each came up; the ones built from this server's own names stand out */
+	const tags = (map, ours = []) => {
+		const e = Object.entries(map && typeof map === "object" ? map : {});
+		if (!e.length) return `<p class="note">Nothing in ${period()}.</p>`;
+		return `<ul class="tags">${e.map(([k, n]) => `<li${ours.includes(k) ? ' class="ours" title="Built from a name of this server"' : ""}>${esc(k)}<b>${num(n)}</b></li>`).join("")}</ul>`;
+	};
+	main.addEventListener("click", (e) => {
+		const b = e.target.closest("[data-more]");
+		if (!b) return;
+		const box = b.closest(".block") || main;
+		const first = box.querySelector("tr.extra[hidden]");
+		box.querySelectorAll("tr.extra[hidden]").forEach((tr) => (tr.hidden = false));
+		b.parentNode.remove();
+		/* the first row that was hidden: reading goes on from there */
+		const go = first && first.querySelector("a, button");
+		if (go) go.focus();
+	});
+
 	/* ---- views ---- */
 	const views = {
 		async overview() {
@@ -434,6 +496,251 @@
 			};
 		},
 
+		async patterns() {
+			const mine = state.token;
+			main.innerHTML = `<p class="lede">Reading the history…</p><div class="grid">${block("<h2>Repeat offenders</h2>", wait())}</div>`;
+			const p = await get("patterns");
+			if (mine !== state.token) return;
+			const L = (v) => (Array.isArray(v) ? v : []), O = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+			const auto = O(p.AUTO), autoBans = O(auto.BANNED);
+			const since = p.SINCE && p.SINCE > Date.now() / 1000 - state.days * 86400 + 86400 ? ` The history starts on ${day(p.SINCE)}, so longer periods fill up as time passes.` : "";
+			const cf = O(p.CLOUDFLARE), cfn = (k) => CF_NAMES[k] || k, cfNamed = (m) => Object.fromEntries(Object.entries(O(m)).map(([k, v]) => [cfn(k), v]));
+			const out = [];
+			out.push(`<p class="lede">In ${period()}, <b>${plural(p.ALERTS, "alert", "alerts")}</b> came from <b>${plural(p.ADDRESSES, "address", "addresses")}</b>, and ${num(p.BANNED)} of those alerts ended in a ban.${since}</p>`);
+
+			out.push(`<div class="grid">${block(`<h2>Repeat offenders</h2><p>caught 3 times or more: each ban ran out and they came back</p>`,
+				`<p class="note pad">${auto.ON === "yes" ? `${pill("good", "ok", "Banned automatically")} One caught on 3 separate occasions is banned for 30 days, and for good when it is caught again after that. ${plural(Object.keys(autoBans).length, "address is", "addresses are")} banned this way now. Your own addresses never are.` : `A longer ban stops them. <a href="#traps">Repeat offenders</a> can be banned automatically.`}</p>
+				<div class="body flush">${rows([["Address"], ["Caught"], ["Attacks"], ["Now"]], L(p.REPEAT).map((r) => {
+					const until = autoBans[r.IP];
+					return `<td>${who(r)}</td><td>${r.DAYS > 1 ? `${num(r.ALERTS)} times on ${num(r.DAYS)} days<span class="sub">${day(r.FIRST)} to ${day(r.LAST)}</span>` : `${num(r.ALERTS)} times<span class="sub">${day(r.FIRST)}</span>`}</td><td>${esc(attacks(r.ATTACKS))}</td><td>${until !== undefined ? pill("bad", "ban", +until > 0 ? `Banned until ${day(until)}` : "Banned for good") : `<a href="#address/${encodeURIComponent(r.IP)}">Look up or ban</a>`}</td>`;
+				}), 10)}</div>`)}</div>`);
+
+			out.push(`<div class="grid">${block(`<h2>Campaigns</h2><p>several addresses using the same tool or the same list of usernames: one attacker behind many addresses</p>`,
+				`<div class="body flush">${rows([["Addresses", 1], ["Attack"], ["What they share"], ["Alerts", 1], ["When"]], L(p.CAMPAIGNS).map((r) =>
+					`<td class="num">${num(r.ADDRESSES)}</td><td>${esc(attack(r.ATTACK))}<span class="sub">${r.KIND === "login" ? "logins" : "tool"}${L(r.COUNTRIES).length ? " · " + esc(L(r.COUNTRIES).slice(0, 5).map(country).join(", ")) : ""}</span></td><td class="detail"><span title="${esc(r.MARK)}">${esc(r.MARK)}</span></td><td class="num">${num(r.ALERTS)}</td><td class="when">${day(r.FIRST)} to ${day(r.LAST)}</td>`), 8)}</div>`)}</div>`);
+
+			const net = (first) => [[first], ["Addresses", 1], ["Alerts", 1], ["Attacks"]];
+			out.push(`<div class="grid half">
+				${block(`<h2>Ranges</h2><p>4 or more attacking addresses in one range. Blocking a range also blocks its honest users, so nothing here is blocked automatically.</p>`,
+					`<div class="body flush">${rows(net("Range"), L(p.RANGES).map((r) => `<td><span class="mono">${esc(r.RANGE)}</span><span class="sub">${esc([country(r.COUNTRY), r.NETWORK].filter(Boolean).join(" · ").slice(0, 46))}</span></td><td class="num">${num(r.ADDRESSES)}</td><td class="num">${num(r.ALERTS)}</td><td>${esc(attacks(r.ATTACKS))}</td>`), 6)}</div>`)}
+				${block(`<h2>Networks</h2><p>providers with 4 or more attacking addresses</p>`,
+					`<div class="body flush">${rows(net("Network"), L(p.PROVIDERS).map((r) => `<td>${esc(r.PROVIDER)}<span class="sub">${esc(country(r.COUNTRY))}</span></td><td class="num">${num(r.ADDRESSES)}</td><td class="num">${num(r.ALERTS)}</td><td>${esc(attacks(r.ATTACKS))}</td>`), 6)}</div>`)}
+			</div>`);
+
+			if (L(p.CROSS).length) {
+				out.push(`<div class="grid">${block(`<h2>Attacking more than one service</h2><p>the same address going after, say, SSH and the websites: aimed at this server, not a passing scan</p>`,
+					`<div class="body flush">${rows([["Address"], ["Services"], ["Alerts", 1]], L(p.CROSS).map((r) => `<td>${who(r)}</td><td>${esc(L(r.SERVICES).join(" + "))}</td><td class="num">${num(r.ALERTS)}</td>`), 6)}</div>`)}</div>`);
+			}
+
+			out.push(`<div class="grid three">
+				${block(`<h2>Usernames tried</h2><p>alerts each one appeared in</p>`, `<div class="body">${tags(p.USERNAMES)}</div>`)}
+				${block(`<h2>Paths probed</h2>`, `<div class="body">${tags(p.PATHS)}</div>`)}
+				${block(`<h2>Websites probed</h2>`, `<div class="body">${tags(p.SITES)}</div>`)}
+			</div>`);
+
+			if (cf.ON === "yes") {
+				out.push(`<h2 class="part">Stopped at Cloudflare</h2><p class="note">Requests Cloudflare blocked or challenged before they reached this server: ${num(cf.STOPPED)} from ${plural(cf.ADDRESSES, "address", "addresses")}, across ${plural(cf.ZONES, "zone", "zones")}. Read from Cloudflare every 15 minutes; Cloudflare keeps about 8 days itself, the history keeps them longer.</p>
+					${Object.entries(O(cf.ERRORS)).map(([z, e]) => `<p class="error">${esc(z)} could not be read: ${esc(e)}</p>`).join("")}`);
+				if (L(cf.BOTH).length) {
+					out.push(`<div class="grid">${block(`<h2>Caught there and here too</h2><p>${plural(cf.BOTH_COUNT, "address", "addresses")}: Cloudflare stopped part of what they sent and the rest still set off an alert here, so they got part of the way through or went around Cloudflare</p>`,
+						`<div class="body flush">${rows([["Address"], ["Cloudflare saw"], ["Here"], ["Stopped there", 1], ["Alerts here", 1]], L(cf.BOTH).map((r) => `<td>${who(r)}</td><td>${esc(L(r.RULES).map(cfn).join(", "))}</td><td>${esc(L(r.SERVICES).join(", "))}</td><td class="num">${num(r.EVENTS)}</td><td class="num">${num(r.ALERTS)}</td>`), 5)}</div>`)}</div>`);
+				}
+				out.push(`<div class="grid">${block(`<h2>Most stopped addresses</h2>`,
+					`<div class="body flush">${rows([["Address"], ["Stopped by"], ["Requests", 1], ["Websites", 1]], L(cf.TOP).map((r) => `<td>${who(r)}</td><td>${esc(L(r.RULES).map(cfn).join(", "))}</td><td class="num">${num(r.EVENTS)}</td><td class="num">${num(r.SITES)}</td>`), 5)}</div>`)}</div>
+					<div class="grid three">
+						${block(`<h2>What Cloudflare did</h2>`, `<div class="body">${tags(cfNamed(cf.ACTIONS))}<h3 class="sub-h">Which protection</h3>${tags(cfNamed(cf.SOURCES))}</div>`)}
+						${block(`<h2>Attacks recognised</h2>`, `<div class="body">${tags(cf.RULES)}<h3 class="sub-h">Websites aimed at</h3>${tags(cf.SITES)}</div>`)}
+						${block(`<h2>Paths asked for</h2>`, `<div class="body">${tags(cf.PATHS)}</div>`)}
+					</div>`);
+			}
+
+			/* what each trap recorded */
+			out.push(`<h2 class="part">What the traps recorded</h2><p class="note">Switch them on or off under <a href="#traps">Traps</a>. None of them bans an address of your own.</p>`);
+			const trap = (name, t, on, off, sentence, groups, more = "") => {
+				const used = t.ON === "yes" || t.ATTEMPTS || t.HITS || t.USES || t.LOGINS || t.MAILS;
+				return block(`<h2>${name}</h2>${t.ON === "yes" ? pill("good", "ok", on) : pill("off", "off", "Off")}`,
+					used ? `<div class="body"><p class="note">${sentence}</p>${groups.length ? `<div class="tagcols">${groups.map((g) => `<div><h3 class="sub-h">${g[0]}</h3>${tags(g[1], g[2])}</div>`).join("")}</div>` : ""}</div>${more}`
+						: `<p class="empty"><b>Off.</b>${off}</p>`);
+			};
+			const ban = (t, yes) => (t.BAN === "yes" ? yes : "Nobody is banned for it.");
+			const ssh = O(p.DECOY), sshOurs = L(ssh.TARGETED).map((r) => r.PASSWORD);
+			const web = O(p.WEBDECOY), bait = O(p.BAIT), trip = O(p.TRIPWIRE), panel = O(p.PANELDECOY), mail = O(p.MAILTRAP);
+			const panelOurs = L(panel.TARGETED).map((r) => r.PASSWORD);
+			const top = (head, list, cells) => (L(list).length ? `<div class="body flush">${rows(head, L(list).map(cells), 5)}</div>` : "");
+			out.push(`<div class="grid half">
+				${trap("Decoy SSH", ssh, `On, port ${esc(ssh.PORT)}`, "A fake SSH door that lets nobody in and records the passwords attackers type.",
+					`${plural(ssh.ATTEMPTS, "password", "passwords")} tried from ${plural(ssh.ADDRESSES, "address", "addresses")}. ${ban(ssh, "Whoever tries one is banned for good.")}${ssh.REDIRECT === "yes" ? " Banned addresses that keep trying the real SSH end up here too." : ""}
+					${sshOurs.length ? `</p><p class="warnline">${pill("bad", "warn", "Aimed at you")} These guesses contain a user, domain or host name of this server, so the attacker looked it up first. Never use a password of this shape: ${esc(L(ssh.TARGETED).slice(0, 12).map((r) => `${r.USER} / ${r.PASSWORD}`).join(", "))}` : ""}`,
+					[["Passwords tried", ssh.PASSWORDS, sshOurs], ["Usernames tried", ssh.USERNAMES], ["Attack tools", ssh.CLIENTS]],
+					top([["Addresses", 1], ["The same password list, starting"]], ssh.LISTS, (r) => `<td class="num">${num(r.ADDRESSES)}</td><td class="detail"><span>${esc(L(r.STARTS).join(", "))}</span></td>`))}
+				${trap("Decoy web paths", web, `On, ${plural(web.WEBSITES, "website", "websites")}`, "Files no website has and no visitor asks for, such as /.env and /phpinfo.php. A request for one gives the attacker away on the first try.",
+					`${plural(web.HITS, "request", "requests")} from ${plural(web.ADDRESSES, "address", "addresses")}. ${ban(web, "Whoever asks for one is banned for good on the first request.")}`,
+					[["Paths asked for", web.PATHS], ["Websites probed", web.SITES], ["Attack tools", web.AGENTS]],
+					top([["Who asked"], ["Requests", 1], ["Paths"]], web.TOP, (r) => `<td>${who(r)}</td><td class="num">${num(r.HITS)}<span class="sub">${plural(r.SITES, "website", "websites")}</span></td><td class="detail"><span>${esc(L(r.PATHS).join(", "))}</span></td>`))}
+				${trap("Bait credentials", bait, "On", "Decoy files such as /.env hold a made-up login that works nowhere. Whoever tries it later shows that the stolen file was used, and from where.",
+					`Handed out ${plural(bait.READS, "time", "times")} to ${plural(bait.READERS, "address", "addresses")}; tried ${plural(bait.USES, "time", "times")} from ${plural(bait.USERS, "address", "addresses")}. Whoever tries one is banned for good.`,
+					[["Websites the bait was taken from", bait.SITES]],
+					top([["Who tried it"], ["What"], ["Taken from"]], bait.USED, (r) => `<td>${who(r)}<span class="sub">${esc(r.TIME)}</span></td><td>${esc(r.USER)}<span class="sub">on ${esc(r.SERVICE)}</span></td><td>${esc(r.SITE || "?")}${L(r.READERS).length ? `<span class="sub">read there by ${esc(L(r.READERS).join(", "))}</span>` : ""}</td>`))}
+				${trap("Tripwire ports", trip, `On, ${plural(L(trip.WATCHED).length, "port", "ports")}`, "Ports this server offers to nobody (Telnet, remote desktop, databases). Nothing legitimate connects there, so whoever does is scanning for a way in.",
+					`${plural(trip.HITS, "connection", "connections")} from ${plural(trip.ADDRESSES, "address", "addresses")}. ${ban(trip, "Whoever connects is banned for good.")} Watched: ${esc(L(trip.WATCHED).join(", "))}.${L(trip.LEFT_OUT).length ? ` Left out because this server really offers them: ${esc(L(trip.LEFT_OUT).join(", "))}.` : ""}`,
+					[["Ports tried", trip.PORTS], ["What was sent", trip.SENT]],
+					top([["Who connected"], ["Connections", 1], ["Ports"]], trip.TOP, (r) => `<td>${who(r)}</td><td class="num">${num(r.HITS)}</td><td>${esc(L(r.PORTS).join(", "))}</td>`))}
+				${trap("Decoy panel login", panel, `On, port ${esc(panel.PORT)}`, "A login page that looks like this panel's, on the port attackers expect the panel on. It logs nobody in and records what they type.",
+					`${plural(panel.ATTEMPTS, "password", "passwords")} tried from ${plural(panel.ADDRESSES, "address", "addresses")}. ${ban(panel, "Whoever tries one is banned for good.")}
+					${L(panel.REAL).map((r) => `</p><p class="warnline">${pill("bad", "warn", "Real password")} The real password of ${esc(r.USER)} was typed at the decoy on ${esc(r.TIME)}, from ${esc(r.IP)} (${esc([country(r.COUNTRY), r.NETWORK].filter(Boolean).join(" · "))}). It was not kept and the address was not banned. If that was not them, a stranger knows the password: change it.`).join("")}`,
+					[["Passwords tried", panel.PASSWORDS, panelOurs], ["Usernames tried", panel.USERNAMES], ["Other things asked for", panel.PATHS]])}
+				${trap("Mail traps", mail, "On", "Login attempts for mailboxes nobody would have (test@, guest@, backup@) and mail sent to addresses nobody was ever given.",
+					`${plural(mail.LOGINS, "login attempt", "login attempts")} for mailboxes nobody would have and ${plural(mail.MAILS, "mail", "mails")} for addresses nobody was given, from ${plural(mail.ADDRESSES, "address", "addresses")}. ${ban(mail, "They are banned for good on the first try; the big mail providers' servers are only recorded.")}${L(mail.NAMES).length ? ` Trap mailbox names: ${esc(L(mail.NAMES).join(", "))}.` : ""}`,
+					[["Mailboxes tried", mail.TRIED], ["Trap addresses written to", mail.MAILED], ["Senders", mail.SENDERS]],
+					top([["Who was caught"], ["Tries", 1], ["For"]], mail.TOP, (r) => `<td>${who(r)}${r.BIG === "yes" ? `<span class="sub">big mail provider: recorded, not banned</span>` : ""}</td><td class="num">${num(r.HITS)}<span class="sub">${r.KIND === "mail" ? "mails" : "logins"}</span></td><td class="detail"><span>${esc(L(r.ADDRESSES).join(", "))}</span></td>`)
+					+ (Object.keys(O(mail.TRAPS)).length ? `<details class="numbers"><summary>Trap addresses to hide in your web pages</summary><div class="body"><p class="note">Paste the line of a domain into a page of its website, anywhere before &lt;/body&gt;. Visitors never see it; programs that collect addresses do. Whoever writes to it harvested it.</p>${Object.entries(O(mail.TRAPS)).map(([d, a]) => `<h3 class="sub-h">${esc(d)}</h3><pre class="code">${esc(`<a href="mailto:${a}" style="display:none" tabindex="-1" aria-hidden="true">${a}</a>`)}</pre>`).join("")}</div></details>` : ""))}
+			</div>`);
+			main.innerHTML = out.join("");
+		},
+
+		async bans() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Bans</h2>", wait());
+			const list = await get("bans");
+			if (mine !== state.token) return;
+			const forGood = (d) => /^(8[67]\d{3}|\d{6,})h/.test(d.DURATION || "");
+			const left = (d) => {
+				if (forGood(d)) return "never (for good)";
+				const m = /^(\d+)h(\d+)m/.exec(d.DURATION || "");
+				if (!m) return (d.DURATION || "").replace(/\.\d+s$/, "s");
+				const h = +m[1];
+				return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h ${m[2]}m`;
+			};
+			const mineCount = list.filter((d) => d.ORIGIN === "crowdsec").length;
+			const why = {};
+			list.forEach((d) => { const w = reason(d.REASON); why[w] = (why[w] || 0) + 1; });
+			main.innerHTML = `<p class="lede"><b>${plural(list.length, "ban", "bans")} made on this server</b> ${list.length === 1 ? "stands" : "stand"} right now: ${num(mineCount)} by CrowdSec when it caught an attack, ${num(list.length - mineCount)} by the traps, repeat-offender bans or by hand. The addresses the blocklists block are not in this list (the overview counts them too); they are under <a href="#blocklists">Blocklists</a>.</p>
+				${list.length ? `<div class="grid two">
+					${block(`<h2>Every ban</h2><p id="ban-count">${plural(list.length, "ban", "bans")}</p>`, `<div class="body"><form class="field" id="ban-find" role="search"><label class="sr" for="ban-filter">Filter the bans</label><input id="ban-filter" placeholder="Filter by address, reason, country or network" autocomplete="off" spellcheck="false"></form></div>
+						<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Why</th><th>Runs out</th><th></th></tr></thead><tbody id="ban-rows">${list.map((d) => `<tr data-find="${esc([d.IP, reason(d.REASON), d.REASON, country(d.COUNTRY), d.AS].join(" ").toLowerCase())}"><td>${ipLink(d.IP)}<span class="sub">${esc([country(d.COUNTRY), d.AS].filter(Boolean).join(" · ").slice(0, 46))}</span></td><td>${esc(reason(d.REASON))}<span class="sub">${d.ORIGIN === "crowdsec" ? "CrowdSec" : "added"}</span></td><td class="when">${esc(left(d))}</td><td><button class="btn" data-lift="${esc(d.IP)}">Lift</button></td></tr>`).join("")}</tbody></table></div></div>`)}
+					${block(`<h2>By reason</h2>`, `<div class="body flush">${rank(Object.entries(why).sort((a, b) => b[1] - a[1]), "--s-bans", "")}</div>`)}
+				</div>` : `<p class="empty"><b>No bans stand.</b>CrowdSec bans an address when it catches one; nothing is caught at the moment.</p>`}`;
+			if (!list.length) return;
+			const rowsEl = $("#ban-rows");
+			$("#ban-find").onsubmit = (e) => e.preventDefault();
+			$("#ban-filter").oninput = (e) => {
+				const q = e.target.value.trim().toLowerCase();
+				let n = 0;
+				rowsEl.querySelectorAll("tr").forEach((tr) => { const hit = !q || tr.dataset.find.includes(q); tr.hidden = !hit; n += hit; });
+				$("#ban-count").textContent = q ? `${num(n)} of ${plural(list.length, "ban", "bans")}` : plural(list.length, "ban", "bans");
+			};
+			rowsEl.onclick = async (e) => {
+				const b = e.target.closest("[data-lift]");
+				if (!b) return;
+				if (!b.classList.contains("sure")) {
+					b.classList.add("sure", "danger");
+					b.textContent = "Yes, lift it";
+					setTimeout(() => { if (b.isConnected) { b.classList.remove("sure", "danger"); b.textContent = "Lift"; } }, 5000);
+					return;
+				}
+				b.disabled = true;
+				if (await act({ action: "lift", ip: b.dataset.lift })) {
+					const tr = b.closest("tr"), next = tr.nextElementSibling || tr.previousElementSibling;
+					tr.remove();
+					((next && next.querySelector("[data-lift]")) || $("#ban-filter")).focus();
+				} else b.disabled = false;
+			};
+		},
+
+		async allowlist() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Allowlist</h2>", wait());
+			const list = await get("allowlist");
+			if (mine !== state.token) return;
+			const when = (s) => (s ? esc(String(s).replace("T", " ").replace(/:\d\d(\.\d+)?Z?$/, "")) : "");
+			main.innerHTML = `<p class="lede">CrowdSec never bans an address or range on this list. Bans it already has are not lifted by adding it. The traps also leave alone every address somebody really logged in from.</p>
+				<div class="grid">${block(`<h2>Add an address or range</h2>`, `<div class="body"><form class="field" id="allow-form"><label class="sr" for="allow-ip">Address or range</label><input id="allow-ip" placeholder="203.0.113.9 or 203.0.113.0/24" autocomplete="off" spellcheck="false" required><label class="sr" for="allow-note">Note</label><input id="allow-note" placeholder="Note, e.g. office" maxlength="60" autocomplete="off"><button class="btn primary">Add</button></form></div>`)}</div>
+				<div class="grid">${block(`<h2>On the list</h2><p>${plural(list.length, "entry", "entries")}</p>`, list.length
+					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Address or range</th><th>Note</th><th>Added</th><th>Ends</th><th></th></tr></thead><tbody id="allow-rows">${list.map((a) => `<tr><td class="mono">${esc(a.VALUE)}</td><td>${esc(a.NOTE)}</td><td class="when">${when(a.ADDED)}</td><td class="when">${a.ENDS ? when(a.ENDS) : "never"}</td><td><button class="btn" data-unallow="${esc(a.VALUE)}">Remove</button></td></tr>`).join("")}</tbody></table></div></div>`
+					: `<p class="empty"><b>Nothing is on the list.</b>Add the address or range of a place you work from, so a mistyped password there never gets it banned.</p>`)}</div>`;
+			$("#allow-form").onsubmit = async (e) => {
+				e.preventDefault();
+				const btn = e.target.querySelector("button");
+				btn.disabled = true;
+				if (await act({ action: "allow", ip: $("#allow-ip").value.trim(), note: $("#allow-note").value.trim() })) { refocus = "#allow-ip"; route(); } else { btn.disabled = false; $("#allow-ip").focus(); }
+			};
+			if ($("#allow-rows")) $("#allow-rows").onclick = async (e) => {
+				const b = e.target.closest("[data-unallow]");
+				if (!b) return;
+				if (!b.classList.contains("sure")) {
+					b.classList.add("sure", "danger");
+					b.textContent = "Yes, remove it";
+					setTimeout(() => { if (b.isConnected) { b.classList.remove("sure", "danger"); b.textContent = "Remove"; } }, 5000);
+					return;
+				}
+				b.disabled = true;
+				if (await act({ action: "unallow", ip: b.dataset.unallow })) { refocus = "#allow-ip"; route(); } else b.disabled = false;
+			};
+		},
+
+		async blocklists() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Blocklists</h2>", wait());
+			const b = await get("blocklists");
+			if (mine !== state.token) return;
+			const lists = Array.isArray(b.LISTS) ? b.LISTS : [];
+			const kinds = Object.entries(b.CAPI_KINDS || {});
+			main.innerHTML = `<p class="lede"><b>${plural(b.BLOCKED, "address is", "addresses are")}</b> blocked before they reach the server by the lists below. Also blocked: ${plural(b.LOCAL, "address", "addresses")} banned on this server itself (see <a href="#bans">Bans</a>).</p>
+				<div class="grid two">
+					${block(`<h2>Lists</h2>${panelLink("blocklists", "Add or remove lists in the panel")}`, lists.length
+						? `<div class="body flush"><div class="scroll"><table><thead><tr><th>List</th><th>Kind</th><th class="num">IPv4</th><th class="num">IPv6</th><th class="num">In all</th></tr></thead><tbody>${lists.map((l) => `<tr><td>${esc(l.LABEL || l.NAME)}<span class="sub">${esc(l.DESCRIPTION || l.NAME)}</span></td><td>${esc(l.KIND)}</td><td class="num">${num(l.IPV4)}</td><td class="num">${num(l.IPV6)}</td><td class="num">${num(l.TOTAL)}</td></tr>`).join("")}</tbody></table></div></div>`
+						: `<p class="empty"><b>No lists.</b>Add one in the panel, under Security, Blocklists.</p>`)}
+					${block(`<h2>Community list</h2><p>what CrowdSec's users reported, by kind</p>${b.CAPI_STATUS ? (b.CAPI_STATUS === "ok" ? pill("good", "ok", "Connected") : pill("warn", "warn", b.CAPI_STATUS)) : ""}`, `<div class="body flush">${rank(kinds.sort((x, y) => y[1] - x[1]), "--s-crowdsec", "<b>Nothing yet.</b>The community list arrives once CrowdSec has talked to its central service.")}</div>`)}
+				</div>`;
+		},
+
+		async cloudflare() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Cloudflare</h2>", wait());
+			const c = await get("cloudflare");
+			if (mine !== state.token) return;
+			const s = c.SETTINGS || {}, zones = Object.entries(c.ZONES || {});
+			const ago = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
+			const csv = (v) => String(v || "").split(",").filter(Boolean).join(", ");
+			const facts = [["Token", s.TOKEN === "yes" ? "Set" : "Not set"], ["Account", s.ACCOUNT_NAME || "Unknown"], ["Copies new zones", s.AUTO === "yes" ? "Yes" : "No"], ["Checked", ago(+s.VERIFIED)], ["Zones copied for", csv(s.AUTO_USERS) || "Nobody"], ["Never proxied", csv(s.NOPROXY) || "Nothing"]];
+			const state_ = (z) => z.LINKED !== "yes" ? pill("off", "off", "Not linked") : z.STATUS === "active" ? pill("good", "ok", "Active") : pill("warn", "warn", z.STATUS || "Pending");
+			const issues = zones.filter(([, z]) => z.ERROR || (z.CONFLICTS || []).length).length;
+			main.innerHTML = `<p class="lede">Hestia's DNS zones are copied to Cloudflare. <b>${plural(zones.length, "zone", "zones")}</b> ${zones.length === 1 ? "is" : "are"} there${issues ? `, and ${plural(issues, "zone has", "zones have")} something to look at` : ""}.</p>
+				<div class="grid">${block(`<h2>Settings</h2>${panelLink("cloudflare", "Change them in the panel")}`, `<div class="body"><dl class="facts">${facts.map((f) => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl></div>`)}</div>
+				<div class="grid">${block(`<h2>Zones</h2>`, zones.length
+					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Zone</th><th>State</th><th class="num">Records</th><th class="num">Proxied</th><th>Copied</th><th>To look at</th></tr></thead><tbody>${zones.map(([name, z]) => `<tr><td>${esc(name)}<span class="sub">${esc(z.USER || "")}${z.IN_HESTIA === "yes" ? "" : " · not in Hestia"}</span></td><td>${state_(z)}</td><td class="num">${num(z.RECORDS)}</td><td class="num">${num(z.PROXIED)}</td><td class="when">${ago(z.SYNCED)}</td><td class="detail">${z.ERROR ? `<span class="bad" title="${esc(z.ERROR)}">${esc(z.ERROR)}</span>` : (z.CONFLICTS || []).length ? `<span title="${esc(z.CONFLICTS.join("\n"))}">${plural(z.CONFLICTS.length, "record differs", "records differ")} at Cloudflare</span>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`
+					: `<p class="empty"><b>No zones.</b>Set a Cloudflare token in the panel to copy the DNS zones there.</p>`)}</div>`;
+		},
+
+		async status() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Status</h2>", wait());
+			const d = await get("status");
+			if (mine !== state.token) return;
+			const s = d.STATUS || {}, bouncers = s.BOUNCERS || [], cols = (d.COLLECTIONS || []).filter((c) => c.ENABLED === "yes");
+			const ok = (v) => (v === "active" || v === "ok" || v === "yes");
+			const pull = (t) => (t ? new Date(t).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
+			const allOk = ok(s.CROWDSEC) && bouncers.length && bouncers.every((b) => ok(b.SERVICE_ACTIVE));
+			main.innerHTML = `<p class="lede">${allOk ? "CrowdSec and its bouncers are running." : "<b>Something is not running.</b> Look at the parts marked below."}</p>
+				<div class="grid half">
+					${block(`<h2>CrowdSec</h2>`, `<div class="body"><dl class="facts">
+						<div><dt>Service</dt><dd>${ok(s.CROWDSEC) ? pill("good", "ok", "Running") : pill("bad", "warn", s.CROWDSEC || "Unknown")}</dd></div>
+						<div><dt>Central service</dt><dd>${ok(s.CAPI) ? pill("good", "ok", "Connected") : pill("warn", "warn", s.CAPI || "Unknown")}</dd></div>
+						<div><dt>CrowdSec Console</dt><dd>${s.ENROLLED === "yes" ? pill("good", "ok", "Enrolled") : pill("off", "off", s.ENROLLED === "no" ? "Not enrolled" : "Unknown")}</dd></div>
+						<div><dt>Collections on</dt><dd>${num(cols.length)}</dd></div>
+					</dl></div>`)}
+					${block(`<h2>Bouncers</h2><p>what turns a ban into a block</p>`, bouncers.length
+						? `<div class="body flush"><table><thead><tr><th>Bouncer</th><th>Running</th><th>Last asked</th></tr></thead><tbody>${bouncers.map((b) => `<tr><td>${esc(b.NAME)}<span class="sub">${esc(b.VERSION || "")}</span></td><td>${ok(b.SERVICE_ACTIVE) ? pill("good", "ok", "Yes") : pill("bad", "warn", b.SERVICE_ACTIVE || "No")}</td><td class="when">${pull(b.LAST_PULL)}</td></tr>`).join("")}</tbody></table></div>`
+						: `<p class="empty"><b>No bouncers.</b>Without one, CrowdSec's bans block nothing.</p>`)}
+				</div>
+				<div class="grid half">
+					${block(`<h2>Alerts by website</h2><p>the last 7 days</p>`, `<div class="body flush">${rank(Object.entries(s.DOMAINS || {}).map(([k, v]) => [k, v, `<a href="#sites/${encodeURIComponent(k)}">${esc(k)}</a>`]), "--s-crowdsec", "<b>None.</b>No alert named a website.")}</div>`)}
+					${block(`<h2>Collections on</h2><p>the attacks CrowdSec knows how to spot</p>${panelLink("status", "Turn them on or off in the panel")}`, cols.length
+						? `<div class="body flush"><div class="scroll"><table><tbody>${cols.map((c) => `<tr><td>${esc(c.NAME)}<span class="sub">${esc(c.DESCRIPTION || "")}</span></td><td class="when">${esc(c.VERSION || "")}${c.UPDATE === "yes" ? " " + pill("warn", "warn", "Update") : ""}</td></tr>`).join("")}</tbody></table></div></div>`
+						: `<p class="empty"><b>None on.</b>CrowdSec spots nothing without a collection.</p>`)}
+				</div>`;
+		},
+
 		async traps() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Traps</h2>", wait());
@@ -476,7 +783,9 @@
 	};
 
 	/* ---- frame ---- */
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", sites: "Websites", address: "Look up an address", traps: "Traps" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
+	/* views that show what is there now, not a period */
+	const NOW = ["address", "bans", "allowlist", "blocklists", "cloudflare", "status"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
@@ -495,7 +804,7 @@
 			const s = strip.getBoundingClientRect(), c = cur.getBoundingClientRect();
 			strip.scrollLeft += c.left - s.left - (s.width - c.width) / 2;
 		}
-		document.querySelector(".range").style.visibility = view === "address" ? "hidden" : "";
+		document.querySelector(".range").style.visibility = NOW.includes(view) ? "hidden" : "";
 		$("#lookup").hidden = view === "address";
 		const back = refocus;
 		refocus = "";

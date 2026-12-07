@@ -1,6 +1,7 @@
 <?php
-// The security dashboard's data (GET: one view of v-list-security-dashboard as json) and its
-// actions (POST, with the session's token: ban, lift, allow, switch a trap). Administrators only.
+// The security dashboard's data (GET: one view as json, from v-list-security-dashboard or the
+// CrowdSec and Cloudflare lists) and its actions (POST, with the session's token: ban, lift,
+// allow, unallow, switch a trap). Administrators only.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
 ob_start();
@@ -32,14 +33,37 @@ function sd_address($value) {
 	return filter_var($value, FILTER_VALIDATE_IP) ? $value : "";
 }
 
+// an address or a range of them (203.0.113.0/24, 2001:db8::/48)
+function sd_range($value) {
+	$value = trim((string) $value);
+	if (sd_address($value) !== "") {
+		return $value;
+	}
+	if (!preg_match("#^([0-9a-fA-F:.]+)/(\d{1,3})$#", $value, $m) || !filter_var($m[1], FILTER_VALIDATE_IP)) {
+		return "";
+	}
+	return (int) $m[2] <= (str_contains($m[1], ":") ? 128 : 32) ? $value : "";
+}
+
+// a command's json, or the error it gave
+function sd_json($cmd) {
+	$text = sd_run($cmd, $code);
+	$data = $code === 0 ? json_decode($text, true) : null;
+	if (!is_array($data)) {
+		sd_out(["error" => trim(preg_replace('/^Error:\s*/', "", $code === 0 ? "" : $text)) ?: "That could not be read."], 500);
+	}
+	return $data;
+}
+
 if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	if (!verify_csrf($_POST, true)) {
 		sd_out(["error" => "This page is out of date. Reload it and try again."], 400);
 	}
 	$action = (string) ($_POST["action"] ?? "");
-	$ip = sd_address($_POST["ip"] ?? "");
-	if (in_array($action, ["ban", "lift", "allow"], true) && $ip === "") {
-		sd_out(["error" => "That is not an address."], 400);
+	// the allowlist also takes ranges
+	$ip = in_array($action, ["allow", "unallow"], true) ? sd_range($_POST["ip"] ?? "") : sd_address($_POST["ip"] ?? "");
+	if (in_array($action, ["ban", "lift", "allow", "unallow"], true) && $ip === "") {
+		sd_out(["error" => in_array($action, ["allow", "unallow"], true) ? "That is not an address or a range, such as 203.0.113.9 or 203.0.113.0/24." : "That is not an address."], 400);
 	}
 	if ($action === "ban") {
 		$durations = ["24h" => "24h", "7d" => "7d", "30d" => "30d", "for good" => "87600h"];
@@ -57,8 +81,12 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$done = "The ban of " . $ip . " is lifted.";
 	} elseif ($action === "allow") {
-		$text = sd_run("v-add-crowdsec-allowlist " . quoteshellarg($ip) . " " . quoteshellarg("from the dashboard"), $code);
+		$note = trim(preg_replace("/[^\pL\pN .,:()@_-]+/u", " ", (string) ($_POST["note"] ?? "")));
+		$text = sd_run("v-add-crowdsec-allowlist " . quoteshellarg($ip) . " " . quoteshellarg(mb_substr($note, 0, 60) ?: "from the dashboard"), $code);
 		$done = $ip . " is on the allowlist: it will not be banned.";
+	} elseif ($action === "unallow") {
+		$text = sd_run("v-delete-crowdsec-allowlist " . quoteshellarg($ip), $code);
+		$done = $ip . " is off the allowlist.";
 	} elseif ($action === "switch") {
 		$commands = [
 			"repeat" => "v-change-sys-repeat-bans",
@@ -98,6 +126,40 @@ if ($view === "land") {
 	include_once $sd_world;
 	header("Cache-Control: private, max-age=86400");
 	sd_out(["W" => CS_WORLD_W, "H" => CS_WORLD_H, "LAND" => CS_WORLD_LAND]);
+}
+// what the panel's Security tab shows, as json
+if ($view === "patterns") {
+	sd_out(sd_json("v-list-security-patterns " . $days . " json"));
+}
+if ($view === "bans") {
+	sd_out(sd_json("v-list-crowdsec-decisions '' json"));
+}
+if ($view === "allowlist") {
+	$list = [];
+	foreach (sd_json("v-list-crowdsec-allowlist json") as $k => $item) {
+		$item = is_array($item) ? $item : ["VALUE" => $item];
+		$value = (string) ($item["VALUE"] ?? ($item["IP"] ?? (is_string($k) ? $k : "")));
+		if ($value !== "") {
+			$list[] = [
+				"VALUE" => $value,
+				"NOTE" => (string) ($item["DESCRIPTION"] ?? ($item["COMMENT"] ?? "")),
+				"ADDED" => (string) ($item["CREATED"] ?? ($item["CREATED_AT"] ?? "")),
+				"ENDS" => (string) ($item["EXPIRATION"] ?? ($item["EXPIRES"] ?? "")),
+			];
+		}
+	}
+	sd_out($list);
+}
+if ($view === "blocklists") {
+	sd_out(sd_json("v-list-crowdsec-blocklists json"));
+}
+if ($view === "status") {
+	sd_out(["STATUS" => sd_json("v-list-crowdsec-status json"), "COLLECTIONS" => sd_json("v-list-crowdsec-collections json")]);
+}
+if ($view === "cloudflare") {
+	$cf = sd_json("v-list-sys-cloudflare json");
+	unset($cf["ACCOUNT_ID"]);
+	sd_out(["SETTINGS" => $cf, "ZONES" => sd_json("v-list-cloudflare-zones '' json")]);
 }
 if (in_array($view, ["overview", "timeline", "geo", "world"], true)) {
 	$cmd = $view . " " . $days;

@@ -289,7 +289,30 @@ select.btn { padding-right: 8px; border-color: var(--field); }
 .map.resting .shot, .map.resting .srv-ring { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) { .map .shot { display: none; } .map .srv-ring { animation: none; opacity: 0.5; transform: scale(2); } }
 
+/* the parts the panel's Security tab also shows: patterns, bans, allowlist, lists, status */
+.grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+h2.part { margin-top: 34px; font-size: 1.06rem; font-weight: 650; }
+h2.part + .note { margin-top: 4px; }
+.sub-h { margin: 14px 0 6px; font-size: 0.82rem; font-weight: 600; color: var(--ink-2); }
+.sub-h:first-child { margin-top: 0; }
+.note.pad { padding: 8px 16px 0; }
+.note .pill { margin-right: 4px; }
+.warnline { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bad); background: var(--bad-wash); color: var(--ink); border-radius: 6px; }
+.warnline .pill { margin-right: 6px; }
+.tagcols { display: grid; gap: 4px 20px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-top: 6px; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; }
+.tags li { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 9px; border: 1px solid var(--line-2); border-radius: 999px; font-size: 0.84rem; overflow-wrap: anywhere; }
+.tags b { color: var(--ink-3); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tags li.ours { border-color: var(--bad); color: var(--bad); }
+.tags li.ours b { color: inherit; }
+.more { padding: 8px 16px 6px; }
+td .bad { color: var(--bad); }
+pre.code { margin: 0 0 10px; padding: 8px 10px; background: var(--sunk); border-radius: 6px; font: 0.8rem/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; }
+#ban-find input, #allow-form input { flex: 1 1 200px; min-width: 0; }
+#ban-filter, #allow-note { font-family: var(--sans); }
+
 @media (max-width: 1040px) {
+	.grid.three { grid-template-columns: minmax(0, 1fr); }
 	.grid.two, .grid.half { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 820px) {

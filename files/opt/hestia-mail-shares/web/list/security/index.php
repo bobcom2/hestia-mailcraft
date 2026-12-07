@@ -61,7 +61,7 @@ header("Referrer-Policy: same-origin");
 </script>
 <script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
 </head>
-<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>" data-name="<?= $sd_name ?>">
+<body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>" data-name="<?= $sd_name ?>" data-panel="<?= htmlspecialchars($sd_panel, ENT_QUOTES) ?>">
 <a class="skip" href="#main">Skip to the content</a>
 <div class="shell">
 	<nav class="rail" aria-label="Security">
@@ -75,6 +75,12 @@ header("Referrer-Policy: same-origin");
 			<li><a href="#sources" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/></svg>Where from</a></li>
 			<li><a href="#sites" data-view="sites"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M7 7.300h.01M9.500 7.300h.01"/></svg>Websites</a></li>
 			<li><a href="#address" data-view="address"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.300-4.300"/></svg>Look up an address</a></li>
+			<li><a href="#patterns" data-view="patterns"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.600 8.300l3 7M16.400 8.300l-3 7M8 7h8"/></svg>Patterns</a></li>
+			<li><a href="#bans" data-view="bans"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M6.400 6.400l11.200 11.200"/></svg>Bans</a></li>
+			<li><a href="#allowlist" data-view="allowlist"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8.500 12.300l2.300 2.300 4.700-5"/></svg>Allowlist</a></li>
+			<li><a href="#blocklists" data-view="blocklists"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg>Blocklists</a></li>
+			<li><a href="#cloudflare" data-view="cloudflare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10.500a3.500 3.500 0 00.400-7A5.500 5.500 0 007.300 9.600 4.200 4.200 0 007 18z"/></svg>Cloudflare</a></li>
+			<li><a href="#status" data-view="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.500-6 5 12 2.500-6h4"/></svg>Status</a></li>
 			<li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li>
 		</ul>
 		<div class="rail-foot">
