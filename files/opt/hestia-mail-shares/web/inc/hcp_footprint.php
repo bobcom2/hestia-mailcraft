@@ -19,6 +19,12 @@ function hcp_fp_on() {
 	return $on;
 }
 
+// PANEL_GPS='require': the panel opens only once the browser shares its location
+function hcp_fp_require_gps() {
+	$text = @file_get_contents("/usr/local/hestia/data/footprint.panel");
+	return hcp_fp_on() && is_string($text) && str_contains($text, "PANEL_GPS='require'");
+}
+
 function hcp_fp_cookie() {
 	$value = (string) ($_COOKIE["hcp_fp"] ?? "");
 	return preg_match('/^[0-9a-f]{32}\.[0-9a-f]{24}$/', $value) ? $value : "";

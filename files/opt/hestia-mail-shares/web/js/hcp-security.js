@@ -727,7 +727,7 @@
 				<div><dt>Role</dt><dd>${esc(v.ROLE)}</dd></div>
 				<div><dt>Domains</dt><dd>${esc([...new Set(v.EVENTS.map((e) => (e.HOST === "panel" ? "the panel" : e.HOST)).filter(Boolean))].join(", ") || "Unknown")}</dd></div>
 				<div><dt>Account</dt><dd>${v.USER ? uLink(v.USER) : "None yet"}</dd></div>
-				${v.DEVICE && v.DEVICE.LABEL ? `<div><dt>Device</dt><dd>${esc(v.DEVICE.LABEL)}${v.DEVICE.CHIP ? `<span class="sub">Graphics: ${esc(v.DEVICE.CHIP)}</span>` : ""}${v.DEVICE.HOW === "by screen size" ? `<span class="sub">iPhone model from its screen size: Apple doesn't let the browser say which</span>` : v.DEVICE.HOW === "the browser said" ? `<span class="sub">as the browser reported it</span>` : ""}</dd></div>` : ""}
+				${v.DEVICE && v.DEVICE.LABEL ? `<div><dt>Device</dt><dd>${esc(v.DEVICE.LABEL)}${v.DEVICE.CHIP ? `<span class="sub">Graphics: ${esc(v.DEVICE.CHIP)}</span>` : ""}${v.DEVICE.HOW === "by screen size" ? `<span class="sub">iPhone model from its screen size: Apple doesn't let the browser say which</span>` : v.DEVICE.HOW === "the browser said" ? `<span class="sub">as the browser reported it</span>` : v.DEVICE.HOW === "by graphics chip" ? `<span class="sub">the browser hid the model; these are the phones with its chipset</span>` : ""}</dd></div>` : ""}
 				<div><dt>First seen</dt><dd>${esc(stamp(v.CREATED))}</dd></div>
 				<div><dt>Last seen</dt><dd>${esc(stamp(v.LAST_SEEN))}</dd></div>
 				<div><dt>Last place</dt><dd>${esc([net.city, net.region, net.country && country(net.country)].filter(Boolean).join(", ") || "Unknown")}</dd></div>

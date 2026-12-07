@@ -3,7 +3,7 @@
    canvas and WebGL hashes), the time zone and language, and the device where the browser tells it
    (model, OS version: client hints). Does nothing when the feature is off (the
    server answers 404). On the panel it posts to /footprint/collect.php without asking (sign-in
-   security). On a website (v-add-web-footprint; loaded from /.well-known/hestia-footprint/fp.js,
+   security; with PANEL_GPS=require it stays covered until the browser shares its location). On a website (v-add-web-footprint; loaded from /.well-known/hestia-footprint/fp.js,
    posting to .../collect) it first asks the visitor, with a small bar, to share their location for
    security purposes, and sends nothing, location included, unless they agree. */
 (() => {
@@ -11,6 +11,7 @@
 	const src = (document.currentScript && document.currentScript.src) || "";
 	const EP = src.includes("/.well-known/hestia-footprint/") ? "/.well-known/hestia-footprint/collect" : "/footprint/collect.php";
 	const KEY = "hcpFootprintSent";
+	const GPS_KEY = "hcpFootprintGps";
 	const hex = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
 	async function sha(text) {
 		try {
@@ -106,6 +107,90 @@
 			return false;
 		}
 	}
+	/* the panel's requirement: a cover over the page until the browser shares where it is */
+	function gate() {
+		const where = () => new Promise((done) => {
+			if (!navigator.geolocation) return done({ error: "none" });
+			navigator.geolocation.getCurrentPosition(
+				(p) => done({ gps: { lat: p.coords.latitude, lng: p.coords.longitude, accuracy_meters: p.coords.accuracy } }),
+				(e) => done({ error: e && e.code === 1 ? "denied" : "unavailable" }),
+				{ enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 },
+			);
+		});
+		const host = document.createElement("div");
+		host.id = "hcp-fp-gate";
+		const root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+		root.innerHTML = `<style>
+			:host { all: initial; }
+			.cover { position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; padding: 20px; box-sizing: border-box;
+				background: rgba(12, 16, 24, .72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+				font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+			.card { box-sizing: border-box; width: min(460px, 100%); padding: 26px 24px 22px; border-radius: 14px; background: #fff; color: #1d2433;
+				border: 1px solid #d0d5dd; box-shadow: 0 18px 50px rgba(0, 0, 0, .35); }
+			svg { width: 34px; height: 34px; color: #1f5fd6; }
+			h1 { font-size: 19px; line-height: 1.3; margin: 10px 0 8px; }
+			p { margin: 0 0 12px; }
+			.small { font-size: 13px; color: #5b6475; }
+			.msg { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #fff4e5; color: #7a4100; font-size: 14px; }
+			.msg:empty { display: none; }
+			button { font: inherit; font-weight: 600; width: 100%; padding: 11px 14px; border-radius: 9px; cursor: pointer; border: 1px solid #1f5fd6; background: #1f5fd6; color: #fff; }
+			button[disabled] { opacity: .65; cursor: progress; }
+			button:focus-visible { outline: 3px solid #8fb3ff; outline-offset: 2px; }
+			@media (prefers-color-scheme: dark) {
+				.card { background: #1b1f27; color: #e7eaf0; border-color: #343b48; }
+				.small { color: #a3abba; }
+				.msg { background: #3a2a12; color: #ffd8a8; }
+				svg { color: #6c9cff; }
+				button { background: #3b7cf5; border-color: #3b7cf5; }
+			}
+		</style>
+		<div class="cover"><div class="card" role="dialog" aria-modal="true" aria-labelledby="t" aria-describedby="d">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.6-7-5.2-7-9.5V6l7-3z"/><circle cx="12" cy="11" r="2.5"/></svg>
+			<h1 id="t">Share your location to continue</h1>
+			<p id="d">This server hosts websites and mail, so every visit to its control panel is checked against where it comes from. That keeps your account protected if someone else gets your password.</p>
+			<p class="small">Your location is kept on this server with your sign-in history, for security only. You're asked once each time you open the browser.</p>
+			<p class="msg" role="alert"></p>
+			<button type="button">Share location</button>
+		</div></div>`;
+		const btn = root.querySelector("button");
+		const msg = root.querySelector(".msg");
+		const lock = (on) => {
+			document.documentElement.style.overflow = on ? "hidden" : "";
+			if (document.body) document.body.inert = on;
+		};
+		const open = () => {
+			lock(false);
+			host.remove();
+		};
+		const tryIt = async () => {
+			btn.disabled = true;
+			btn.textContent = "Finding your location…";
+			msg.textContent = "";
+			const r = await where();
+			if (r.gps) {
+				const ok = await collect({ gps: r.gps, required: "yes" });
+				mark(ok);
+				try { sessionStorage.setItem(GPS_KEY, "1"); } catch (e) { /* private mode */ }
+				return open();
+			}
+			btn.disabled = false;
+			btn.textContent = "Try again";
+			msg.textContent = r.error === "denied"
+				? "Location is blocked for this site. Allow it in your browser's site settings (the icon to the left of the address), then press Try again."
+				: r.error === "none"
+					? "This browser can't share a location. Open the panel in a current browser."
+					: "Your device couldn't find its location. Turn on location services (and Wi-Fi on a computer), then press Try again.";
+		};
+		btn.addEventListener("click", tryIt);
+		document.documentElement.appendChild(host);
+		lock(true);
+		btn.focus();
+		// allowed before: the browser answers without asking again
+		if (navigator.permissions && navigator.permissions.query) {
+			navigator.permissions.query({ name: "geolocation" }).then((st) => { if (st.state === "granted") tryIt(); }).catch(() => {});
+		}
+	}
+
 	/* for a page that offers something that needs the visitor's place: asks the browser for it */
 	window.HestiaFootprint = {
 		locate() {
@@ -123,11 +208,21 @@
 	try { sent = sessionStorage.getItem(KEY) === "1"; } catch (e) { /* private mode */ }
 	const mark = (ok) => { if (ok) try { sessionStorage.setItem(KEY, "1"); } catch (e) { /* private mode */ } };
 	if (EP === "/footprint/collect.php") {
-		// the panel: its own sign-in security, sent without asking
-		if (sent) return;
-		const go = () => collect({}).then(mark);
-		if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 3000 });
-		else setTimeout(go, 800);
+		// the panel (and the security dashboard): its own sign-in security, sent without asking.
+		// With PANEL_GPS=require the page stays covered until the browser shares its location.
+		let located = false;
+		try { located = sessionStorage.getItem(GPS_KEY) === "1"; } catch (e) { /* private mode */ }
+		const plain = () => {
+			if (sent) return;
+			const go = () => collect({}).then(mark);
+			if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 3000 });
+			else setTimeout(go, 800);
+		};
+		if (located) return;
+		fetch(EP, { credentials: "same-origin", cache: "no-store" })
+			.then((r) => (r.ok ? r.json() : {}))
+			.catch(() => ({}))
+			.then((c) => (c && c.gps === "require" ? gate() : plain()));
 		return;
 	}
 

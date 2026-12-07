@@ -5,6 +5,12 @@ define("NO_AUTH_REQUIRED", true);
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 header("Cache-Control: no-store");
+// what the page's script should do here: GET answers {"gps": "require"|"off"}
+if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET" && function_exists("hcp_fp_on") && hcp_fp_on()) {
+	header("Content-Type: application/json");
+	echo json_encode(["gps" => function_exists("hcp_fp_require_gps") && hcp_fp_require_gps() ? "require" : "off"]);
+	exit();
+}
 if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST" || !function_exists("hcp_fp_on") || !hcp_fp_on()) {
 	http_response_code(404);
 	exit();

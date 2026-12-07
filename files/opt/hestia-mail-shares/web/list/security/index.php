@@ -70,6 +70,7 @@ header("Referrer-Policy: same-origin");
 	})();
 </script>
 <script defer src="/js/hcp-security.js?v=<?= (int) $sd_v ?>"></script>
+<script defer src="/js/custom_scripts/hcp-footprint.js?v=<?= (int) @filemtime($_SERVER["DOCUMENT_ROOT"] . "/js/custom_scripts/hcp-footprint.js") ?>"></script>
 </head>
 <body data-token="<?= htmlspecialchars((string) $_SESSION["token"], ENT_QUOTES) ?>" data-host="<?= $sd_host ?>" data-name="<?= $sd_name ?>" data-panel="<?= htmlspecialchars($sd_panel, ENT_QUOTES) ?>">
 <a class="skip" href="#main">Skip to the content</a>

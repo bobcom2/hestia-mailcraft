@@ -61,8 +61,10 @@ JS_PATH = '/opt/hestia-mail-shares/web/js/custom_scripts/hcp-footprint.js'
 COOKIE = 'hcp_fp'
 COOKIE_DAYS = 400
 DEFAULTS = {'ON': 'no', 'STEPUP': 'alert', 'GPC': 'honor', 'KEEP_DAYS': '180', 'PORT': '8792',
-            'ALL_SITES': 'no', 'GEOCODE': 'on'}
-# ALL_SITES: every website asks (v-add-web-footprint all); GEOCODE: on (address of GPS positions) or off
+            'ALL_SITES': 'no', 'GEOCODE': 'on', 'PANEL_GPS': 'off'}
+# ALL_SITES: every website asks (v-add-web-footprint all); GEOCODE: on (address of GPS positions) or off;
+# PANEL_GPS: require (the panel and the security dashboard open only once the browser shares its
+# location, once per browser session) or off
 RELINK_DAYS = 90             # a fingerprint seen this recently can bring a cookie-less visitor back
 IP_EVERY = 3600              # a visitor's network layer is written again after this long (or a new address)
 MAX_BODY = 16384
@@ -125,7 +127,7 @@ def write_conf(c):
     # the panel (PHP as hestiaweb, which cannot open conf/) only needs to know it is on
     if c['ON'] == 'yes':
         with open(PANEL_FLAG + '.new', 'w', encoding='utf-8') as f:
-            f.write("ON='yes'\nGPC='%s'\n" % c['GPC'])
+            f.write("ON='yes'\nGPC='%s'\nPANEL_GPS='%s'\n" % (c['GPC'], c.get('PANEL_GPS', 'off')))
         try:
             import grp
             os.chown(PANEL_FLAG + '.new', 0, grp.getgrnam('hestiaweb').gr_gid)
@@ -662,10 +664,58 @@ IPHONES = {
     (393, 852, 3): 'iPhone 16, 15, 15 Pro or 14 Pro', (430, 932, 3): 'iPhone 16 Plus, 15 Plus, 15 Pro Max or 14 Pro Max',
     (402, 874, 3): 'iPhone 17, 17 Pro or 16 Pro', (440, 956, 3): 'iPhone 17 Pro Max or 16 Pro Max', (420, 912, 3): 'iPhone Air',
 }
+# a phone's graphics chip says its chipset, and so the phones it can be (a hidden model's best guess;
+# Samsung's US models use Snapdragon, most others Exynos)
+ADRENO = {
+    '540': ('Snapdragon 835', 'Galaxy S8 or S8+ (US), Pixel 2 or 2 XL, Galaxy Note8 (US)'),
+    '630': ('Snapdragon 845', 'Galaxy S9 or S9+ (US), Pixel 3 or 3 XL, Galaxy Note9 (US), OnePlus 6 or 6T'),
+    '640': ('Snapdragon 855 or 860', 'Galaxy S10, S10+ or S10e (US), Pixel 4 or 4 XL, Galaxy Note10 (US), OnePlus 7 or 7T'),
+    '650': ('Snapdragon 865 or 870', 'Galaxy S20, S20+ or S20 Ultra (US), Galaxy S20 FE 5G, Galaxy Note20 (US), OnePlus 8 or 8 Pro'),
+    '660': ('Snapdragon 888', 'Galaxy S21, S21+ or S21 Ultra (US), Galaxy Z Fold3 or Flip3, OnePlus 9 or 9 Pro, Xiaomi Mi 11'),
+    '730': ('Snapdragon 8 Gen 1 or 8+ Gen 1', 'Galaxy S22, S22+ or S22 Ultra (US), Galaxy Z Fold4 or Flip4, OnePlus 10 Pro, motorola edge+ (2022)'),
+    '740': ('Snapdragon 8 Gen 2', 'Galaxy S23, S23+ or S23 Ultra, Galaxy Z Fold5 or Flip5, OnePlus 11'),
+    '750': ('Snapdragon 8 Gen 3', 'Galaxy S24, S24+ or S24 Ultra (US), Galaxy Z Fold6 or Flip6, OnePlus 12'),
+    '830': ('Snapdragon 8 Elite', 'Galaxy S25, S25+, S25 Ultra or S25 Edge, Galaxy Z Fold7, OnePlus 13'),
+    '618': ('Snapdragon 720G or 730', 'Pixel 4a, Galaxy A71, Galaxy A52 (4G)'),
+    '620': ('Snapdragon 765G', 'Pixel 4a 5G, Pixel 5, LG Velvet'),
+    '619': ('Snapdragon 480, 690 or 695', 'Galaxy A23 5G, OnePlus Nord N20, moto g 5G, budget 5G phones'),
+    '642': ('Snapdragon 778G', 'Galaxy A52s 5G, Nothing Phone (1)'),
+    '610': ('Snapdragon 460-685', 'budget phones (Galaxy A, moto g, Redmi)'),
+}
+OTHER_GPUS = (
+    (r'Mali-G78', 'Google Tensor or Exynos 2100', 'Pixel 6 or 6 Pro, Galaxy S21 (outside the US)'),
+    (r'Mali-G710', 'Google Tensor G2', 'Pixel 7, 7 Pro or 7a'),
+    (r'Mali-G715', 'Google Tensor G3 or G4', 'Pixel 8 or 9 series'),
+    (r'Xclipse 920', 'Exynos 2200', 'Galaxy S22 (outside the US)'),
+    (r'Xclipse 940', 'Exynos 2400', 'Galaxy S24 or S24+ (outside the US), Galaxy S24 FE'),
+    (r'Xclipse 950', 'Exynos 2500', 'Galaxy Z Flip7'),
+    (r'PowerVR D-?Series DXT|PowerVR DXT', 'Google Tensor G5', 'Pixel 10 series'),
+)
+
+
+def _soc(renderer):
+    """(chipset, phones it is in) from a phone's graphics chip, or ('', '')."""
+    r = renderer or ''
+    m = re.search(r'Adreno(?: \(TM\))? (\d+)', r)
+    if m:
+        return ADRENO.get(m.group(1), ('', ''))
+    for pat, soc, phones in OTHER_GPUS:
+        if re.search(pat, r):
+            return soc, phones
+    return '', ''
+
+
 VENDORS = (('SM-', 'Samsung'), ('Pixel', 'Google'), ('moto', 'Motorola'), ('motorola', 'Motorola'), ('CPH', 'OPPO or OnePlus'),
            ('RMX', 'realme'), ('V2', 'vivo'), ('LM-', 'LG'), ('XT', 'Motorola'), ('Nokia', 'Nokia'), ('TCL', 'TCL'),
            ('Redmi', 'Xiaomi'), ('POCO', 'Xiaomi'), ('Mi ', 'Xiaomi'), ('ONEPLUS', 'OnePlus'), ('NE2', 'OnePlus'),
-           ('KB2', 'OnePlus'), ('IN2', 'OnePlus'), ('HD1', 'OnePlus'), ('LE2', 'OnePlus'), ('CPH2', 'OnePlus or OPPO'))
+           ('KB2', 'OnePlus'), ('IN2', 'OnePlus'), ('HD1', 'OnePlus'), ('LE2', 'OnePlus'), ('GM19', 'OnePlus'), ('CPH2', 'OnePlus or OPPO'))
+# OnePlus model codes (the start of them) to their names
+ONEPLUS = {'GM190': 'OnePlus 7', 'GM191': 'OnePlus 7 Pro', 'HD190': 'OnePlus 7T', 'HD191': 'OnePlus 7T Pro',
+           'IN201': 'OnePlus 8', 'IN202': 'OnePlus 8 Pro', 'KB200': 'OnePlus 8T', 'LE211': 'OnePlus 9', 'LE212': 'OnePlus 9 Pro',
+           'NE221': 'OnePlus 10 Pro', 'CPH2413': 'OnePlus 10T', 'CPH2415': 'OnePlus 10T', 'CPH2417': 'OnePlus 10T',
+           'CPH2447': 'OnePlus 11', 'CPH2449': 'OnePlus 11', 'CPH2451': 'OnePlus 11', 'CPH2573': 'OnePlus 12',
+           'CPH2581': 'OnePlus 12', 'CPH2583': 'OnePlus 12', 'CPH2609': 'OnePlus 12R', 'CPH2611': 'OnePlus 12R',
+           'CPH2653': 'OnePlus 13', 'CPH2655': 'OnePlus 13', 'CPH2645': 'OnePlus 13R', 'CPH2647': 'OnePlus 13R'}
 
 
 def _chip(renderer):
@@ -674,13 +724,15 @@ def _chip(renderer):
     m = re.search(r'Apple (M\d+(?: (?:Pro|Max|Ultra))?)', r)
     if m:
         return 'Apple ' + m.group(1)
-    for pat, fmt in ((r'Adreno \(TM\) (\d+)|Adreno (\d+)', 'Adreno %s (Snapdragon)'), (r'(Mali-[\w-]+)', '%s'),
-                     (r'(Immortalis-[\w-]+)', '%s'), (r'(PowerVR [\w ]+?)(?:,|\)|$)', '%s'), (r'(Xclipse \d+)', '%s (Exynos)'),
+    soc = _soc(r)[0]
+    for pat, fmt in ((r'Adreno \(TM\) (\d+)|Adreno (\d+)', 'Adreno %s (' + (soc or 'Snapdragon') + ')'), (r'(Mali-[\w-]+)', '%s'),
+                     (r'(Immortalis-[\w-]+)', '%s'), (r'(PowerVR [\w ]+?)(?:,|\)|$)', '%s'), (r'(Xclipse \d+)', '%s (' + (soc or 'Exynos') + ')'),
                      (r'(NVIDIA GeForce [\w ]+?)(?: \(|,|/|$)', '%s'), (r'(AMD Radeon[\w ()]*?)(?: \(0x|,|/|$)', '%s'),
                      (r'(Intel\(R\) [\w ]+?Graphics(?: \d+)?)', '%s')):
         m = re.search(pat, r)
         if m:
-            return fmt % next(g for g in m.groups() if g).strip().replace('(R)', '')
+            chip = fmt % next(g for g in m.groups() if g).strip().replace('(R)', '')
+            return chip + (' (%s)' % soc if soc and '(' not in chip else '')
     return 'Apple GPU' if 'Apple GPU' in r else ''
 
 
@@ -733,10 +785,17 @@ def device_of(ua, comp=None, hints=None):
         if code:
             base = re.sub(r'^SM-([A-Z]\d{3}).*$', r'\1', code) if code.startswith('SM-') else ''
             out['VENDOR'] = next((v for pre, v in VENDORS if code.startswith(pre)), '')
-            out['MODEL'] = SAMSUNG.get(base, '') or (code if not code.startswith('SM-') else '')
+            op = next((v for k, v in ONEPLUS.items() if code.upper().startswith(k)), '')
+            if op:
+                out['VENDOR'] = 'OnePlus'
+            out['MODEL'] = SAMSUNG.get(base, '') or op or (code if not code.startswith('SM-') else '')
             if out['MODEL'] == code:
                 out['CODE'] = ''
             out['HOW'] = 'the browser said' if h.get('model') else 'user agent'
+        else:
+            soc, phones = _soc(comp.get('webgl_renderer'))
+            if phones and not tablet:
+                out.update(MODEL='likely ' + phones, HOW='by graphics chip', SOC=soc)
     elif 'Windows' in ua or plat == 'Windows':
         out.update(TYPE='computer', OS=_win_version(pv) if pv else 'Windows 10 or 11', HOW='the browser said' if pv else '')
     elif 'Mac OS X' in ua or plat == 'macOS':
@@ -748,7 +807,7 @@ def device_of(ua, comp=None, hints=None):
         out.update(TYPE='computer', OS='ChromeOS', MODEL='Chromebook')
     elif 'Linux' in ua or plat == 'Linux':
         out.update(TYPE='computer', OS='Linux')
-    name = ' '.join(x for x in (out['VENDOR'] if out['VENDOR'] and not out['MODEL'].startswith(('iPhone', 'iPad', 'Mac', out['VENDOR'])) else '', out['MODEL']) if x)
+    name = ' '.join(x for x in (out['VENDOR'] if out['VENDOR'] and not out['MODEL'].startswith(('iPhone', 'iPad', 'Mac', 'likely', out['VENDOR'])) else '', out['MODEL']) if x)
     if out['CODE']:
         name += ' (%s)' % out['CODE']
     if out['TYPE'] == 'phone' and not name:
