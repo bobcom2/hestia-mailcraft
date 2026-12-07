@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: add what a visitor's browser sent to its footprint
-# options: SITE COOKIE IP BODY_BASE64 [USER_AGENT] [CF_COUNTRY] [GPC]
+# options: SITE COOKIE IP BODY_BASE64 [USER_AGENT] [CF_COUNTRY] [GPC] [HOST]
 #
 # example: v-add-footprint-telemetry panel 0123...abcd.0123... 203.0.113.9 eyJ0eiI6...
 #
@@ -21,7 +21,7 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
-    a = sys.argv[1:] + [''] * 7
+    a = sys.argv[1:] + [''] * 8
     if not a[0] or fp.sec._network(a[2]) is None or not a[3]:
         raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-footprint-telemetry SITE COOKIE IP BODY_BASE64 [USER_AGENT] [CF_COUNTRY] [GPC]')
     if fp.conf().get('ON') != 'yes':
@@ -33,7 +33,7 @@ try:
         body = json.loads(raw.decode('utf-8', 'replace'))
     except (binascii.Error, ValueError):
         raise fp.Fail(fp.sec.E_INVALID, 'BODY is not base64 json')
-    print(json.dumps(fp.telemetry(a[0][:120], a[1], a[2], body, ua=a[4], cf_country=a[5], gpc=a[6] == 'yes')))
+    print(json.dumps(fp.telemetry(a[0][:120], a[1], a[2], body, ua=a[4], cf_country=a[5], gpc=a[6] == 'yes', host=a[7])))
 except fp.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

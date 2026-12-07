@@ -26,6 +26,7 @@ through the local service hestia-footprint.service (127.0.0.1:PORT) behind nginx
 (v-add-web-footprint), with a token per website for the server-side calls.
 """
 import base64
+import glob
 import hashlib
 import hmac
 import ipaddress
@@ -36,6 +37,7 @@ import re
 import secrets
 import sqlite3
 import struct
+import subprocess
 import time
 import uuid
 
@@ -53,7 +55,8 @@ UNIT_PATH = '/etc/systemd/system/' + SERVICE
 JS_PATH = '/opt/hestia-mail-shares/web/js/custom_scripts/hcp-footprint.js'
 COOKIE = 'hcp_fp'
 COOKIE_DAYS = 400
-DEFAULTS = {'ON': 'no', 'STEPUP': 'alert', 'GPC': 'honor', 'KEEP_DAYS': '180', 'PORT': '8792'}
+DEFAULTS = {'ON': 'no', 'STEPUP': 'alert', 'GPC': 'honor', 'KEEP_DAYS': '180', 'PORT': '8792',
+            'ALL_SITES': 'no'}  # ALL_SITES: every website asks (v-add-web-footprint all)
 RELINK_DAYS = 90             # a fingerprint seen this recently can bring a cookie-less visitor back
 IP_EVERY = 3600              # a visitor's network layer is written again after this long (or a new address)
 MAX_BODY = 16384
@@ -361,9 +364,16 @@ def _last_net(db, vid):
 
 # ------------------------------------------------------------------ a visit (the guest middleware)
 
-def visit(site, ip, cookie='', route='', referrer='', ua='', lang='', cf_country='', ja3='', ja4='', gpc=False):
-    """A request: the visitor it belongs to, made when there is none. Returns
-    {VISITOR, COOKIE (a new cookie value to set, or ''), ROLE}."""
+def visit(site, ip, cookie='', route='', referrer='', ua='', lang='', cf_country='', ja3='', ja4='', gpc=False,
+          host='', extra=None):
+    """A request: the visitor it belongs to, made when there is none. HOST is the name the visitor
+    used (the domain, www. or an alias). Returns {VISITOR, COOKIE (a new cookie value to set, or ''), ROLE}."""
+    host = (host or '').lower().split(':')[0]
+    host = host if re.fullmatch(r'[a-z0-9.-]{1,253}', host) else ''
+    data = {'lang': _clip(lang, 120), 'gpc': bool(gpc)}
+    if host:
+        data['host'] = host
+    data.update(extra or {})
     now = int(time.time())
     db = connect()
     db.execute('BEGIN IMMEDIATE')
@@ -388,7 +398,7 @@ def visit(site, ip, cookie='', route='', referrer='', ua='', lang='', cf_country
         role = (db.execute('SELECT role FROM visitors WHERE uuid = ?', (vid,)).fetchone() or ['guest'])[0]
         db.execute('INSERT INTO events (uuid, ts, site, kind, ip, route, referrer, ua, ja3, ja4, data) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                    (vid, now, _clip(site, 120), 'visit', _clip(ip, 64), _clip(route), _clip(referrer), _clip(ua),
-                    _clip(ja3, 64), _clip(ja4, 64), json.dumps({'lang': _clip(lang, 120), 'gpc': bool(gpc)})))
+                    _clip(ja3, 64), _clip(ja4, 64), json.dumps(data)))
         _network(db, vid, ip, cf_country, now)
         db.execute('COMMIT')
     except Exception:
@@ -429,14 +439,16 @@ def fingerprint(components):
     return hashlib.sha256(canon.encode()).hexdigest()
 
 
-def telemetry(site, cookie, ip, payload, ua='', cf_country='', gpc=False):
+def telemetry(site, cookie, ip, payload, ua='', cf_country='', gpc=False, host=''):
     """What the page's script sent: browser layer, fingerprint, optional GPS. A visitor without a
-    cookie (or a cookie this server didn't make) is made first. Returns {VISITOR, COOKIE, LINKED}."""
+    cookie (or a cookie this server didn't make) is made first. On a website the script sends only
+    after the visitor agreed (consent: yes). Returns {VISITOR, COOKIE, LINKED}."""
     if not isinstance(payload, dict):
         raise Fail(sec.E_INVALID, 'not an object')
     now = int(time.time())
     v = visit(site, ip, cookie, route=_clip(payload.get('route'), 300), referrer=_clip(payload.get('referrer'), 300),
-              ua=ua, lang=_clip(payload.get('language'), 64), cf_country=cf_country, gpc=gpc)
+              ua=ua, lang=_clip(payload.get('language'), 64), cf_country=cf_country, gpc=gpc, host=host,
+              extra={'consent': 'yes'} if payload.get('consent') == 'yes' else None)
     vid = v['VISITOR']
     comp = payload.get('components') if isinstance(payload.get('components'), dict) else {}
     comp = {k: _clip(comp.get(k), 400) if not isinstance(comp.get(k), (int, float)) else comp.get(k) for k in COMPONENTS if k in comp}
@@ -612,15 +624,70 @@ def describe(db, vid):
     v = db.execute('SELECT uuid, created, last_seen, site, role, linked_user, gpc, risk FROM visitors WHERE uuid = ?', (vid,)).fetchone()
     if not v:
         return None
-    locs = [dict(json.loads(d or '{}'), tier=t, ts=ts) for ts, t, d in
+    locs = [_on_maps(dict(json.loads(d or '{}'), tier=t, ts=ts)) for ts, t, d in
             db.execute('SELECT ts, tier, data FROM locations WHERE uuid = ? ORDER BY ts DESC LIMIT 40', (vid,))]
     return {'VISITOR': v[0], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
             'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'),
             'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))],
             'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
             'LOCATIONS': locs,
-            'EVENTS': [{'TS': ts, 'KIND': k, 'IP': ip, 'ROUTE': r, 'SITE': s} for ts, k, ip, r, s in
-                       db.execute('SELECT ts, kind, ip, route, site FROM events WHERE uuid = ? ORDER BY ts DESC LIMIT 60', (vid,))]}
+            'EVENTS': [{'TS': ts, 'KIND': k, 'IP': ip, 'ROUTE': r, 'SITE': s, 'HOST': _host_of(d, s), 'CONSENT': 'yes' if '"consent": "yes"' in (d or '') else ''}
+                       for ts, k, ip, r, s, d in
+                       db.execute('SELECT ts, kind, ip, route, site, data FROM events WHERE uuid = ? ORDER BY ts DESC LIMIT 60', (vid,))]}
+
+
+# where a place falls on the dashboard's maps: the world map (Equal Earth) and, inside the United
+# States, the US map (the Census Bureau's layout: lower 48, with Alaska, Hawaii, Puerto Rico inset)
+US_BOXES = (('AK', 51.0, 72.0, -180.0, -129.0), ('HI', 18.5, 22.5, -161.0, -154.5),
+            ('PR', 17.8, 18.6, -67.4, -65.2), ('', 24.4, 49.5, -125.0, -66.8))
+
+
+def _us_part(lat, lon, country=''):
+    if country and country != 'US':
+        return None
+    for part, s, n, w, e in US_BOXES:
+        if s <= lat <= n and w <= lon <= e:
+            return part
+    return None
+
+
+def _on_maps(loc):
+    """A location layer with its map positions: WX, WY (world) and UX, UY (US, when it is there)."""
+    lat = loc.get('lat')
+    lon = loc.get('lng', loc.get('lon'))
+    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+        return loc
+    try:
+        import hcp_secdash
+        loc['WX'], loc['WY'] = hcp_secdash._xy(lat, lon)
+    except Exception:
+        return loc
+    part = _us_part(lat, lon, loc.get('country', '') if loc.get('tier') == 'ip' else '')
+    if part is not None:
+        try:
+            import hcp_cbsa
+            loc['UX'], loc['UY'] = hcp_cbsa.project_point(lat, lon, part)
+        except Exception:
+            pass
+    return loc
+
+
+def _host_of(data, site):
+    """The name the visitor used for a request: recorded since websites ask, else its site."""
+    try:
+        return (json.loads(data or '{}').get('host') or site or '')
+    except ValueError:
+        return site or ''
+
+
+def _hosts(db, vid):
+    """The domains a visitor used, most used first."""
+    n = {}
+    for d, s in db.execute('SELECT data, site FROM events WHERE uuid = ?', (vid,)):
+        h = _host_of(d, s)
+        if h:
+            n[h] = n.get(h, 0) + 1
+    return [h for h, _ in sorted(n.items(), key=lambda x: -x[1])]
 
 
 def find(key):
@@ -683,6 +750,7 @@ def recent(days=7, limit=300):
                     'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
                     'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
                     'UA': (ua[0] if ua else '')[:160],
+                    'HOSTS': _hosts(db, vid),
                     'REQUESTS': n('SELECT COUNT(*) FROM events WHERE uuid = ?'),
                     'COOKIES': n('SELECT COUNT(*) FROM cookies WHERE uuid = ?'),
                     'FINGERPRINTS': n('SELECT COUNT(DISTINCT hash) FROM fingerprints WHERE uuid = ?'),
@@ -808,7 +876,8 @@ def serve():
             if self.path.split('?')[0] == '/.well-known/hestia-footprint/fp.js' and self._site():
                 try:
                     with open(JS_PATH, 'rb') as f:
-                        return self._send(200, f.read(), 'text/javascript; charset=utf-8')
+                        head = 'window.HCP_FP_CONF=%s;\n' % json.dumps({'gpc': conf().get('GPC', 'honor')})
+                        return self._send(200, head.encode() + f.read(), 'text/javascript; charset=utf-8')
                 except OSError:
                     return self._send(404)
             return self._send(404)
@@ -824,7 +893,8 @@ def serve():
                         return self._send(404)
                     ip = self.headers.get('X-Real-IP') or self.client_address[0]
                     r = telemetry(site, self._cookie(), ip, self._body(), ua=self.headers.get('User-Agent') or '',
-                                  cf_country=self.headers.get('CF-IPCountry') or '', gpc=self.headers.get('Sec-GPC') == '1')
+                                  cf_country=self.headers.get('CF-IPCountry') or '', gpc=self.headers.get('Sec-GPC') == '1',
+                                  host=self.headers.get('X-Footprint-Host') or '')
                     return self._send(204, cookie=r['COOKIE'])
                 if path in ('/footprint/visit', '/footprint/stitch'):
                     site = site_of_token(self.headers.get('X-Footprint-Token') or '')
@@ -834,7 +904,7 @@ def serve():
                     if path == '/footprint/visit':
                         r = visit(site, _clip(b.get('ip'), 64), _clip(b.get('cookie'), 80), _clip(b.get('route')), _clip(b.get('referrer')),
                                   _clip(b.get('ua')), _clip(b.get('lang'), 120), _clip(b.get('cf_country'), 2), _clip(b.get('ja3'), 64),
-                                  _clip(b.get('ja4'), 64), bool(b.get('gpc')))
+                                  _clip(b.get('ja4'), 64), bool(b.get('gpc')), host=_clip(b.get('host'), 253))
                     else:
                         r = stitch(site, _clip(b.get('user'), 64), _clip(b.get('role'), 20), _clip(b.get('cookie'), 80),
                                    _clip(b.get('ip'), 64), _clip(b.get('ua')))
@@ -861,17 +931,84 @@ location ^~ /.well-known/hestia-footprint/ {
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Footprint-Site "%(domain)s";
+    proxy_set_header X-Footprint-Host $host;
     proxy_set_header CF-IPCountry $http_cf_ipcountry;
     proxy_set_header Sec-GPC $http_sec_gpc;
 }
 '''
+# every page of the website loads the script (v-add-web-footprint all). nginx can only put it in
+# a page that reaches it uncompressed, so the backend is asked for pages without compression; a
+# proxy_set_header here takes the place of those nginx.conf gives every website, which are
+# repeated (unless the website's own configuration already sets its own at this level).
+INJECT_TEXT = '''# every page asks the visitor, for security purposes, to share their location (hcp-footprint.js)
+%(headers)sproxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script src="/.well-known/hestia-footprint/fp.js" defer></script></head>';
+sub_filter_once on;
+'''
+# websites that are not pages of their own: the security dashboard's address (the panel asks there)
+SKIP_PROXY = ('hestia-security',)
 
 
 def _web_conf_dir(user, domain):
     return os.path.join('/home', user, 'conf', 'web', domain)
 
 
-def web_add(user, domain):
+def _http_headers():
+    """The proxy_set_header lines nginx.conf gives every website."""
+    try:
+        text = open('/etc/nginx/nginx.conf', encoding='utf-8').read()
+    except OSError:
+        return []
+    out, depth = [], 0
+    for line in text.split('\n'):
+        bare = line.split('#', 1)[0]
+        m = re.match(r'\s*proxy_set_header\s+(.+?);\s*$', bare)
+        if m and depth == 1:
+            out.append('proxy_set_header %s;' % re.sub(r'\s+', ' ', m.group(1)))
+        depth += bare.count('{') - bare.count('}')
+    return out
+
+
+def _server_sets_headers(conf_path, skip):
+    """Whether the server block of a website's nginx file (with what it includes, but not SKIP)
+    sets proxy_set_header itself, outside its locations."""
+    def lines(path, seen):
+        try:
+            text = open(path, encoding='utf-8').read()
+        except OSError:
+            return
+        for line in text.split('\n'):
+            bare = line.split('#', 1)[0]
+            inc = re.match(r'\s*include\s+(\S+?);', bare)
+            if inc:
+                for p in sorted(glob.glob(inc.group(1))):
+                    if os.path.basename(p) != skip and p not in seen:
+                        seen.add(p)
+                        yield from lines(p, seen)
+                continue
+            yield bare
+    depth = 0
+    for bare in lines(conf_path, set()):
+        if depth == 1 and re.match(r'\s*proxy_set_header\s', bare):
+            return True
+        depth += bare.count('{') - bare.count('}')
+    return False
+
+
+def web_domains():
+    """(user, domain, proxy template) of every website on the server."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'web.conf'))):
+        user = path.split(os.sep)[-2]
+        for line in open(path, encoding='utf-8'):
+            d = re.search(r"DOMAIN='([^']+)'", line)
+            if d:
+                p = re.search(r"PROXY='([^']*)'", line)
+                out.append((user, d.group(1), p.group(1) if p else ''))
+    return out
+
+
+def web_add(user, domain, inject=False):
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', user) or not re.fullmatch(r'[a-z0-9.-]{1,253}', domain):
         raise Fail(sec.E_INVALID, 'user or domain')
     if not os.path.exists(os.path.join(HESTIA, 'data', 'users', user, 'web.conf')) or \
@@ -880,11 +1017,20 @@ def web_add(user, domain):
     s = sites()
     entry = s.get(domain) or {'TOKEN': secrets.token_hex(24)}
     entry['USER'] = user
+    if inject:
+        entry['INJECT'] = 'yes'
+    else:
+        entry['OWN'] = 'yes'                   # given footprints on its own: kept without ALL_SITES
     s[domain] = entry
     save_sites(s)
     folder = _web_conf_dir(user, domain)
-    text = NGINX_TEXT % {'port': int(conf().get('PORT') or 8792), 'domain': domain}
-    for name in ('nginx.conf_' + INCLUDE, 'nginx.ssl.conf_' + INCLUDE):
+    base = NGINX_TEXT % {'port': int(conf().get('PORT') or 8792), 'domain': domain}
+    for name, main in (('nginx.conf_' + INCLUDE, 'nginx.conf'), ('nginx.ssl.conf_' + INCLUDE, 'nginx.ssl.conf')):
+        text = base
+        if entry.get('INJECT') == 'yes':
+            own = _server_sets_headers(os.path.join(folder, main), name)
+            headers = '' if own else ''.join(h + '\n' for h in _http_headers())
+            text += '\n' + INJECT_TEXT % {'headers': headers}
         with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
             f.write(text)
     return entry['TOKEN']
@@ -899,6 +1045,69 @@ def web_delete(user, domain):
             os.remove(os.path.join(_web_conf_dir(user, domain), name))
         except OSError:
             pass
+
+
+def _nginx_ok():
+    return subprocess.run(['nginx', '-t'], capture_output=True).returncode == 0
+
+
+def web_add_all():
+    """Every website asks its visitors (ALL_SITES), each one checked by nginx on its own: one
+    nginx refuses is taken out again and named. Returns (added, refused, skipped)."""
+    c = conf()
+    if c.get('ON') != 'yes':
+        raise Fail(sec.E_NOTEXIST, 'visitor footprints are off: v-change-sys-footprint on')
+    c['ALL_SITES'] = 'yes'
+    write_conf(c)
+    added, refused, skipped = [], [], []
+    have = sites()
+    for user, domain, proxy in web_domains():
+        if proxy in SKIP_PROXY:
+            skipped.append(domain)
+            continue
+        if have.get(domain, {}).get('INJECT') == 'yes' and os.path.exists(os.path.join(_web_conf_dir(user, domain), 'nginx.conf_' + INCLUDE)):
+            continue
+        was = have.get(domain)
+        web_add(user, domain, inject=True)
+        if _nginx_ok():
+            added.append(domain)
+        else:
+            if was:
+                s = sites()
+                s[domain] = was
+                save_sites(s)
+                web_add(user, domain)          # back as it was, without the script in its pages
+                if was.get('OWN') != 'yes':
+                    s = sites()
+                    s[domain].pop('OWN', None)
+                    save_sites(s)
+            else:
+                web_delete(user, domain)
+            refused.append(domain)
+    if added:
+        subprocess.run(['systemctl', 'reload', 'nginx'], check=False)
+    return added, refused, skipped
+
+
+def web_delete_all():
+    """No website asks any more; websites given footprints one by one keep them, without the bar."""
+    c = conf()
+    c['ALL_SITES'] = 'no'
+    write_conf(c)
+    gone = []
+    for domain, entry in list(sites().items()):
+        if entry.get('INJECT') == 'yes':
+            if entry.get('OWN') == 'yes':
+                s = sites()
+                s[domain].pop('INJECT', None)
+                save_sites(s)
+                web_add(entry.get('USER', ''), domain)
+            else:
+                web_delete(entry.get('USER', ''), domain)
+            gone.append(domain)
+    if gone and _nginx_ok():
+        subprocess.run(['systemctl', 'reload', 'nginx'], check=False)
+    return gone
 
 
 if __name__ == '__main__':

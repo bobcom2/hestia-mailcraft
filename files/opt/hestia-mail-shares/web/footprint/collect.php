@@ -40,6 +40,7 @@ $r = hcp_fp_call("v-add-footprint-telemetry", [
 	$h["ua"],
 	$h["cf"],
 	$h["gpc"],
+	$host,
 ]);
 if ($r && !empty($r["VISITOR"])) {
 	hcp_fp_set_cookie($r["COOKIE"] ?? "");

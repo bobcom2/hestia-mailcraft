@@ -599,6 +599,10 @@
 		const o = /Windows/.test(ua) ? "Windows" : /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
 		return [b, o].filter(Boolean).join(" on ");
 	};
+	const hostsOf = (v) => {
+		const h = (v.HOSTS && v.HOSTS.length ? v.HOSTS : [v.SITE || ""]).filter(Boolean).map((x) => (x === "panel" ? "the panel" : x));
+		return h.length ? `${esc(h[0])}${h.length > 1 ? `<span class="sub">+ ${esc(h.slice(1, 3).join(", "))}${h.length > 3 ? ` and ${h.length - 3} more` : ""}</span>` : ""}` : '<span class="muted">unknown</span>';
+	};
 	const vLink = (id, text) => `<a class="mono" href="#visitors/${encodeURIComponent(id)}">${esc(text || id.slice(0, 8))}</a>`;
 	const uLink = (u) => `<a href="#visitors/${encodeURIComponent(u)}">${esc(u)}</a>`;
 	async function visitorsView(arg) {
@@ -624,10 +628,11 @@
 		const draw = () => {
 			const q = $("#vi-q").value.trim().toLowerCase();
 			const rows = list.filter((v) => (mode === "all" || (mode === "guest" && !v.USER) || (mode === "user" && v.USER) || (mode === "flagged" && v.FLAGS.some((f) => f !== "relinked")))
-				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, browserOf(v.UA)].join(" ").toLowerCase().includes(q)));
-			$("#vi-rows").innerHTML = rows.length ? `<div class="scroll vi-table"><table><thead><tr><th>Last seen</th><th>Visitor</th><th>Where from</th><th>Browser</th><th>Risk notes</th><th class="num">Requests</th></tr></thead><tbody>${rows.map((v) => `<tr>
+				&& (!q || [v.IP, v.CITY, v.REGION, v.COUNTRY, country(v.COUNTRY), v.METRO, v.NETWORK, v.ASN, v.USER, v.VISITOR, v.TZ, browserOf(v.UA), ...(v.HOSTS || [])].join(" ").toLowerCase().includes(q)));
+			$("#vi-rows").innerHTML = rows.length ? `<div class="scroll vi-table"><table><thead><tr><th>Last seen</th><th>Visitor</th><th>Domains</th><th>Where from</th><th>Browser</th><th>Risk notes</th><th class="num">Requests</th></tr></thead><tbody>${rows.map((v) => `<tr>
 				<td class="when">${esc(stamp(v.LAST_SEEN))}<span class="sub">first ${esc(day(v.CREATED))}</span></td>
-				<td>${v.USER ? `${uLink(v.USER)} <span class="sub">${vLink(v.VISITOR)} · ${esc(v.ROLE)}</span>` : `${vLink(v.VISITOR)} <span class="sub">guest${v.SITE && v.SITE !== "panel" ? " · " + esc(v.SITE) : ""}</span>`}</td>
+				<td>${v.USER ? `${uLink(v.USER)} <span class="sub">${vLink(v.VISITOR)} · ${esc(v.ROLE)}</span>` : `${vLink(v.VISITOR)} <span class="sub">guest</span>`}</td>
+				<td class="vi-hosts">${hostsOf(v)}</td>
 				<td>${v.IP ? ipLink(v.IP) : ""}<span class="sub">${esc([placeOf(v), v.NETWORK].filter(Boolean).join(" · ").slice(0, 70))}</span></td>
 				<td>${esc(browserOf(v.UA)) || '<span class="muted">unknown</span>'}<span class="sub">${esc([v.TZ, v.LANGUAGE].filter(Boolean).join(" · "))}${v.FINGERPRINTS ? ` · ${plural(v.FINGERPRINTS, "fingerprint", "fingerprints")}` : ""}${v.GPS === "yes" ? " · GPS" : ""}</span></td>
 				<td class="vi-notes">${v.FLAGS.map(flagPill).join(" ")}</td>
@@ -643,6 +648,49 @@
 		};
 		$("#vi-q").oninput = draw;
 		draw();
+	}
+	/* where a visitor's coordinates were: GPS the visitor shared (with how sure the browser was) and
+	   the places of the addresses it used, oldest to newest. Drawn from the maps on this server
+	   (the US map when every point is in the United States, else the world): nothing is asked of
+	   any other site. */
+	async function miniMap(el, locs, mine) {
+		if (!el) return;
+		const pts = locs.filter((l) => typeof l.WX === "number").slice().sort((a, b) => a.ts - b.ts);
+		const us = pts.every((l) => typeof l.UX === "number");
+		let shape;
+		try { shape = await (us ? usShapes() : land()); } catch (err) {
+			if (mine === state.token && el.isConnected) el.innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`;
+			return;
+		}
+		if (mine !== state.token || !el.isConnected) return;
+		const W = us ? shape.W : shape.W, H = us ? shape.H : shape.H;
+		const perKm = us ? 1070 / 6371 : shape.W / 360 / 111;
+		const P = pts.map((l) => ({
+			x: us ? l.UX : l.WX, y: us ? l.UY : l.WY, gps: l.tier === "gps", ts: l.ts,
+			r: l.tier === "gps" ? (l.accuracy_meters || 0) / 1000 * perKm : (l.accuracy_km || 0) * perKm,
+			label: l.tier === "gps" ? `GPS the visitor shared, ${stamp(l.ts)}: within ${Math.round(l.accuracy_meters || 0)} m` : `Address ${l.ip || ""}, ${stamp(l.ts)}: ${[l.city, l.region, l.country].filter(Boolean).join(", ")}${l.accuracy_km ? `, within ${l.accuracy_km} km` : ""}`,
+		}));
+		const xs = P.map((p) => p.x), ys = P.map((p) => p.y);
+		const minW = us ? 70 : 60;
+		let w = Math.max(minW, (Math.max(...xs) - Math.min(...xs)) * 1.5), h = w * 0.56;
+		h = Math.max(h, (Math.max(...ys) - Math.min(...ys)) * 1.5);
+		w = Math.max(w, h / 0.56);
+		const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+		const x0 = Math.max(0, Math.min(W - w, cx - w / 2)), y0 = Math.max(0, Math.min(H - h, cy - h / 2));
+		const unit = w / 300; // the drawing is about 300 points wide: marks keep their size at any zoom
+		const base = us
+			? `<g class="vi-states">${shape.STATES.map((st) => `<path d="${st.D}"/>`).join("")}</g><g class="vi-areas">${shape.AREAS.filter((a) => a.KIND !== "micro").map((a) => `<path d="${a.D}"><title>${esc(a.NAME)}</title></path>`).join("")}</g>`
+			: `<path class="land" d="${shape.LAND}"/>`;
+		const line = P.length > 1 ? `<polyline class="vi-trail" points="${P.map((p) => `${p.x},${p.y}`).join(" ")}" style="stroke-width:${(unit * 1.2).toFixed(2)};stroke-dasharray:${(unit * 3).toFixed(2)} ${(unit * 3).toFixed(2)}"/>` : "";
+		const marks = P.map((p, i) => {
+			const last = i === P.length - 1;
+			const ring = p.r > unit * 2 ? `<circle class="${p.gps ? "vi-ring-gps" : "vi-ring-net"}" cx="${p.x}" cy="${p.y}" r="${Math.min(p.r, w).toFixed(2)}" style="stroke-width:${unit.toFixed(2)}"/>` : "";
+			return `<g>${ring}<circle class="${p.gps ? "vi-dot-gps" : "vi-dot-net"}${last ? " last" : ""}" cx="${p.x}" cy="${p.y}" r="${(unit * (last ? 4.2 : 3)).toFixed(2)}" style="stroke-width:${(unit * 1.4).toFixed(2)}"><title>${esc(p.label)}</title></circle></g>`;
+		}).join("");
+		const nGps = P.filter((p) => p.gps).length;
+		el.innerHTML = `<svg viewBox="${x0.toFixed(1)} ${y0.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}" role="img" aria-label="${esc(`Map of ${plural(P.length, "location", "locations")}: ${plural(nGps, "GPS position", "GPS positions")} the visitor shared and ${plural(P.length - nGps, "address place", "address places")}`)}">${base}${line}${marks}</svg>`;
+		if (el.nextElementSibling && el.nextElementSibling.classList.contains("vi-legend")) el.nextElementSibling.remove();
+		el.insertAdjacentHTML("afterend", `<p class="vi-legend"><span><i class="k gps"></i>GPS the visitor shared</span><span><i class="k net"></i>Place of the address</span>${P.length > 1 ? `<span><i class="k trail"></i>Oldest to newest</span>` : ""}<span class="muted">${us ? "US map" : "World map"}, drawn on this server</span></p>`);
 	}
 	async function visitorDetail(key, mine) {
 		main.innerHTML = `<p><a href="#visitors">← All visitors</a></p><div class="grid">${block(`<h2>${esc(key)}</h2>`, wait(true))}</div>`;
@@ -663,7 +711,7 @@
 			main.innerHTML = back + `<p class="empty"><b>Nothing recorded for ${esc(key)}.</b>Footprints only hold visitors of the panel (and of websites given them) since they were turned on.</p>`;
 			return;
 		}
-		html += vs.map((v) => {
+		html += vs.map((v, vi) => {
 			const notes = (v.RISK.notes || []).slice().reverse();
 			const net = v.LOCATIONS.find((l) => l.tier === "ip") || {};
 			const tier = { ip: ["off", "Network"], browser: ["off", "Browser"], gps: ["good", "GPS"] };
@@ -677,6 +725,7 @@
 			};
 			return `<div class="grid">${block(`<div class="who"><h2 class="mono">${esc(v.VISITOR)}</h2>${v.USER ? pill("good", "ok", "Linked to " + v.USER) : pill("off", "off", "Guest")}</div>`, `<div class="body"><dl class="facts">
 				<div><dt>Role</dt><dd>${esc(v.ROLE)}</dd></div>
+				<div><dt>Domains</dt><dd>${esc([...new Set(v.EVENTS.map((e) => (e.HOST === "panel" ? "the panel" : e.HOST)).filter(Boolean))].join(", ") || "Unknown")}</dd></div>
 				<div><dt>Account</dt><dd>${v.USER ? uLink(v.USER) : "None yet"}</dd></div>
 				<div><dt>First seen</dt><dd>${esc(stamp(v.CREATED))}</dd></div>
 				<div><dt>Last seen</dt><dd>${esc(stamp(v.LAST_SEEN))}</dd></div>
@@ -686,12 +735,14 @@
 				<div><dt>Global Privacy Control</dt><dd>${v.GPC === "yes" ? "Sent: no fingerprint kept" : "Not sent"}</dd></div></dl>
 				${notes.length ? `<h3 class="sub-h" style="margin-top:18px">Risk notes</h3><ul class="vi-notelist">${notes.map(note).join("")}</ul>` : ""}
 				${v.FINGERPRINTS.length ? `<h3 class="sub-h" style="margin-top:18px">Fingerprints</h3><p class="mono vi-hash">${v.FINGERPRINTS.map((f) => `${esc(f.HASH.slice(0, 16))}… <span class="when">${esc(stamp(f.TS))}</span>`).join("<br>")}</p>` : ""}</div>
+				${v.LOCATIONS.some((l) => typeof l.WX === "number") ? `<div class="body vi-mapwrap"><h3 class="sub-h">Where the coordinates were</h3><div class="map radar vi-map" id="vi-map-${vi}">${wait(true)}</div></div>` : ""}
 				<div class="grid half" style="margin:0 16px 16px">
 					<div><h3 class="sub-h">Location layers</h3><div class="scroll vi-small"><table><tbody>${v.LOCATIONS.map((l) => `<tr><td class="when">${esc(stamp(l.ts))}</td><td>${pill(tier[l.tier] ? tier[l.tier][0] : "off", "ok", tier[l.tier] ? tier[l.tier][1] : l.tier)}</td><td>${layer(l)}</td></tr>`).join("")}</tbody></table></div></div>
-					<div><h3 class="sub-h">Requests</h3><div class="scroll vi-small"><table><tbody>${v.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td><td>${esc(e.KIND)}${e.SITE && e.SITE !== "panel" ? `<span class="sub">${esc(e.SITE)}</span>` : ""}</td><td class="mono">${esc(e.ROUTE || "")}</td><td>${e.IP ? ipLink(e.IP) : ""}</td></tr>`).join("")}</tbody></table></div></div>
+					<div><h3 class="sub-h">Requests</h3><div class="scroll vi-small"><table><tbody>${v.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td><td>${esc(e.KIND)}${e.CONSENT ? ` ${pill("good", "ok", "Agreed")}` : ""}<span class="sub">${esc(e.HOST || e.SITE || "")}</span></td><td class="mono">${esc(e.ROUTE || "")}</td><td>${e.IP ? ipLink(e.IP) : ""}</td></tr>`).join("")}</tbody></table></div></div>
 				</div>`)}</div>`;
 		}).join("");
 		main.innerHTML = html;
+		vs.forEach((v, vi) => miniMap($(`#vi-map-${vi}`), v.LOCATIONS, mine));
 	}
 
 	/* ---- views ---- */

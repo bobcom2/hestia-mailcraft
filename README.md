@@ -594,6 +594,15 @@ and prints a token. The page loads `/.well-known/hestia-footprint/fp.js`; the si
 `X-Footprint-Token`. Fingerprinting visitors usually belongs in the site's privacy notice, and needs
 consent for visitors in the EU.
 
+`v-add-web-footprint all` gives every website on the server (and those added later, through
+`reapply.py`) the script in its pages, through nginx. It sends nothing until the visitor agrees: a
+small bar asks them, for security purposes, to share their location (in Spanish on Spanish pages),
+and the browser's own question follows only "Share location". "No thanks" sends nothing and is
+remembered for 180 days; a browser sending Global Privacy Control (with `GPC=honor`) is not asked.
+The domain each visitor used is recorded. `v-delete-web-footprint all` undoes it. In the security
+dashboard, a visitor's page has a small map of where its coordinates were (the GPS it shared and
+the places of its addresses), drawn from the map data on the server.
+
 ### The panel's certificate
 
 `v-update-panel-ssl` gives the panel (and mail's default certificate) a Let's Encrypt certificate

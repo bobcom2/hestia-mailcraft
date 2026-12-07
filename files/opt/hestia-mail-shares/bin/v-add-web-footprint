@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 # info: give a website visitor footprints
-# options: USER DOMAIN
+# options: USER DOMAIN | all
 #
 # example: v-add-web-footprint alice example.com
+# example: v-add-web-footprint all
 #
 # This function lets a website use visitor footprints (v-change-sys-footprint must be on): nginx
 # passes /.well-known/hestia-footprint/ to the local service, so the page can load
@@ -12,6 +13,13 @@
 # referrer, ua, lang} for each request without a session and POST .../footprint/stitch {user,
 # role, cookie, ip, ua} after a login or sign-up; it answers with the visitor and whether to ask
 # for a step up. Prints the token.
+#
+# all: every website on the server, now and as they are added (reapply.py), puts the script in
+# its pages through nginx. It sends nothing until the visitor agrees: a small bar asks them to
+# share their location for security purposes (English, or Spanish for Spanish pages), and the
+# browser's own question follows only their "Share location". The domain each visitor used is
+# recorded. The security dashboard's own address is left out (the panel asks there). Undo with
+# v-delete-web-footprint all.
 import os
 import subprocess
 import sys
@@ -21,8 +29,18 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    if sys.argv[1:2] == ['all']:
+        added, refused, skipped = fp.web_add_all()
+        print('every website asks its visitors (%d added now)' % len(added))
+        for d in added:
+            print('  added    %s' % d)
+        for d in refused:
+            print('  REFUSED  %s (nginx did not take it: left as it was)' % d)
+        for d in skipped:
+            print('  skipped  %s (the security dashboard)' % d)
+        sys.exit(0)
     if len(sys.argv) < 3:
-        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-web-footprint USER DOMAIN')
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-web-footprint USER DOMAIN | all')
     if fp.conf().get('ON') != 'yes':
         raise fp.Fail(fp.sec.E_NOTEXIST, 'visitor footprints are off: v-change-sys-footprint on')
     token = fp.web_add(sys.argv[1], sys.argv[2].lower())

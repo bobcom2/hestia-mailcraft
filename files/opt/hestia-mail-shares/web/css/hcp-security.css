@@ -355,6 +355,24 @@ tr.pick:hover td, tr.pick:focus-visible td { background: var(--accent-wash); }
 .vi-table { max-height: 640px; overflow: auto; }
 .vi-table thead th { position: sticky; top: 0; z-index: 1; }
 .vi-notes { white-space: normal; }
+.vi-hosts { max-width: 220px; overflow-wrap: anywhere; }
+.vi-mapwrap { padding-top: 0; }
+.map.vi-map { margin: 0; aspect-ratio: 16 / 9; max-height: 320px; overflow: hidden; }
+.map.vi-map svg { min-width: 0; width: 100%; height: 100%; }
+.vi-map .land { stroke-width: 0.8; vector-effect: non-scaling-stroke; }
+.vi-states path { fill: #0c1e25; stroke: #2a8696; stroke-width: 0.8; vector-effect: non-scaling-stroke; }
+.vi-areas path { fill: #2a8696; fill-opacity: .1; stroke: #2a8696; stroke-opacity: .5; stroke-width: 0.5; vector-effect: non-scaling-stroke; }
+.vi-trail { fill: none; stroke: #9fdcea; stroke-opacity: .7; }
+.vi-ring-gps { fill: #22c55e; fill-opacity: .12; stroke: #22c55e; stroke-opacity: .6; }
+.vi-ring-net { fill: #5ee7ff; fill-opacity: .08; stroke: #5ee7ff; stroke-opacity: .45; stroke-dasharray: 2 2; }
+.vi-dot-gps { fill: #22c55e; stroke: #060e12; }
+.vi-dot-net { fill: #060e12; stroke: #5ee7ff; }
+.vi-dot-gps.last, .vi-dot-net.last { filter: drop-shadow(0 0 2px rgba(94, 231, 255, .8)); }
+.vi-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-size: .82rem; color: var(--ink-2); }
+.vi-legend .k { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.vi-legend .k.gps { background: #22c55e; }
+.vi-legend .k.net { border: 2px solid #5ee7ff; width: 8px; height: 8px; }
+.vi-legend .k.trail { width: 14px; height: 0; border-radius: 0; border-top: 2px dashed var(--ink-3); }
 .vi-notes .pill { margin: 1px 0; }
 .vi-back { margin-top: 4px; }
 .vi-notelist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

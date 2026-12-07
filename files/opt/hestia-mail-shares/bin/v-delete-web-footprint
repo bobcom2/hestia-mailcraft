@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: take visitor footprints away from a website
-# options: USER DOMAIN
+# options: USER DOMAIN | all
 #
 # example: v-delete-web-footprint alice example.com
 #
@@ -15,8 +15,12 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    if sys.argv[1:2] == ['all']:
+        gone = fp.web_delete_all()
+        print('websites no longer ask their visitors (%d changed)' % len(gone))
+        sys.exit(0)
     if len(sys.argv) < 3:
-        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-delete-web-footprint USER DOMAIN')
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-delete-web-footprint USER DOMAIN | all')
     fp.web_delete(sys.argv[1], sys.argv[2].lower())
     if subprocess.run(['nginx', '-t'], capture_output=True).returncode == 0:
         subprocess.run(['systemctl', 'reload', 'nginx'], check=False)

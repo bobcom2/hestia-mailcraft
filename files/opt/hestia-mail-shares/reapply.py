@@ -1043,6 +1043,24 @@ def footprint():
             say('started the visitor footprints service (hestia-footprint.service) again')
         else:
             once('footprint' + done.stdout, 'visitor footprints could not be started: ' + (done.stdout + done.stderr).strip()[:200])
+    # every website asks (v-add-web-footprint all): a website added since, or whose nginx part an
+    # update of HestiaCP took away, is given it
+    if "ALL_SITES='yes'" in read(conf):
+        try:
+            sys.path.insert(0, os.path.join(HERE, 'lib'))
+            import hcp_footprint
+            missing = [d for u, d, p in hcp_footprint.web_domains() if p not in hcp_footprint.SKIP_PROXY and not os.path.exists(
+                os.path.join(hcp_footprint._web_conf_dir(u, d), 'nginx.ssl.conf_' + hcp_footprint.INCLUDE))]
+            if missing and STATUS:
+                say('MISSING  the location request of visitor footprints on ' + ', '.join(missing))
+            elif missing:
+                added, refused, _ = hcp_footprint.web_add_all()
+                if added:
+                    say('websites that ask visitors for their location (footprints): added ' + ', '.join(added))
+                if refused:
+                    once('footprint-all' + ','.join(refused), 'nginx did not take the location request of visitor footprints on ' + ', '.join(refused))
+        except Exception as e:
+            once('footprint-all' + type(e).__name__, 'visitor footprints could not be given to every website: %s' % str(e)[:200])
     stamp = '/var/lib/hestia-footprint/purged'
     if STATUS or (os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 86400):
         return

@@ -1,9 +1,10 @@
 /* HestiaCP kit: visitor footprints (v-change-sys-footprint). Sends the browser's layer once per
    browser session: a fingerprint (user agent, screen, languages, time zone, cores, memory, touch,
-   canvas and WebGL hashes), the time zone and language. Coordinates only when a page calls
-   HestiaFootprint.locate() and the visitor allows it. Does nothing when the feature is off (the
-   server answers 404). On the panel it posts to /footprint/collect.php; on a website set up with
-   v-add-web-footprint, loaded from /.well-known/hestia-footprint/fp.js, to .../collect. */
+   canvas and WebGL hashes), the time zone and language. Does nothing when the feature is off (the
+   server answers 404). On the panel it posts to /footprint/collect.php without asking (sign-in
+   security). On a website (v-add-web-footprint; loaded from /.well-known/hestia-footprint/fp.js,
+   posting to .../collect) it first asks the visitor, with a small bar, to share their location for
+   security purposes, and sends nothing, location included, unless they agree. */
 (() => {
 	"use strict";
 	const src = (document.currentScript && document.currentScript.src) || "";
@@ -106,8 +107,86 @@
 	};
 	let sent = false;
 	try { sent = sessionStorage.getItem(KEY) === "1"; } catch (e) { /* private mode */ }
-	if (sent) return;
-	const go = () => collect({}).then((ok) => { if (ok) try { sessionStorage.setItem(KEY, "1"); } catch (e) { /* private mode */ } });
-	if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 3000 });
-	else setTimeout(go, 800);
+	const mark = (ok) => { if (ok) try { sessionStorage.setItem(KEY, "1"); } catch (e) { /* private mode */ } };
+	if (EP === "/footprint/collect.php") {
+		// the panel: its own sign-in security, sent without asking
+		if (sent) return;
+		const go = () => collect({}).then(mark);
+		if ("requestIdleCallback" in window) requestIdleCallback(go, { timeout: 3000 });
+		else setTimeout(go, 800);
+		return;
+	}
+
+	/* A website: nothing is sent until the visitor agrees. A small bar says the site asks for the
+	   visitor's location for security purposes; the browser's own question comes only after
+	   "Share location". The answer is kept in this browser (a "no" for 180 days). */
+	const CONF = window.HCP_FP_CONF || {};
+	const CHOICE = "hcpFootprintConsent";
+	const ASK_AGAIN = 180 * 86400000;
+	if (CONF.gpc === "honor" && navigator.globalPrivacyControl) return;
+	let choice = null;
+	try { choice = JSON.parse(localStorage.getItem(CHOICE) || "null"); } catch (e) { choice = null; }
+	if (choice && choice.v === "no" && Date.now() - (choice.ts || 0) > ASK_AGAIN) choice = null;
+	const remember = (v) => { try { localStorage.setItem(CHOICE, JSON.stringify({ v, ts: Date.now() })); } catch (e) { /* private mode */ } };
+	const position = () => new Promise((done) => {
+		if (!navigator.geolocation) return done(null);
+		navigator.geolocation.getCurrentPosition(
+			(p) => done({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy_meters: p.coords.accuracy }),
+			() => done(null),
+			{ enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 },
+		);
+	});
+	const send = async (ask) => {
+		let gps = null;
+		if (ask) gps = await position();
+		else if (navigator.permissions && navigator.permissions.query) {
+			try {
+				// asked before and allowed: the browser answers without asking again
+				if ((await navigator.permissions.query({ name: "geolocation" })).state === "granted") gps = await position();
+			} catch (e) { /* no permissions API */ }
+		}
+		return collect(gps ? { consent: "yes", gps } : { consent: "yes" }).then(mark);
+	};
+	if (choice && choice.v === "no") return;
+	if (choice && choice.v === "yes") {
+		if (!sent) send(false);
+		return;
+	}
+
+	const es = /^es\b/i.test(document.documentElement.lang || navigator.language || "");
+	const T = es
+		? { text: "Por motivos de seguridad, este sitio solicita su ubicación. Nos ayuda a detectar fraudes y a proteger a los visitantes. Se guardan su ubicación y datos básicos de su navegador en el servidor de este sitio.", yes: "Compartir ubicación", no: "No, gracias", label: "Solicitud de ubicación" }
+		: { text: "For security purposes, this site asks for your location. It helps us spot fraud and protect visitors. Your location and basic details of your browser are kept on this site's server.", yes: "Share location", no: "No thanks", label: "Location request" };
+	function banner() {
+		if (document.getElementById("hcp-fp-consent")) return;
+		const host = document.createElement("div");
+		host.id = "hcp-fp-consent";
+		const root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+		root.innerHTML = `<style>
+			:host { all: initial; }
+			.bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; box-sizing: border-box;
+				width: min(560px, calc(100vw - 24px)); padding: 14px 16px; border-radius: 10px; border: 1px solid #d0d5dd;
+				background: #fff; color: #1d2433; box-shadow: 0 8px 28px rgba(16, 24, 40, .18);
+				font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+			p { margin: 0 0 12px; }
+			.row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+			button { font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 7px; cursor: pointer; border: 1px solid #d0d5dd; background: #fff; color: #1d2433; }
+			button.yes { background: #1f5fd6; border-color: #1f5fd6; color: #fff; }
+			button:focus-visible { outline: 3px solid #8fb3ff; outline-offset: 2px; }
+			@media (prefers-color-scheme: dark) {
+				.bar { background: #1b1f27; color: #e7eaf0; border-color: #343b48; }
+				button { background: #1b1f27; color: #e7eaf0; border-color: #343b48; }
+				button.yes { background: #3b7cf5; border-color: #3b7cf5; color: #fff; }
+			}
+		</style>
+		<div class="bar" role="region" aria-label="${T.label}"><p>${T.text}</p>
+			<div class="row"><button type="button" class="no">${T.no}</button><button type="button" class="yes">${T.yes}</button></div></div>`;
+		const close = () => host.remove();
+		root.querySelector(".yes").addEventListener("click", () => { remember("yes"); close(); send(true); });
+		root.querySelector(".no").addEventListener("click", () => { remember("no"); close(); });
+		document.body.appendChild(host);
+	}
+	const show = () => setTimeout(banner, 1200);
+	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show);
+	else show();
 })();

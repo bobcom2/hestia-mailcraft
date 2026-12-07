@@ -88,6 +88,7 @@ function hcp_fp_middleware() {
 		$h["ja3"],
 		$h["ja4"],
 		$h["gpc"],
+		strtolower(preg_replace("/:\d+$/", "", (string) ($_SERVER["HTTP_HOST"] ?? ""))),
 	]);
 	if ($r && !empty($r["VISITOR"])) {
 		hcp_fp_set_cookie($r["COOKIE"] ?? "");
