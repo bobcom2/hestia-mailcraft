@@ -44,7 +44,7 @@
 		$c = $confirm !== "" ? ' onsubmit="return confirm(this.dataset.confirm)" data-confirm="' . tohtml($confirm) . '"' : "";
 		return '<form method="post" action="/add/maintenance/"' . $c . '><input type="hidden" name="token" value="' . tohtml($_SESSION["token"]) . '">'
 			. '<input type="hidden" name="action" value="' . tohtml($action) . '"><input type="hidden" name="id" value="' . tohtml($id) . '">'
-			. '<button type="submit" class="' . $class . '"><i class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
+			. '<button type="submit" class="' . $class . '"><i aria-hidden="true" class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
 	};
 	$mt_span = function ($m) {
 		$m = (int) $m;
@@ -63,15 +63,15 @@
 	$mt_item = function ($n) use ($mt_kinds, $mt_status, $mt_post, $mt_span, $mt_sent) {
 		$st = $n["STATUS"];
 		$h = '<div class="mt-item"><div><h3>' . tohtml($n["TITLE"]) . '<span class="mt-badge is-' . tohtml($st) . '">' . tohtml($mt_status[$st] ?? $st) . '</span></h3>';
-		$h .= '<div class="mt-meta"><span><i class="fas fa-tag"></i> ' . tohtml($mt_kinds[$n["KIND"]] ?? $n["KIND"]) . '</span>'
-			. '<span><i class="fas fa-clock"></i> ' . tohtml(date("D j M Y, H:i", (int) $n["START"])) . ' · ' . tohtml($mt_span($n["MINUTES"])) . '</span>';
+		$h .= '<div class="mt-meta"><span><i aria-hidden="true" class="fas fa-tag"></i> ' . tohtml($mt_kinds[$n["KIND"]] ?? $n["KIND"]) . '</span>'
+			. '<span><i aria-hidden="true" class="fas fa-clock"></i> ' . tohtml(date("D j M Y, H:i", (int) $n["START"])) . ' · ' . tohtml($mt_span($n["MINUTES"])) . '</span>';
 		if ($n["REBOOT"] === "yes") {
-			$h .= '<span><i class="fas fa-power-off"></i> ' . tohtml(_("Restarts the server")) . '</span>';
+			$h .= '<span><i aria-hidden="true" class="fas fa-power-off"></i> ' . tohtml(_("Restarts the server")) . '</span>';
 		}
 		$tell = array_filter([$n["EMAIL"] === "yes" ? _("email") : "", $n["BELL"] === "yes" ? _("panel notification") : "", ($n["SITES"] ?? "no") === "yes" ? _("websites") : ""]);
-		$h .= '<span><i class="fas fa-bullhorn"></i> ' . tohtml($tell ? implode(" + ", $tell) . " + " . _("banner") : _("banner only")) . '</span>';
+		$h .= '<span><i aria-hidden="true" class="fas fa-bullhorn"></i> ' . tohtml($tell ? implode(" + ", $tell) . " + " . _("banner") : _("banner only")) . '</span>';
 		if ($mt_sent($n) !== "") {
-			$h .= '<span><i class="fas fa-paper-plane"></i> ' . tohtml($mt_sent($n)) . '</span>';
+			$h .= '<span><i aria-hidden="true" class="fas fa-paper-plane"></i> ' . tohtml($mt_sent($n)) . '</span>';
 		}
 		$h .= '</div>';
 		if (($n["MESSAGE"] ?? "") !== "") {
@@ -93,10 +93,10 @@
 			if ($hooks) {
 				$line .= " · " . sprintf(_("%d before/after commands run"), $hooks) . ($failed ? " (" . _("failed:") . " " . implode(", ", $failed) . ")" : "");
 			}
-			$h .= '<div class="' . ($down || $failed ? "mt-err" : "mt-msg") . '"><i class="fas fa-cubes"></i> ' . tohtml($line) . '</div>';
+			$h .= '<div class="' . ($down || $failed ? "mt-err" : "mt-msg") . '"><i aria-hidden="true" class="fas fa-cubes"></i> ' . tohtml($line) . '</div>';
 		}
 		if (($n["ERROR"] ?? "") !== "") {
-			$h .= '<div class="mt-err"><i class="fas fa-triangle-exclamation"></i> ' . tohtml($n["ERROR"]) . '</div>';
+			$h .= '<div class="mt-err"><i aria-hidden="true" class="fas fa-triangle-exclamation"></i> ' . tohtml($n["ERROR"]) . '</div>';
 		}
 		$h .= '</div><div class="mt-actions">';
 		if (in_array($st, ["scheduled", "in-progress"], true)) {
@@ -127,10 +127,10 @@
 	<div class="toolbar-inner">
 		<div class="toolbar-buttons">
 			<a class="button button-secondary button-back js-button-back" href="/list/server/">
-				<i class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
+				<i aria-hidden="true" class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
 			</a>
 			<a class="button button-secondary" href="/list/maintenance/">
-				<i class="fas fa-arrows-rotate icon-blue"></i><?= tohtml(_("Refresh")) ?>
+				<i aria-hidden="true" class="fas fa-arrows-rotate icon-blue"></i><?= tohtml(_("Refresh")) ?>
 			</a>
 		</div>
 	</div>
@@ -145,7 +145,7 @@
 
 		<!-- Now and coming up -->
 		<div class="mt-card">
-			<h2><i class="fas fa-calendar-check icon-blue"></i> <?= tohtml(_("Planned and in progress")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-calendar-check icon-blue"></i> <?= tohtml(_("Planned and in progress")) ?></h2>
 			<div data-mt-live="active">
 			<?php if ($mt_active) { ?>
 				<div class="mt-list"><?php foreach ($mt_active as $n) { echo $mt_item($n); } ?></div>
@@ -157,7 +157,7 @@
 
 		<!-- New notice -->
 		<div class="mt-card">
-			<h2><i class="fas fa-bullhorn icon-orange"></i> <?= tohtml(_("Tell users about planned work")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-bullhorn icon-orange"></i> <?= tohtml(_("Tell users about planned work")) ?></h2>
 			<form method="post" action="/add/maintenance/" id="mt-form">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="add">
@@ -201,7 +201,7 @@
 					</div>
 				</div>
 				<div class="mt-actions" style="margin-top:14px">
-					<button type="submit" class="button" id="mt-submit"><i class="fas fa-paper-plane"></i><?= tohtml(_("Send notice")) ?></button>
+					<button type="submit" class="button" id="mt-submit"><i aria-hidden="true" class="fas fa-paper-plane"></i><?= tohtml(_("Send notice")) ?></button>
 				</div>
 			</form>
 		</div>
@@ -209,7 +209,7 @@
 		<div class="mt-live" data-mt-live="past">
 		<?php if ($mt_past) { ?>
 		<div class="mt-card">
-			<h2><i class="fas fa-clock-rotate-left icon-maroon"></i> <?= tohtml(_("Earlier")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-clock-rotate-left icon-maroon"></i> <?= tohtml(_("Earlier")) ?></h2>
 			<div class="mt-list"><?php foreach ($mt_past as $n) { echo $mt_item($n); } ?></div>
 		</div>
 		<?php } ?>

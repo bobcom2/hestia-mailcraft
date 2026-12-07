@@ -40,14 +40,14 @@
 		foreach ($extra as $k => $v) {
 			$h .= '<input type="hidden" name="' . tohtml($k) . '" value="' . tohtml($v) . '">';
 		}
-		return $h . '<button type="submit" class="' . $class . '"><i class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
+		return $h . '<button type="submit" class="' . $class . '"><i aria-hidden="true" class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
 	};
 	$mg_busy_stages = ["copying", "syncing", "finishing", "rolling-back", "cancelling"];
 	$mg_stage_badge = function ($stage) use ($mg_busy_stages) {
 		$busy = $mg_busy_stages;
 		$cls = in_array($stage, $busy, true) ? "is-busy" : ($stage === "failed" ? "is-bad" : (in_array($stage, ["copied", "finished"], true) ? "is-ok" : ""));
 		$icon = in_array($stage, $busy, true) ? "fa-spinner fa-spin" : ($stage === "failed" ? "fa-triangle-exclamation" : "fa-circle");
-		return '<span class="mg-badge ' . $cls . '"><i class="fas ' . $icon . '"></i> ' . tohtml($stage) . '</span>';
+		return '<span class="mg-badge ' . $cls . '"><i aria-hidden="true" class="fas ' . $icon . '"></i> ' . tohtml($stage) . '</span>';
 	};
 	$mg_when = function ($t) {
 		return $t ? date("Y-m-d H:i", (int) $t) : "";
@@ -64,10 +64,10 @@
 	<div class="toolbar-inner">
 		<div class="toolbar-buttons">
 			<a class="button button-secondary button-back js-button-back" href="/list/user/">
-				<i class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
+				<i aria-hidden="true" class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
 			</a>
 			<a class="button button-secondary" href="/list/migrate/<?= $mg_user !== "" ? "?" . tohtml(http_build_query(["user" => $mg_user])) : "" ?>">
-				<i class="fas fa-arrows-rotate icon-blue"></i><?= tohtml(_("Refresh")) ?>
+				<i aria-hidden="true" class="fas fa-arrows-rotate icon-blue"></i><?= tohtml(_("Refresh")) ?>
 			</a>
 		</div>
 	</div>
@@ -82,7 +82,7 @@
 
 		<!-- How a move goes -->
 		<div class="mg-card">
-			<h2><i class="fas fa-truck-moving icon-orange"></i> <?= tohtml(_("Move a user to another server")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-truck-moving icon-orange"></i> <?= tohtml(_("Move a user to another server")) ?></h2>
 			<ol class="mg-steps">
 				<li><strong><?= tohtml(_("Check")) ?></strong>: <?= tohtml(_("reads both servers and changes nothing.")) ?></li>
 				<li><strong><?= tohtml(_("Copy")) ?></strong>: <?= tohtml(_("a backup here is restored there, with mail shares, apps, firewall, alerts and the rest. The user keeps working here; there, cron jobs and apps wait.")) ?></li>
@@ -95,7 +95,7 @@
 
 		<!-- One user -->
 		<div class="mg-card">
-			<h2><i class="fas fa-user icon-blue"></i> <?= tohtml(_("User")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-user icon-blue"></i> <?= tohtml(_("User")) ?></h2>
 			<form method="get" action="/list/migrate/" class="mg-row">
 				<label><?= tohtml(_("User")) ?>
 					<select class="form-select" name="user">
@@ -105,7 +105,7 @@
 						<?php } ?>
 					</select>
 				</label>
-				<button type="submit" class="button button-secondary"><i class="fas fa-eye icon-blue"></i><?= tohtml(_("Show")) ?></button>
+				<button type="submit" class="button button-secondary"><i aria-hidden="true" class="fas fa-eye icon-blue"></i><?= tohtml(_("Show")) ?></button>
 			</form>
 
 			<?php if ($mg_user !== "") { ?>
@@ -117,7 +117,7 @@
 							<p><span data-mg-say><?= $mg_stage_badge($mg_stage) ?> <?= tohtml(_("to")) ?> <strong><?= tohtml($mg_job["HOST"] ?? "") ?></strong>
 								<?php if (!empty($mg_job["STEP"])) { ?> · <?= tohtml($mg_job["STEP"]) ?><?php } ?></span>
 								<span class="mg-hint"> · <?= tohtml($mg_when($mg_job["UPDATED"] ?? 0)) ?></span></p>
-							<?php if (!empty($mg_job["ERROR"])) { ?><p class="mg-badge is-bad" style="white-space:normal"><i class="fas fa-triangle-exclamation" aria-hidden="true"></i> <?= tohtml($mg_job["ERROR"]) ?></p><?php } ?>
+							<?php if (!empty($mg_job["ERROR"])) { ?><p class="mg-badge is-bad" style="white-space:normal"><i aria-hidden="true" class="fas fa-triangle-exclamation" aria-hidden="true"></i> <?= tohtml($mg_job["ERROR"]) ?></p><?php } ?>
 						<?php } ?>
 
 						<?php if (!$mg_busy) { ?>
@@ -134,20 +134,20 @@
 								</label>
 							</form>
 							<div class="mg-actions">
-								<button form="mg-form" type="submit" name="action" value="check" class="button button-secondary"><i class="fas fa-list-check icon-blue"></i><?= tohtml(_("Check")) ?></button>
+								<button form="mg-form" type="submit" name="action" value="check" class="button button-secondary"><i aria-hidden="true" class="fas fa-list-check icon-blue"></i><?= tohtml(_("Check")) ?></button>
 								<?php if (!in_array("finish", $mg_done, true)) { ?>
-									<button form="mg-form" type="submit" name="action" value="copy" class="button button-secondary" onclick="return confirm(<?= tohtml(json_encode(in_array("copy", $mg_done, true) ? _("Copy again? The copy there is restored again from a new backup.") : _("Copy this user to the other server? Nothing here changes."))) ?>)"><i class="fas fa-copy icon-green"></i><?= tohtml(in_array("copy", $mg_done, true) ? _("Copy again") : _("Copy")) ?></button>
+									<button form="mg-form" type="submit" name="action" value="copy" class="button button-secondary" onclick="return confirm(<?= tohtml(json_encode(in_array("copy", $mg_done, true) ? _("Copy again? The copy there is restored again from a new backup.") : _("Copy this user to the other server? Nothing here changes."))) ?>)"><i aria-hidden="true" class="fas fa-copy icon-green"></i><?= tohtml(in_array("copy", $mg_done, true) ? _("Copy again") : _("Copy")) ?></button>
 								<?php } ?>
 								<?php if (in_array("copy", $mg_done, true)) { ?>
-									<button form="mg-form" type="submit" name="action" value="sync" class="button button-secondary"><i class="fas fa-rotate icon-blue"></i><?= tohtml(in_array("finish", $mg_done, true) ? _("Sync late mail") : _("Sync")) ?></button>
+									<button form="mg-form" type="submit" name="action" value="sync" class="button button-secondary"><i aria-hidden="true" class="fas fa-rotate icon-blue"></i><?= tohtml(in_array("finish", $mg_done, true) ? _("Sync late mail") : _("Sync")) ?></button>
 								<?php } ?>
 								<?php if (in_array("copy", $mg_done, true) && !in_array("finish", $mg_done, true)) { ?>
 									<label class="mg-hint" style="display:flex;gap:6px;align-items:center;margin:0"><input form="mg-form" type="checkbox" name="v_keep_dns" value="1"> <?= tohtml(_("leave the DNS zones here as they are")) ?></label>
-									<button form="mg-form" type="submit" name="action" value="finish" class="button" onclick="return confirm(<?= tohtml(json_encode(_("Finish the move? The user's web domains and cron jobs are suspended here, and the user starts on the other server."))) ?>)"><i class="fas fa-flag-checkered"></i><?= tohtml(_("Finish")) ?></button>
-									<button form="mg-form" type="submit" name="action" value="cancel" class="button button-secondary" onclick="return confirm(<?= tohtml(json_encode(_("Cancel? The copy of this user on the other server is deleted. Nothing here changes."))) ?>)"><i class="fas fa-xmark icon-red"></i><?= tohtml(_("Cancel")) ?></button>
+									<button form="mg-form" type="submit" name="action" value="finish" class="button" onclick="return confirm(<?= tohtml(json_encode(_("Finish the move? The user's web domains and cron jobs are suspended here, and the user starts on the other server."))) ?>)"><i aria-hidden="true" class="fas fa-flag-checkered"></i><?= tohtml(_("Finish")) ?></button>
+									<button form="mg-form" type="submit" name="action" value="cancel" class="button button-secondary" onclick="return confirm(<?= tohtml(json_encode(_("Cancel? The copy of this user on the other server is deleted. Nothing here changes."))) ?>)"><i aria-hidden="true" class="fas fa-xmark icon-red"></i><?= tohtml(_("Cancel")) ?></button>
 								<?php } ?>
 								<?php if (in_array("finish", $mg_done, true)) { ?>
-									<button form="mg-form" type="submit" name="action" value="rollback" class="button button-secondary" onclick="return confirm(<?= tohtml(json_encode(_("Roll back? The user works here again (web domains, cron jobs, DNS, Cloudflare) and is suspended there. Mail delivered there since stays there."))) ?>)"><i class="fas fa-rotate-left icon-orange"></i><?= tohtml(_("Rollback")) ?></button>
+									<button form="mg-form" type="submit" name="action" value="rollback" class="button button-secondary" onclick="return confirm(<?= tohtml(json_encode(_("Roll back? The user works here again (web domains, cron jobs, DNS, Cloudflare) and is suspended there. Mail delivered there since stays there."))) ?>)"><i aria-hidden="true" class="fas fa-rotate-left icon-orange"></i><?= tohtml(_("Rollback")) ?></button>
 								<?php } ?>
 							</div>
 						<?php } ?>
@@ -160,7 +160,7 @@
 									$ic = $lvl === "fail" ? "fa-circle-xmark icon-red" : ($lvl === "warn" ? "fa-triangle-exclamation icon-orange" : "fa-circle-check icon-green");
 									// the result as a word too: the icon alone says nothing to a screen reader
 									$word = $lvl === "fail" ? _("Failed:") : ($lvl === "warn" ? _("Warning:") : _("OK:")); ?>
-									<li><i class="fas <?= $ic ?>" aria-hidden="true"></i><span class="u-hidden-visually"><?= tohtml($word) ?></span> <?= tohtml($c[1] ?? "") ?></li>
+									<li><i aria-hidden="true" class="fas <?= $ic ?>" aria-hidden="true"></i><span class="u-hidden-visually"><?= tohtml($word) ?></span> <?= tohtml($c[1] ?? "") ?></li>
 								<?php } ?>
 							</ul>
 						<?php } ?>
@@ -178,7 +178,7 @@
 		<div class="mg-live" data-mg-live="jobs">
 		<?php if (!empty($mg_jobs)) { ?>
 			<div class="mg-card">
-				<h2><i class="fas fa-list icon-blue"></i> <?= tohtml(_("Migrations")) ?></h2>
+				<h2><i aria-hidden="true" class="fas fa-list icon-blue"></i> <?= tohtml(_("Migrations")) ?></h2>
 				<div class="mg-scroll">
 				<table class="mg-table">
 					<tr><th><?= tohtml(_("User")) ?></th><th><?= tohtml(_("Server")) ?></th><th><?= tohtml(_("Stage")) ?></th><th><?= tohtml(_("Now")) ?></th><th><?= tohtml(_("Updated")) ?></th></tr>
@@ -199,7 +199,7 @@
 
 		<!-- Servers to move to -->
 		<div class="mg-card">
-			<h2><i class="fas fa-server icon-purple"></i> <?= tohtml(_("Servers")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-server icon-purple"></i> <?= tohtml(_("Servers")) ?></h2>
 			<p class="mg-hint"><?= tohtml(_("Another HestiaCP server with this kit. Its SSH host key is pinned when it is added: compare the fingerprints with the server's own (for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done). Then add this server's key to /root/.ssh/authorized_keys there.")) ?></p>
 			<?php if (!empty($mg_hosts["HOSTS"])) { ?>
 				<div class="mg-scroll">
@@ -221,7 +221,7 @@
 				<input type="hidden" name="action" value="add_host">
 				<label><?= tohtml(_("Server")) ?><input class="form-control" name="v_host" placeholder="new.example.com" required></label>
 				<label><?= tohtml(_("SSH port")) ?><input class="form-control" name="v_port" value="22" size="6" inputmode="numeric"></label>
-				<button type="submit" class="button button-secondary"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add server")) ?></button>
+				<button type="submit" class="button button-secondary"><i aria-hidden="true" class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add server")) ?></button>
 			</form>
 			<?php if (!empty($mg_hosts["KEY"])) { ?>
 				<p class="mg-hint" id="mg-key-l" style="margin-top:14px"><?= tohtml(_("This server's migration key (one line, for /root/.ssh/authorized_keys on the other server):")) ?></p>

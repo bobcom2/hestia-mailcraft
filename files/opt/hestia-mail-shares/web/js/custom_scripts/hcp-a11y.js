@@ -94,9 +94,8 @@
 		return !!el && !el.classList.contains("u-hidden") && getComputedStyle(el).display !== "none";
 	}
 	// A part the kit's pages refresh in place by comparing its HTML with the server's: an
-	// attribute written there would make it look changed, so it is left alone. A page that
-	// keeps the server's HTML aside in _src and compares with that instead gets names there
-	// too; none does yet
+	// attribute written there would make it look changed, so it is left alone. Those pages
+	// hide their own icons from screen readers
 	var LIVE = "[data-ap-live],[data-mt-live],[data-mg-live]";
 	function kept(el) {
 		var part = el.closest(LIVE);

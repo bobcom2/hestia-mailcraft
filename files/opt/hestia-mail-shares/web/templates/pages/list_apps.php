@@ -45,13 +45,13 @@
 		foreach ($extra as $k => $v) {
 			$h .= '<input type="hidden" name="' . tohtml($k) . '" value="' . tohtml($v) . '">';
 		}
-		return $h . '<button type="submit" class="' . $class . '"><i class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
+		return $h . '<button type="submit" class="' . $class . '"><i aria-hidden="true" class="fas ' . $icon . '"></i>' . tohtml($label) . '</button></form>';
 	};
 	$ap_state_badge = function ($state, $result = "") {
-		if ($state === "active") { return '<span class="ap-badge is-on"><i class="fas fa-circle-play"></i> ' . tohtml(_("Running")) . '</span>'; }
-		if ($state === "activating" || $state === "reloading") { return '<span class="ap-badge is-busy"><i class="fas fa-hourglass-half"></i> ' . tohtml(_("Starting")) . '</span>'; }
-		if ($state === "failed") { return '<span class="ap-badge is-bad"><i class="fas fa-triangle-exclamation"></i> ' . tohtml(_("Failed")) . '</span>'; }
-		return '<span class="ap-badge is-off"><i class="fas fa-circle-stop"></i> ' . tohtml(_("Stopped")) . '</span>';
+		if ($state === "active") { return '<span class="ap-badge is-on"><i aria-hidden="true" class="fas fa-circle-play"></i> ' . tohtml(_("Running")) . '</span>'; }
+		if ($state === "activating" || $state === "reloading") { return '<span class="ap-badge is-busy"><i aria-hidden="true" class="fas fa-hourglass-half"></i> ' . tohtml(_("Starting")) . '</span>'; }
+		if ($state === "failed") { return '<span class="ap-badge is-bad"><i aria-hidden="true" class="fas fa-triangle-exclamation"></i> ' . tohtml(_("Failed")) . '</span>'; }
+		return '<span class="ap-badge is-off"><i aria-hidden="true" class="fas fa-circle-stop"></i> ' . tohtml(_("Stopped")) . '</span>';
 	};
 	$ap_rt_name = ["node" => "Node.js", "python" => "Python", "go" => "Go", "custom" => _("Other")];
 	$ap_rt_icon = ["node" => "fa-brands fa-node-js icon-green", "python" => "fa-brands fa-python icon-blue", "go" => "fa-brands fa-golang icon-blue", "custom" => "fa-solid fa-gears icon-purple"];
@@ -62,11 +62,11 @@
 	<div class="toolbar-inner">
 		<div class="toolbar-buttons">
 			<a class="button button-secondary button-back js-button-back" href="<?= $ap_domain !== "" ? "/list/apps/" : "/list/web/" ?>">
-				<i class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
+				<i aria-hidden="true" class="fas fa-arrow-left icon-blue"></i><?= tohtml(_("Back")) ?>
 			</a>
 			<?php if ($ap_domain !== "" && $ap_app) { ?>
 				<a class="button button-secondary" href="/list/apps/?<?= tohtml(http_build_query(["domain" => $ap_domain])) ?>">
-					<i class="fas fa-arrows-rotate icon-blue"></i><?= tohtml(_("Refresh")) ?>
+					<i aria-hidden="true" class="fas fa-arrows-rotate icon-blue"></i><?= tohtml(_("Refresh")) ?>
 				</a>
 			<?php } ?>
 		</div>
@@ -81,7 +81,7 @@
 	<?php if ($ap_domain === "") { ?>
 		<!-- All the user's web domains and their apps -->
 		<div class="ap-card">
-			<h2><i class="fas fa-cubes icon-orange"></i> <?= tohtml(_("Apps of your web domains")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-cubes icon-orange"></i> <?= tohtml(_("Apps of your web domains")) ?></h2>
 			<p class="ap-hint" style="margin:0 0 10px"><?= tohtml(_("A Node.js, Python, Go or other program behind a web domain: it runs as its own service (restarted when it stops, started at boot), on a local port nginx sends the domain's visitors to.")) ?></p>
 			<div class="ap-scroll">
 			<table class="ap-table">
@@ -91,7 +91,7 @@
 						<td><strong><?= tohtml($ap_d) ?></strong></td>
 						<td>
 							<?php if ($ap_r) { ?>
-								<i class="<?= $ap_rt_icon[$ap_r["RUNTIME"]] ?? "" ?>"></i> <?= tohtml(($ap_rt_name[$ap_r["RUNTIME"]] ?? $ap_r["RUNTIME"]) . " " . ($ap_r["VERSION"] === "system" ? "" : $ap_r["VERSION"])) ?>
+								<i aria-hidden="true" class="<?= $ap_rt_icon[$ap_r["RUNTIME"]] ?? "" ?>"></i> <?= tohtml(($ap_rt_name[$ap_r["RUNTIME"]] ?? $ap_r["RUNTIME"]) . " " . ($ap_r["VERSION"] === "system" ? "" : $ap_r["VERSION"])) ?>
 								&nbsp;<?= $ap_state_badge($ap_r["STATE"] ?? "") ?>
 							<?php } else { ?>
 								<span style="color:var(--ap-muted)"><?= tohtml(_("none")) ?></span>
@@ -101,7 +101,7 @@
 						<td><?= $ap_r && ($ap_r["MEMORY_MB"] ?? "") !== "" ? tohtml($ap_r["MEMORY_MB"] . " / " . $ap_r["MEMORY"] . " MB") : "" ?></td>
 						<td>
 							<a class="button button-secondary" href="/list/apps/?<?= tohtml(http_build_query(["domain" => $ap_d])) ?>">
-								<i class="fas <?= $ap_r ? "fa-sliders icon-blue" : "fa-circle-plus icon-green" ?>"></i><?= tohtml($ap_r ? _("Manage") : _("Add app")) ?>
+								<i aria-hidden="true" class="fas <?= $ap_r ? "fa-sliders icon-blue" : "fa-circle-plus icon-green" ?>"></i><?= tohtml($ap_r ? _("Manage") : _("Add app")) ?>
 							</a>
 						</td>
 					</tr>
@@ -113,10 +113,10 @@
 
 		<?php if ($ap_admin) { ?>
 			<div class="ap-card">
-				<h2><i class="fas fa-layer-group icon-blue"></i> <?= tohtml(_("Runtimes")) ?></h2>
+				<h2><i aria-hidden="true" class="fas fa-layer-group icon-blue"></i> <?= tohtml(_("Runtimes")) ?></h2>
 				<div class="ap-grid">
 					<div>
-						<strong><i class="fa-brands fa-node-js icon-green"></i> Node.js</strong>
+						<strong><i aria-hidden="true" class="fa-brands fa-node-js icon-green"></i> Node.js</strong>
 						<table class="ap-table">
 							<?php foreach ((array) $ap_runtimes["node"] as $ap_k => $ap_v) { ?>
 								<tr><td><?= tohtml($ap_k === "system" ? _("System") : $ap_k) ?></td><td><?= tohtml("v" . $ap_v) ?></td>
@@ -130,12 +130,12 @@
 								<?php foreach (["24", "22", "20", "18"] as $ap_m) { ?><option value="<?= $ap_m ?>"><?= tohtml(sprintf(_("Node.js %s (LTS)"), $ap_m)) ?></option><?php } ?>
 								<option value="25"><?= tohtml(_("Node.js 25 (current)")) ?></option>
 							</select>
-							<button type="submit" class="button"><i class="fas fa-download icon-green"></i><?= tohtml(_("Install / update")) ?></button>
+							<button type="submit" class="button"><i aria-hidden="true" class="fas fa-download icon-green"></i><?= tohtml(_("Install / update")) ?></button>
 						</form>
 						<p class="ap-hint"><?= tohtml(_("From nodejs.org, checked against its SHA-256 sums, in /opt/hestia-runtimes/node. Installing again updates to the newest release of that version and restarts its apps.")) ?></p>
 					</div>
 					<div>
-						<strong><i class="fa-brands fa-python icon-blue"></i> Python</strong>
+						<strong><i aria-hidden="true" class="fa-brands fa-python icon-blue"></i> Python</strong>
 						<table class="ap-table">
 							<?php foreach ((array) $ap_runtimes["python"] as $ap_k => $ap_v) { ?>
 								<tr><td><?= tohtml($ap_k === "system" ? _("System") : $ap_k) ?></td><td><?= tohtml($ap_v) ?></td><td></td></tr>
@@ -144,7 +144,7 @@
 						<p class="ap-hint"><?= tohtml(_("The python3.X installed on the server (with venv). More come from the system's packages (python3.X and python3.X-venv).")) ?></p>
 					</div>
 					<div>
-						<strong><i class="fa-brands fa-golang icon-blue"></i> Go</strong>
+						<strong><i aria-hidden="true" class="fa-brands fa-golang icon-blue"></i> Go</strong>
 						<table class="ap-table">
 							<?php foreach ((array) ($ap_runtimes["go"] ?? []) as $ap_k => $ap_v) { ?>
 								<tr><td><?= tohtml($ap_k === "system" ? _("System") : $ap_k) ?></td><td><?= tohtml($ap_v) ?></td>
@@ -158,7 +158,7 @@
 							<select class="form-select" name="v_major" style="width:auto" aria-label="<?= tohtml(_("Go version")) ?>">
 								<?php foreach (["1.25", "1.24"] as $ap_m) { ?><option value="<?= $ap_m ?>"><?= tohtml(sprintf(_("Go %s"), $ap_m)) ?></option><?php } ?>
 							</select>
-							<button type="submit" class="button"><i class="fas fa-download icon-green"></i><?= tohtml(_("Install / update")) ?></button>
+							<button type="submit" class="button"><i aria-hidden="true" class="fas fa-download icon-green"></i><?= tohtml(_("Install / update")) ?></button>
 						</form>
 						<p class="ap-hint"><?= tohtml(_("From go.dev, checked against its SHA-256 sum, in /opt/hestia-runtimes/go. Installing again updates to the newest patch release; apps use it at their next deploy (it builds them).")) ?></p>
 					</div>
@@ -170,7 +170,7 @@
 		<!-- A domain without an app: make one -->
 		<?php $ap_new = is_array($ap_kept["set"] ?? null) ? $ap_kept["set"] : []; // what a refused form held ?>
 		<div class="ap-card">
-			<h2><i class="fas fa-circle-plus icon-green"></i> <?= tohtml(sprintf(_("Add an app to %s"), $ap_domain)) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-circle-plus icon-green"></i> <?= tohtml(sprintf(_("Add an app to %s"), $ap_domain)) ?></h2>
 			<form method="post" action="/add/apps/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="create">
@@ -200,7 +200,7 @@
 						<div class="ap-hint"><?= tohtml(_("Must listen on 127.0.0.1 and the port in \$PORT.")) ?></div>
 					</div>
 				</div>
-				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add app")) ?></button></div>
+				<div class="ap-actions"><button type="submit" class="button"><i aria-hidden="true" class="fas fa-circle-plus icon-green"></i><?= tohtml(_("Add app")) ?></button></div>
 				<p class="ap-hint"><?= tohtml(_("The domain's proxy template becomes hestia-app, which sends its visitors to the app (SSL and Let's Encrypt keep working). Removing the app gives the domain its template back. To send it only some paths (like /api/) and keep the site, choose that in the app's settings.")) ?></p>
 			</form>
 		</div>
@@ -239,29 +239,29 @@
 		<!-- One app -->
 		<div class="ap-card">
 			<div class="ap-head">
-				<i class="<?= $ap_rt_icon[$ap_rt] ?? "" ?>" style="font-size:1.6rem"></i>
+				<i aria-hidden="true" class="<?= $ap_rt_icon[$ap_rt] ?? "" ?>" style="font-size:1.6rem"></i>
 				<span class="ap-name"><?= tohtml($ap_domain) ?></span>
 				<span class="ap-state" data-ap-live="state">
 				<?= $ap_state_badge($ap_app["STATE"] ?? "") ?>
-				<?php if ($ap_deploying) { ?><span class="ap-badge is-busy"><i class="fas fa-spinner fa-spin"></i> <?= tohtml(_("Deploying")) ?></span><?php } ?>
-				<?php if (($ap_app["SUSPENDED"] ?? "") === "yes") { ?><span class="ap-badge is-bad" title="<?= tohtml(_("Stopped while the web domain is suspended; started again when it is unsuspended, if it was running.")) ?>"><i class="fas fa-pause"></i> <?= tohtml(_("Domain suspended")) ?></span><?php } ?>
+				<?php if ($ap_deploying) { ?><span class="ap-badge is-busy"><i aria-hidden="true" class="fas fa-spinner fa-spin"></i> <?= tohtml(_("Deploying")) ?></span><?php } ?>
+				<?php if (($ap_app["SUSPENDED"] ?? "") === "yes") { ?><span class="ap-badge is-bad" title="<?= tohtml(_("Stopped while the web domain is suspended; started again when it is unsuspended, if it was running.")) ?>"><i aria-hidden="true" class="fas fa-pause"></i> <?= tohtml(_("Domain suspended")) ?></span><?php } ?>
 				<?php if (($ap_app["STATE"] ?? "") === "active" && ($ap_app["LISTENING"] ?? "") !== "yes") { ?>
-					<span class="ap-badge is-bad" title="<?= tohtml(_("The app runs but doesn't listen on 127.0.0.1 and its \$PORT: visitors get an error.")) ?>"><i class="fas fa-plug-circle-xmark"></i> <?= tohtml(sprintf(_("not listening on %s"), $ap_app["PORT"])) ?></span>
+					<span class="ap-badge is-bad" title="<?= tohtml(_("The app runs but doesn't listen on 127.0.0.1 and its \$PORT: visitors get an error.")) ?>"><i aria-hidden="true" class="fas fa-plug-circle-xmark"></i> <?= tohtml(sprintf(_("not listening on %s"), $ap_app["PORT"])) ?></span>
 				<?php } ?>
 				</span>
-				<a href="<?= tohtml($ap_url) ?>" target="_blank" rel="noopener" style="margin-left:auto"><i class="fas fa-arrow-up-right-from-square"></i> <?= tohtml($ap_url) ?></a>
+				<a href="<?= tohtml($ap_url) ?>" target="_blank" rel="noopener" style="margin-left:auto"><i aria-hidden="true" class="fas fa-arrow-up-right-from-square"></i> <?= tohtml($ap_url) ?></a>
 			</div>
 			<div class="ap-facts" data-ap-live="facts">
-				<span><i class="fas fa-code"></i><?= tohtml(($ap_rt_name[$ap_rt] ?? $ap_rt) . " " . ($ap_app["VERSION"] === "system" ? _("(system)") : $ap_app["VERSION"])) ?></span>
-				<span><i class="fas fa-ethernet"></i><?= tohtml(sprintf(_("port %s"), $ap_app["PORT"])) ?></span>
+				<span><i aria-hidden="true" class="fas fa-code"></i><?= tohtml(($ap_rt_name[$ap_rt] ?? $ap_rt) . " " . ($ap_app["VERSION"] === "system" ? _("(system)") : $ap_app["VERSION"])) ?></span>
+				<span><i aria-hidden="true" class="fas fa-ethernet"></i><?= tohtml(sprintf(_("port %s"), $ap_app["PORT"])) ?></span>
 				<?php if (($ap_app["STATE"] ?? "") === "active") { ?>
-					<span><i class="fas fa-memory"></i><?= tohtml(sprintf(_("%s of %s MB"), $ap_app["MEMORY_MB"] !== "" ? $ap_app["MEMORY_MB"] : "?", $ap_app["MEMORY"])) ?></span>
-					<span><i class="fas fa-clock"></i><?= tohtml(sprintf(_("since %s"), $ap_app["SINCE"])) ?></span>
-					<span><i class="fas fa-hashtag"></i><?= tohtml(sprintf(_("PID %s"), $ap_app["PID"])) ?></span>
+					<span><i aria-hidden="true" class="fas fa-memory"></i><?= tohtml(sprintf(_("%s of %s MB"), $ap_app["MEMORY_MB"] !== "" ? $ap_app["MEMORY_MB"] : "?", $ap_app["MEMORY"])) ?></span>
+					<span><i aria-hidden="true" class="fas fa-clock"></i><?= tohtml(sprintf(_("since %s"), $ap_app["SINCE"])) ?></span>
+					<span><i aria-hidden="true" class="fas fa-hashtag"></i><?= tohtml(sprintf(_("PID %s"), $ap_app["PID"])) ?></span>
 				<?php } ?>
-				<span><i class="fas fa-rotate"></i><?= tohtml(sprintf(_("%s restarts"), $ap_app["RESTARTS"])) ?></span>
-				<span><i class="fas fa-power-off"></i><?= tohtml(($ap_app["BOOT"] ?? "") === "yes" ? _("starts at boot") : _("not started at boot")) ?></span>
-				<?php if (($ap_app["DEPLOYED"] ?? "") !== "") { ?><span><i class="fas fa-rocket"></i><?= tohtml(sprintf(_("deployed %s: %s"), date("Y-m-d H:i", (int) $ap_app["DEPLOYED"]), $ap_app["DEPLOY_RESULT"] ?? "")) ?></span><?php } ?>
+				<span><i aria-hidden="true" class="fas fa-rotate"></i><?= tohtml(sprintf(_("%s restarts"), $ap_app["RESTARTS"])) ?></span>
+				<span><i aria-hidden="true" class="fas fa-power-off"></i><?= tohtml(($ap_app["BOOT"] ?? "") === "yes" ? _("starts at boot") : _("not started at boot")) ?></span>
+				<?php if (($ap_app["DEPLOYED"] ?? "") !== "") { ?><span><i aria-hidden="true" class="fas fa-rocket"></i><?= tohtml(sprintf(_("deployed %s: %s"), date("Y-m-d H:i", (int) $ap_app["DEPLOYED"]), $ap_app["DEPLOY_RESULT"] ?? "")) ?></span><?php } ?>
 			</div>
 			<div class="ap-actions" data-ap-live="actions">
 				<?= $ap_post("deploy", _("Deploy"), "fa-rocket icon-orange", [], "", "button") ?>
@@ -276,7 +276,7 @@
 		</div>
 
 		<div class="ap-card">
-			<h2><i class="fas fa-sliders icon-blue"></i> <?= tohtml(_("Settings")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-sliders icon-blue"></i> <?= tohtml(_("Settings")) ?></h2>
 			<form method="post" action="/add/apps/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="settings">
@@ -341,7 +341,7 @@
 						</div>
 					</div>
 				</div>
-				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
+				<div class="ap-actions"><button type="submit" class="button"><i aria-hidden="true" class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
 			</form>
 		</div>
 
@@ -351,7 +351,7 @@
 			$ap_pool_on = ($ap_set["POOL"] ?? "") === "yes";
 		?>
 		<div class="ap-card">
-			<h2><i class="fas fa-gauge-high icon-blue"></i> <?= tohtml(_("Heavy traffic")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-gauge-high icon-blue"></i> <?= tohtml(_("Heavy traffic")) ?></h2>
 			<p class="ap-hint" style="margin:0 0 12px"><?= tohtml(_("For an app with many visitors at once: more workers while it is busy, and a database pool so thousands of connections share a few real ones.")) ?></p>
 			<form method="post" action="/add/apps/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
@@ -409,12 +409,12 @@
 						<div class="ap-hint"><?= tohtml(_("It grows while the app waits for a connection and shrinks back after 10 quiet minutes, and always leaves PostgreSQL room for everything else.")) ?></div>
 					</div>
 				</div>
-				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
+				<div class="ap-actions"><button type="submit" class="button"><i aria-hidden="true" class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
 			</form>
 		</div>
 
 		<div class="ap-card">
-			<h2><i class="fas fa-bullhorn icon-orange"></i> <?= tohtml(_("Planned server maintenance")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-bullhorn icon-orange"></i> <?= tohtml(_("Planned server maintenance")) ?></h2>
 			<p class="ap-hint" style="margin:0 0 12px"><?= tohtml(_("When the administrator plans a restart or an update of the server: what this app's visitors see, and what the app does before and after.")) ?></p>
 			<form method="post" action="/add/apps/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
@@ -456,7 +456,7 @@
 						<div class="ap-hint"><?= tohtml(_("If the app isn't running again by then, it is started once more and you are told.")) ?></div>
 					</div>
 				</div>
-				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
+				<div class="ap-actions"><button type="submit" class="button"><i aria-hidden="true" class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save")) ?></button></div>
 			</form>
 			<?php if (($ap_app["MAINT_LOG"] ?? "") !== "") { ?>
 				<details class="ap-details" style="margin-top:12px">
@@ -467,32 +467,32 @@
 		</div>
 
 		<div class="ap-card">
-			<h2 id="ap_env_h"><i class="fas fa-key icon-orange"></i> <?= tohtml(_("Environment variables")) ?></h2>
+			<h2 id="ap_env_h"><i aria-hidden="true" class="fas fa-key icon-orange"></i> <?= tohtml(_("Environment variables")) ?></h2>
 			<form method="post" action="/add/apps/">
 				<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 				<input type="hidden" name="action" value="env">
 				<input type="hidden" name="v_domain" value="<?= tohtml($ap_domain) ?>">
 				<textarea class="form-control ap-env" name="v_env" spellcheck="false" aria-labelledby="ap_env_h" aria-describedby="ap_env_d" placeholder="DATABASE_URL=postgres://...&#10;SECRET_KEY=..."><?= tohtml(is_string($ap_kept["env"] ?? null) ? $ap_kept["env"] : ($ap_app["ENV"] ?? "")) ?></textarea>
 				<div class="ap-hint" id="ap_env_d"><?= tohtml(_("NAME=value, one a line. Kept on the server for the app only (not in its folder); saving restarts it. PORT, HOST, PATH, HOME, VIRTUAL_ENV and HESTIA_MAINTENANCE_FILE are set for it.")) ?></div>
-				<div class="ap-actions"><button type="submit" class="button"><i class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save variables")) ?></button></div>
+				<div class="ap-actions"><button type="submit" class="button"><i aria-hidden="true" class="fas fa-floppy-disk icon-green"></i><?= tohtml(_("Save variables")) ?></button></div>
 			</form>
 		</div>
 
 		<div class="ap-card">
 			<details class="ap-details"<?= $ap_deploying || ($ap_app["DEPLOY_RESULT"] ?? "") === "failed" ? " open" : "" ?>>
-				<summary data-ap-live="deploy-title"><i class="fas fa-rocket icon-orange"></i> <?= tohtml(_("Last deploy")) ?> <?= ($ap_app["DEPLOY_RESULT"] ?? "") === "failed" ? '<span class="ap-badge is-bad">' . tohtml(_("failed")) . '</span>' : "" ?></summary>
+				<summary data-ap-live="deploy-title"><i aria-hidden="true" class="fas fa-rocket icon-orange"></i> <?= tohtml(_("Last deploy")) ?> <?= ($ap_app["DEPLOY_RESULT"] ?? "") === "failed" ? '<span class="ap-badge is-bad">' . tohtml(_("failed")) . '</span>' : "" ?></summary>
 				<pre class="ap-pre" style="margin-top:10px" data-ap-live="deploy-log"><?= tohtml(($ap_app["DEPLOY_LOG"] ?? "") !== "" ? $ap_app["DEPLOY_LOG"] : _("Not deployed yet.")) ?></pre>
 			</details>
 		</div>
 
 		<div class="ap-card">
-			<h2><i class="fas fa-terminal icon-purple"></i> <?= tohtml(_("Log")) ?> <span class="ap-hint">(<?= tohtml(_("the last 200 lines; Refresh for new ones")) ?>)</span></h2>
+			<h2><i aria-hidden="true" class="fas fa-terminal icon-purple"></i> <?= tohtml(_("Log")) ?> <span class="ap-hint">(<?= tohtml(_("the last 200 lines; Refresh for new ones")) ?>)</span></h2>
 			<pre class="ap-pre" id="ap_log" data-ap-live="log"><?= tohtml($ap_log !== "" ? $ap_log : _("Nothing yet.")) ?></pre>
 			<script>(function(){var p=document.getElementById("ap_log"); if(p){p.scrollTop=p.scrollHeight;}})();</script>
 		</div>
 
 		<div class="ap-card">
-			<h2><i class="fas fa-trash icon-red"></i> <?= tohtml(_("Remove the app")) ?></h2>
+			<h2><i aria-hidden="true" class="fas fa-trash icon-red"></i> <?= tohtml(_("Remove the app")) ?></h2>
 			<p class="ap-hint" style="margin:0 0 10px"><?= tohtml(_("Stops it and removes its service, settings and variables; the domain gets its proxy template back. Its folder and files stay.")) ?></p>
 			<?= $ap_post("delete", _("Remove app"), "fa-trash icon-red", [], sprintf(_("Remove the app of %s? Its files are kept."), $ap_domain)) ?>
 		</div>
