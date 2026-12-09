@@ -88,37 +88,64 @@ class UserAccount(ImapAccount, FileBlobMixin, SmtpAccountMixin, PersonalAccount)
         return mailbox['id'] if mailbox and not mailbox['deleted'] else None
 
     async def email_set(self, idmap, ifInState=None, create=None, update=None, destroy=None):
-        if self.restricted():
-            # Mail is changed, added and removed in the folders one manages. In one's own sent
-            # folder, only what sending needs: the marks of what one sent, and taking back a copy
-            managed, sent = self.managed_ids(), self.own_sent_id()
-            for email in (create or {}).values():
-                boxes = [idmap.get(id) for id in (email.get('mailboxIds') or ())]
-                if not boxes or any(box not in managed for box in boxes):
-                    self.refuse()
-            ids = [idmap.get(id) for id in list(update or ()) + list(destroy or ())]
-            await self.fill_emails(['mailboxIds'], ids)
-            marks_only = set()
-            for id in ids:
-                msg = self.emails.get(id)
-                boxes = list(msg['mailboxIds']) if msg else []
-                if boxes and sent is not None and boxes == [sent]:
-                    marks_only.add(id)
-                elif not boxes or any(box not in managed for box in boxes):
-                    self.refuse()
-            for id, patch in (update or {}).items():
+        if not self.restricted():
+            return await ImapAccount.email_set(self, idmap, ifInState=ifInState, create=create, update=update, destroy=destroy)
+        # Mail is changed, added and removed in the folders one manages. In one's own sent folder,
+        # only what sending needs: the marks of what one sent, and taking back a copy. What one may
+        # not do is refused email by email (the client puts it back), never the whole call: a
+        # refused call is asked again at every Send/Receive. Marks (read, flagged, answered) on mail
+        # one may only read are kept by the client alone: answered as done, the server untouched.
+        managed, sent = self.managed_ids(), self.own_sent_id()
+        no = errors.forbidden('This was not given to you to change').to_dict()
+        create, update, destroy = dict(create or {}), dict(update or {}), list(destroy or ())
+        notCreated, notUpdated, notDestroyed, kept_here = {}, {}, {}, {}
+        for key, email in list(create.items()):
+            boxes = [idmap.get(id) for id in (email.get('mailboxIds') or ())]
+            if not boxes or any(box not in managed for box in boxes):
+                notCreated[key] = no
+                del create[key]
+        await self.fill_emails(['mailboxIds'], [idmap.get(id) for id in list(update) + destroy])
+
+        def boxes_of(id):
+            msg = self.emails.get(idmap.get(id))
+            return list(msg['mailboxIds']) if msg else []
+
+        for id, patch in list(update.items()):
+            boxes = boxes_of(id)
+            if not boxes:
+                continue  # (not found: the base answers that)
+            own_sent = sent is not None and boxes == [sent]
+            marks_only = all(path.startswith('keywords') for path in (patch or {}))
+            if own_sent or all(box in managed for box in boxes):
+                moved_to, other = [], False
                 for path, value in (patch or {}).items():
-                    if path.startswith('keywords'):
-                        continue
                     if path == 'mailboxIds':
-                        boxes = list(value or ())
+                        moved_to += list(value or ())
                     elif path.startswith('mailboxIds/'):
-                        boxes = [path.split('/', 1)[1]] if value else []
-                    else:
-                        self.refuse()
-                    if idmap.get(id) in marks_only or any(idmap.get(box) not in managed for box in boxes):
-                        self.refuse()
-        return await ImapAccount.email_set(self, idmap, ifInState=ifInState, create=create, update=update, destroy=destroy)
+                        if value:
+                            moved_to.append(path.split('/', 1)[1])
+                    elif not path.startswith('keywords'):
+                        other = True
+                if other or (own_sent and not marks_only) or any(idmap.get(box) not in managed for box in moved_to):
+                    notUpdated[id] = no
+                    del update[id]
+            elif marks_only:
+                kept_here[id] = None
+                del update[id]
+            else:
+                notUpdated[id] = no
+                del update[id]
+        for id in list(destroy):
+            boxes = boxes_of(id)
+            if boxes and not (sent is not None and boxes == [sent]) and any(box not in managed for box in boxes):
+                notDestroyed[id] = no
+                destroy.remove(id)
+        out = await ImapAccount.email_set(self, idmap, ifInState=ifInState, create=create, update=update, destroy=destroy)
+        for name, extra in (('notCreated', notCreated), ('updated', kept_here),
+                            ('notUpdated', notUpdated), ('notDestroyed', notDestroyed)):
+            if extra:
+                out[name] = {**(out.get(name) or {}), **extra}
+        return out
 
     async def email_import(self, idmap, ifInState=None, emails=()):
         if self.restricted():

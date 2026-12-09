@@ -19,6 +19,7 @@ import binascii
 from user import BasicAuthBackend, tokens
 import relay
 import pictures
+import calendar_store
 
 BASEURL = os.getenv('BASEURL', 'http://127.0.0.1:8888')
 
@@ -294,6 +295,28 @@ async def directory(request):
     return JSONResponse({'domain': domain, 'version': version, 'people': people})
 
 
+
+async def calendar(request):
+    """The calendar of who is signed in, kept on this server (calendar_store.py)."""
+    if not request.user.is_authenticated:
+        return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
+    if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by'):
+        return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
+    if int(request.headers.get('content-length') or 0) > calendar_store.MOST_BODY:
+        return JSONResponse({'error': 'too large'}, status_code=413)
+    try:
+        body = await request.json()
+        out = await calendar_store.handle(request.user.username.lower(), body)
+    except ValueError as e:
+        return JSONResponse({'error': str(e) or 'not understood'}, status_code=400)
+    except calendar_store.Trouble as e:
+        log.warning('calendar: %s', e)
+        return JSONResponse({'error': str(e)}, status_code=502)
+    except Exception:
+        log.exception('calendar: the calendar server failed')
+        return JSONResponse({'error': 'the calendar server could not be reached'}, status_code=502)
+    return JSONResponse(out, headers={'Cache-Control': 'no-store'})
+
 async def relay_accounts(request):
     """The personal accounts of who is signed in (relay.py): whether they may have any and which
     they have (GET), one added or changed (POST, the account as relay.clean takes it) or removed
@@ -368,6 +391,7 @@ routes = [
     Route('/relay', relay_accounts, methods=["GET", "POST"]),
     Route('/logout', logout, methods=["POST"]),
     Route('/directory', directory),
+    Route('/calendar', calendar, methods=["POST"]),
     Route('/picture', picture),
     Route('/folder-shares', folder_shares, methods=["GET", "POST"]),
     Route('/api/', api, methods=["POST", "GET"]),

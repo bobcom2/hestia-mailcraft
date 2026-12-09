@@ -1,0 +1,30 @@
+# Radicale for Hestia's MailCraft calendars: reached only through the JMAP proxy (/jmap/calendar),
+# which signs in for the mailbox it checked (radicale_hestia_auth). One calendar per mailbox:
+# /<address>/calendar/.
+
+[server]
+hosts = 127.0.0.1:5232
+max_connections = 20
+max_content_length = 20000000
+timeout = 30
+
+[encoding]
+request = utf-8
+stock = utf-8
+
+[auth]
+type = radicale_hestia_auth
+delay = 1
+
+[rights]
+type = owner_only
+
+[storage]
+filesystem_folder = /var/lib/radicale/collections
+
+[web]
+type = none
+
+[logging]
+level = warning
+mask_passwords = True

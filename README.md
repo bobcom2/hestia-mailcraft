@@ -16,7 +16,8 @@ Everything needed to put this on a HestiaCP mail server, ready to copy over and 
 - **An organization contact list**: each mailbox can have its owner's name; MailCraft's Address
   Book and Check Names search the mailboxes of the domain. The name can be the From name too.
 - In MailCraft: pictures in messages, an **Internal** tag for mail sent from inside, a
-  **Confidential** marking, folders that reach the server, mail kept in the browser between visits.
+  **Confidential** marking, folders that reach the server, mail kept in the browser between visits,
+  and a **calendar kept on the server**, the same in every browser one signs in on.
 
 ## Install
 
@@ -59,6 +60,7 @@ backup. `--check` refuses a server it wasn't made for (another mail server, Dove
 | Sharing helper | `/usr/local/sbin/jmap-folder-share`, `jmap-share.socket` | disable the socket, remove them |
 | HestiaCP | `v-*` commands in `/usr/local/hestia/bin`, sections on the mail account pages, a line in `v-delete-mail-account`; `/opt/hestia-mail-shares` with an apt hook and a timer that put these back after HestiaCP updates | remove the hook and the timer first; HestiaCP's own files are in `/root/hestia-mailcraft-backup` |
 | MailCraft | `/opt/mailcraft-web`, mail templates `mailcraft`, `mailcraft` in `WEBMAIL_SYSTEM` | `v-delete-sys-mailcraft` |
+| Calendar | the package `radicale` (127.0.0.1:5232 only), `/etc/radicale/config` (the one before in `config.before-hestia-mailcraft`), `radicale_hestia_auth.py` beside Radicale's module, `/etc/radicale/hestia-secret` and `/etc/jmap-proxy/radicale-secret`; calendars in `/var/lib/radicale/collections` | stop and disable `radicale`, put the old config back |
 | Exim | two marked blocks in `/etc/exim4/exim4.conf.template` (checked by Exim before use) | `/opt/hestia-mail-shares/exim-internal.py --remove` |
 | CrowdSec (`crowdsec.sh`) | the packages `crowdsec`, `crowdsec-firewall-bouncer-iptables`, `crowdsec-custom-bouncer` from packagecloud.io; `/etc/crowdsec/acquis.d/hestiacp.yaml`, `hestia-mail.yaml`, a profile at the top of `profiles.yaml` (and `hestia-domains.yaml` when no acquisition reads the web domains' logs); collections for HestiaCP, the web server, SSH, HTTP, Dovecot and Exim; the hub address in `/etc/crowdsec/config.yaml.local` while cdn-hub.crowdsec.net refuses; `/usr/local/bin/cs-nginx-ban.sh` and `cs-nginx-ban-apply` with `/etc/nginx/conf.d/crowdsec-bans.conf`; `hestia-iptables.service.d/without-crowdsec.conf`; a block in HestiaCP's `data/firewall/custom.sh` | `apt-get purge` the packages, remove the files; the changed configuration is in `/root/hestia-mailcraft-backup` |
 
@@ -636,6 +638,12 @@ The source user is never deleted. The rules, stages and commands are in
   large providers; Microsoft's accounts take no password sign-in and are refused by Microsoft.
 - Sharing works between accounts of the same mail domain. The Inbox is not shared by itself
   (share the whole mailbox).
+- The calendar on the server is a copy of what MailCraft keeps in the browser: it reaches the
+  server a moment after a change and other browsers within half a minute. A change made in two
+  places at once ends as the server's. Only the mail proxy can open it (no phone or other
+  calendar program yet), and a shared mailbox's calendar isn't kept.
+- In a shared mailbox one may only read, marks (read, flagged) stay in the browser, and the
+  mailbox counts as up to date; a move or deletion there is refused and put back.
 - Send-as is enforced by the mail proxy, not by Exim: another mail program signed in to the same
   server is not held to it.
 - The Internal tag says a signed-in mailbox of the domain sent the message. The server makes no

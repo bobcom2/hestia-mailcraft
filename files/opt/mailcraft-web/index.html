@@ -7,17 +7,17 @@
   <meta name="theme-color" content="#e6e6e6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#1f1f1f" media="(prefers-color-scheme: dark)">
   <title>MailCraft</title>
-  <script src="./mailcraft-account.js?v=24"></script>
+  <script src="./mailcraft-account.js?v=25"></script>
   <link rel="icon" href="./io.github.billsecond.mailcraft-7256b1e165e2805e.png" integrity="sha384-TZy15JHIlBJ4i5+iPx8pcTsU9RgGhN+FVNeUA7UFikjHhIXy59G/PUJDmTcfmV0G"/>
   <!-- Fetched by the page only when the interface language is Georgian (src/web.rs `load_face`). -->
   
   
   
 <script type="module">
-import init, * as bindings from './mailcraft-web-5b875edafc044b0c.js';
+import init, * as bindings from './mailcraft-web-f8394ccf320e4be3.js';
 await window.mailcraftSignedIn;
 
-const wasm = await init({ module_or_path: './mailcraft-web-bab30c5ceb7721a6_bg.wasm' });
+const wasm = await init({ module_or_path: './mailcraft-web-10717bdd7c9c4125_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -43,7 +43,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
       #mailcraft_loading { color: #aaa; }
     }
   </style>
-<link rel="modulepreload" href="./mailcraft-web-5b875edafc044b0c.js" crossorigin="anonymous" integrity="sha384-MaCt2r5TrDn2zTKhB1+AypGFpAFgPCwfLR0uksx1PvdlEFReQVaEqwhau4P/z9hq"><link rel="preload" href="./mailcraft-web-bab30c5ceb7721a6_bg.wasm" crossorigin="anonymous" integrity="sha384-e8IdmifXlB/OxjBYi4zp+aaLjdcDvYFqMcfobO1i4RqWLiMyDqlCu0dfZwoGQz+I" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./mailcraft-web-f8394ccf320e4be3.js" crossorigin="anonymous" integrity="sha384-Ch2T3gmh/vz/0EVQ+NjRSc/71JHiJRc4B2iU3R7Jdt6AMhhMru59G6enHxp9Y40Z"><link rel="preload" href="./mailcraft-web-10717bdd7c9c4125_bg.wasm" crossorigin="anonymous" integrity="sha384-0BeFb9pLZ4DITzNFv0bfbxhbnBy1ouy5rCKJvKSVayYGo3HADdyncvf7AUBALbpX" as="fetch" type="application/wasm"></head>
 <body>
   <canvas id="mailcraft_canvas"></canvas>
   <div id="mailcraft_loading">Loading MailCraft&hellip;</div>

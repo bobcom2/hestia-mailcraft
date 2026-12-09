@@ -240,6 +240,24 @@ mkdir -p /opt/mailcraft-web
 chown -R root:root /opt/mailcraft-web
 chmod -R a+rX,go-w /opt/mailcraft-web
 
+say "The calendar on the server (Radicale, reached only through the mail proxy)"
+if ! dpkg -s radicale > /dev/null 2>&1; then
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq radicale > /dev/null || fail "radicale couldn't be installed"
+fi
+radicale_lib=$(python3 -c 'import radicale, os; print(os.path.dirname(os.path.dirname(radicale.__file__)))' 2> /dev/null) || fail "Radicale's Python module wasn't found"
+install -m 644 -o root -g root "$FILES/usr/local/lib/python3.10/dist-packages/radicale_hestia_auth.py" "$radicale_lib/radicale_hestia_auth.py"
+[ -e /etc/radicale/config ] && [ ! -e /etc/radicale/config.before-hestia-mailcraft ] && cp -p /etc/radicale/config /etc/radicale/config.before-hestia-mailcraft
+put etc/radicale/config /etc/radicale/config 640 root:radicale
+if [ ! -s /etc/radicale/hestia-secret ]; then
+	head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/radicale/hestia-secret
+fi
+chown root:radicale /etc/radicale/hestia-secret
+chmod 440 /etc/radicale/hestia-secret
+install -m 440 -o root -g jmapproxy /etc/radicale/hestia-secret /etc/jmap-proxy/radicale-secret
+install -d -m 750 -o radicale -g radicale /var/lib/radicale/collections
+systemctl enable radicale > /dev/null 2>&1
+systemctl restart radicale || fail "Radicale didn't start: journalctl -u radicale"
+
 say "Starting the services"
 systemctl daemon-reload
 systemctl enable --now jmap-proxy.service jmap-share.socket hestia-mail-shares.timer > /dev/null 2>&1

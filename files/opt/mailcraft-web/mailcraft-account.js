@@ -760,6 +760,43 @@
 
 	// The organisation's contact list (Hestia: the mailboxes of one's mail domain, each with the
 	// name it was given there). MailCraft asks for it for People's Address Book and for Check
+	// The calendar on the server (window.mailcraftCalendar: a request as JSON text in, a promise of
+	// JSON text out). MailCraft mirrors the calendars kept in it to /jmap/calendar (CalDAV on the
+	// server), so every browser one signs in on has the same calendar. "load" and "save" keep what
+	// this browser last had of the server's list, for the account; "sync" asks the server.
+	function serverCalendar(email, password) {
+		var KEY = "mailcraft_calsync|" + String(email).trim().toLowerCase();
+		window.mailcraftCalendar = function (text) {
+			var ask;
+			try { ask = JSON.parse(String(text)); } catch (e) { return Promise.reject("not understood"); }
+			if (ask.op === "load") {
+				var known = {};
+				try { known = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) { known = {}; }
+				return Promise.resolve(JSON.stringify({ known: known }));
+			}
+			if (ask.op === "save") {
+				try { localStorage.setItem(KEY, JSON.stringify(ask.known || {})); } catch (e) {}
+				return Promise.resolve("{}");
+			}
+			if (ask.op !== "sync") return Promise.reject("not understood");
+			return fetch(location.origin + "/jmap/calendar", {
+				method: "POST",
+				headers: { Authorization: basic(email, password), "Content-Type": "application/json" },
+				body: JSON.stringify(ask.body || {}),
+				credentials: "omit", cache: "no-store", redirect: "error",
+			}).then(function (r) {
+				return r.text().then(function (body) {
+					if (r.ok) return body;
+					var why = null;
+					try { why = JSON.parse(body).error; } catch (e) {}
+					throw String(why || "the server answered " + r.status).slice(0, 200);
+				});
+			}, function () {
+				throw "the mail server couldn't be reached";
+			});
+		};
+	}
+
 	// Names in a message (window.mailcraftDirectory: a request as JSON text in, a promise of the
 	// result as JSON text out). The list is read from the server (/jmap/directory) and kept for a
 	// few minutes; a name is looked for in it here.
@@ -1037,6 +1074,7 @@
 		syncFolders(accounts.filter(function (a, i) { return i === 0 || i > mailboxes.length || mailboxes[i - 1].access === "manage"; }), password);
 		shareFolders(email, password);
 		directory(email, password);
+		serverCalendar(email, password);
 		// Pictures on the web: a page can't read another site's pictures, so the server fetches
 		// them (/jmap/picture: an image, from the public internet, of a size). MailCraft asks
 		// only for a message whose pictures the owner said to download.
