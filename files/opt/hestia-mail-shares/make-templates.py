@@ -43,6 +43,11 @@ BODY = r'''	location ~ /\.(?!well-known\/) {
 		return 301 /;
 	}
 
+	# Calendar apps (CalDAV) find the calendar here: the mail proxy, signed in with the mailbox
+	location = /.well-known/caldav {
+		return 301 /jmap/dav/;
+	}
+
 	# The JMAP proxy MailCraft talks to (jmap-proxy.service)
 	location ^~ /jmap/ {
 		# Banned by fail2ban: the sign-in page says "Too many attempts"

@@ -20,6 +20,7 @@ from user import BasicAuthBackend, tokens
 import relay
 import pictures
 import calendar_store
+import dav
 
 BASEURL = os.getenv('BASEURL', 'http://127.0.0.1:8888')
 
@@ -392,6 +393,8 @@ routes = [
     Route('/logout', logout, methods=["POST"]),
     Route('/directory', directory),
     Route('/calendar', calendar, methods=["POST"]),
+    Route('/dav', dav.dav, methods=dav.METHODS),
+    Route('/dav/{rest:path}', dav.dav, methods=dav.METHODS),
     Route('/picture', picture),
     Route('/folder-shares', folder_shares, methods=["GET", "POST"]),
     Route('/api/', api, methods=["POST", "GET"]),

@@ -17,7 +17,8 @@ Everything needed to put this on a HestiaCP mail server, ready to copy over and 
   Book and Check Names search the mailboxes of the domain. The name can be the From name too.
 - In MailCraft: pictures in messages, an **Internal** tag for mail sent from inside, a
   **Confidential** marking, folders that reach the server, mail kept in the browser between visits,
-  and a **calendar kept on the server**, the same in every browser one signs in on.
+  and a **calendar kept on the server**, the same in every browser one signs in on and in a
+  phone's calendar app (CalDAV).
 
 ## Install
 
@@ -640,8 +641,11 @@ The source user is never deleted. The rules, stages and commands are in
   (share the whole mailbox).
 - The calendar on the server is a copy of what MailCraft keeps in the browser: it reaches the
   server a moment after a change and other browsers within half a minute. A change made in two
-  places at once ends as the server's. Only the mail proxy can open it (no phone or other
-  calendar program yet), and a shared mailbox's calendar isn't kept.
+  places at once ends as the server's. A phone's calendar app reaches it too (CalDAV at
+  `https://webmail.<domain>/jmap/dav/`, signed in with the mailbox's address and password; on an
+  iPhone: Settings › Apps › Calendar › Calendar Accounts › Add Account › Other › Add CalDAV
+  Account, server `webmail.<domain>`), but only that one calendar: it makes no other calendar.
+  A shared mailbox's calendar isn't kept.
 - In a shared mailbox one may only read, marks (read, flagged) stay in the browser, and the
   mailbox counts as up to date; a move or deletion there is refused and put back.
 - Send-as is enforced by the mail proxy, not by Exim: another mail program signed in to the same

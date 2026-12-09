@@ -18,6 +18,7 @@ writes come first, then the listing, then the reads. 412 for a write or a deleti
 changed (or made, or deleted) elsewhere meanwhile. Only one's own mailbox, never a shared or
 personal (relay) one. The proxy signs in to Radicale for the mailbox (radicale_hestia_auth)."""
 import hashlib
+import logging as log
 import hmac
 import re
 from urllib.parse import quote, unquote
@@ -64,29 +65,97 @@ def _home(address):
     return '/' + quote(address, safe='@') + '/calendar/'
 
 
-async def _listing(address):
+MAKE = (b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:set><D:prop>'
+        b'<D:displayname>Calendar</D:displayname>'
+        b'<C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>'
+        b'</D:prop></D:set></C:mkcalendar>')
+
+
+async def _make(address):
+    status, _, _ = await _call('MKCALENDAR', _home(address), address, MAKE, {'Content-Type': 'application/xml'})
+    if status not in (201, 405, 409):
+        raise Trouble('the calendar could not be made (%d)' % status)
+
+
+async def ensure(address):
+    """The calendar is there (made the first time)."""
+    status, _, _ = await _call('PROPFIND', _home(address), address, b'', {'Depth': '0'})
+    if status == 404:
+        await _make(address)
+
+
+async def passed_on(method, path, address, data, headers):
+    """A calendar app's request (dav.py), as Radicale answers it: status, headers, body."""
+    async with _http().request(method, RADICALE + path, data=data, headers=headers, auth=_auth(address),
+                               allow_redirects=False) as r:
+        body = await r.read()
+        return r.status, dict(r.headers), body
+
+
+def _uid(ics):
+    """The UID of the first event of an iCalendar text."""
+    unfolded = re.sub(r'\r?\n[ \t]', '', ics)
+    inside = False
+    for line in unfolded.splitlines():
+        upper = line.strip().upper()
+        if upper == 'BEGIN:VEVENT':
+            inside = True
+        elif upper == 'END:VEVENT':
+            return None
+        elif inside and upper.split(';', 1)[0].split(':', 1)[0] == 'UID' and ':' in line:
+            return line.split(':', 1)[1].strip() or None
+    return None
+
+
+async def _adopt(address, others, items):
+    """Events a calendar app made (named its own way) get the name MailCraft gives them: the
+    SHA-256 of their UID. The app sees its event move, and finds it at its new name."""
+    home = _home(address)
+    for name in others[:50]:
+        status, _, text = await _call('GET', home + quote(name, safe='@'), address)
+        if status != 200 or len(text) > MOST_ICS:
+            continue
+        uid = _uid(text.decode('utf-8', 'replace'))
+        if not uid:
+            continue
+        target = hashlib.sha256(uid.encode()).hexdigest()
+        if target in items:
+            continue
+        status, _, _ = await _call('MOVE', home + quote(name, safe='@'), address,
+                                   headers={'Destination': RADICALE + home + target + '.ics', 'Overwrite': 'F'})
+        if status in (201, 204):
+            items[target] = ''
+        else:
+            log.warning('calendar: an event of %s could not be renamed (%d)', address, status)
+
+
+async def _listing(address, adopt=False):
     """{name: etag} of the calendar, which is made when it isn't there yet."""
     home = _home(address)
     ask = b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><getetag/></prop></propfind>'
     for attempt in range(2):
         status, _, body = await _call('PROPFIND', home, address, ask, {'Depth': '1', 'Content-Type': 'application/xml'})
         if status == 404 and attempt == 0:
-            status, _, _ = await _call('MKCALENDAR', home, address)
-            if status not in (201, 405):
-                raise Trouble('the calendar could not be made (%d)' % status)
+            await _make(address)
             continue
         if status != 207:
             raise Trouble('the calendar could not be listed (%d)' % status)
         break
-    items = {}
+    items, others = {}, []
     root = ElementTree.fromstring(body)
     for response in root.findall('{DAV:}response'):
         href = unquote(response.findtext('{DAV:}href') or '')
-        name = href.rstrip('/').rpartition('/')[2]
-        if not name.endswith('.ics') or not NAME.fullmatch(name[:-4]):
+        if href.endswith('/'):
             continue
-        etag = response.findtext('.//{DAV:}getetag') or ''
-        items[name[:-4]] = etag
+        name = href.rpartition('/')[2]
+        if name.endswith('.ics') and NAME.fullmatch(name[:-4]):
+            items[name[:-4]] = response.findtext('.//{DAV:}getetag') or ''
+        elif name:
+            others.append(name)
+    if adopt and others:
+        await _adopt(address, others, items)
+        return await _listing(address)
     return items
 
 
@@ -102,7 +171,7 @@ async def handle(address, body):
         raise ValueError('too many at once')
     home = _home(address)
     out = {'put': {}, 'deleted': {}, 'got': {}}
-    await _listing(address)  # (makes the calendar the first time)
+    await _listing(address, adopt=True)  # (makes the calendar the first time; names what calendar apps made)
     for one in deletes:
         name, etag = (one or {}).get('name'), (one or {}).get('etag')
         if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(etag, str) or not etag:
