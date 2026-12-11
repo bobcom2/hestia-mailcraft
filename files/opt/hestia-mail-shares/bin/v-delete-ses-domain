@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: stop sending a mail domain through Amazon SES
+# options: USER DOMAIN [keep-identity]
+#
+# example: v-delete-ses-domain alice example.com
+#
+# Removes the domain's SES SMTP relay and its IAM user; also the SES identity and the DNS records,
+# when this made them (keep-identity leaves those).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ses.Fail(ses.E_ARGS, 'Usage: v-delete-ses-domain USER DOMAIN [keep-identity]')
+    domain = argv[1].lower()
+    entry = ses.read_state().get(domain)
+    if not entry or entry.get('USER') != argv[0]:
+        raise ses.Fail(ses.E_NOTEXIST, '%s of %s is not on Amazon SES here' % (domain, argv[0]))
+    for note in ses.unlink(domain, keep_identity=len(argv) > 2 and argv[2] == 'keep-identity'):
+        print('Note: %s' % note)
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

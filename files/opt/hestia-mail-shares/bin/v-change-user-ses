@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: connect a user's own Amazon SES account (AWS access key), for that user's mail domains
+# options: USER KEY_FILE|keep|none [REGION] [AUTO]
+#
+# example: v-change-user-ses alice /tmp/aws-key eu-west-1 yes
+#
+# As v-change-sys-ses, for one user: the key is kept in data/users/USER/ses.conf (root only) and
+# only ever reaches that user's mail domains and DNS zones. AUTO yes: the user's mail domains with
+# no SMTP relay go on Amazon SES in this account by themselves.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ses.Fail(ses.E_ARGS, 'Usage: v-change-user-ses USER KEY_FILE|keep|none [REGION] [AUTO]')
+    if not ses.user_exists(argv[0]):
+        raise ses.Fail(ses.E_NOTEXIST, 'no such user: %s' % argv[0])
+    print(ses.save_settings(argv[0], argv[1:4]))
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

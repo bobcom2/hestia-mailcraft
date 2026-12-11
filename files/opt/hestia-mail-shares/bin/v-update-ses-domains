@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: take the mail domains put on Amazon SES as far as they can go (cron, every 10 minutes)
+# options: [DOMAIN] [--force]
+#
+# example: v-update-ses-domains example.com --force
+#
+# Checks DKIM verification and production access, sets the SMTP relay of domains that are ready,
+# puts new mail domains of automatic accounts on SES, and cleans up after deleted mail domains.
+# --force: look at every domain now, not only those due.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def main(argv):
+    force = '--force' in argv
+    rest = [a for a in argv if a != '--force']
+    ses.update(rest[0].lower() if rest else None, force)
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

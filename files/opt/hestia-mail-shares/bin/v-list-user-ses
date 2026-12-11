@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: list a user's own Amazon SES settings (never the secret key)
+# options: USER [FORMAT]
+#
+# example: v-list-user-ses alice json
+#
+# SERVER_KEY says whether the server has an account of its own, through which the administrator
+# may send the user's mail.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def show(data, fmt):
+    if fmt == 'json':
+        print(json.dumps(data, indent=4, sort_keys=True))
+        return
+    for k, v in data.items():
+        print('%s: %s' % (k, v if not isinstance(v, (dict, list)) else json.dumps(v)))
+
+
+def main(argv):
+    if not argv or not ses.user_exists(argv[0]):
+        raise ses.Fail(ses.E_NOTEXIST, 'no such user')
+    out = ses.settings_out(ses.read_conf(argv[0]), argv[0])
+    server = ses.read_conf()
+    out['SERVER_KEY'] = 'yes' if server.get('KEY_ID') else 'no'
+    out['SERVER_REGION'] = server.get('REGION', '')
+    show(out, argv[1] if len(argv) > 1 else '')
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

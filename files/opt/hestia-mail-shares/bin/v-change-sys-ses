@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: connect the server's Amazon SES account (AWS access key), for mail domains put on it
+# options: KEY_FILE|keep|none [REGION] [AUTO] [AUTO_USERS]
+#
+# example: v-change-sys-ses /tmp/aws-key us-east-1 no
+# example: v-change-sys-ses none
+#
+# KEY_FILE holds the access key ID and the secret access key of an IAM user (two lines); it is
+# deleted once read. The key is checked with AWS and kept in /usr/local/hestia/conf/ses.conf (root
+# only). AUTO yes: new mail domains of the users in AUTO_USERS (comma separated) go on Amazon SES
+# in this account by themselves. none: forget the key (relays already set keep sending).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def main(argv):
+    if not argv:
+        raise ses.Fail(ses.E_ARGS, 'Usage: v-change-sys-ses KEY_FILE|keep|none [REGION] [AUTO] [AUTO_USERS]')
+    print(ses.save_settings(None, argv[:4]))
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

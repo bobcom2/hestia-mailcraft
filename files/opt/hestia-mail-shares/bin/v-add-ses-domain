@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: send a mail domain through Amazon SES (the server's account or the user's own)
+# options: USER DOMAIN [ACCOUNT]
+#
+# example: v-add-ses-domain alice example.com own
+#
+# ACCOUNT is own (the user's AWS account, the default when they connected one) or server. Makes the
+# SES identity, puts its DKIM and MAIL FROM records in the user's DNS zone, and sets the domain's
+# SMTP relay once SES has verified it; v-update-ses-domains carries on from there.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise ses.Fail(ses.E_ARGS, 'Usage: v-add-ses-domain USER DOMAIN [own|server]')
+    account = argv[2] if len(argv) > 2 else ('own' if ses.creds_of(argv[0]) else 'server')
+    if account not in ('own', 'server'):
+        raise ses.Fail(ses.E_INVALID, 'ACCOUNT is own or server')
+    e = ses.link(argv[1], argv[0], account)
+    print(e.get('STAGE', ''))
+    if e.get('ERROR'):
+        print('Error: %s' % e['ERROR'])
+        sys.exit(ses.E_CONNECT)
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

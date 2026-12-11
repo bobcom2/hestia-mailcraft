@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: list the server's Amazon SES settings (never the secret key)
+# options: [FORMAT]
+#
+# example: v-list-sys-ses json
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_ses as ses
+
+
+def show(data, fmt):
+    if fmt == 'json':
+        print(json.dumps(data, indent=4, sort_keys=True))
+        return
+    for k, v in data.items():
+        print('%s: %s' % (k, v if not isinstance(v, (dict, list)) else json.dumps(v)))
+
+
+def main(argv):
+    show(ses.settings_out(ses.read_conf()), argv[0] if argv else '')
+
+
+try:
+    if os.geteuid() != 0:
+        raise ses.Fail(ses.E_FORBIDEN, 'run as root')
+    main(sys.argv[1:])
+except ses.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

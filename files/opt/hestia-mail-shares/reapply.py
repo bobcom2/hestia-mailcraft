@@ -148,6 +148,9 @@ STEPS = [
     ('25-mail-from.py', 'web/inc/mail-wrapper.php', 'data["config"]["FROM_EMAIL"]',
      ['web/inc/mail-wrapper.php'],
      "the server's FROM_EMAIL as the sender of mail sent from the command line", None),
+    ('36-mail-ses-button.py', 'web/templates/pages/list_mail.php', '/list/ses/',
+     ['web/templates/pages/list_mail.php'],
+     'the Amazon SES button of the mail domains list', None),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
@@ -500,6 +503,7 @@ CROWDSEC_OWN_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-own
 PATCH_CRON = '1-59/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-patches quiet'
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
+SES_CRON = '3-59/10 * * * * sudo /usr/local/hestia/bin/v-update-ses-domains'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
 MAINTENANCE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-check-sys-maintenance'
 SECURITY_HISTORY_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-security-history'
@@ -523,6 +527,25 @@ def cloudflare():
         say('put the Cloudflare DNS copy (v-update-cloudflare-zones) back into the crontab of hestiaweb')
     else:
         once('cloudflare' + done.stderr, 'the Cloudflare DNS copy could not be scheduled: ' + done.stderr.strip()[:200])
+
+
+def ses():
+    """The 10-minute Amazon SES run (v-update-ses-domains: verification, relays, automatic domains;
+    it does nothing until an AWS key is connected)."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-ses-domains')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-update-ses-domains' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the Amazon SES check (v-update-ses-domains) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + SES_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the Amazon SES check (v-update-ses-domains) into the crontab of hestiaweb')
+    else:
+        once('ses' + done.stderr, 'the Amazon SES check could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 def public_ip():
@@ -1434,7 +1457,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
