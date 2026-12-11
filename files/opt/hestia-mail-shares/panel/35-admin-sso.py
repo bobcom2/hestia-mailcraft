@@ -22,7 +22,7 @@ SECTION = '''	</form>
 	<?php if ($_SESSION["userContext"] === "admin" && in_array("mailcraft", explode(",", $_SESSION["WEBMAIL_SYSTEM"] ?? ""))) {
 		$sso_fields = [
 			"token" => $_SESSION["token"],
-			"user" => (string) ($_GET["user"] ?? $_SESSION["user"]),
+			"user" => (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : ($_GET["user"] ?? $_SESSION["user"])),
 			"domain" => (string) ($_GET["domain"] ?? ""),
 			"account" => (string) ($_GET["account"] ?? ""),
 		];
