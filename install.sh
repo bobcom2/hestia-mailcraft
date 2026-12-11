@@ -215,6 +215,8 @@ mkdir -p /opt/hestia-mail-shares
 chown -R root:root /opt/hestia-mail-shares
 chmod -R go-w /opt/hestia-mail-shares
 chmod 755 /opt/hestia-mail-shares/*.py /opt/hestia-mail-shares/bin/*
+# Admin mailbox SSO: Dovecot's master logins for it, and the proxy's ticket folder
+bash /opt/hestia-mail-shares/sso-dovecot-setup.sh || fail "the admin mailbox SSO couldn't be set up in Dovecot"
 put etc/apt/apt.conf.d/99hestia-mail-shares /etc/apt/apt.conf.d/99hestia-mail-shares 644 root:root
 put etc/systemd/system/hestia-mail-shares.service /etc/systemd/system/hestia-mail-shares.service 644 root:root
 put etc/systemd/system/hestia-mail-shares.timer /etc/systemd/system/hestia-mail-shares.timer 644 root:root

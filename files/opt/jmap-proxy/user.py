@@ -12,6 +12,8 @@ from jmap import errors
 from jmap.account import UserAccount
 from jmap.account.imap.account import LoginFailed
 import relay
+import sso
+from sso import sso_tokens
 
 # "relay!<personal account>*<own address>": a personal account of <own address> (relay.py)
 RELAY = 'relay!'
@@ -114,8 +116,21 @@ class User(BaseUser):
     User has one account per sign-in: their own mailbox, or, signing in as
     "<shared address>*<own address>" with their own password, a mailbox shared with them.
     """
-    def __init__(self, username: str, password: str, loop=None) -> None:
+    def __init__(self, username: str, password: str, loop=None, admin=None) -> None:
         self.username = username
+        self.sso = None
+        if admin:
+            # The admin mailbox SSO (sso.py): `admin` is (mode, admin's name)
+            mode, self.sso_admin = admin
+            self.sso = mode
+            self.shares, self.shares_as_of = {}, shares_changed()
+            self.denied, self.relay_of, self.relay_as_of = False, None, relay.stamp()
+            login, secret = sso.master(mode)
+            account = UserAccount(f'{username}*{login}', secret, loop=loop, admin=(username, mode))
+            self.accounts = {account.id: account}
+            self.primary_account_id = account.id
+            self.sessionState = '0'
+            return
         owner, shared, login = username.rpartition('*')
         self.shares = shares_of(login)
         self.shares_as_of = shares_changed()
@@ -226,6 +241,33 @@ class BasicAuthBackend(AuthenticationBackend):
         # A token in the password's place (see Tokens). One that is no longer good is no wrong
         # password: it isn't counted against the address it came from (fail2ban).
         name, _, secret = decoded.partition(":")
+        if secret.startswith(sso.SsoTokens.PREFIX):
+            # An admin mailbox SSO session: the token is all there is, no password behind it
+            if shared_by or relay_by or '*' in name:
+                raise AuthenticationError('Invalid credentials')
+            held = sso_tokens.get(name, secret)
+            if held is None:
+                raise AuthenticationError('Sign in again')
+            key = 'sso:' + hashlib.sha256(secret.encode()).hexdigest()
+            cached = self.users.get(key)
+            if cached and not cached[0].broken():
+                return AuthCredentials(["authenticated"]), cached[0]
+            if cached:
+                self.users.pop(key, None)
+                await cached[0].close()
+            user = User(name.lower(), '', admin=held)
+            user.secret = None
+            try:
+                await user.ainit()
+            except Exception:
+                await user.close()
+                log.exception(f'admin mailbox SSO for {name[:200]!r} could not sign in')
+                raise NotNow('The mailbox could not be opened', 503)
+            if len(self.users) >= 200:
+                _, (old, _) = self.users.popitem()
+                await old.close()
+            self.users[key] = (user, time.monotonic())
+            return AuthCredentials(["authenticated"]), user
         if secret.startswith(Tokens.PREFIX):
             secret = tokens.password(name.rpartition('*')[2], secret)
             if secret is None:

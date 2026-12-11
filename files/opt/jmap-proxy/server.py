@@ -16,7 +16,8 @@ from jmap.api import api, CAPABILITIES, JSONResponse
 from jmap.account.imap.imap_utf7 import imap_utf7_decode
 import binascii
 
-from user import BasicAuthBackend, tokens
+from user import BasicAuthBackend, tokens, auth_log
+import sso
 import relay
 import pictures
 import calendar_store
@@ -194,7 +195,7 @@ async def folder_shares(request):
     def refused(text, status=400):
         return JSONResponse({'error': text}, status_code=status)
 
-    if '*' in request.user.username or request.scope.get('shared_by'):
+    if '*' in request.user.username or request.scope.get('shared_by') or getattr(request.user, 'sso', None):
         return refused("Only a mailbox's owner shares its folders", 403)
     account = request.user.accounts[request.user.primary_account_id]
     owner = request.user.username.lower()
@@ -307,6 +308,8 @@ async def calendar(request):
         return JSONResponse({'error': 'too large'}, status_code=413)
     try:
         body = await request.json()
+        if getattr(request.user, 'sso', None) == 'read' and isinstance(body, dict) and (body.get('put') or body.get('delete')):
+            return JSONResponse({'error': 'Opened read-only'}, status_code=403)
         out = await calendar_store.handle(request.user.username.lower(), body)
     except ValueError as e:
         return JSONResponse({'error': str(e) or 'not understood'}, status_code=400)
@@ -324,7 +327,8 @@ async def relay_accounts(request):
     (POST {"remove": its address}). Never a password in an answer."""
     if not request.user.is_authenticated:
         return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
-    if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by'):
+    if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by') \
+            or getattr(request.user, 'sso', None):
         return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
     owner, password = request.user.username.lower(), request.user.secret
     may = relay.allowed(owner)
@@ -367,7 +371,7 @@ async def login(request):
     mailbox, signed in to with its password or with a token that is still good."""
     if not request.user.is_authenticated:
         return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
-    if '*' in request.user.username or request.scope.get('shared_by'):
+    if '*' in request.user.username or request.scope.get('shared_by') or getattr(request.user, 'sso', None):
         return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
     return JSONResponse({'token': tokens.issue(request.user.username, request.user.secret)},
                         headers={'Cache-Control': 'no-store'})
@@ -383,7 +387,29 @@ async def logout(request):
     except (ValueError, UnicodeDecodeError, binascii.Error):
         sent = ''
     tokens.revoke(request.user.username.rpartition('*')[2], sent)
+    sso.sso_tokens.revoke(request.user.username, sent)
     return JSONResponse({'ok': True})
+
+
+async def sso_open(request):
+    """Admin mailbox SSO: a one-time ticket from Hestia (v-add-mail-account-sso) traded for a
+    session token for that mailbox (sso.py). The ticket is the sign-in: no Authorization."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    data = sso.redeem(body.get('ticket') if isinstance(body, dict) else None)
+    ip = request.client.host if request.client else '-'
+    if not data:
+        # (counted like a wrong password: fail2ban)
+        auth_log.warning(f"JMAP login failed: rip={ip} user='admin SSO ticket'")
+        return JSONResponse({'error': 'This link was already used or has expired. Open the mailbox again from the panel.'},
+                            status_code=403, headers={'Cache-Control': 'no-store'})
+    address, mode, admin = data['address'].lower(), data['mode'], str(data.get('admin') or 'admin')
+    token = sso.sso_tokens.issue(address, mode, admin)
+    auth_log.info(f'JMAP admin SSO opened: rip={ip} admin={admin!r} mailbox={address!r} mode={mode}')
+    return JSONResponse({'email': address, 'token': token, 'mode': mode, 'admin': admin,
+                         'idle': sso.SsoTokens.IDLE}, headers={'Cache-Control': 'no-store'})
 
 
 routes = [
@@ -391,6 +417,7 @@ routes = [
     Route('/login', login, methods=["POST"]),
     Route('/relay', relay_accounts, methods=["GET", "POST"]),
     Route('/logout', logout, methods=["POST"]),
+    Route('/sso', sso_open, methods=["POST"]),
     Route('/directory', directory),
     Route('/calendar', calendar, methods=["POST"]),
     Route('/dav', dav.dav, methods=dav.METHODS),

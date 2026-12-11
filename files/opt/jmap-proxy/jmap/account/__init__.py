@@ -19,10 +19,13 @@ class UserAccount(ImapAccount, FileBlobMixin, SmtpAccountMixin, PersonalAccount)
                  smtp_host='127.0.0.1', smtp_port=587,
                  loop=None,
                  shared=None, send_as=(),
+                 admin=None,
                  ):
         """`shared` is (address, 'read', 'manage' or 'none', may send, {folder: 'read' or 'manage'})
         to open another account's mailbox, or the folders of it that were given by themselves,
-        with this sign-in; `send_as` are the other addresses this account may send from."""
+        with this sign-in; `send_as` are the other addresses this account may send from.
+        `admin` is (address, 'read' or 'full'): the admin mailbox SSO (sso.py) opening another
+        account's own mailbox, signed in to Dovecot with a master login as `username`."""
         ImapAccount.__init__(self, username, password, imap_host, imap_port, loop)
         email = username
         if shared:
@@ -39,9 +42,16 @@ class UserAccount(ImapAccount, FileBlobMixin, SmtpAccountMixin, PersonalAccount)
                 # are filed in (made by Hestia's v-rebuild-mail-account-shares, with the rights)
                 self.sent_folder = 'Sent by ' + username.split('@')[0].replace('.', '_')
             email = owner
+        if admin:
+            # (admin mailbox SSO) the mailbox is the owner's own; read-only unless opened in full
+            owner, mode = admin
+            self.id = 'a' + hashlib.sha256(f'admin*{owner}'.lower().encode()).hexdigest()[:24]
+            self.name = owner
+            self.rights = 'read' if mode == 'read' else None
+            email = owner
         FileBlobMixin.__init__(self, storage_path)
         SmtpAccountMixin.__init__(self, username, password, smtp_host, smtp_port, email=email)
-        if shared and not may_send:
+        if (shared and not may_send) or (admin and admin[1] == 'read'):
             self.capabilities.pop('urn:ietf:params:jmap:submission', None)
             self.identities = {}
         for address in send_as:

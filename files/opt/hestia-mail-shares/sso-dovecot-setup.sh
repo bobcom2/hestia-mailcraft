@@ -18,6 +18,8 @@ GLOBAL_ACL=/etc/dovecot/global-acl
 CONF=/etc/dovecot/conf.d/99-zz-hestia-sso.conf
 
 install -d -m 750 -o root -g jmapproxy /etc/jmap-proxy
+# The one-time tickets v-add-mail-account-sso leaves for the proxy
+install -d -m 700 -o jmapproxy -g jmapproxy /var/lib/jmap-proxy/sso-tickets
 
 if [ ! -s "$SECRETS" ]; then
 	umask 077
