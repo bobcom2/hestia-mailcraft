@@ -1,19 +1,26 @@
-"""Updates of the control panel itself (v-change-sys-kit-update): HestiaCP, and this kit.
+"""Updates of the control panel itself (v-change-sys-patches kit-...): HestiaCP, and this kit.
 
 Two sources are read, never written to:
 - the main HestiaCP project: its latest release against the version installed (HestiaCP itself
   comes from its apt repository; the server's package list puts it in);
 - the fork the kit is published from (REPO, BRANCH, the kit at PATH in it): its newest commit
-  against what runs here, file by file. When the kit's HestiaCP fork is set too (FORK, FORK_BRANCH),
-  how far it is behind the main HestiaCP.
+  against what runs here, file by file. When REPO is the HestiaCP fork itself, its own HestiaCP
+  files come with it: every file under bin/, func/ and web/ that differs from the HestiaCP package
+  installed (dpkg's checksums), except the pages the kit's steps edit (the kit puts those right).
+  FORK and FORK_BRANCH: how far that fork is behind the main HestiaCP.
 
-A newer kit commit is shown and announced; it goes in only when someone asks (install()): the
-commit must be on the branch, the kit is saved first, the new one is put in place and reapply.py
-run, and when its check doesn't end well the saved kit goes back. Files changed here and not in
-the fork are not replaced unless that is asked for too.
+A newer commit is shown and announced; it goes in only when someone asks (install()): the
+commit must be on the branch, what it replaces is saved first, the new files are put in place
+and reapply.py run, and when its check doesn't end well everything saved goes back. Files
+changed here and not in the fork are not replaced unless that is asked for too.
+
+The fork's HestiaCP files go in only while the fork is on the HestiaCP version installed. After
+a package run puts the package's copy back (an apt update), restore_core() puts the fork's
+back, unless HestiaCP's version changed: then they wait for a fork commit on that version.
 
 The repositories are set on the server (conf/kit-update.conf), not in the code.
 """
+import ast
 import hashlib
 import io
 import json
@@ -31,17 +38,27 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hcp_security as sec  # noqa: E402
 
 KIT = '/opt/hestia-mail-shares'
+HESTIA = '/usr/local/hestia'
 CONF = os.path.join(sec.HESTIA, 'conf', 'kit-update.conf')
 STATE = '/var/lib/hestia-patch'
 CACHE = os.path.join(STATE, 'kit.json')
 STAMP = os.path.join(STATE, 'kit-installed.json')
 SAVED = os.path.join(STATE, 'kit-saved')
+CORE_HOME = os.path.join(STATE, 'core')
 LOCK = os.path.join(STATE, 'kit.lock')
+PKG_SUMS = '/var/lib/dpkg/info/hestia.md5sums'
 UPSTREAM = 'hestiacp/hestiacp'
 CHECK_EVERY = 6 * 3600
 KEEP_SAVED = 3
 SKIP = re.compile(r'(^|/)(__pycache__|\.git)(/|$)|\.pyc$')
+CORE_TOP = ('bin/', 'func/', 'web/')
+CORE_SKIP = re.compile(r'^web/inc/vendor/|(^|/)(__pycache__|\.git)(/|$)|\.pyc$')
 AGENT = 'hestia-kit-update'
+# in the fork's kit folder but not in the kit here: the Android app's source, and system files
+KIT_LEAVE = re.compile(r'^android-app/')
+SYSTEM_FILES = {'99hestia-mail-shares': '/etc/apt/apt.conf.d/99hestia-mail-shares',
+                'hestia-mail-shares.service': '/etc/systemd/system/hestia-mail-shares.service',
+                'hestia-mail-shares.timer': '/etc/systemd/system/hestia-mail-shares.timer'}
 
 
 class Fail(sec.Fail):
@@ -70,7 +87,8 @@ def set_source(repo, branch='main', path='', fork='', fork_branch='main'):
                                                      ('FORK', fork), ('FORK_BRANCH', fork_branch if fork else ''))))
     os.chmod(CONF + '.new', 0o600)
     os.replace(CONF + '.new', CONF)
-    _save(CACHE, {})
+    old = _load(CACHE)
+    _save(CACHE, {'RUNS': old.get('RUNS', [])})
     return check(force=True)
 
 
@@ -108,6 +126,19 @@ def _digest(data):
     return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
 
 
+def _md5(data):
+    # dpkg's checksums are of the file as it is
+    return hashlib.md5(data).hexdigest()
+
+
+def _md5_file(path):
+    try:
+        with open(path, 'rb') as f:
+            return _md5(f.read())
+    except OSError:
+        return None
+
+
 def manifest_here():
     out = {}
     for root, dirs, files in os.walk(KIT):
@@ -123,9 +154,10 @@ def manifest_here():
 
 
 def _tree(repo, sha, path):
-    """The kit's files at commit SHA: {relative path: (digest, mode, bytes)}."""
-    blob = _get('https://codeload.github.com/%s/tar.gz/%s' % (repo, sha), raw=True, timeout=120)
-    out = {}
+    """The commit's files: (kit {relative path: (digest, mode, bytes)}, HestiaCP files under bin/,
+    func/ and web/ {path: (md5, mode, bytes)}, the HestiaCP version the commit is on)."""
+    blob = _get('https://codeload.github.com/%s/tar.gz/%s' % (repo, sha), raw=True, timeout=180)
+    kit, core, version = {}, {}, ''
     with tarfile.open(fileobj=io.BytesIO(blob), mode='r:gz') as t:
         for m in t.getmembers():
             if not m.isfile():
@@ -134,17 +166,29 @@ def _tree(repo, sha, path):
             if len(parts) < 2:
                 continue
             rel = parts[1]
-            if path:
-                if not rel.startswith(path + '/'):
-                    continue
-                rel = rel[len(path) + 1:]
-            if not rel or SKIP.search(rel) or '..' in rel.split('/') or rel.startswith('/'):
+            if not rel or '..' in rel.split('/') or rel.startswith('/'):
                 continue
-            data = t.extractfile(m).read()
-            out[rel] = (_digest(data), m.mode, data)
-    if 'reapply.py' not in out:
+            if rel == 'src/deb/hestia/control':
+                found = re.search(rb'^Version:\s*(\S+)', t.extractfile(m).read(), re.M)
+                version = found.group(1).decode() if found else ''
+                continue
+            if path and rel.startswith(path + '/'):
+                sub = rel[len(path) + 1:]
+                if sub in SYSTEM_FILES:
+                    data = t.extractfile(m).read()
+                    core[SYSTEM_FILES[sub]] = (_md5(data), m.mode & ~0o111, data)
+                elif sub and not SKIP.search(sub) and not KIT_LEAVE.search(sub):
+                    data = t.extractfile(m).read()
+                    kit[sub] = (_digest(data), m.mode, data)
+            elif path and rel.startswith(CORE_TOP) and not CORE_SKIP.search(rel):
+                data = t.extractfile(m).read()
+                core[rel] = (_md5(data), m.mode, data)
+            elif not path and not SKIP.search(rel) and not KIT_LEAVE.search(rel):
+                data = t.extractfile(m).read()
+                kit[rel] = (_digest(data), m.mode, data)
+    if 'reapply.py' not in kit:
         raise Fail(sec.E_INVALID, 'commit %s has no kit at %s (reapply.py is missing)' % (sha[:12], path or 'its top'))
-    return out
+    return kit, core, version
 
 
 def _compare(here, there):
@@ -154,7 +198,7 @@ def _compare(here, there):
 
 
 def local_changes():
-    """Files changed here since the kit was last put in from the fork (None: it never was)."""
+    """Files of the kit changed here since it was last put in from the fork (None: it never was)."""
     st = _load(STAMP)
     if not st.get('MANIFEST'):
         return None
@@ -162,12 +206,152 @@ def local_changes():
     return d['CHANGED'] + d['ONLY_HERE'] + d['ONLY_THERE']
 
 
-# ------------------------------------------------------------------ looking
+# ------------------------------------------------------------------ HestiaCP's own files
+
+def _official():
+    """{path under /usr/local/hestia: md5} of the HestiaCP package installed."""
+    out = {}
+    try:
+        with open(PKG_SUMS, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                h, _, p = line.strip().partition('  ')
+                if p.startswith('usr/local/hestia/'):
+                    out[p[len('usr/local/hestia/'):]] = h
+    except OSError:
+        pass
+    return out
+
+
+def _kit_targets(kit_dir=KIT):
+    """The HestiaCP files the kit's steps edit (reapply.py's STEPS): the kit keeps those."""
+    try:
+        with open(os.path.join(kit_dir, 'reapply.py'), encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+    except (OSError, SyntaxError):
+        return set()
+    out = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, 'id', '') == 'STEPS' for t in node.targets):
+            for elt in getattr(node.value, 'elts', []):
+                if isinstance(elt, ast.Tuple) and len(elt.elts) > 1 and isinstance(elt.elts[1], ast.Constant):
+                    out.add(elt.elts[1].value)
+    return out
+
 
 def _hestia_installed():
     code, out, _ = sec._run(['dpkg-query', '-W', '-f=${Version}', 'hestia'], 20)
     return out.strip().split('-')[0] if code == 0 else ''
 
+
+def _core_own(core, official, targets):
+    """The fork's own HestiaCP files: those that differ from the package, the kit's pages aside."""
+    return {p: v for p, v in core.items() if v[0] != official.get(p) and p not in targets}
+
+
+def core_state(fork_md5, fork_version):
+    """How the server's copies stand against the fork's own HestiaCP files {path: md5}."""
+    official = _official()
+    st = _load(STAMP)
+    mine = st.get('CORE') or {}
+    installed = _hestia_installed()
+    out = {'COUNT': len(fork_md5), 'FORK_VERSION': fork_version, 'INSTALLED': installed,
+           'HELD': '' if not fork_md5 or fork_version == installed else
+           'your fork is on HestiaCP %s and this server on %s: its HestiaCP files wait for a fork commit on %s'
+           % (fork_version or '?', installed or '?', installed or '?')}
+    differ, local = [], []
+    for p, h in sorted(fork_md5.items()):
+        cur = _md5_file(_where(p))
+        if cur == h:
+            continue
+        differ.append(p)
+        # changed here: neither the fork's, nor the package's, nor what was put in last
+        if cur is not None and cur not in (official.get(p), mine.get(p)):
+            local.append(p)
+    out['DIFF'] = differ[:80]
+    out['DIFF_COUNT'] = len(differ)
+    out['LOCAL'] = local[:80]
+    return out
+
+
+def _check_syntax(rel, data, work):
+    """A PHP, shell or Python file that would not run is refused before anything is replaced."""
+    tmp = os.path.join(work, 'syntax', rel.replace('/', '_'))
+    os.makedirs(os.path.dirname(tmp), exist_ok=True)
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    head = data[:80]
+    if rel.endswith('.php'):
+        cmd = ['php', '-l', tmp]
+    elif rel.endswith('.sh') or head.startswith(b'#!/bin/bash') or head.startswith(b'#!/bin/sh') or head.startswith(b'#!/usr/bin/env bash'):
+        cmd = ['bash', '-n', tmp]
+    elif rel.endswith('.py') or head.startswith(b'#!/usr/bin/python') or head.startswith(b'#!/usr/bin/env python'):
+        cmd = [sys.executable, '-c', 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")', tmp]
+    else:
+        return
+    code, out, err = sec._run(cmd, 60)
+    if code:
+        raise Fail(sec.E_INVALID, '%s would not run: %s' % (rel, (err or out).strip()[-200:]))
+
+
+def _where(rel):
+    return rel if rel.startswith('/') else os.path.join(HESTIA, rel)
+
+
+def _put(path, data, mode):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.kitnew', 'wb') as f:
+        f.write(data)
+    os.chmod(path + '.kitnew', mode)
+    os.replace(path + '.kitnew', path)
+
+
+def restore_core(status=False):
+    """After a package run put the package's copies back: the fork's own HestiaCP files again,
+    while HestiaCP's version is the one they were put in for. Returns (put back, waiting)."""
+    st = _load(STAMP)
+    mine = st.get('CORE') or {}
+    if not mine:
+        return [], []
+    official = _official()
+    same_version = _hestia_installed() == st.get('HESTIA')
+    back, wait = [], []
+    for p, h in sorted(mine.items()):
+        full = _where(p)
+        cur = _md5_file(full)
+        if cur == h:
+            continue
+        # only what the package wrote (or took away): a change made here by hand stays
+        if cur is not None and cur != official.get(p):
+            continue
+        if not same_version:
+            wait.append(p)
+            continue
+        src = os.path.join(CORE_HOME, p.lstrip('/'))
+        if status or not os.path.isfile(src):
+            back.append(p)
+            continue
+        with open(src, 'rb') as f:
+            data = f.read()
+        _put(full, data, os.stat(src).st_mode & 0o777)
+        back.append(p)
+    if not status and (back or wait) and (back, wait) != (st.get('LAST_BACK'), st.get('LAST_WAIT')):
+        st['LAST_BACK'], st['LAST_WAIT'] = back, wait
+        _save(STAMP, st)
+        try:
+            import hcp_patch as patch
+            if back:
+                patch._log('a package run replaced %d of the fork\'s HestiaCP files: put back (%s)' % (len(back), ', '.join(back[:8])))
+            if wait:
+                patch._notify('HestiaCP was updated: your fork\'s files wait',
+                              '<p>HestiaCP is now %s. %d files of your fork (%s) were put back to the package\'s copies; '
+                              'they go in again with a fork commit on %s (Devices, Updates, Control panel).</p>'
+                              % (_hestia_installed(), len(wait), ', '.join(wait[:8]), _hestia_installed()))
+        except Exception:
+            pass
+    return back, wait
+
+
+# ------------------------------------------------------------------ looking
 
 def check(force=False):
     """What the sources hold now (every CHECK_EVERY, or at once with FORCE); news is announced."""
@@ -175,7 +359,8 @@ def check(force=False):
     old = _load(CACHE)
     if not force and time.time() - old.get('AT', 0) < CHECK_EVERY:
         return old
-    out = {'AT': int(time.time()), 'ERRORS': [], 'RUNS': old.get('RUNS', []), 'SOURCE': {k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}}
+    out = {'AT': int(time.time()), 'ERRORS': [], 'RUNS': old.get('RUNS', []),
+           'SOURCE': {k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}}
     # the main HestiaCP
     out['HESTIA'] = {'INSTALLED': _hestia_installed()}
     try:
@@ -184,7 +369,7 @@ def check(force=False):
                              URL=r.get('html_url') or '')
     except Exception as e:
         out['ERRORS'].append('HestiaCP releases: %s' % str(e)[:120])
-    # the kit's HestiaCP fork against the main HestiaCP
+    # the HestiaCP fork against the main HestiaCP
     if c.get('FORK'):
         try:
             owner = c['FORK'].split('/')[0]
@@ -194,7 +379,7 @@ def check(force=False):
                                             for x in _api('repos/%s/commits?sha=main&per_page=8' % UPSTREAM)][:8] if r.get('behind_by') else []}
         except Exception as e:
             out['ERRORS'].append('the fork of HestiaCP: %s' % str(e)[:120])
-    # the kit
+    # the kit, and the fork's own HestiaCP files
     if c.get('REPO'):
         try:
             r = _api('repos/%s/commits/%s' % (c['REPO'], c['BRANCH']))
@@ -203,21 +388,28 @@ def check(force=False):
             st = _load(STAMP)
             kit['INSTALLED'] = st.get('COMMIT', '')
             kit['INSTALLED_AT'] = st.get('AT', 0)
-            if old.get('KIT', {}).get('LATEST') == sha and old['KIT'].get('DIFF') is not None and not force:
-                there = None
-                kit['DIFF'] = old['KIT']['DIFF']
+            okit = old.get('KIT', {})
+            if not force and okit.get('LATEST') == sha and okit.get('FILES') and 'CORE_FILES' in okit:
+                files, core_md5, version = okit['FILES'], okit['CORE_FILES'], okit.get('CORE_VERSION', '')
             else:
-                there = _tree(c['REPO'], sha, c['PATH'])
-                d = _compare(manifest_here(), {p: v[0] for p, v in there.items()})
-                kit['DIFF'] = {k: v[:60] for k, v in d.items()}
-                kit['DIFF']['COUNT'] = sum(len(v) for v in d.values())
-            kit['SAME'] = 'yes' if kit['DIFF']['COUNT'] == 0 else 'no'
+                there, core, version = _tree(c['REPO'], sha, c['PATH'])
+                files = {p: v[0] for p, v in there.items()}
+                core_md5 = {p: v[0] for p, v in _core_own(core, _official(), _kit_targets()).items()}
+            kit['FILES'], kit['CORE_FILES'], kit['CORE_VERSION'] = files, core_md5, version
+            d = _compare(manifest_here(), files)
+            kit['DIFF'] = {k: v[:60] for k, v in d.items()}
+            kit['DIFF']['COUNT'] = sum(len(v) for v in d.values())
+            kit['CORE'] = core_state(core_md5, version)
+            kit['SAME'] = 'yes' if kit['DIFF']['COUNT'] == 0 and (kit['CORE']['DIFF_COUNT'] == 0 or kit['CORE']['HELD']) else 'no'
             news = []
             if kit['INSTALLED'] and kit['INSTALLED'] != sha:
-                cmp = _api('repos/%s/compare/%s...%s' % (c['REPO'], kit['INSTALLED'], sha))
-                news = [{'SHA': x['sha'][:12], 'TEXT': x['commit']['message'].splitlines()[0][:160],
-                         'DATE': x['commit']['committer']['date']} for x in cmp.get('commits', [])][-20:][::-1]
-                kit['NEW'] = cmp.get('ahead_by', len(news))
+                try:
+                    cmp = _api('repos/%s/compare/%s...%s' % (c['REPO'], kit['INSTALLED'], sha))
+                    news = [{'SHA': x['sha'][:12], 'TEXT': x['commit']['message'].splitlines()[0][:160],
+                             'DATE': x['commit']['committer']['date']} for x in cmp.get('commits', [])][-20:][::-1]
+                    kit['NEW'] = cmp.get('ahead_by', len(news))
+                except Exception:
+                    pass  # what is here came from another repository
             kit['NEWS'] = news
             local = local_changes()
             kit['LOCAL'] = local[:60] if local is not None else None
@@ -240,11 +432,11 @@ def _announce(old, new):
     if h.get('LATEST') and h.get('INSTALLED') and h['LATEST'] != h['INSTALLED'] and h['LATEST'] != o.get('LATEST'):
         patch._notify('HestiaCP %s is out' % h['LATEST'],
                       '<p>This server has %s. HestiaCP comes from its apt repository: the update shows under Devices, Updates, '
-                      'once the repository has it. Check that the kit still applies after it (reapply.py runs by itself).</p>'
-                      % h['INSTALLED'])
+                      'once the repository has it. The kit is put back by itself after it; your fork\'s HestiaCP files wait '
+                      'for a fork commit on the new version.</p>' % h['INSTALLED'])
     k, ok_ = new.get('KIT', {}), old.get('KIT', {})
     if k.get('LATEST') and k['LATEST'] != ok_.get('LATEST') and ok_.get('LATEST') and k.get('SAME') != 'yes':
-        patch._notify('A newer kit is in the fork',
+        patch._notify('A newer version of your fork is out',
                       '<p>%s: %s. Look under Devices, Updates, Control panel, where it can be put in.</p>'
                       % (k['LATEST'][:12], (k.get('TEXT') or '').replace('<', '&lt;')))
 
@@ -255,7 +447,7 @@ def precheck(sha, replace_local=False):
     """Refuses at once what install() would refuse, so the dashboard can say why before it starts."""
     c = conf()
     if not c.get('REPO'):
-        raise Fail(sec.E_NOTEXIST, 'no fork is set for the kit (v-change-sys-kit-update source)')
+        raise Fail(sec.E_NOTEXIST, 'no fork is set (v-change-sys-patches kit-source)')
     if not re.fullmatch(r'[0-9a-f]{40}', sha or ''):
         raise Fail(sec.E_INVALID, 'a whole commit id (40 characters)')
     # only a commit on the branch: GitHub serves any commit of any fork under every repository's name
@@ -265,19 +457,23 @@ def precheck(sha, replace_local=False):
         cmp = {}
     if cmp.get('status') not in ('ahead', 'identical'):
         raise Fail(sec.E_INVALID, 'commit %s is not on %s of %s' % (sha[:12], c['BRANCH'], c['REPO']))
-    local = local_changes()
     if not replace_local:
+        tick = 'tick "replace what is different here" to put the fork\'s in their place'
+        local = local_changes()
         if local is None:
             d = check().get('KIT', {}).get('DIFF', {})
             if d.get('COUNT'):
-                raise Fail(sec.E_INVALID, 'the kit here was not put in from the fork and differs from it in %d files: '
-                                          'tick "replace what is different here" to put the fork\'s in their place' % d['COUNT'])
+                raise Fail(sec.E_INVALID, 'the kit here was not put in from the fork and differs from it in %d files: %s'
+                           % (d['COUNT'], tick))
         elif local:
-            raise Fail(sec.E_INVALID, '%d files of the kit were changed here since it came from the fork (%s): '
-                                      'tick "replace what is different here" to put the fork\'s in their place'
-                       % (len(local), ', '.join(local[:5]) + (' …' if len(local) > 5 else '')))
+            raise Fail(sec.E_INVALID, '%d files of the kit were changed here since it came from the fork (%s): %s'
+                       % (len(local), ', '.join(local[:5]) + (' …' if len(local) > 5 else ''), tick))
+        core_local = check().get('KIT', {}).get('CORE', {}).get('LOCAL') or []
+        if core_local:
+            raise Fail(sec.E_INVALID, '%d HestiaCP files were changed here and differ from the fork (%s): %s'
+                       % (len(core_local), ', '.join(core_local[:5]) + (' …' if len(core_local) > 5 else ''), tick))
     if running():
-        raise Fail(sec.E_INVALID, 'a kit update is running already')
+        raise Fail(sec.E_INVALID, 'an update from the fork is running already')
     return c
 
 
@@ -299,12 +495,12 @@ def start(sha, replace_local=False, actor=''):
     subprocess.Popen([me, 'kit-install-run', sha, 'replace' if replace_local else 'keep', actor or 'unknown'],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
-    return 'the kit of %s is going in; this page shows when it is over' % sha[:12]
+    return 'commit %s is going in; this page shows when it is over' % sha[:12]
 
 
 def install(sha, replace_local=False, actor=''):
-    """The kit at commit SHA of the fork's branch put in place, with reapply.py; the kit before
-    comes back when that fails. Returns what happened."""
+    """The kit and the fork's own HestiaCP files at commit SHA put in place, with reapply.py;
+    what was here before comes back when that fails. Returns what happened."""
     import fcntl
     c = precheck(sha, replace_local)
     os.makedirs(STATE, mode=0o700, exist_ok=True)
@@ -312,10 +508,19 @@ def install(sha, replace_local=False, actor=''):
         try:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise Fail(sec.E_INVALID, 'a kit update is running already')
-        there = _tree(c['REPO'], sha, c['PATH'])
+            raise Fail(sec.E_INVALID, 'an update from the fork is running already')
+        there, core, version = _tree(c['REPO'], sha, c['PATH'])
+        installed = _hestia_installed()
         work = tempfile.mkdtemp(prefix='kit-', dir=STATE)
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        os.makedirs(SAVED, mode=0o700, exist_ok=True)
+        saved = os.path.join(SAVED, stamp)
+        core_saved = saved + '.hestia'
+        put, made = [], []
+        done = False
+        reload_units = False
         try:
+            # the new kit, ready beside the one in use
             new = os.path.join(work, 'kit')
             for rel, (_, mode, data) in there.items():
                 full = os.path.join(new, rel)
@@ -328,30 +533,87 @@ def install(sha, replace_local=False, actor=''):
                     code, _, err = sec._run([sys.executable, '-m', 'py_compile', os.path.join(new, rel)], 60)
                     if code:
                         raise Fail(sec.E_INVALID, 'commit %s: %s does not compile: %s' % (sha[:12], rel, err.strip()[-200:]))
-            shutil.rmtree(os.path.join(new, '__pycache__'), ignore_errors=True)
             for root, dirs, _ in os.walk(new):
                 for d in [d for d in dirs if d == '__pycache__']:
                     shutil.rmtree(os.path.join(root, d), ignore_errors=True)
-            stamp = time.strftime('%Y%m%d-%H%M%S')
-            os.makedirs(SAVED, mode=0o700, exist_ok=True)
-            saved = os.path.join(SAVED, stamp)
+            # the fork's own HestiaCP files, while it is on the version installed
+            own = _core_own(core, _official(), _kit_targets(new)) if core and version == installed else {}
+            for rel, (_, _, data) in own.items():
+                _check_syntax(rel, data, work)
+            for rel, (h, mode, data) in sorted(own.items()):
+                full = _where(rel)
+                if _md5_file(full) == h:
+                    continue
+                if os.path.exists(full):
+                    keep = os.path.join(core_saved, rel.lstrip('/'))
+                    os.makedirs(os.path.dirname(keep), exist_ok=True)
+                    shutil.copy2(full, keep)
+                    use = os.stat(full).st_mode & 0o777
+                    put.append(rel)
+                else:
+                    use = 0o755 if (mode & 0o111 or rel.startswith('bin/')) else 0o644
+                    made.append(rel)
+                if rel.endswith(('.service', '.timer')):
+                    reload_units = True
+                _put(full, data, use)
+            if reload_units:
+                sec._run(['systemctl', 'daemon-reload'], 60)
             os.rename(KIT, saved)
             os.rename(new, KIT)
             ok, said = _reapply()
             if not ok:
                 os.rename(KIT, os.path.join(work, 'failed'))
                 os.rename(saved, KIT)
+                _core_back(core_saved, put, made)
                 _reapply()
                 _log_run(sha, 'failed', actor, said)
-                raise Fail(sec.E_INVALID, 'the kit of %s did not apply (%s): the kit before is back' % (sha[:12], said))
-            _save(STAMP, {'COMMIT': sha, 'AT': int(time.time()), 'BY': actor, 'MANIFEST': manifest_here(), 'SAVED': saved})
-            for old in sorted(os.listdir(SAVED))[:-KEEP_SAVED]:
+                raise Fail(sec.E_INVALID, 'commit %s did not apply (%s): what was here before is back' % (sha[:12], said))
+            done = True
+            # the fork's HestiaCP files as put in, to put back after a package run
+            shutil.rmtree(CORE_HOME, ignore_errors=True)
+            for rel in own:
+                src = _where(rel)
+                dst = os.path.join(CORE_HOME, rel.lstrip('/'))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+            _save(STAMP, {'COMMIT': sha, 'REPO': c['REPO'], 'AT': int(time.time()), 'BY': actor, 'MANIFEST': manifest_here(),
+                          'SAVED': saved, 'HESTIA': installed, 'CORE': {p: _md5_file(_where(p)) for p in own},
+                          'CORE_PUT': put, 'CORE_MADE': made})
+            for old in sorted({n.split('.')[0] for n in os.listdir(SAVED)})[:-KEEP_SAVED]:
                 shutil.rmtree(os.path.join(SAVED, old), ignore_errors=True)
+                shutil.rmtree(os.path.join(SAVED, old + '.hestia'), ignore_errors=True)
+        except Exception:
+            # stopped part way (not a failed check, which put everything back already)
+            if not done:
+                if os.path.isdir(saved):
+                    if os.path.isdir(KIT):
+                        os.rename(KIT, os.path.join(work, 'stopped'))
+                    os.rename(saved, KIT)
+                if put or made:
+                    _core_back(core_saved, put, made)
+                    _reapply()
+            raise
         finally:
             shutil.rmtree(work, ignore_errors=True)
+    said = 'checked; %d HestiaCP files from the fork (%d replaced, %d new)' % (len(own), len(put), len(made)) if own else said
     _log_run(sha, 'done', actor, said)
     check(force=True)
-    return 'The kit of %s is in place (the one before is kept in %s).' % (sha[:12], saved)
+    return 'Commit %s is in place (what was here before is kept in %s).' % (sha[:12], saved)
+
+
+def _core_back(core_saved, put, made):
+    for rel in put:
+        src = os.path.join(core_saved, rel.lstrip('/'))
+        if os.path.isfile(src):
+            _put(_where(rel), open(src, 'rb').read(), os.stat(src).st_mode & 0o777)
+    for rel in made:
+        try:
+            os.unlink(_where(rel))
+        except OSError:
+            pass
+    if any(r.endswith(('.service', '.timer')) for r in put + made):
+        sec._run(['systemctl', 'daemon-reload'], 60)
+    del put[:], made[:]
 
 
 def _reapply():
@@ -372,6 +634,12 @@ def _log_run(sha, result, actor, said):
 
 def overview():
     s = _load(CACHE)
+    k = s.get('KIT')
+    if k:
+        k = dict(k)
+        k.pop('FILES', None)
+        k['CORE_FILES'] = sorted(k.get('CORE_FILES') or {})[:200]
+        s['KIT'] = k
     s['CONFIGURED'] = 'yes' if conf().get('REPO') else 'no'
     s['RUNNING'] = 'yes' if running() else 'no'
     return s

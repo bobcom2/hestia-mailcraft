@@ -863,6 +863,24 @@ def crowdsec_own():
         subprocess.run([cmd, 'quiet'], capture_output=True, text=True, timeout=180)
 
 
+def fork_core():
+    """Your fork's own HestiaCP files (put in from the fork, lib/hcp_kitupdate.py) back after a
+    package run put the package's copies in their place."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+    try:
+        import hcp_kitupdate as kit
+    except ImportError:
+        return
+    back, wait = kit.restore_core(status=STATUS)
+    if STATUS:
+        for p in back:
+            say('MISSING  the fork\'s copy of %s (a package run replaced it)' % p)
+    elif back:
+        say('put back %d of the fork\'s HestiaCP files a package run replaced' % len(back))
+    if wait:
+        once('fork-core-wait' + ','.join(wait), '%d of the fork\'s HestiaCP files wait for a fork commit on the HestiaCP version installed' % len(wait))
+
+
 def patch_manager():
     """The update manager's 5-minute work (v-update-sys-patches): services started again after
     package runs, the nightly server run, app updates by ring."""
@@ -1457,7 +1475,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
