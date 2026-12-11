@@ -1,0 +1,397 @@
+#!/usr/bin/python3
+# info: follow a new public IP address from the internet provider
+# options: [NEW_IP] [--dry-run] [quiet]
+#
+# example: v-update-sys-public-ip
+# example: v-update-sys-public-ip --dry-run 203.0.113.7
+#
+# This function runs every 5 minutes (the crontab of hestiaweb, put there by reapply.py). It asks
+# two services for the public IPv4 address the internet sees (Cloudflare's trace and ipify) and
+# acts only when both give the same global address. When that differs from the address recorded
+# last time (at first, Hestia's NAT address), every exact occurrence of the old address is replaced
+# by the new one in:
+#   - Hestia's IP records (NAT='...' in data/ips/)
+#   - each user's web.conf, dns.conf and DNS zones (data/users/*/dns/*.conf; serials go up)
+#   - Hestia's firewall rules (data/firewall/*.conf)
+#   - vsftpd's passive address (/etc/vsftpd.conf)
+# "Exact" means the whole address: 147.205.187.90 or 47.205.187.901 is not 47.205.187.90, and
+# no other address (local, gateway, other servers) is ever touched. Then the web, DNS, firewall
+# and FTP configuration is rebuilt with Hestia's own commands, the Cloudflare copy of the zones
+# and the CrowdSec allowlist are brought up to date, and the administrator is emailed.
+# Each change goes to /var/log/ip-change.log, and the files as they were to
+# /var/lib/hestia-public-ip/backup-<time>/.
+#
+# NEW_IP: use this address instead of asking the two services (for when they cannot be reached).
+# --dry-run: say what would change, and change nothing.
+import datetime
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HESTIA = '/usr/local/hestia'
+BIN = os.path.join(HESTIA, 'bin')
+STATE_DIR = '/var/lib/hestia-public-ip'
+STATE = os.path.join(STATE_DIR, 'state.json')
+LOG = '/var/log/ip-change.log'
+LOCK = '/run/lock/hestia-public-ip.lock'
+MAILER = '/opt/hestia-mail-shares/alert-mail.php'
+VSFTPD = '/etc/vsftpd.conf'
+E_ARGS, E_INVALID, E_FORBIDEN, E_CONNECT = 1, 2, 8, 10
+
+ARGS = sys.argv[1:]
+DRY = '--dry-run' in ARGS
+QUIET = 'quiet' in ARGS
+POS = [a for a in ARGS if a not in ('--dry-run', 'quiet')]
+
+
+def say(text):
+    if not QUIET or DRY:
+        print(text)
+
+
+def log(text):
+    line = '%s %s' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), text)
+    say(text)
+    if DRY:
+        return
+    try:
+        with open(LOG, 'a') as f:
+            f.write(line + '\n')
+        os.chmod(LOG, 0o640)
+    except OSError:
+        pass
+
+
+def run(args, timeout=300, stdin=None):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, input=stdin)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, '', str(e)
+
+
+def ipv4(text, public=True):
+    text = (text or '').strip()
+    if not re.fullmatch(r'\d{1,3}(\.\d{1,3}){3}', text):
+        return ''
+    try:
+        a = ipaddress.IPv4Address(text)
+    except ValueError:
+        return ''
+    if public and not a.is_global:
+        return ''
+    return str(a)
+
+
+# ------------------------------------------------------------------ the address now
+
+def ask_cloudflare():
+    code, out, _ = run(['curl', '-4', '-s', '--max-time', '10', 'https://1.1.1.1/cdn-cgi/trace'], 15)
+    if code == 0:
+        for line in out.splitlines():
+            if line.startswith('ip='):
+                return ipv4(line[3:])
+    return ''
+
+
+def ask_ipify():
+    code, out, _ = run(['curl', '-4', '-s', '--max-time', '10', 'https://api.ipify.org'], 15)
+    return ipv4(out) if code == 0 else ''
+
+
+def public_now():
+    """The public address when both services agree on it; otherwise '' and why."""
+    a, b = ask_cloudflare(), ask_ipify()
+    if a and a == b:
+        return a, ''
+    if not a and not b:
+        return '', 'neither service answered'
+    if not a or not b:
+        return '', 'only one service answered (%s)' % (a or b)
+    return '', 'the services disagree (%s, %s)' % (a, b)
+
+
+def hestia_nat():
+    """The NAT addresses Hestia has, global ones only."""
+    found = []
+    folder = os.path.join(HESTIA, 'data', 'ips')
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        try:
+            text = open(os.path.join(folder, name)).read()
+        except OSError:
+            continue
+        m = re.search(r"^NAT='([^']*)'", text, re.M)
+        if m and ipv4(m.group(1)):
+            found.append(m.group(1))
+    return found
+
+
+def load_state():
+    try:
+        return json.load(open(STATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    tmp = STATE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(state, f, indent=1)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, STATE)
+
+
+# ------------------------------------------------------------------ the files
+
+def exact(old):
+    """The old address and nothing that only contains it."""
+    return re.compile(r'(?<![0-9.])' + re.escape(old) + r'(?![0-9]|\.[0-9])')
+
+
+def files():
+    """(path, kind, user, domain) of each file the public address is kept in."""
+    out = []
+    ips = os.path.join(HESTIA, 'data', 'ips')
+    for name in sorted(os.listdir(ips)) if os.path.isdir(ips) else []:
+        out.append((os.path.join(ips, name), 'ip', None, None))
+    users = os.path.join(HESTIA, 'data', 'users')
+    for user in sorted(os.listdir(users)) if os.path.isdir(users) else []:
+        base = os.path.join(users, user)
+        out.append((os.path.join(base, 'web.conf'), 'web', user, None))
+        out.append((os.path.join(base, 'dns.conf'), 'dns', user, None))
+        zones = os.path.join(base, 'dns')
+        for z in sorted(os.listdir(zones)) if os.path.isdir(zones) else []:
+            if z.endswith('.conf'):
+                out.append((os.path.join(zones, z), 'zone', user, z[:-5]))
+    fw = os.path.join(HESTIA, 'data', 'firewall')
+    for name in sorted(os.listdir(fw)) if os.path.isdir(fw) else []:
+        if name.endswith('.conf'):
+            out.append((os.path.join(fw, name), 'firewall', None, None))
+    out.append((VSFTPD, 'ftp', None, None))
+    return [f for f in out if os.path.isfile(f[0])]
+
+
+def write_like(path, text):
+    """Replace the file's text, keeping its owner and mode."""
+    st = os.stat(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.ipchange-')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(text)
+        os.chmod(tmp, st.st_mode & 0o7777)
+        os.chown(tmp, st.st_uid, st.st_gid)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def bump_serial(user, domain):
+    """Raise the domain's SOA serial in dns.conf, as Hestia does when a record changes."""
+    path = os.path.join(HESTIA, 'data', 'users', user, 'dns.conf')
+    try:
+        lines = open(path).read().split('\n')
+    except OSError:
+        return
+    for i, line in enumerate(lines):
+        if not line.startswith("DOMAIN='%s'" % domain):
+            continue
+        m = re.search(r"SERIAL='(\d+)'", line)
+        if m:
+            serial = int(m.group(1)) + 1
+            if serial > 4294967295:
+                serial = 1
+            lines[i] = line[:m.start()] + "SERIAL='%010d'" % serial + line[m.end():]
+        else:
+            lines[i] = line.replace(" RECORDS=", " SERIAL='3000000000' RECORDS=", 1)
+        write_like(path, '\n'.join(lines))
+        return
+
+
+# ------------------------------------------------------------------ the change
+
+def change(old, new, why):
+    pattern = exact(old)
+    found = []
+    for path, kind, user, domain in files():
+        try:
+            text = open(path).read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        new_text, n = pattern.subn(new, text)
+        if n:
+            found.append((path, kind, user, domain, n, new_text))
+    if DRY:
+        say('%s -> %s (%s)' % (old, new, why))
+        if not found:
+            say('no file has %s' % old)
+        for path, kind, user, domain, n, _ in found:
+            say('  would change %d time(s): %s' % (n, path))
+        return True, []
+
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    backup = os.path.join(STATE_DIR, 'backup-' + stamp)
+    log('public IP changed: %s -> %s (%s)' % (old, new, why))
+    for path, *_ in found:
+        dest = os.path.join(backup, path.lstrip('/'))
+        os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+        shutil.copy2(path, dest)
+    if found:
+        os.chmod(backup, 0o700)
+
+    users_web, users_dns, firewall, ftp, problems = set(), set(), False, False, []
+    for path, kind, user, domain, n, new_text in found:
+        try:
+            write_like(path, new_text)
+        except OSError as e:
+            problems.append('%s: %s' % (path, e))
+            log('  could not change %s: %s' % (path, e))
+            continue
+        log('  changed %d time(s): %s' % (n, path))
+        if kind == 'web':
+            users_web.add(user)
+        elif kind in ('dns', 'zone'):
+            users_dns.add(user)
+            if domain:
+                bump_serial(user, domain)
+        elif kind == 'firewall':
+            firewall = True
+        elif kind == 'ftp':
+            ftp = True
+        elif kind == 'ip':
+            users_web.update(u for p, k, u, d in files() if k == 'web')
+
+    def step(args, what):
+        code, out, err = run(args)
+        if code != 0:
+            msg = '%s failed (%d): %s' % (what, code, (err or out).strip()[:300])
+            problems.append(msg)
+            log('  ' + msg)
+        else:
+            log('  ' + what)
+
+    for user in sorted(u for u in users_web if u):
+        step([os.path.join(BIN, 'v-rebuild-web-domains'), user, 'no'], 'rebuilt the web domains of ' + user)
+    for user in sorted(u for u in users_dns if u):
+        step([os.path.join(BIN, 'v-rebuild-dns-domains'), user, 'no'], 'rebuilt the DNS zones of ' + user)
+    if users_web:
+        step([os.path.join(BIN, 'v-restart-web')], 'restarted the web server')
+        if os.path.exists(os.path.join(BIN, 'v-restart-proxy')):
+            step([os.path.join(BIN, 'v-restart-proxy')], 'restarted the proxy (nginx)')
+    if users_dns:
+        step([os.path.join(BIN, 'v-restart-dns')], 'restarted DNS')
+    if firewall:
+        step([os.path.join(BIN, 'v-update-firewall')], 'rebuilt the firewall')
+    if ftp:
+        step([os.path.join(BIN, 'v-restart-ftp')], 'restarted FTP')
+    if users_dns and os.path.exists(os.path.join(BIN, 'v-update-cloudflare-zones')):
+        step([os.path.join(BIN, 'v-update-cloudflare-zones')], 'copied the zones to Cloudflare')
+    if os.path.exists(os.path.join(BIN, 'v-update-crowdsec-own-allowlist')):
+        step([os.path.join(BIN, 'v-update-crowdsec-own-allowlist'), 'quiet'], 'updated the CrowdSec allowlist')
+    run([os.path.join(BIN, 'v-log-action'), 'system', 'Info' if not problems else 'Warning', 'System',
+         'Public IP address changed (from %s to %s).' % (old, new)], 30)
+    if found:
+        log('  the files as they were: ' + backup)
+    tell(old, new, found, problems, backup if found else '')
+    return not problems, found
+
+
+def tell(old, new, found, problems, backup):
+    code, out, _ = run([os.path.join(BIN, 'v-list-user'), 'admin', 'json'], 30)
+    try:
+        contact = json.loads(out)['admin']['CONTACT'] if code == 0 else ''
+    except (ValueError, KeyError, TypeError):
+        contact = ''
+    if not contact or not os.path.exists(MAILER):
+        log('  no email sent (no administrator address or mailer)')
+        return
+    host = os.uname().nodename
+    lines = ['The public IP address of %s changed from %s to %s.' % (host, old, new), '']
+    if found:
+        lines.append('Changed (%d file(s)):' % len(found))
+        lines += ['  %s (%d)' % (p, n) for p, k, u, d, n, t in found]
+    else:
+        lines.append('No file had the old address.')
+    if problems:
+        lines += ['', 'These steps did not work and need a look:'] + ['  ' + p for p in problems]
+    if backup:
+        lines += ['', 'The files as they were: ' + backup]
+    lines += ['', 'Log: ' + LOG]
+    subject = ('Public IP changed: %s' if not problems else 'Public IP changed, with problems: %s') % new
+    code, _, err = run([os.path.join(HESTIA, 'php', 'bin', 'php'), MAILER, contact, subject], 120,
+                       stdin=json.dumps({'text': '\n'.join(lines)}))
+    log('  emailed the administrator' if code == 0 else '  the email could not be sent: ' + err.strip()[:200])
+
+
+# ------------------------------------------------------------------
+
+def main():
+    if os.geteuid() != 0:
+        print('Error: run as root')
+        sys.exit(E_FORBIDEN)
+    if len(POS) > 1 or any(a.startswith('-') for a in POS):
+        print('Usage: v-update-sys-public-ip [NEW_IP] [--dry-run] [quiet]')
+        sys.exit(E_ARGS)
+    lock = open(LOCK, 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        say('already running')
+        return
+
+    state = load_state()
+    recorded = state.get('ip') or ''
+    if not recorded:
+        nat = hestia_nat()
+        recorded = nat[0] if nat else ''
+
+    if POS:
+        new = ipv4(POS[0], public=not DRY)
+        if not new:
+            print('Error: %s is not a public IPv4 address' % POS[0])
+            sys.exit(E_INVALID)
+        why = 'given by hand'
+    else:
+        new, problem = public_now()
+        if not new:
+            if not DRY and state.get('problem') != problem:
+                log('could not confirm the public IP: ' + problem)
+                state['problem'] = problem
+                save_state(state)
+            say('could not confirm the public IP: ' + problem)
+            sys.exit(E_CONNECT)
+        why = 'Cloudflare and ipify agree'
+
+    if not recorded:
+        if DRY:
+            say('nothing recorded yet: %s would be recorded' % new)
+            return
+        log('recorded the public IP %s (first run)' % new)
+        save_state({'ip': new, 'since': int(datetime.datetime.now().timestamp())})
+        return
+    if new == recorded:
+        if not state.get('ip') and not DRY:
+            log('watching the public IP, now %s' % new)
+        elif state.get('problem') and not DRY:
+            log('the public IP is confirmed again: %s' % new)
+        if not DRY and (state.get('ip') != new or state.get('problem')):
+            save_state({'ip': new, 'since': state.get('since') or int(datetime.datetime.now().timestamp())})
+        say('the public IP is still %s' % new)
+        return
+
+    ok, _ = change(recorded, new, why)
+    if not DRY:
+        save_state({'ip': new, 'since': int(datetime.datetime.now().timestamp()), 'previous': recorded})
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()

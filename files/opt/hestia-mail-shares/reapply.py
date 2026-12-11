@@ -462,6 +462,7 @@ CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zo
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
 MAINTENANCE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-check-sys-maintenance'
 SECURITY_HISTORY_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-security-history'
+PUBLIC_IP_CRON = '1-59/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-public-ip quiet'
 
 
 def cloudflare():
@@ -481,6 +482,24 @@ def cloudflare():
         say('put the Cloudflare DNS copy (v-update-cloudflare-zones) back into the crontab of hestiaweb')
     else:
         once('cloudflare' + done.stderr, 'the Cloudflare DNS copy could not be scheduled: ' + done.stderr.strip()[:200])
+
+
+def public_ip():
+    """The 5-minute check for a new public IP address from the provider (v-update-sys-public-ip)."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-sys-public-ip')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-update-sys-public-ip' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the public IP check (v-update-sys-public-ip) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + PUBLIC_IP_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the public IP check (v-update-sys-public-ip) back into the crontab of hestiaweb')
+    else:
+        once('public_ip' + done.stderr, 'the public IP check could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 # Web apps follow their web domain (v-add-web-app): deleted with it, stopped while it is suspended
@@ -1354,7 +1373,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
