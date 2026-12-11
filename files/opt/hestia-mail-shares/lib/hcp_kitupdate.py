@@ -460,6 +460,11 @@ def precheck(sha, replace_local=False):
     if not replace_local:
         tick = 'tick "replace what is different here" to put the fork\'s in their place'
         local = local_changes()
+        cached = check().get('KIT', {})
+        if local and cached.get('LATEST') == sha and cached.get('FILES'):
+            # changed here, but already what the commit has: nothing to lose
+            here = manifest_here()
+            local = [p for p in local if here.get(p) != cached['FILES'].get(p)]
         if local is None:
             d = check().get('KIT', {}).get('DIFF', {})
             if d.get('COUNT'):
