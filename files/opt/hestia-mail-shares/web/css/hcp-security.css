@@ -697,3 +697,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .loan-res.r-late::before, .loan-res.r-over::before { content: "⚠ "; }
 /* a device marked compromised */
 .dev-emergency { margin: 10px 0 0; padding: 9px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, #ec4647 55%, transparent); background: color-mix(in srgb, #ec4647 14%, transparent); }
+/* the update manager's package list */
+#up-pkgs .up-pkg b, #up-pkgs td:nth-last-child(-n+2) { white-space: nowrap; }
+#up-pkgs .up-ver { overflow-wrap: anywhere; min-width: 14ch; }

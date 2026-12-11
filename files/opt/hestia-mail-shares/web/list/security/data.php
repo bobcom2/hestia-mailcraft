@@ -155,7 +155,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$need = [
 			"ban" => "ban", "lift" => "ban", "allow" => "allow", "unallow" => "allow",
 			"passkey-add" => "devices", "passkey-delete" => "devices", "passkey-require" => "devices", "passkey-name" => "devices",
-			"device-code" => "devices", "device-delete" => "devices",
+			"device-code" => "devices", "device-delete" => "devices", "trust-delete" => "devices",
 			"site-block" => "bans_own", "site-unblock" => "bans_own",
 			"mdm-code" => "mdm", "mdm-name" => "mdm", "mdm-lost" => "mdm", "mdm-imei" => "mdm", "mdm-maker" => "mdm", "mdm-model" => "mdm",
 			"mdm-note" => "mdm_manage", "mdm-ownership" => "mdm_manage", "mdm-rooted" => "mdm_manage", "mdm-allow-root" => "mdm_manage",
@@ -172,6 +172,8 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-apple-file" => "mdm_manage", "mdm-apple-cert" => "mdm_manage", "mdm-apple-on" => "mdm_manage",
 			"mdm-apple-off" => "mdm_manage", "mdm-apple-rules" => "mdm_manage", "mdm-apple-sync" => "mdm_manage",
 			"mdm-policy-preview" => "mdm_manage", "mdm-report-schedule" => "mdm_manage", "mdm-report-send" => "mdm_manage",
+			"patch-setting" => "mdm_manage", "patch-ring" => "mdm_manage", "patch-hold" => "mdm_manage", "patch-release" => "mdm_manage",
+			"patch-scan" => "mdm_manage", "patch-server-now" => "mdm_manage", "patch-server-hold" => "mdm_manage", "patch-server-unhold" => "mdm_manage", "patch-kit-check" => "mdm_manage", "patch-kit-install" => "mdm_manage",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -313,6 +315,15 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$text = sd_run("v-change-user-passkey " . quoteshellarg($who) . " " . $to, $code);
 			$done = $to === "require" ? $who . " now signs in only with a passkey." : $who . " can sign in with a passkey or a code.";
 		}
+	} elseif ($action === "trust-delete") {
+		// a trusted device (v-delete-footprint-trust): its next sign-in asks for the second factor again
+		$who = (string) ($_POST["user"] ?? "");
+		$id = (string) ($_POST["id"] ?? "");
+		if (!preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who) || !preg_match('/^([0-9a-f]{16}|all)$/', $id)) {
+			sd_out(["error" => "Unknown trusted device."], 400);
+		}
+		$text = sd_run("v-delete-footprint-trust " . quoteshellarg($who) . " " . quoteshellarg($id), $code);
+		$done = $id === "all" ? "Every trusted browser of " . $who . " asks for a code again." : "That browser asks for a code again at its next sign-in.";
 	} elseif (in_array($action, ["device-code", "device-delete"], true)) {
 		// the computer check (v-add-user-device-code, v-delete-user-device): a one-time code to
 		// register a computer to an account, or a registered computer removed
@@ -332,6 +343,76 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-delete-user-device " . quoteshellarg($who) . " " . quoteshellarg($id), $code);
 		$done = "The computer is removed: it can no longer check in.";
+	} elseif (str_starts_with($action, "patch-")) {
+		// the update manager (v-change-sys-patches): settings, rings, the hold, the server's packages
+		if (!is_file("/usr/local/hestia/bin/v-change-sys-patches")) {
+			sd_out(["error" => "The update manager is not installed."], 404);
+		}
+		$actor = (string) $_SESSION["user"];
+		$value = trim(preg_replace("/[\\x00-\\x1f<>]+/", " ", (string) ($_POST["value"] ?? "")));
+		// the password again for what puts packages in or changes when updates go to every device
+		if (in_array($action, ["patch-setting", "patch-hold", "patch-release", "patch-server-now", "patch-kit-install"], true)) {
+			$fp = tmpfile();
+			fwrite($fp, (string) ($_POST["password"] ?? "") . "\n");
+			$ip = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : "";
+			sd_run("v-check-user-password " . quoteshellarg($actor) . " " . quoteshellarg(stream_get_meta_data($fp)["uri"]) . " " . quoteshellarg($ip), $ok);
+			fclose($fp);
+			if ($ok !== 0) {
+				sleep(2);
+				sd_out(["error" => "That is not the password of " . $actor . "."], 403);
+			}
+		}
+		$pkg = '/^[a-z0-9][a-z0-9.+\-]{0,80}$/';
+		if ($action === "patch-setting") {
+			$key = (string) ($_POST["key"] ?? "");
+			if (!preg_match('/^[A-Z_]{3,24}$/', $key) || !preg_match('/^[a-z0-9]{0,6}$/', $value)) {
+				sd_out(["error" => "Unknown setting."], 400);
+			}
+			$text = sd_run("v-change-sys-patches setting " . quoteshellarg($key) . " " . quoteshellarg($value) . " " . quoteshellarg($actor), $code);
+			$done = "Saved. Devices take it at their next check-in.";
+		} elseif ($action === "patch-ring") {
+			$id = (string) ($_POST["id"] ?? "");
+			if (!preg_match('/^[0-9a-f]{16}$/', $id) || !in_array($value, ["test", "everyone"], true)) {
+				sd_out(["error" => "Pick a device and a ring."], 400);
+			}
+			$text = sd_run("v-change-sys-patches ring " . quoteshellarg($id) . " " . quoteshellarg($value) . " " . quoteshellarg($actor), $code);
+			$done = $value === "test" ? "The device is in the test ring: it takes updates first." : "The device takes updates with everyone.";
+		} elseif ($action === "patch-hold") {
+			if (!preg_match('/^[0-9]{1,2}$/', $value)) {
+				sd_out(["error" => "Pick how many days."], 400);
+			}
+			$text = sd_run("v-change-sys-patches hold " . quoteshellarg($value) . " " . quoteshellarg($actor), $code);
+			$done = "Updates are held for everyone but the test ring.";
+		} elseif ($action === "patch-release") {
+			$text = sd_run("v-change-sys-patches release " . quoteshellarg($actor), $code);
+			$done = "The hold is over: updates go on.";
+		} elseif ($action === "patch-scan") {
+			$text = sd_run("v-change-sys-patches server-scan", $code);
+			$done = "The server's packages are looked at again.";
+		} elseif ($action === "patch-kit-check") {
+			$text = sd_run("v-change-sys-patches kit-check", $code);
+			$done = "Looked again at HestiaCP and the fork.";
+		} elseif ($action === "patch-kit-install") {
+			$replace = ($_POST["replace"] ?? "") === "yes" ? "replace" : "keep";
+			if (!preg_match('/^[0-9a-f]{40}$/', $value)) {
+				sd_out(["error" => "Pick a commit."], 400);
+			}
+			$text = sd_run("v-change-sys-patches kit-install " . quoteshellarg($value) . " " . $replace . " " . quoteshellarg($actor), $code);
+			$done = "The kit is going in. This page shows when it is over; if its check fails, the kit before comes back.";
+		} elseif ($action === "patch-server-now") {
+			$names = array_filter(explode(",", $value));
+			if (!in_array($value, ["security", "all"], true) && (!$names || count($names) > 200 || array_filter($names, fn($n) => !preg_match($pkg, $n)))) {
+				sd_out(["error" => "Pick what to put in."], 400);
+			}
+			$text = sd_run("v-change-sys-patches server-now " . quoteshellarg($value) . " " . quoteshellarg($actor), $code);
+			$done = "The packages are going in. This page shows when it is over; services that stop are started again.";
+		} else {
+			if (!preg_match($pkg, $value)) {
+				sd_out(["error" => "That is not a package name."], 400);
+			}
+			$text = sd_run("v-change-sys-patches " . ($action === "patch-server-hold" ? "server-hold " : "server-unhold ") . quoteshellarg($value) . " " . quoteshellarg($actor), $code);
+			$done = $action === "patch-server-hold" ? $value . " is held: it stays as it is, Ubuntu's automatic updates included." : $value . " is no longer held.";
+		}
 	} elseif (str_starts_with($action, "mdm-")) {
 		// devices (v-change-mdm-device and the others): enrollment codes, names, lost and retired,
 		// and the device policy
@@ -780,7 +861,7 @@ $days = (int) ($_GET["days"] ?? 7);
 $days = max(1, min(400, $days));
 // what each view needs; a view not here is for administrators
 $sd_view_needs = [
-	"land" => [], "me" => [], "profile" => [], "passkeys" => ["devices"], "computers" => ["devices"],
+	"land" => [], "me" => [], "profile" => [], "passkeys" => ["devices"], "computers" => ["devices"], "trusted" => ["devices"],
 	"mydomains" => ["cloudflare_own", "sites", "sites_all"], "siteblocks" => ["bans_own"],
 	"visitormap" => ["visitors", "visitors_all"],
 	"visitors" => ["visitors", "visitors_all"], "visitor" => ["visitors", "visitors_all"],
@@ -790,6 +871,7 @@ $sd_view_needs = [
 	"bans" => ["bans_view"], "allowlist" => ["bans_view"], "blocklists" => ["bans_view"], "status" => ["bans_view"],
 	"cloudflare" => ["cloudflare"],
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"],
+	"patches" => ["mdm_manage"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
@@ -915,7 +997,23 @@ if ($view === "mdm" || $view === "mdmevents") {
 		"ME" => $me, "ADMIN" => $sd_user === "", "ACCOUNTS" => $accounts,
 	]);
 }
+// the update manager (v-list-sys-patches): the server's packages, the rings and each device's updates
+if ($view === "patches") {
+	if (!is_file("/usr/local/hestia/bin/v-list-sys-patches")) {
+		sd_out(["error" => "The update manager is not installed."], 404);
+	}
+	sd_out(sd_json("v-list-sys-patches json"));
+}
 // computers registered with the computer check (v-list-user-devices), every account's
+// trusted devices (v-list-footprint-trust): browsers that skip the second factor while their sign-ins look as usual
+if ($view === "trusted") {
+	if (!is_file("/usr/local/hestia/bin/v-list-footprint-trust")) {
+		sd_out(["error" => "Trusted devices are not installed."], 404);
+	}
+	$rows = sd_json("v-list-footprint-trust " . ($sd_user !== "" ? quoteshellarg($sd_user) : "all") . " json");
+	$here = function_exists("hcp_td_cookie") ? substr((string) hcp_td_cookie(), 0, 16) : "";
+	sd_out(["ROWS" => $rows, "HERE" => $here, "ME" => (string) $_SESSION["user"]]);
+}
 if ($view === "computers") {
 	if (!is_file("/usr/local/hestia/bin/v-list-user-devices")) {
 		sd_out(["error" => "The computer check is not installed."], 404);

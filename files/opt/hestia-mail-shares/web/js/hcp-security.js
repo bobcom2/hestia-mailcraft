@@ -1817,7 +1817,7 @@
 		async devices(arg, box) {
 			const mine = state.token, root = box || main;
 			root.innerHTML = block("<h2>Trusted devices</h2>", wait());
-			const [d, pcs] = await Promise.all([get("passkeys"), get("computers").catch(() => null)]);
+			const [d, pcs, td] = await Promise.all([get("passkeys"), get("computers").catch(() => null), get("trusted").catch(() => null)]);
 			if (mine !== state.token) return;
 			const P = window.HcpPasskey;
 			const can = P && P.supported();
@@ -1835,6 +1835,7 @@
 					: `<p class="empty"><b>This browser can't make passkeys.</b>Use a current browser on the phone or computer you want to trust.</p>`)}</div>
 				<div class="grid">${block(`<h2>${esc(d.ME)}</h2><p>${plural(me.KEYS.length, "trusted device", "trusted devices")}</p>${me.REQUIRE === "yes" ? pill("good", "ok", "Passkey required") : ""}`, table(me) + requireBox(me))}</div>
 				${others.map((u) => `<div class="grid">${block(`<h2>${uLink(u.USER)}</h2><p>${plural(u.KEYS.length, "trusted device", "trusted devices")}</p>${u.REQUIRE === "yes" ? pill("good", "ok", "Passkey required") : ""}`, table(u) + requireBox(u))}</div>`).join("")}
+				${td ? trustedBrowsers(td, when) : ""}
 				${pcs ? computers(pcs, when) : ""}`;
 			if ($("#pc-code")) $("#pc-code").onsubmit = async (e) => {
 				e.preventDefault();
@@ -1867,8 +1868,17 @@
 				if (!ok) btn.disabled = false;
 			};
 			main.onclick = async (e) => {
-				const drop = e.target.closest("[data-pk-drop]"), name = e.target.closest("[data-pk-name]"), pc = e.target.closest("[data-pc-drop]");
-				if (pc) {
+				const drop = e.target.closest("[data-pk-drop]"), name = e.target.closest("[data-pk-name]"), pc = e.target.closest("[data-pc-drop]"), tdb = e.target.closest("[data-td-drop]");
+				if (tdb) {
+					if (!tdb.classList.contains("sure")) {
+						tdb.classList.add("sure", "danger");
+						tdb.textContent = tdb.dataset.tdDrop === "all" ? "Yes, stop trusting all" : "Yes, stop trusting it";
+						setTimeout(() => { if (tdb.isConnected) { tdb.classList.remove("sure", "danger"); tdb.textContent = tdb.dataset.tdDrop === "all" ? "Stop trusting all" : "Stop trusting"; } }, 5000);
+						return;
+					}
+					tdb.disabled = true;
+					if (await act({ action: "trust-delete", user: tdb.dataset.user, id: tdb.dataset.tdDrop })) route(); else tdb.disabled = false;
+				} else if (pc) {
 					if (!pc.classList.contains("sure")) {
 						pc.classList.add("sure", "danger");
 						pc.textContent = "Yes, remove it";
@@ -1929,7 +1939,7 @@
 			const andro = d.ANDROID || {};
 			const win = d.WINDOWS || {};
 			const apl = d.APPLE || {};
-			const tabs = [["", "Inventory"], ["assets", "Assets"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
+			const tabs = [["", "Inventory"], ["assets", "Assets"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["updates", "Updates"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
 			const nav = `<nav class="mdm-tabs" aria-label="Parts of Devices">${tabs.map(([k, t]) => `<a class="btn" href="#mdm${k ? "/" + k : ""}"${tab === k || (tab === "d" && !k) || (!tab && !k) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 			const lede = `<p class="lede">Every phone, tablet and computer that is enrolled, whose it is, and whether it keeps to the device policy. Nothing here can lock or erase a device from afar: marking one lost or retiring it takes away its access.</p>`;
 			const eventsTable = (list, withDevice) => (list.length
@@ -2438,6 +2448,150 @@
 				});
 				$("#lb-print").onclick = () => window.print();
 				draw();
+				return;
+			}
+			if (tab === "updates") {
+				/* updates and patches: the rings, the hold, each device's updates and the server's packages */
+				const u = await get("patches");
+				if (mine !== state.token) return;
+				const S = u.SETTINGS, H = u.HOLD, srv = u.SERVER;
+				const day = (t) => (t ? new Date(t * 1000).toLocaleDateString("en", { month: "short", day: "numeric" }) : "");
+				const now = Date.now() / 1000;
+				const devs = u.DEVICES.slice().sort((p, q) => (p.NUMBER || 1e9) - (q.NUMBER || 1e9));
+				const sec = srv.PENDING.filter((p) => p.SECURITY === "yes" && p.HELD !== "yes");
+				const major = srv.PENDING.filter((p) => p.MAJOR === "yes");
+				const tests = devs.filter((x) => x.RING === "test");
+				const patchAge = (p) => { const t = Date.parse(p); return isNaN(t) ? null : Math.floor((Date.now() - t) / 86400000); };
+				const devState = (x) => {
+					const bits = [];
+					if (x.PLATFORM === "windows") {
+						const w = x.WINDOWS || {};
+						if (!w.AT) bits.push(`<span class="muted">Not reported yet: it tells at its next check-in</span>`);
+						else {
+							bits.push(w.SCAN ? `Last looked for updates ${esc(String(w.SCAN).replace("T", " ").replace(/:\d\d(\.\d+)?Z?$/, ""))}` : "Never looked for updates");
+							if (w.REBOOT) bits.push(pill("warn", "warn", `${plural(w.REBOOT, "update waits", "updates wait")} for a restart`));
+							if (w.FAILED) bits.push(pill("bad", "ban", `${plural(w.FAILED, "update failed", "updates failed")}`));
+							if (!w.REBOOT && !w.FAILED) bits.push(pill("good", "ok", "Nothing waiting"));
+						}
+					}
+					if (x.PLATFORM === "android") {
+						const a = patchAge(x.PATCH);
+						if (x.PATCH) bits.push(`Security update of ${esc(x.PATCH)}${a !== null ? ` (${plural(a, "day", "days")} old)` : ""}`);
+						if (x.SYSTEM_UPDATE) bits.push(pill("warn", "warn", `A system update waits since ${day(x.SYSTEM_UPDATE)}`));
+					}
+					if (x.APP) bits.push(x.APP === u.APP.VERSION || !u.APP.VERSION ? `Hestia app ${esc(x.APP)}` : pill("warn", "warn", `Hestia app ${x.APP}: ${u.APP.VERSION} is out`));
+					return bits.join("<br>") || `<span class="muted">Nothing reported</span>`;
+				};
+				const how = (x) => (x.PLATFORM === "windows" ? (S.WINDOWS === "on" ? (x.RING === "test" ? "Takes updates as soon as they come" : `Waits ${plural(S.DELAY_DAYS, "day", "days")}`) : "Windows' own choice")
+					: x.PLATFORM === "android" && x.APP_OWNER === "yes" ? (S.ANDROID === "on" ? (x.RING === "test" ? "Installs system updates at once" : H.ON === "yes" ? "Holds system updates" : "Installs system updates at night") : "As the policy says")
+					: x.APP_OWNER === "yes" ? "" : `<span class="muted">Not managed: the device decides</span>`);
+				const due = (p) => (p.HELD === "yes" ? pill("off", "off", "Held") : p.MAJOR === "yes" ? pill("warn", "warn", "Needs you")
+					: S.SERVER !== "ring" ? `<span class="muted">By hand</span>` : !p.DUE ? pill("off", "off", "On hold") : p.DUE <= now ? `Tonight at ${esc(S.SERVER_HOUR)}:00` : `${day(p.DUE)} at ${esc(S.SERVER_HOUR)}:00`);
+				const kind = (p) => (p.SECURITY === "yes" ? pill("bad", "warn", "Security") : p.MAJOR === "yes" ? pill("warn", "warn", "Major") : "Fixes");
+				const facts = [[srv.PENDING.length, srv.PENDING.length === 1 ? "server package waits" : "server packages wait"], [sec.length, "of them security"], [tests.length, tests.length === 1 ? "device in the test ring" : "devices in the test ring"], [devs.length - tests.length, "with everyone"]];
+				const sel = (k, opts) => `<label><span>${opts.t}</span><select data-ps="${k}">${opts.o.map(([v, t]) => `<option value="${v}"${String(S[k]) === String(v) ? " selected" : ""}>${t}</option>`).join("")}</select></label>`;
+				const kitBox = (k) => {
+					const h = k.HESTIA || {}, f = k.FORK, kit = k.KIT;
+					const short = (x) => esc(String(x || "").slice(0, 12));
+					const hrow = h.LATEST ? (h.LATEST === h.INSTALLED ? pill("good", "ok", "Up to date") : pill("warn", "warn", "HestiaCP " + h.LATEST + " is out")) : pill("off", "ok", "Not looked yet");
+					const runs = (k.RUNS || []).slice(0, 5);
+					let kitHtml = "";
+					if (k.CONFIGURED !== "yes") kitHtml = `<p>No fork is set for the kit yet. On the server: <span class="mono">v-change-sys-patches kit-source OWNER/REPO BRANCH PATH</span>.</p>`;
+					else if (kit) {
+						const d = kit.DIFF || {};
+						const state = kit.SAME === "yes" ? pill("good", "ok", "The same as the fork") : kit.INSTALLED && kit.INSTALLED !== kit.LATEST ? pill("warn", "warn", plural(kit.NEW || (kit.NEWS || []).length, "new commit", "new commits")) : pill("warn", "warn", plural(d.COUNT || 0, "file differs", "files differ"));
+						const list = (t, a) => a && a.length ? `<p><b>${t}</b> ${esc(a.slice(0, 12).join(", "))}${a.length > 12 ? ` and ${num(a.length - 12)} more` : ""}</p>` : "";
+						kitHtml = `<p>${state} Newest in the fork: <span class="mono">${short(kit.LATEST)}</span> ${esc(kit.TEXT)} <span class="sub">${esc(kit.DATE)}</span></p>
+							<p>Here: ${kit.INSTALLED ? `<span class="mono">${short(kit.INSTALLED)}</span>, put in ${esc(stamp(kit.INSTALLED_AT))}` : "copied by hand, not from a commit"}</p>
+							${(kit.NEWS || []).length ? `<ul class="u-list-bulleted">${kit.NEWS.map((c) => `<li><span class="mono">${esc(c.SHA)}</span> ${esc(c.TEXT)}</li>`).join("")}</ul>` : ""}
+							${kit.SAME !== "yes" ? list("Changed:", d.CHANGED) + list("Only here (not in the fork):", d.ONLY_HERE) + list("New in the fork:", d.ONLY_THERE) : ""}
+							${kit.LOCAL && kit.LOCAL.length ? `<p>${pill("warn", "warn", "Changed here")} ${esc(kit.LOCAL.slice(0, 8).join(", "))}: these stay unless you tick the box below.</p>` : ""}
+							${kit.SAME !== "yes" ? `<p class="actions"><label><input type="checkbox" id="kit-replace"> Replace what is different here too</label></p><p class="actions"><button class="btn primary" data-kit="${esc(kit.LATEST)}">Put in the kit of ${short(kit.LATEST)}</button></p><p class="note">Asks for your password above. The kit here is saved first; if its check does not pass, it comes back by itself.</p>` : ""}`;
+					}
+					return `<div class="grid">${block(`<h2>Control panel</h2><p>${k.AT ? "looked at " + esc(stamp(k.AT)) : "not looked yet"}</p>`, `<div class="body">
+						${k.RUNNING === "yes" ? `<p>${pill("warn", "warn", "The kit is going in now")} This page looks again by itself.</p>` : ""}
+						<h3>HestiaCP</h3><p>${hrow} This server has ${esc(h.INSTALLED || "?")}${h.LATEST ? `; the newest release is ${esc(h.LATEST)}` : ""}. It comes in with the server's packages above.</p>
+						${f ? `<p>Your HestiaCP fork is ${plural(f.BEHIND, "commit", "commits")} behind the main HestiaCP and ${plural(f.AHEAD, "commit", "commits")} ahead.</p>${(f.NEW_UPSTREAM || []).length ? `<ul class="u-list-bulleted">${f.NEW_UPSTREAM.slice(0, 5).map((c) => `<li><span class="mono">${esc(c.SHA)}</span> ${esc(c.TEXT)}</li>`).join("")}</ul>` : ""}` : ""}
+						<h3>The kit</h3>${kitHtml}
+						${(k.ERRORS || []).length ? `<p>${pill("bad", "ban", "Could not look")} ${esc(k.ERRORS.join("; "))}</p>` : ""}
+						<p class="actions"><button class="btn" data-up="kit-check">Look again</button></p>
+						${runs.length ? `<p><b>Kit updates:</b> ${runs.map((r) => `${esc(stamp(r.AT))} ${short(r.COMMIT)} ${r.RESULT === "done" ? pill("good", "ok", "In") : pill("bad", "ban", "Rolled back")} ${esc(r.BY)}`).join(" · ")}</p>` : ""}
+					</div>`)}</div>`;
+				};
+				const hours = [["", "Windows decides"]].concat(Array.from({ length: 24 }, (_, h) => [h, `${h}:00`]));
+				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.</p>
+					<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${srv.REBOOT === "yes" ? `<li>${pill("warn", "warn", "The server needs a restart")}</li>` : ""}${H.ON === "yes" ? `<li>${pill("warn", "warn", "Updates held until " + day(H.UNTIL))}</li>` : ""}</ul>
+					<div class="grid">${block(`<h2>Rings and the hold</h2><p>${H.ON === "yes" ? `Held since ${day(H.FROM)}, until ${day(H.UNTIL)}` : "Nothing is held"}</p>`, `<div class="body">
+						<p>${H.ON === "yes" ? "While held, Windows PCs pause their updates, phones postpone system updates, and the Hestia app and the server's non-security packages wait. The test ring goes on." : "Hold the updates of everyone but the test ring when a test device shows a problem. Windows lets a hold last 35 days at most."}</p>
+						<div class="field"><label class="sr" for="up-pass">Your password</label><input id="up-pass" type="password" placeholder="Your password" autocomplete="current-password"></div>
+						<p class="actions">${H.ON === "yes" ? `<button class="btn primary" data-up="release">End the hold</button>` : ""}${[7, 14, 35].map((n) => `<button class="btn" data-up="hold" data-value="${n}">${H.ON === "yes" ? "Hold until" : "Hold for"} ${n === 35 ? "35 days (longest)" : n + " days"}</button>`).join("")}</p>
+						<form id="up-set" class="asset-form"><div class="asset-grid">
+							<label><span>Everyone waits (days, 0 to 30)</span><input data-ps="DELAY_DAYS" type="number" min="0" max="30" value="${esc(S.DELAY_DAYS)}"></label>
+							<label><span>New Windows versions wait (days)</span><input data-ps="FEATURE_DELAY_DAYS" type="number" min="0" max="365" value="${esc(S.FEATURE_DELAY_DAYS)}"></label>
+							${sel("ACTIVE_START", { t: "Windows in use from (no restarts)", o: hours })}${sel("ACTIVE_END", { t: "Windows in use until", o: hours })}
+							${sel("WINDOWS", { t: "Windows updates", o: [["on", "By ring"], ["off", "Windows' own choice"]] })}
+							${sel("ANDROID", { t: "Android system updates", o: [["on", "By ring"], ["off", "As the device policy says"]] })}
+							${sel("APPS", { t: "Hestia app updates", o: [["on", "By ring"], ["off", "By hand"]] })}
+							${sel("SERVER", { t: "The server's packages", o: [["ring", "Security at once, the rest after the wait"], ["off", "Only by hand"]] })}
+							${sel("SERVER_HOUR", { t: "Server packages go in at", o: Array.from({ length: 24 }, (_, h) => [h, `${h}:00 (server time)`]) })}
+						</div><p class="actions"><button class="btn primary" type="submit">Save the settings</button><span class="note">Asks for your password above. Devices take it at their next check-in.</span></p></form>
+					</div>`)}</div>
+					<div class="grid">${block(`<h2>Devices</h2><p>${plural(devs.length, "device", "devices")}</p>`, devs.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Device</th><th>Ring</th><th>How updates go</th><th>Updates</th></tr></thead><tbody>${devs.map((x) => `<tr>
+						<td>${swatch(pinColour(all, x.ID))}${devNo(x)} <a href="#mdm/d/${esc(x.ID)}">${esc(x.NAME)}</a><span class="sub">${esc(x.OS || x.PLATFORM)}${d.CAN.all ? " · " + esc(x.USER) : ""}</span></td>
+						<td><label class="sr" for="ring-${esc(x.ID)}">Ring of ${esc(x.NAME)}</label><select id="ring-${esc(x.ID)}" data-ring="${esc(x.ID)}"><option value="test"${x.RING === "test" ? " selected" : ""}>Test</option><option value="everyone"${x.RING !== "test" ? " selected" : ""}>Everyone</option></select></td>
+						<td>${how(x)}</td><td>${devState(x)}</td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No devices yet.</b>Enrolled devices show here with their updates.</p>`)}</div>
+					<div class="grid">${block(`<h2>This server</h2><p>${srv.AT ? "looked at " + esc(stamp(srv.AT)) : ""} · Ubuntu's automatic security updates are ${srv.UNATTENDED === "on" ? "on" : "off"}</p>`, `<div class="body">
+						${srv.RUNNING === "yes" ? `<p>${pill("warn", "warn", "Packages are going in now")} This page looks again by itself.</p>` : ""}
+						${srv.OK !== "yes" ? `<p>${pill("bad", "ban", "Could not list the packages")} ${esc(srv.ERROR)}</p>` : ""}
+						${srv.REBOOT === "yes" ? `<p>${pill("warn", "warn", "Needs a restart")} for ${esc(srv.REBOOT_FOR.join(", ") || "updates already in")}. Plan it on the panel: Server, Maintenance (it tells users first).</p>` : ""}
+						${srv.REMOVES.length ? `<p>${pill("warn", "warn", "Putting everything in also removes")} ${esc(srv.REMOVES.join(", "))}. Nothing that removes a package goes in by itself.</p>` : ""}
+						${major.length ? `<p>A new major version never goes in by itself: ${esc(major.map((p) => p.NAME).join(", "))}. Read what changed before putting it in.</p>` : ""}
+					</div>${srv.PENDING.length ? `<div class="body flush"><div class="scroll"><table id="up-pkgs"><thead><tr><th><label class="sr" for="up-all">All</label><input type="checkbox" id="up-all"></th><th>Package</th><th>Version</th><th>Kind</th><th>Goes in</th><th></th></tr></thead><tbody>${srv.PENDING.map((p) => `<tr>
+						<td><input type="checkbox" data-pkg="${esc(p.NAME)}" aria-label="Pick ${esc(p.NAME)}"${p.HELD === "yes" ? " disabled" : ""}></td><td class="up-pkg"><b>${esc(p.NAME)}</b><span class="sub">${esc(p.ORIGIN)}</span></td><td class="mono up-ver">${esc(p.FROM)}<span class="sub">to ${esc(p.TO)}</span></td><td>${kind(p)}</td><td>${due(p)}</td>
+						<td><button class="btn" data-up="${p.HELD === "yes" ? "server-unhold" : "server-hold"}" data-value="${esc(p.NAME)}">${p.HELD === "yes" ? "Stop holding" : "Hold"}</button></td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty"><b>Nothing waits.</b>The server's packages are up to date.</p>`}
+					<div class="body"><p class="actions">${sec.length ? `<button class="btn primary" data-up="server-now" data-value="security">Put the ${plural(sec.length, "security update", "security updates")} in now</button>` : ""}${srv.PENDING.length ? `<button class="btn" data-up="server-picked">Put the picked ones in now</button>` : ""}<button class="btn" data-up="scan">Look again</button></p><p class="note">Putting packages in asks for your password above. Services that were running and stop are started again, after any package run.</p></div>`)}</div>
+					${kitBox(u.KIT || {})}
+					<div class="grid">${block("<h2>Package runs</h2><p>the last ones on this server</p>", srv.HISTORY.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>By</th><th class="num">Packages</th><th>Which</th></tr></thead><tbody>${srv.HISTORY.map((r) => `<tr><td class="when">${esc(r.START)}</td><td>${r.AUTOMATIC === "yes" ? "Ubuntu's automatic updates" : esc(r.COMMAND)}${r.ERROR === "yes" ? " " + pill("bad", "ban", "Error") : ""}</td><td class="num">${num(r.COUNT)}</td><td>${esc(r.NAMES.slice(0, 6).join(", "))}${r.NAMES.length > 6 ? ` and ${num(r.NAMES.length - 6)} more` : ""}</td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty">No package runs yet.</p>`)}
+					${block("<h2>Services started again</h2><p>after package runs</p>", srv.RESTARTED.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Service</th><th>After</th><th>Result</th></tr></thead><tbody>${srv.RESTARTED.map((r) => `<tr><td class="when">${esc(stamp(r.AT))}</td><td>${esc(r.SERVICE)}</td><td>${esc(r.WHY)}</td><td>${r.OK === "yes" ? pill("good", "ok", "Running") : pill("bad", "ban", "Did not stay up")}</td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty"><b>None so far.</b>A service that stops during a package run is started again and shows here.</p>`)}</div>
+					${u.LOG.length ? `<div class="grid">${block("<h2>Changes</h2><p>to the update manager</p>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>By</th></tr></thead><tbody>${u.LOG.map((l) => `<tr><td class="when">${esc(stamp(l.AT))}</td><td>${esc(l.WHAT)}</td><td>${esc(l.BY)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
+				const pass = () => { const p = $("#up-pass"); if (!p.value) { say("Type your password first.", true); p.focus(); return null; } return p.value; };
+				main.onchange = async (e) => {
+					const r = e.target.closest("[data-ring]");
+					if (r) { r.disabled = true; if (await act({ action: "patch-ring", id: r.dataset.ring, value: r.value })) route(); else r.disabled = false; return; }
+					if (e.target.id === "up-all") document.querySelectorAll("#up-pkgs [data-pkg]:not(:disabled)").forEach((c) => { c.checked = e.target.checked; });
+				};
+				main.onclick = async (e) => {
+					const kb = e.target.closest("[data-kit]");
+					if (kb) {
+						const p = pass();
+						if (!p) return;
+						kb.disabled = true;
+						if (await act({ action: "patch-kit-install", value: kb.dataset.kit, replace: $("#kit-replace") && $("#kit-replace").checked ? "yes" : "", password: p })) route(); else kb.disabled = false;
+						return;
+					}
+					const b = e.target.closest("[data-up]");
+					if (!b) return;
+					const what = b.dataset.up;
+					const f = { action: "patch-" + what, value: b.dataset.value || "" };
+					if (what === "server-picked") {
+						const picked = [...document.querySelectorAll("#up-pkgs [data-pkg]:checked")].map((c) => c.dataset.pkg);
+						if (!picked.length) { say("Pick the packages first.", true); return; }
+						f.action = "patch-server-now"; f.value = picked.join(",");
+					}
+					if (["hold", "release", "server-now", "server-picked"].includes(what)) { const p = pass(); if (!p) return; f.password = p; }
+					b.disabled = true;
+					if (await act(f)) route(); else b.disabled = false;
+				};
+				$("#up-set").onsubmit = async (e) => {
+					e.preventDefault();
+					const p = pass();
+					if (!p) return;
+					const changed = [...e.target.querySelectorAll("[data-ps]")].filter((el) => String(el.value) !== String(S[el.dataset.ps]));
+					if (!changed.length) { say("Nothing changed."); return; }
+					for (const el of changed) if (!(await act({ action: "patch-setting", key: el.dataset.ps, value: el.value, password: p }))) return;
+					route();
+				};
+				if (srv.RUNNING === "yes" || (u.KIT || {}).RUNNING === "yes") setTimeout(() => { if (mine === state.token && location.hash === "#mdm/updates") route(); }, 15000);
 				return;
 			}
 			if (tab === "assets") {
@@ -3453,6 +3607,23 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 
 	/* ---- frame ---- */
 	/* the Devices view's computers: those registered with the computer check (v-add-user-device) */
+	// browsers that skip the code at sign-in (v-list-footprint-trust), each account's together
+	function trustedBrowsers(td, when) {
+		const by = {};
+		for (const r of td.ROWS) (by[r.USER] = by[r.USER] || []).push(r);
+		const users = Object.keys(by).sort((a, b) => (a === td.ME ? -1 : b === td.ME ? 1 : a.localeCompare(b)));
+		const row = (r) => `<tr><td><b>${esc(r.LABEL || "Browser")}</b>${r.ID === td.HERE ? `<span class="sub">this browser</span>` : ""}${r.PLACE ? `<span class="sub">trusted in ${esc(r.PLACE)}</span>` : ""}</td>
+			<td class="when">${when(r.CREATED)}</td>
+			<td class="when">${r.USES ? when(r.LAST_USED) : "not yet"}${r.USES && r.IP ? `<span class="sub">${ipLink(r.IP)}</span>` : ""}${r.USES ? `<span class="sub">${plural(r.USES, "sign-in", "sign-ins")} without a code</span>` : ""}</td>
+			<td class="when">${r.ACTIVE === "yes" ? when(r.EXPIRES) : pill("off", "ok", "Ended")}</td>
+			<td><span class="actions"><button class="btn" data-td-drop="${esc(r.ID)}" data-user="${esc(r.USER)}">Stop trusting</button></span></td></tr>`;
+		const table = (u) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>Browser</th><th>Trusted</th><th>Last sign-in without a code</th><th>Until</th><th></th></tr></thead><tbody>${by[u].map(row).join("")}</tbody></table></div></div>
+			${by[u].length > 1 ? `<div class="body"><button class="btn" data-td-drop="all" data-user="${esc(u)}">Stop trusting all</button></div>` : ""}`;
+		return `<h2 class="part">Browsers that skip the code</h2><p class="lede">Ticking <b>Trust this device</b> on the code page at sign-in puts the browser here. It then signs in with the password alone, but only while the sign-in looks as usual: the same browser, a country the account knows, no impossible travel, no VPN or hosting network, no address in the security history and no run of wrong passwords. Anything else asks for the code again, and the code page says why.</p>
+			${users.length ? users.map((u) => `<div class="grid">${block(`<h2>${u === td.ME ? esc(u) : uLink(u)}</h2><p>${plural(by[u].length, "trusted browser", "trusted browsers")}</p>`, table(u))}</div>`).join("")
+				: `<div class="grid">${block("<h2>None yet</h2>", `<p class="empty"><b>No browser skips the code.</b>Tick Trust this device on the code page the next time you sign in.</p>`)}</div>`}`;
+	}
+
 	function computers(pcs, when) {
 		const users = pcs.USERS.map((u) => u.USER);
 		const adapter = (a) => `<span class="sub"><span class="mono">${esc(a.MAC)}</span> ${esc(a.KIND || a.NAME)}${a.RANDOM === "yes" ? " · locally assigned (may be random)" : ""}${a.CURRENT ? ` · now using <span class="mono">${esc(a.CURRENT)}</span>` : ""}</span>`;

@@ -26,6 +26,7 @@ import zipfile
 
 import hcp_mdm as mdm
 import hcp_security as sec
+import hcp_patch as patch
 from hcp_mdm import Fail
 
 EVERY_HOURS = 12
@@ -713,6 +714,8 @@ def _policy_for(db, dev):
     out = {k.lower(): p.get(k, '') for k in APP_KEYS}
     out['idle_lock_minutes'] = int(p.get('IDLE_LOCK_MINUTES') or 0)
     out['wipe_after_fails'] = int(p.get('WIPE_AFTER_FAILS') or 0)
+    # the update rings decide when system updates go in, while the update manager looks after phones
+    out['update_mode'] = patch.android_mode(dev['id'], out['update_mode'])
     return out
 
 

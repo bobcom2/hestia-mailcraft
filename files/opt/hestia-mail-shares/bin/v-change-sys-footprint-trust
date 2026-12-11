@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: turn trusted devices on or off
+# options: on|off [DAYS] [allow|ask]
+#
+# example: v-change-sys-footprint-trust on 30 allow
+#
+# This function sets whether the login page offers "Trust this device" (on by default, with visitor
+# footprints on). A trusted device skips the second factor while its sign-ins look as usual; a new
+# country, impossible travel, a VPN or hosting network, an address in the security history, a
+# changed browser or a run of wrong passwords still asks for it. DAYS (1-365, default 30): how long
+# a device stays trusted. allow (default) or ask: whether a region of a known country the account
+# never signed in from asks too. Off: every sign-in asks for the second factor again.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 3
+    if a[0] not in ('on', 'off') or (a[1] and not (a[1].isdigit() and 1 <= int(a[1]) <= 365)) or (a[2] and a[2] not in ('allow', 'ask')):
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-change-sys-footprint-trust on|off [DAYS 1-365] [allow|ask]')
+    c = fp.conf()
+    c['TRUST'] = a[0]
+    c['TRUST_DAYS'] = a[1] or c.get('TRUST_DAYS', '30')
+    c['TRUST_NEW_REGION'] = a[2] or c.get('TRUST_NEW_REGION', 'allow')
+    fp.write_conf(c)
+    print('trusted devices: %s (%s days, new region %s)' % (c['TRUST'], c['TRUST_DAYS'], c['TRUST_NEW_REGION']))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

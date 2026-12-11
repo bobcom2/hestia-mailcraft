@@ -64,7 +64,10 @@ JS_PATH = '/opt/hestia-mail-shares/web/js/custom_scripts/hcp-footprint.js'
 COOKIE = 'hcp_fp'
 COOKIE_DAYS = 400
 DEFAULTS = {'ON': 'no', 'STEPUP': 'alert', 'GPC': 'honor', 'KEEP_DAYS': '180', 'PORT': '8792',
-            'ALL_SITES': 'no', 'GEOCODE': 'on', 'PANEL_GPS': 'off'}
+            'ALL_SITES': 'no', 'GEOCODE': 'on', 'PANEL_GPS': 'off', 'TRUST': 'on', 'TRUST_DAYS': '30',
+            'TRUST_NEW_REGION': 'allow'}
+# TRUST: trusted devices skip the second factor when the sign-in looks as usual (on or off);
+# TRUST_DAYS: how long a device stays trusted; TRUST_NEW_REGION: allow or ask
 # ALL_SITES: every website asks (v-add-web-footprint all); GEOCODE: on (address of GPS positions) or off;
 # PANEL_GPS: require (the panel and the security dashboard open only once the browser shares its
 # location, once per browser session) or off
@@ -130,7 +133,8 @@ def write_conf(c):
     # the panel (PHP as hestiaweb, which cannot open conf/) only needs to know it is on
     if c['ON'] == 'yes':
         with open(PANEL_FLAG + '.new', 'w', encoding='utf-8') as f:
-            f.write("ON='yes'\nGPC='%s'\nPANEL_GPS='%s'\n" % (c['GPC'], c.get('PANEL_GPS', 'off')))
+            f.write("ON='yes'\nGPC='%s'\nPANEL_GPS='%s'\nTRUST='%s'\nTRUST_DAYS='%s'\n"
+                    % (c['GPC'], c.get('PANEL_GPS', 'off'), c.get('TRUST', 'on'), c.get('TRUST_DAYS', '30')))
         try:
             import grp
             os.chown(PANEL_FLAG + '.new', 0, grp.getgrnam('hestiaweb').gr_gid)
@@ -301,10 +305,30 @@ def ip_layer(ip, cf_country=''):
     try:
         hdb = sec.connect()
         n = hdb.execute('SELECT COUNT(*) FROM alerts WHERE ip = ? AND ts >= ?', (ip, int(time.time()) - 90 * 86400)).fetchone()[0]
-        out['attacked'] = n
+        # the server's own addresses and the ones its people sign in from are never attackers,
+        # even when CrowdSec once took them for one
+        out['attacked'] = 0 if n and _trusted(ip) else n
     except Exception:
         out['attacked'] = 0
     return out
+
+
+_TRUSTED = {'at': 0, 'nets': []}
+
+
+def _trusted(ip):
+    """Whether IP is one of the addresses the security history counts as ours (kept 10 minutes)."""
+    if time.time() - _TRUSTED['at'] > 600:
+        try:
+            _TRUSTED['nets'] = [ipaddress.ip_network(str(n), strict=False) for n in sec.trusted()]
+        except Exception:
+            _TRUSTED['nets'] = []
+        _TRUSTED['at'] = time.time()
+    try:
+        a = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return False
+    return any(a.version == n.version and a in n for n in _TRUSTED['nets'])
 
 
 # ------------------------------------------------------------------ risk
@@ -662,6 +686,260 @@ def _relink(db, vid, fp, net, tz, now):
             _note(db, other, {'kind': 'relinked', 'to': vid, 'by': 'fingerprint+' + ('network' if same_net else 'city')})
             return other
     return None
+
+
+# ------------------------------------------------------------------ trusted devices (sign-in)
+# A browser where someone signed in with their second factor and ticked "Trust this device" gets
+# a second cookie (hcp_td), and the page makes a signing key in the browser that can't be
+# exported (Web Crypto, kept in the browser's own storage): only its public half comes here. At a
+# later sign-in with the right password the browser signs a one-time challenge with it, so a
+# cookie copied to another browser is no use on its own. The second factor is skipped only when
+# the cookie and the signature are good and nothing in the pattern looks wrong: the same
+# footprint, the same browser and system, the browser still looking the same, a country the
+# account knows, no impossible travel, no VPN or hosting network, no address in the security
+# history, no run of wrong passwords. A new address or network on its own asks for nothing more.
+STABLE = ('platform', 'screen', 'cores', 'memory', 'touch', 'webgl_vendor', 'webgl_renderer')
+TRUST_COOKIE = re.compile(r'([0-9a-f]{16})\.([0-9a-f]{40})')
+
+
+def _trust_table(db):
+    db.execute('CREATE TABLE IF NOT EXISTS trusted (id TEXT PRIMARY KEY, user TEXT, uuid TEXT, secret TEXT, fp TEXT, '
+               'created INTEGER, last_used INTEGER, expires INTEGER, ip TEXT, place TEXT, label TEXT, uses INTEGER DEFAULT 0)')
+    db.execute('CREATE INDEX IF NOT EXISTS trusted_user ON trusted (user)')
+    try:
+        db.execute('ALTER TABLE trusted ADD COLUMN pubkey TEXT')
+    except sqlite3.OperationalError:
+        pass
+
+
+def _device_key(text):
+    """The public half of a browser's device key (SPKI, base64url): a P-256 key, else None."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    try:
+        raw = base64.urlsafe_b64decode(str(text or '') + '=' * (-len(str(text or '')) % 4))
+        key = serialization.load_der_public_key(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != 'secp256r1':
+        return None
+    return key
+
+
+def _signed(pubkey, challenge, sig):
+    """Whether SIG (raw r|s, base64url, as Web Crypto makes it) signs CHALLENGE with PUBKEY."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    key = _device_key(pubkey)
+    if not key or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', challenge or '') or not re.fullmatch(r'[A-Za-z0-9_-]{80,100}', sig or ''):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(sig + '=' * (-len(sig) % 4))
+        if len(raw) != 64:
+            return False
+        der = encode_dss_signature(int.from_bytes(raw[:32], 'big'), int.from_bytes(raw[32:], 'big'))
+        key.verify(der, ('hcp-trust:' + challenge).encode(), ec.ECDSA(hashes.SHA256()))
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+def _visitors_of(db, cookie):
+    out = []
+    for value in str(cookie or '').split(',')[:6]:
+        cid = unsign(value)
+        r = db.execute('SELECT uuid FROM cookies WHERE cookie_id = ?', (cid,)).fetchone() if cid else None
+        if r:
+            out.append(_root(db, r[0]))
+    return out
+
+
+def _stable(db, vid):
+    r = db.execute('SELECT components FROM fingerprints WHERE uuid = ? ORDER BY ts DESC LIMIT 1', (vid,)).fetchone()
+    try:
+        c = json.loads(r[0]) if r and r[0] else {}
+    except ValueError:
+        c = {}
+    return {k: c.get(k) for k in STABLE if c.get(k) not in (None, '')}
+
+
+def _label(ua):
+    ua = ua or ''
+    browser = next((n for k, n in (('Edg/', 'Edge'), ('OPR/', 'Opera'), ('Firefox/', 'Firefox'), ('Chrome/', 'Chrome'),
+                                   ('Safari/', 'Safari')) if k in ua), 'Browser')
+    system = next((n for k, n in (('Windows', 'Windows'), ('Android', 'Android'), ('iPhone', 'iPhone'), ('iPad', 'iPad'),
+                                  ('Mac OS X', 'Mac'), ('Linux', 'Linux')) if k in ua), '')
+    return '%s on %s' % (browser, system) if system else browser
+
+
+def trust_add(user, cookie, ip, ua='', pubkey=''):
+    """A trusted device for USER: the browser of COOKIE holding the device key PUBKEY. Returns
+    {ID, COOKIE, EXPIRES, LABEL}."""
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', user or ''):
+        raise Fail(sec.E_INVALID, 'not a user name')
+    c = conf()
+    if c['ON'] != 'yes' or c.get('TRUST', 'on') != 'on':
+        raise Fail(sec.E_INVALID, 'trusted devices are off')
+    db = connect()
+    _trust_table(db)
+    vids = _visitors_of(db, cookie)
+    if not vids:
+        raise Fail(sec.E_INVALID, 'this browser has no footprint yet')
+    if not _device_key(pubkey):
+        raise Fail(sec.E_INVALID, "this browser didn't make a device key")
+    tid, secret = secrets.token_hex(8), secrets.token_hex(20)
+    now = int(time.time())
+    days = max(1, min(365, int(c.get('TRUST_DAYS') or 30)))
+    net = ip_layer(ip)
+    place = ', '.join(x for x in (net.get('city'), net.get('region'), net.get('country')) if x)
+    with db:
+        db.execute('INSERT INTO trusted (id, user, uuid, secret, fp, created, last_used, expires, ip, place, label, pubkey) '
+                   'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (tid, user, vids[0], hashlib.sha256(secret.encode()).hexdigest(),
+                                                        json.dumps(_stable(db, vids[0])), now, now, now + days * 86400,
+                                                        _clip(ip, 64), _clip(place, 120), _clip(_label(ua), 60), pubkey))
+    return {'ID': tid, 'COOKIE': '%s.%s' % (tid, secret), 'EXPIRES': now + days * 86400, 'LABEL': _label(ua), 'DAYS': days}
+
+
+def _failed_logins(user, since):
+    n = 0
+    try:
+        with open(os.path.join(HESTIA, 'data', 'users', user, 'auth.log'), encoding='utf-8', errors='replace') as f:
+            lines = f.readlines()[-200:]
+    except OSError:
+        return 0
+    for line in lines:
+        m = re.search(r"DATE='([\d-]+)' TIME='([\d:]+)'.*STATUS='failed'", line)
+        if m:
+            try:
+                if time.mktime(time.strptime(m.group(1) + ' ' + m.group(2), '%Y-%m-%d %H:%M:%S')) >= since:
+                    n += 1
+            except ValueError:
+                pass
+    return n
+
+
+def _pattern(db, c, user, ip, now):
+    """What looks unusual about a sign-in of USER from IP, for a trusted device ([] when nothing)."""
+    reasons = []
+    net = ip_layer(ip)
+    known = db.execute('SELECT country, region FROM profile_places WHERE user = ?', (user,)).fetchall()
+    if net.get('country') and net['country'] not in {k[0] for k in known}:
+        reasons.append('a country this account never signed in from: %s' % net['country'])
+    elif c.get('TRUST_NEW_REGION') == 'ask' and net.get('region') and (net.get('country'), net['region']) not in {(k[0], k[1]) for k in known}:
+        reasons.append('a region this account never signed in from: %s' % net['region'])
+    prof = db.execute('SELECT last_place FROM profiles WHERE user = ?', (user,)).fetchone()
+    try:
+        last = json.loads(prof[0] or '{}') if prof else {}
+    except ValueError:
+        last = {}
+    t = travel(last, dict(net, ts=now))
+    if t:
+        reasons.append('impossible travel: %d km in %.1f h' % (t['km'], t['hours']))
+    if net.get('hosting'):
+        reasons.append('a hosting or VPN network: %s' % (net.get('as_org') or net.get('asn')))
+    if net.get('attacked'):
+        reasons.append('an address in the security history')
+    if _failed_logins(user, now - 3600) >= 3:
+        reasons.append('wrong passwords for this account in the last hour')
+    return reasons
+
+
+def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=''):
+    """Whether USER may skip the second factor on this browser. Returns {SKIP, REASONS, ID}; it
+    says no whenever anything can't be checked. Two ways: the sign-in certificate of an enrolled
+    device (DC_CHALLENGE proven at the device check, hcp_devcheck), or a browser trusted at an
+    earlier sign-in (TD, its cookie, and SIG, the login page's CHALLENGE signed by its key)."""
+    out = {'SKIP': 'no', 'REASONS': [], 'ID': ''}
+    reasons = out['REASONS']
+    c = conf()
+    if c['ON'] != 'yes' or c.get('TRUST', 'on') != 'on':
+        reasons.append('trusted devices are off')
+        return out
+    db = connect()
+    now = int(time.time())
+    # an enrolled device, by its certificate
+    proof = None
+    if dc_challenge:
+        try:
+            import hcp_devcheck as dc
+            proof = dc.take(dc_challenge)
+        except Exception:
+            proof = None
+    if proof:
+        out['ID'] = 'device:' + proof['mdm']
+        try:
+            reasons.extend(dc.device_reasons(proof['mdm'], user))
+        except Exception:
+            reasons.append("the device record couldn't be read")
+        if not reasons:
+            reasons.extend(_pattern(db, c, user, ip, now))
+            if not reasons:
+                out['SKIP'] = 'yes'
+                out['DEVICE'] = dc.device_name(proof['mdm'])
+                return out
+        # a browser trusted on its own may still do
+        found = list(reasons)
+        del reasons[:]
+    else:
+        found = []
+    m = TRUST_COOKIE.fullmatch(str(td or '').strip())
+    if not m:
+        reasons.extend(found or ['this browser is not a trusted device'])
+        return out
+    _trust_table(db)
+    row = db.execute('SELECT id, user, uuid, secret, fp, expires, last_used, pubkey, label FROM trusted WHERE id = ?', (m.group(1),)).fetchone()
+    if not row or row[1] != user or not hmac.compare_digest(row[3], hashlib.sha256(m.group(2).encode()).hexdigest()):
+        reasons.extend(found or ['this browser is not a trusted device of this account'])
+        return out
+    out['ID'] = row[0]
+    if row[5] < now:
+        reasons.append('the trust of this device has ended')
+    # the key that never leaves the trusted browser: a copied cookie comes without it
+    if not _signed(row[7], challenge, sig):
+        reasons.append("the browser couldn't prove it holds the trusted device's key")
+    if ua and row[8] and _label(ua) != row[8]:
+        reasons.append('a different browser or system (%s, trusted as %s)' % (_label(ua), row[8]))
+    if _root(db, row[2]) not in _visitors_of(db, cookie):
+        reasons.append("the browser's footprint doesn't match the trusted device")
+    then, nowfp = json.loads(row[4] or '{}'), _stable(db, _root(db, row[2]))
+    changed = [k for k in STABLE if k in then and k in nowfp and then[k] != nowfp[k]]
+    if len(changed) >= 2:
+        reasons.append('the browser looks different from when it was trusted (%s)' % ', '.join(changed))
+    if not reasons:
+        reasons.extend(_pattern(db, c, user, ip, now))
+    if not reasons:
+        out['SKIP'] = 'yes'
+        with db:
+            db.execute('UPDATE trusted SET last_used = ?, uses = uses + 1, ip = ? WHERE id = ?', (now, _clip(ip, 64), row[0]))
+        return out
+    for r in found:
+        if r not in reasons:
+            reasons.append(r)
+    return out
+
+
+def trust_list(user=None):
+    db = connect()
+    _trust_table(db)
+    q, args = 'SELECT id, user, created, last_used, expires, ip, place, label, uses FROM trusted', ()
+    if user:
+        q, args = q + ' WHERE user = ?', (user,)
+    now = int(time.time())
+    return [{'ID': r[0], 'USER': r[1], 'CREATED': r[2], 'LAST_USED': r[3], 'EXPIRES': r[4], 'IP': r[5], 'PLACE': r[6],
+             'LABEL': r[7], 'USES': r[8], 'ACTIVE': 'yes' if r[4] > now else 'no'}
+            for r in db.execute(q + ' ORDER BY last_used DESC', args)]
+
+
+def trust_delete(user, tid):
+    """A trusted device of USER (or every one, TID 'all') no longer trusted. Returns how many."""
+    db = connect()
+    _trust_table(db)
+    with db:
+        if tid == 'all':
+            return db.execute('DELETE FROM trusted WHERE user = ?', (user,)).rowcount
+        return db.execute('DELETE FROM trusted WHERE user = ? AND id = ?', (user, tid)).rowcount
 
 
 # ------------------------------------------------------------------ identity stitching (login)
@@ -2019,6 +2297,20 @@ def serve():
         def do_GET(self):
             if self.client_address[0] not in ('127.0.0.1', '::1'):
                 return self._send(403)
+            # the device check (hcp_devcheck): only from its own nginx, which knows the secret
+            if self.path.split('?')[0] == '/devicecheck':
+                try:
+                    import hcp_devcheck as dc
+                    from urllib.parse import parse_qs
+                    if not dc.secret_ok(self.headers.get('X-Hcp-Dc-Key') or ''):
+                        return self._send(403)
+                    q = parse_qs(self.path.partition('?')[2])
+                    dc.record((q.get('c') or [''])[0], self.headers.get('X-Hcp-Dc-Verify') or '',
+                              self.headers.get('X-Hcp-Dc-Serial') or '', self.headers.get('X-Hcp-Dc-Fp') or '',
+                              self.headers.get('X-Real-IP') or '')
+                except Exception:
+                    pass
+                return self._send(204)
             if self.path.split('?')[0] == '/.well-known/hestia-footprint/fp.js' and self._site():
                 try:
                     with open(JS_PATH, 'rb') as f:

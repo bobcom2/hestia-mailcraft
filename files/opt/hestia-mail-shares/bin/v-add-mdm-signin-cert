@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: give an enrolled PC a sign-in certificate for its browsers
+# options: USER ID [ACTOR]
+#
+# example: v-add-mdm-signin-cert alice 0123456789abcdef
+#
+# This function has Windows device management put a new sign-in certificate in the user's own
+# certificate store of the PC at its next call (every few hours, at sign-in on the PC, or Sync under
+# Settings, Accounts, Access work or school). Its key is kept in the PC's security chip when it has
+# one and can't be exported. With the device check on (v-change-sys-device-check), the PC's
+# browsers then sign in without the second factor while the device is in order and the sign-in
+# looks as usual. A certificate it had before stops counting once the new one is in.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_windows as win
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 3
+    if not a[0] or not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-signin-cert USER ID [ACTOR]')
+    dev = mdm.connect().execute('SELECT id, user, state FROM devices WHERE id = ? AND user = ?', (a[1], a[0])).fetchone()
+    if not dev:
+        raise mdm.Fail(mdm.sec.E_NOTEXIST, 'no such device of %s' % a[0])
+    if dev[2] != 'active':
+        raise mdm.Fail(mdm.sec.E_INVALID, 'the device is marked %s' % dev[2])
+    win.signin_cert({'id': dev[0]}, a[2] or 'admin')
+    print('Done: the PC gets its sign-in certificate at its next call.')
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

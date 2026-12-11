@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: turn the device check at sign-in on or off
+# options: on DOMAIN | off | status
+#
+# example: v-change-sys-device-check on device.example.com
+#
+# This function gives the device check an address of its own: a web domain of the administrator on
+# the hestia-devicecheck template, with a Let's Encrypt certificate. DOMAIN must point straight at
+# this server (DNS only): through Cloudflare's proxy the browser's certificate never arrives. A
+# browser there is asked for a sign-in certificate from the device management
+# (v-add-mdm-signin-cert); the login page has it ask once per sign-in, and an enrolled device in
+# order that shows its certificate skips the second factor while the sign-in looks as usual.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_devcheck as dc
+sec = dc.sec
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 2
+    if a[0] == 'on' and a[1]:
+        print(dc.on(a[1]))
+    elif a[0] == 'off':
+        print(dc.off())
+    elif a[0] in ('status', ''):
+        c = dc.conf()
+        print('device check: %s%s' % ('on' if c.get('ON') == 'yes' else 'off', ' at https://%s/attest' % c['DOMAIN'] if c.get('DOMAIN') else ''))
+    else:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-device-check on DOMAIN | off | status')
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

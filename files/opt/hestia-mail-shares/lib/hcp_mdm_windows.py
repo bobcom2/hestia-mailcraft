@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 
 import hcp_security as sec
 import hcp_mdm as mdm
+import hcp_patch as patch
 
 Fail = mdm.Fail
 DIR = os.path.join(mdm.STATE, 'windows')
@@ -56,7 +57,7 @@ ASK = (
     ('./Vendor/MSFT/DeviceStatus/SecureBootState', 'secure_boot'),
     ('./Vendor/MSFT/DeviceStatus/TPM/SpecificationVersion', 'tpm'),
     ('./Vendor/MSFT/Defender/Health/RtpEnabled', 'realtime'),
-)
+) + patch.WINDOWS_ASK
 # What the PC says of itself at the start of a call
 TOLD = {'./DevInfo/Man': 'maker', './DevInfo/Mod': 'model'}
 # The orders: how each is given
@@ -64,7 +65,12 @@ ORDERS = {
     'restart': ('./Device/Vendor/MSFT/Reboot/RebootNow', ''),
     'wipe': ('./Device/Vendor/MSFT/RemoteWipe/doWipe', ''),
     'unenrol': ('./Vendor/MSFT/DMClient/Unenroll', PROVIDER),
+    # a sign-in certificate for the browsers (v-add-mdm-signin-cert): sent as several commands
+    'signin-cert': ('', ''),
 }
+# where Windows keeps the sign-in certificate: the user's own store, which the browsers use
+SIGNIN_NODE = './User/Vendor/MSFT/ClientCertificateInstall/PFXCertInstall/HestiaSignIn'
+SIGNIN_DAYS = 365
 JUNK = r'(|0+|default string|to be filled by o\.e\.m\.|system serial number|none|not specified)'
 ORDER_BASE = 1000        # an order's number in a message is this plus its row
 RULE_BASE = 1000000000   # and a rule's number is this plus its row
@@ -100,6 +106,9 @@ def connect():
         CREATE TABLE IF NOT EXISTS win_orders (
             id INTEGER PRIMARY KEY, device_id TEXT, what TEXT, created INTEGER, sent INTEGER DEFAULT 0,
             done INTEGER DEFAULT 0, result TEXT DEFAULT '', actor TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS signin_certs (
+            serial TEXT PRIMARY KEY, fp TEXT, mdm TEXT, device_id TEXT, user TEXT, order_id INTEGER,
+            issued INTEGER, expires INTEGER, state TEXT DEFAULT 'sent', result TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS win_rules (
             id INTEGER PRIMARY KEY, device_id TEXT, key TEXT, label TEXT, uri TEXT, data TEXT, sent INTEGER DEFAULT 0,
             done INTEGER DEFAULT 0, result TEXT DEFAULT '', gone INTEGER DEFAULT 0, UNIQUE (device_id, key));
@@ -215,6 +224,9 @@ def _rules(db, row, now):
         own = db.execute("SELECT ownership FROM devices WHERE id = ? AND state != 'retired'", (row['mdm'],)).fetchone()
         if own:
             wanted = rules_wanted(mdm.policy(db)['windows'][own[0] if own[0] in mdm.OWNERSHIPS else 'byod'])
+    # the update rings (hcp_patch) apply whoever else gets rules, a retired PC aside
+    if db.execute("SELECT 1 FROM devices WHERE id = ? AND state != 'retired'", (row['mdm'],)).fetchone():
+        wanted = wanted + patch.windows_rules(row['mdm'])
     parts, keys = [], set()
     for key, label, uri, fmt, data, _ in wanted:
         keys.add(key)
@@ -621,6 +633,7 @@ def _fill(db, row, got):
             put('secure_boot', 'yes' if got['secure_boot'] == '1' else 'no')
         if got.get('name') and not dev['name']:
             mdm._set(db, dev['id'], name=mdm._text(got['name'], 60))
+    patch.windows_seen(db, dev['id'], got)
 
 
 def _gone(db, row, why, actor=''):
@@ -708,6 +721,9 @@ def manage(body, base, ip=''):
                 with db:
                     db.execute('UPDATE win_orders SET done = ?, result = ? WHERE id = ? AND device_id = ?',
                                (now, said, n - ORDER_BASE, device_id))
+                    # the sign-in certificate counts once the PC took it
+                    db.execute("UPDATE signin_certs SET state = CASE WHEN ? LIKE '2%' THEN 'installed' ELSE 'failed' END, result = ? "
+                               "WHERE order_id = ? AND device_id = ? AND state = 'sent'", (said, said, n - ORDER_BASE, device_id))
     with db:
         db.execute('UPDATE win_devices SET last_seen = ?, last_ip = ? WHERE device_id = ?', (now, row['last_ip'], device_id))
     if left:
@@ -726,6 +742,12 @@ def manage(body, base, ip=''):
         for uri, _ in ASK:
             parts.append('<Get><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target></Item></Get>' % (len(parts) + 1, uri))
         for oid, what in db.execute('SELECT id, what FROM win_orders WHERE device_id = ? AND done = 0 ORDER BY id', (device_id,)).fetchall():
+            if what == 'signin-cert':
+                # a new one each time it is sent: one that was sent and not answered is never used
+                parts.extend(_signin_parts(db, row, oid, now))
+                with db:
+                    db.execute('UPDATE win_orders SET sent = ? WHERE id = ?', (now, oid))
+                continue
             uri, data = ORDERS[what]
             parts.append('<Exec><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target>'
                          '<Meta><Format xmlns="syncml:metinf">chr</Format><Type xmlns="syncml:metinf">text/plain</Type></Meta>'
@@ -738,6 +760,96 @@ def manage(body, base, ip=''):
         except Exception:
             pass
     return answer(parts)
+
+
+# ------------------------------------------------------------------ the sign-in certificate
+
+def _signin_parts(db, row, oid, now):
+    """A new sign-in certificate for the PC, as commands: the one before taken out, then the new
+    one put in together (all or nothing). The key is made here, packed with a one-time password,
+    and kept nowhere: the PC stores it in its security chip when it has one, not to be exported."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    ca_key, ca = _ca()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = (row['name'] or row['device_id'])[:40]
+    stamp = datetime.datetime.utcnow()
+    cert = (x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'HestiaCP sign-in: %s' % name),
+                                     x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, row['mdm'][:60])]))
+            .issuer_name(ca.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(stamp - datetime.timedelta(days=1)).not_valid_after(stamp + datetime.timedelta(days=SIGNIN_DAYS))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=True, content_commitment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
+                                         encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    password = secrets.token_urlsafe(24)
+    blob = pkcs12.serialize_key_and_certificates(b'HestiaCP sign-in', key, cert, None,
+                                                 serialization.BestAvailableEncryption(password.encode()))
+    del key
+    der = cert.public_bytes(serialization.Encoding.DER)
+    serial = '%X' % cert.serial_number
+    with db:
+        db.execute("UPDATE signin_certs SET state = 'replaced' WHERE device_id = ? AND state IN ('sent', 'installed')", (row['device_id'],))
+        db.execute('INSERT INTO signin_certs (serial, fp, mdm, device_id, user, order_id, issued, expires) VALUES (?,?,?,?,?,?,?,?)',
+                   (serial, hashlib.sha1(der).hexdigest(), row['mdm'], row['device_id'], row['user'], oid, now,
+                    now + SIGNIN_DAYS * 86400))
+
+    def add(n, leaf, fmt=None, data=None):
+        meta = '<Meta><Format xmlns="syncml:metinf">%s</Format></Meta>' % fmt if fmt else ''
+        return ('<Add><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target>%s%s</Item></Add>'
+                % (n, SIGNIN_NODE + leaf, meta, '' if data is None else '<Data>%s</Data>' % escape(str(data))))
+    # the numbers of these commands stay under ORDER_BASE: only the group's answer counts
+    return ['<Delete><CmdID>900</CmdID><Item><Target><LocURI>%s</LocURI></Target></Item></Delete>' % SIGNIN_NODE,
+            '<Atomic><CmdID>%d</CmdID>' % (ORDER_BASE + oid)
+            + add(901, '', 'node')
+            + add(902, '/KeyLocation', 'int', 1)
+            + add(903, '/ContainerName', 'chr', 'HestiaCP sign-in')
+            + add(904, '/PFXKeyExportable', 'bool', 'false')
+            + add(905, '/PFXCertPasswordEncryptionType', 'int', 0)
+            + add(906, '/PFXCertPassword', 'chr', password)
+            + add(907, '/PFXCertBlob', 'chr', base64.b64encode(blob).decode())
+            + '</Atomic>']
+
+
+def signin_lookup(serial, fingerprint):
+    """The device of a sign-in certificate a browser showed (nginx: its serial in hex, its SHA-1):
+    {mdm, user, device_id}, or None when it is not one in use."""
+    serial = (serial or '').upper().lstrip('0')
+    fingerprint = (fingerprint or '').lower().replace(':', '')
+    if not re.fullmatch(r'[0-9A-F]{1,64}', serial) or not re.fullmatch(r'[0-9a-f]{40}', fingerprint):
+        return None
+    r = connect().execute("SELECT mdm, user, device_id, fp, expires FROM signin_certs WHERE serial = ? AND state = 'installed'",
+                          (serial,)).fetchone()
+    if not r or not hmac.compare_digest(r[3], fingerprint) or r[4] < time.time():
+        return None
+    return {'mdm': r[0], 'user': r[1], 'device_id': r[2]}
+
+
+def signin_cert(dev, actor=''):
+    """A sign-in certificate to be put on the PC at its next call."""
+    _order(dev, 'signin-cert', actor)
+
+
+def signin_certs(mdm_id=None):
+    q = 'SELECT serial, mdm, user, issued, expires, state, result FROM signin_certs'
+    args = ()
+    if mdm_id:
+        q, args = q + ' WHERE mdm = ?', (mdm_id,)
+    return [dict(zip(('SERIAL', 'MDM', 'USER', 'ISSUED', 'EXPIRES', 'STATE', 'RESULT'), r))
+            for r in connect().execute(q + ' ORDER BY issued DESC', args)]
+
+
+def signin_revoke(mdm_id):
+    """No sign-in certificate of the device counts any more."""
+    db = connect()
+    with db:
+        return db.execute("UPDATE signin_certs SET state = 'revoked' WHERE mdm = ? AND state IN ('sent', 'installed')", (mdm_id,)).rowcount
 
 
 # ------------------------------------------------------------------ what the dashboard can do

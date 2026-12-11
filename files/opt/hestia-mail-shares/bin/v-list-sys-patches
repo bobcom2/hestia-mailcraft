@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: list the server's waiting packages and the updates of the managed devices
+# options: [json]
+#
+# example: v-list-sys-patches json
+#
+# This function shows the update manager (lib/hcp_patch.py): its settings and rings, the hold,
+# the server's packages that wait (security ones, the others, jumps to a new major version, the
+# ones held), whether the server needs a restart, the last package runs and the services started
+# again after them, and each managed device's ring and update state.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_patch as patch
+
+try:
+    if os.geteuid() != 0:
+        raise patch.Fail(patch.sec.E_FORBIDEN, 'run as root')
+    o = patch.overview()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(o))
+    else:
+        srv = o['SERVER']
+        print('Server: %d packages wait (%d security), restart needed: %s' % (
+            len(srv['PENDING']), sum(p['SECURITY'] == 'yes' for p in srv['PENDING']), srv['REBOOT']))
+        for p in srv['PENDING']:
+            print('  %-32s %s -> %s%s%s%s' % (p['NAME'], p['FROM'], p['TO'], ' security' if p['SECURITY'] == 'yes' else '',
+                                             ' MAJOR' if p['MAJOR'] == 'yes' else '', ' held' if p['HELD'] == 'yes' else ''))
+        print('Hold: %s' % (time.strftime('until %Y-%m-%d %H:%M', time.localtime(o['HOLD']['UNTIL'])) if o['HOLD']['ON'] == 'yes' else 'none'))
+        for d in o['DEVICES']:
+            print('  #%-3s %-24s %-8s ring %s' % (d['NUMBER'] or '-', d['NAME'][:24], d['PLATFORM'], d['RING']))
+except patch.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: list the trusted devices of an account
+# options: USER|all [json]
+#
+# example: v-list-footprint-trust alice json
+#
+# This function lists the browsers USER trusted (v-add-footprint-trust): what they are, where they
+# were trusted and last used, how often they skipped the second factor, and when the trust ends.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['']
+    if not a[0]:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-list-footprint-trust USER|all [json]')
+    rows = fp.trust_list(None if a[0] == 'all' else a[0])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(rows))
+    else:
+        for r in rows:
+            print('%s %-10s %-22s until %s %s' % (r['ID'], r['USER'], r['LABEL'], time.strftime('%Y-%m-%d', time.localtime(r['EXPIRES'])), r['PLACE']))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

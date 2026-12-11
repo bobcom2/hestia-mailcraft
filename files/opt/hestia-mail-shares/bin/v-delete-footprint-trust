@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: stop trusting a device of an account
+# options: USER ID|all
+#
+# example: v-delete-footprint-trust alice 0123456789abcdef
+#
+# This function removes a trusted device of USER (or all of them): its next sign-in asks for the
+# second factor again.
+import os
+import re
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 2
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', a[0]) or not re.fullmatch(r'[0-9a-f]{16}|all', a[1]):
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-delete-footprint-trust USER ID|all')
+    n = fp.trust_delete(a[0], a[1])
+    if not n:
+        raise fp.Fail(fp.sec.E_NOTEXIST, 'no such trusted device')
+    print('Done: %d no longer trusted.' % n)
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

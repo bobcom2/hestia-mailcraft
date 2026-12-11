@@ -160,4 +160,95 @@ function hcp_fp_stitch($user, $role, $ip) {
 	}
 }
 
+// Trusted devices (v-add-footprint-trust): a browser where someone signed in with their second
+// factor and ticked "Trust this device" keeps the cookie hcp_td, and a later sign-in on it skips
+// the second factor while the sign-in looks as usual (v-check-footprint-trust)
+function hcp_td_offer() {
+	$text = (string) @file_get_contents("/usr/local/hestia/data/footprint.panel");
+	return hcp_fp_on() && !str_contains($text, "TRUST='off'");
+}
+
+function hcp_td_days() {
+	$text = (string) @file_get_contents("/usr/local/hestia/data/footprint.panel");
+	return preg_match("/^TRUST_DAYS='(\d{1,3})'$/m", $text, $m) ? max(1, (int) $m[1]) : 30;
+}
+
+function hcp_td_cookie() {
+	$value = (string) ($_COOKIE["hcp_td"] ?? "");
+	return preg_match('/^[0-9a-f]{16}\.[0-9a-f]{40}$/', $value) ? $value : "";
+}
+
+// Whether USER may skip the second factor on this browser; it says no whenever it can't tell.
+// When the browser is a trusted device but something looks different, the reasons are kept for
+// the two-factor page.
+function hcp_td_check($user, $ip) {
+	unset($_SESSION["hcp_td_why"]);
+	// the login page's one-time challenges: one signed by the browser's key (js/hcp-trust.js), one
+	// proven at the device check by an enrolled device's certificate
+	$challenge = (string) ($_SESSION["hcp_td_challenge"] ?? "");
+	$dc = (string) ($_SESSION["hcp_dc_challenge"] ?? "");
+	unset($_SESSION["hcp_td_challenge"], $_SESSION["hcp_dc_challenge"]);
+	if (!hcp_td_offer() || (hcp_td_cookie() === "" && $dc === "")) {
+		return false;
+	}
+	$sig = (string) ($_POST["hcp_td_sig"] ?? "");
+	$h = hcp_fp_headers();
+	$r = hcp_fp_call("v-check-footprint-trust", [$user, hcp_fp_cookie(), hcp_td_cookie(), $ip, $h["ua"], $challenge, $sig, $dc]);
+	if (!$r) {
+		return false;
+	}
+	if (($r["SKIP"] ?? "no") === "yes") {
+		return true;
+	}
+	if (!empty($r["ID"]) && !empty($r["REASONS"]) && is_array($r["REASONS"])) {
+		$_SESSION["hcp_td_why"] = array_slice(array_map(fn($x) => substr((string) $x, 0, 160), $r["REASONS"]), 0, 6);
+	}
+	return false;
+}
+
+// A new one-time challenge for the login page's device key (js/hcp-trust.js signs it)
+function hcp_td_challenge() {
+	if (!hcp_td_offer() || hcp_td_cookie() === "") {
+		return "";
+	}
+	$_SESSION["hcp_td_challenge"] = rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "=");
+	return $_SESSION["hcp_td_challenge"];
+}
+
+// The device check (v-change-sys-device-check): its address with a new one-time challenge, which
+// the login page has the browser ask (js/hcp-trust.js); '' when there is none
+function hcp_dc_url() {
+	$text = (string) @file_get_contents("/usr/local/hestia/data/device-check.panel");
+	if (!hcp_td_offer() || !preg_match("/^DOMAIN='([a-z0-9.-]+)'$/m", $text, $m)) {
+		return "";
+	}
+	$_SESSION["hcp_dc_challenge"] = rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "=");
+	return "https://" . $m[1] . "/attest?c=" . $_SESSION["hcp_dc_challenge"];
+}
+
+// After a sign-in with the second factor where "Trust this device" was ticked
+function hcp_td_add($user, $ip) {
+	$pub = (string) ($_POST["hcp_td_pub"] ?? "");
+	if (!hcp_td_offer() || hcp_fp_cookie() === "" || headers_sent() || !preg_match('/^[A-Za-z0-9_-]{80,200}$/', $pub)) {
+		return;
+	}
+	$h = hcp_fp_headers();
+	$r = hcp_fp_call("v-add-footprint-trust", [$user, hcp_fp_cookie(), $ip, $h["ua"], $pub]);
+	if (!$r || !preg_match('/^[0-9a-f]{16}\.[0-9a-f]{40}$/', (string) ($r["COOKIE"] ?? ""))) {
+		return;
+	}
+	$options = [
+		"expires" => (int) ($r["EXPIRES"] ?? time() + 30 * 86400),
+		"path" => "/",
+		"secure" => true,
+		"httponly" => true,
+		"samesite" => "Lax",
+	];
+	$domain = hcp_fp_cookie_domain();
+	if ($domain !== "") {
+		$options["domain"] = $domain;
+	}
+	setcookie("hcp_td", (string) $r["COOKIE"], $options);
+}
+
 hcp_fp_middleware();

@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: the update manager's regular work
+# options: [quiet]
+#
+# example: v-update-sys-patches
+#
+# This function is run every 5 minutes (cron of hestiaweb, put there by reapply.py). After any
+# package run, Ubuntu's automatic ones too, it starts again a service that was running and
+# stopped. At the nightly hour (SERVER_HOUR) it puts in the server's security packages and the
+# others that waited long enough. It gives a new Hestia app to the phones whose ring is due, and
+# keeps the list of the server's waiting packages fresh.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_patch as patch
+
+if os.geteuid() != 0:
+    print('Error: run as root')
+    sys.exit(patch.sec.E_FORBIDEN)
+out = patch.tick()
+if 'quiet' not in sys.argv[1:]:
+    for name in out.get('restarted', []):
+        print('started %s again after a package run' % name)
+    if out.get('server'):
+        print('putting in %d server packages' % out['server'])
+    for did in out.get('app_updates', []):
+        print('the app update was given to %s' % did)

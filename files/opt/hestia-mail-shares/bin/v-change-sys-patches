@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+# info: change the update manager: settings, rings, the hold, the server's packages
+# options: setting KEY VALUE [ACTOR] | ring DEVICE test|everyone [ACTOR] | hold DAYS [ACTOR] |
+#          release [ACTOR] | server-now security|all|PKG[,PKG] [ACTOR] | server-hold PKG [ACTOR] |
+#          server-unhold PKG [ACTOR] | server-scan | server-run | kit-check |
+#          kit-source REPO BRANCH PATH [FORK FORK_BRANCH] | kit-install COMMIT keep|replace [ACTOR]
+#
+# example: v-change-sys-patches hold 14 admin
+#
+# This function changes the update manager (lib/hcp_patch.py). Settings: DELAY_DAYS (how long the
+# "everyone" ring waits after the test ring, 0-30), FEATURE_DELAY_DAYS (new Windows versions,
+# 0-365), ACTIVE_START and ACTIVE_END (Windows active hours, no restarts then; "" for Windows' own
+# choice), WINDOWS, ANDROID and APPS (on or off), SERVER (ring: security packages at the nightly
+# hour and the others once they waited; off) and SERVER_HOUR (0-23). A device in the test ring
+# takes updates at once. hold stops the updates of everyone but the test ring for DAYS (at most
+# 35, Windows' limit); release ends it. server-now puts packages in on the server now (in the
+# background; services that stop are started again). server-hold keeps a package as it is
+# (apt-mark hold, Ubuntu's automatic updates included).
+# kit-check looks now for a new HestiaCP release and a new kit in the fork (lib/hcp_kitupdate.py);
+# kit-source sets that fork (REPO owner/name, BRANCH, PATH of the kit in it; FORK: the HestiaCP
+# fork, compared with the main HestiaCP). kit-install puts in the kit of COMMIT (in the
+# background, with a way back); "replace" also replaces files that were changed here.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_patch as patch
+
+try:
+    if os.geteuid() != 0:
+        raise patch.Fail(patch.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    if not a:
+        raise patch.Fail(patch.sec.E_ARGS, 'usage: v-change-sys-patches setting|ring|hold|release|server-now|server-hold|server-unhold|server-scan ...')
+    what = a[0]
+    if what.startswith('kit-'):
+        import hcp_kitupdate as kit
+        if what == 'kit-check':
+            o = kit.check(force=True)
+            said = '; '.join(o.get('ERRORS') or []) or 'looked'
+        elif what == 'kit-source':
+            if len(a) < 4:
+                raise patch.Fail(patch.sec.E_ARGS, 'kit-source REPO BRANCH PATH [FORK FORK_BRANCH]')
+            kit.set_source(a[1], a[2], a[3], a[4] if len(a) > 4 else '', a[5] if len(a) > 5 else 'main')
+            said = 'saved'
+        elif what in ('kit-install', 'kit-install-run'):
+            if len(a) < 3 or a[2] not in ('keep', 'replace'):
+                raise patch.Fail(patch.sec.E_ARGS, 'kit-install COMMIT keep|replace [ACTOR]')
+            run = kit.install if what == 'kit-install-run' else kit.start
+            said = run(a[1], a[2] == 'replace', a[3] if len(a) > 3 else '')
+        else:
+            raise patch.Fail(patch.sec.E_INVALID, 'kit-check, kit-source or kit-install')
+    elif what == 'server-run':
+        said = patch.server_run()
+    elif what == 'server-scan':
+        srv = patch.scan()
+        said = '%d packages wait' % len(srv['PENDING'])
+    elif what == 'server-now':
+        if len(a) < 2:
+            raise patch.Fail(patch.sec.E_ARGS, 'server-now security|all|PKG[,PKG] [ACTOR]')
+        said = 'putting in %d packages in the background' % patch.server_now(a[1], a[2] if len(a) > 2 else '')
+    else:
+        said = patch.change(what, *a[1:])
+    print(json.dumps({'DONE': said}) if 'json' in sys.argv[1:] else 'Done: %s.' % said)
+except patch.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

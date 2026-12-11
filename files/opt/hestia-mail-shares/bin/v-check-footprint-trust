@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: whether a sign-in on a trusted device may skip the second factor
+# options: USER COOKIE TRUST_COOKIE IP [USER_AGENT] [CHALLENGE] [SIGNATURE] [DEVICE_CHALLENGE]
+#
+# example: v-check-footprint-trust alice 0123...abcd.0123... 0123456789abcdef.0123... 203.0.113.9
+#
+# This function is run by the login page after the right password, before the second factor. It
+# answers SKIP yes for an enrolled device whose sign-in certificate proved DEVICE_CHALLENGE at the
+# device check (v-change-sys-device-check), the device in order and the sign-in looking as usual;
+# or for a device the account trusted (TRUST_COOKIE, set when its owner ticked
+# "Trust this device") whose sign-in looks as usual: SIGNATURE signs the one-time CHALLENGE of the
+# login page with the browser's device key, the same footprint (COOKIE), the same browser and
+# system, the browser still looking the same, a country the account knows, no impossible travel, no VPN or hosting network,
+# no address in the security history, no run of wrong passwords. Prints {SKIP, REASONS, ID} as json.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 8
+    if not a[0] or fp.sec._network(a[3]) is None:
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-check-footprint-trust USER COOKIE TRUST_COOKIE IP [USER_AGENT] [CHALLENGE] [SIGNATURE] [DEVICE_CHALLENGE]')
+    print(json.dumps(fp.trust_check(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7])))
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
