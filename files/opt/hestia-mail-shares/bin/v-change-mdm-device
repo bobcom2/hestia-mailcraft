@@ -1,13 +1,15 @@
 #!/usr/bin/python3
 # info: change a device: its name, ownership, or mark it lost, found or retired
-# options: USER ID name|maker|model|note|imei|ownership|rooted|allow-root|lost|found|retire|lock|wipe|locate|track|watch|install|remove [VALUE] [ACTOR]
+# options: USER ID name|maker|model|note|imei|ownership|rooted|allow-root|lost|found|compromised|retire|lock|wipe|locate|track|watch|install|remove [VALUE] [ACTOR]
 #
 # example: v-change-mdm-device alice 0123456789abcdef lost
 #
 # This function changes one device. maker and model set what a person knows the device to be ("" goes back to what is worked out from its model number). imei sets the IMEI of a phone or tablet (15 digits; "" removes it). lost and retire take its access away: its passkeys and its
 # computer registration are removed and the account's open sessions are closed; nothing on the
 # device itself is erased. found makes a lost device active again. allow-root yes lets this one
-# device be rooted or jailbroken whatever the policy says. lock and wipe need a device management
+# device be rooted or jailbroken whatever the policy says. compromised yes is the emergency switch: access
+# taken away as for a lost device, and its check-ins no longer free its network from CrowdSec's
+# bans; compromised no clears it. lock and wipe need a device management
 # service, and none is set up.
 import base64
 import json

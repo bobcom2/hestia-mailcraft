@@ -235,6 +235,45 @@
 	const assetStatus = (a) => `<span class="asset-status s-${esc(a.STATUS)}">${esc(ASSET_STATUS[a.STATUS] || a.STATUS)}</span>`;
 	/* check-out, check-in, audits, depreciation, repairs and labels: as in Snipe-IT */
 	const ASSET_LOG = { checkout: "Checked out", checkin: "Checked in", audit: "Audited", accepted: "Accepted", declined: "Declined" };
+	/* loans: a check-out with a due date, paired with the check-in that followed it */
+	function loansOf(x) {
+		const log = ((x.ASSET || {}).LOG || []).slice().sort((p, q) => p.TS - q.TS || p.ID - q.ID);
+		const out = [];
+		let open = null;
+		for (const l of log) {
+			if (l.KIND === "checkout") {
+				if (open) out.push(open); // checked out again without a check-in between
+				open = l.DUE ? { x, person: l.PERSON, out: l.TS, due: l.DUE, where: l.LOCATION, note: l.NOTE, by: l.ACTOR, back: 0, backNote: "", backBy: "" } : null;
+			} else if (l.KIND === "checkin" && open) {
+				Object.assign(open, { back: l.TS, backNote: l.NOTE, backBy: l.ACTOR });
+				out.push(open);
+				open = null;
+			}
+		}
+		if (open) out.push(open);
+		return out.reverse();
+	}
+	/* how a loan went: on time, late by some days, overdue, or still out */
+	const loanDays = (l) => Math.max(0, Math.round(((l.back || Date.now() / 1000) - l.out) / 86400));
+	function loanResult(l) {
+		const dueEnd = new Date(l.due + "T23:59:59").getTime() / 1000;
+		if (l.back) {
+			const late = Math.ceil((l.back - dueEnd) / 86400);
+			return late > 0 ? ["late", `Back ${plural(late, "day", "days")} late`] : ["ok", "Back on time"];
+		}
+		const over = Math.ceil((Date.now() / 1000 - dueEnd) / 86400);
+		return over > 0 ? ["over", `Overdue ${plural(over, "day", "days")}`] : ["out", "Still out"];
+	}
+	const loanRow = (l, withDevice) => {
+		const [k, t] = loanResult(l);
+		return `<tr data-find="${esc([withDevice ? "#" + l.x.NUMBER + " " + l.x.NAME : "", l.person, l.where, l.note, l.backNote, t].join(" ").toLowerCase())}" data-result="${k}">
+			${withDevice ? `<td>${swatch(pinColour(withDevice, l.x.ID))}${devNo(l.x)}<a href="#mdm/d/${esc(l.x.ID)}/asset"><b>${esc(l.x.NAME)}</b></a></td>` : ""}
+			<td><b>${esc(l.person)}</b>${l.where ? `<span class="sub">${esc(l.where)}</span>` : ""}</td><td class="when">${esc(stamp(l.out))}${l.by ? `<span class="sub">by ${esc(l.by)}</span>` : ""}</td>
+			<td class="when">${esc(ymd(l.due))}</td><td class="when">${l.back ? esc(stamp(l.back)) + (l.backBy ? `<span class="sub">by ${esc(l.backBy)}</span>` : "") : "—"}</td>
+			<td class="num">${num(loanDays(l))}</td><td><span class="loan-res r-${k}">${t}</span></td>
+			<td>${[l.note ? "Out: " + esc(l.note) : "", l.backNote ? "Back: " + esc(l.backNote) : ""].filter(Boolean).join("<br>")}</td></tr>`;
+	};
+	const loanHead = (withDevice) => `<tr>${withDevice ? "<th>Device</th>" : ""}<th>Lent to</th><th>Out</th><th>Due back</th><th>Returned</th><th class="num">Days</th><th>How it went</th><th>Notes</th></tr>`;
 	const localDay = (plus = 0) => { const t = new Date(); t.setDate(t.getDate() + plus); return t.toLocaleDateString("en-CA"); };
 	const auditWords = (a) => (a.AUDIT_STATE === "none" ? ""
 		: a.AUDIT_STATE === "never" ? `<span class="asset-warn soon">never audited</span>`
@@ -1580,7 +1619,7 @@
 			main.innerHTML = form + `
 				<div class="grid">${block(`<div class="who"><h2>${esc(a.IP)}</h2>${marks}</div>`, `<div class="body"><dl class="facts">${facts.map((f) => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl>
 					<div class="actions" style="margin-top:18px" id="doing">${doing}</div>
-					${a.OURS === "yes" ? `<p class="note" style="margin-top:10px">Somebody really logged in from this address, or it is on the allowlist, so the traps never ban it.</p>` : ""}</div>`)}</div>
+					${a.OURS === "yes" ? `<p class="note" style="margin-top:10px">Somebody logged in from this address lately, an enrolled device checks in from it, or it is on the allowlist, so it is not banned.</p>` : ""}</div>`)}</div>
 				${itemTabs("address", "About this address", [
 					["recorded", "Everything recorded" + count(a.EVENTS), `<div class="grid">${block(`<h2>Everything recorded</h2><p>${a.EVENTS > a.LIST.length ? `the newest ${a.LIST.length} of ${num(a.EVENTS)}` : "newest first"}</p>`, a.EVENTS ? `<div class="body flush">${feed(a.LIST, false)}</div>` : `<p class="empty"><b>Nothing on record.</b>This address never set off CrowdSec, Cloudflare's firewall or a trap in the 400 days the history keeps.</p>`)}</div>`],
 					["where", "Where it is", whereBlock(a.GEO)],
@@ -1878,7 +1917,8 @@
 			const KIND = { phone: "Phone", tablet: "Tablet", computer: "Computer" };
 			const SYS = { ios: "iPhone (iOS)", ipados: "iPad (iPadOS)", android: "Android", windows: "Windows", macos: "Mac (macOS)", linux: "Linux" };
 			const EVID = { managed: "read by device management", reported: "read on the device", attested: "proven by its security chip", proven: "proven by a passkey", inferred: "worked out", declared: "said by its owner" };
-			const status = (x) => (x.STATE === "lost" ? pill("bad", "warn", "Lost")
+			const status = (x) => (x.COMPROMISED === "yes" && x.STATE !== "retired" ? pill("bad", "ban", "Compromised")
+				: x.STATE === "lost" ? pill("bad", "warn", "Lost")
 				: x.STATE === "retired" ? pill("off", "off", "Retired")
 				: x.COMPLIANCE === "ok" ? pill("good", "ok", "Keeps to the policy")
 				: x.COMPLIANCE === "grace" ? pill("warn", "warn", "Needs attention")
@@ -2007,6 +2047,8 @@
 					(a.REPAIRS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Started</th><th>Finished</th><th>By</th><th class="num">Cost</th>${manage ? "<th></th>" : ""}</tr></thead><tbody>${a.REPAIRS.map((r) => `<tr><td><b>${esc(r.TITLE)}</b><span class="sub">${esc([RK[r.KIND] || r.KIND, r.NOTES].filter(Boolean).join(" · "))}</span></td><td class="when">${esc(ymd(r.STARTED))}</td><td class="when">${r.FINISHED ? esc(ymd(r.FINISHED)) : pill("warn", "warn", "Open")}</td><td>${esc(r.VENDOR)}</td><td class="num">${money(r.COST)}</td>${manage ? `<td class="asset-acts">${r.FINISHED ? "" : `<button class="btn" type="button" data-rfin="${esc(r.ID)}">Finished today</button>`}<button class="btn" type="button" data-rdel="${esc(r.ID)}">Delete</button></td>` : ""}</tr>`).join("")}</tbody></table></div></div>` : "")
 					+ (manage ? `<form class="body asset-form" id="md-repair"><h3 class="sub-h">Add a record</h3><div class="asset-grid"><label><span>Kind</span><select name="kind">${Object.entries(RK).map(([k, t]) => `<option value="${esc(k)}"${k === "repair" ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label><label><span>What is done</span><input name="title" maxlength="120" required autocomplete="off"></label><label><span>By (shop or vendor)</span><input name="vendor" maxlength="80" autocomplete="off"></label><label><span>Started</span><input name="started" type="date" value="${localDay()}"></label><label><span>Finished</span><input name="finished" type="date"></label><label><span>Cost</span><input name="cost" inputmode="decimal" placeholder="0.00" autocomplete="off"></label></div><label class="asset-notes"><span>Notes</span><textarea name="notes" rows="2" maxlength="1000"></textarea></label><p class="actions"><button class="btn primary">Add the record</button></p></form>`
 						: a.REPAIRS.length ? "" : `<p class="empty"><b>None yet.</b>Repairs and maintenance show here.</p>`));
+				const loans = a ? loansOf(x) : [];
+				const loanBox = !loans.length ? "" : block(`<h2>Loan history</h2><p>${plural(loans.length, "loan", "loans")}, newest first</p>`, `<div class="body flush"><div class="scroll"><table class="loan-table"><thead>${loanHead(null)}</thead><tbody>${loans.map((l) => loanRow(l, null)).join("")}</tbody></table></div></div>`);
 				const logBox = !a || !a.LOG.length ? "" : block(`<h2>Check-outs, check-ins and audits</h2><p>${plural(a.LOG.length, "entry", "entries")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Who</th><th>Where</th><th>Note</th><th>By</th></tr></thead><tbody>${a.LOG.map((l) => `<tr><td class="when">${esc(stamp(l.TS))}</td><td>${esc(ASSET_LOG[l.KIND] || l.KIND)}${l.DUE ? `<span class="sub">${l.KIND === "audit" ? "next audit" : "due back"} ${esc(ymd(l.DUE))}</span>` : ""}</td><td>${esc(l.PERSON)}</td><td>${esc(l.LOCATION)}</td><td>${esc(l.NOTE)}</td><td>${esc(l.ACTOR)}</td></tr>`).join("")}</tbody></table></div></div>`);
 				const managing = !manage ? "" : block("<h2>Manage</h2><p>for administrators</p>", `<div class="body">
 					${x.STATE === "retired" ? "" : `<form class="field" id="md-own"><label for="md-own-in">Whose it is</label><select id="md-own-in">${Object.keys(OWN).map((k) => `<option value="${k}"${k === x.OWNERSHIP ? " selected" : ""}>${OWN[k]}</option>`).join("")}</select><button class="btn">Change</button></form>`}
@@ -2023,6 +2065,9 @@
 						${x.PROVIDER === "windows" && x.STATE !== "retired" ? `<button class="btn" data-md="restart" data-sure="Yes, restart it" ${u}>Restart it</button><button class="btn" data-md="unmanage" data-sure="Yes, take it out" ${u}>Take out of management</button><button class="btn danger" data-md="wipe" data-sure="Yes, erase it" data-pass="1" ${u}>Erase it</button>` : ""}
 						${x.PROVIDER === "apple" && x.STATE !== "retired" ? `<button class="btn" data-md="lock" ${u}>Lock it now</button><button class="btn" data-md="restart" data-sure="Yes, restart it" ${u}>Restart it</button><button class="btn" data-md="unmanage" data-sure="Yes, take it out" ${u}>Take out of management</button><button class="btn danger" data-md="wipe" data-sure="Yes, erase it" data-pass="1" ${u}>Erase it</button>` : ""}
 						${x.STATE === "lost" ? `<button class="btn" data-md="found" data-pass="1" ${u}>Mark found</button>` : ""}
+						${x.STATE === "retired" ? "" : x.COMPROMISED === "yes"
+							? `<button class="btn" data-md="compromised" data-value="no" data-pass="1" ${u}>Clear the emergency</button>`
+							: `<button class="btn danger" data-md="compromised" data-value="yes" data-pass="1" data-sure="Yes, it is compromised" ${u}>Emergency: it is compromised</button>`}
 						${x.KIND !== "computer" && x.STATE !== "retired" ? (x.ROOT_ALLOWED === "yes"
 							? `<button class="btn" data-md="allow-root" data-value="no" data-pass="1" ${u}>Stop allowing it rooted</button>`
 							: `<button class="btn" data-md="allow-root" data-value="yes" data-pass="1" ${u}>Allow it although rooted</button>`) : ""}
@@ -2038,7 +2083,7 @@
 					${x.PROVIDER === "apple" && x.STATE !== "retired" ? `<p class="note" style="margin-top:10px">Apple's push service tells it within seconds when it is online, else when it next is. Erase resets it to new and removes everything on it; it can't be undone.${x.PLATFORM === "macos" ? " A Mac locked or erased from here asks for a six-digit code: it is in the History tab." : " An iPhone or iPad locked from here opens with its own passcode."}</p>` : ""}
 					<p class="note" style="margin-top:10px">Retiring takes the device's access away for good and keeps its record. Erase the device itself first: see the checklist in the <a href="#mdm/guide">guide</a>.</p></div>`);
 				main.innerHTML = nav + `<p class="lede"><a href="#mdm">Inventory</a> / ${esc(x.NAME)}</p>
-					<div class="grid">${block(`<h2>${swatch(pinColour(all, x.ID))}${devNo(x)}${esc(x.NAME)}</h2><p>${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc([x.MAKER, x.MODEL].filter(Boolean).join(" ")) : ""}</p>${status(x)}${rooted(x)}`,
+					<div class="grid">${block(`<h2>${swatch(pinColour(all, x.ID))}${devNo(x)}${esc(x.NAME)}</h2><p>${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc([x.MAKER, x.MODEL].filter(Boolean).join(" ")) : ""}</p>${status(x)}${rooted(x)}${x.COMPROMISED === "yes" ? `<p class="dev-emergency" role="alert"><b>Emergency: marked compromised.</b> Its access is taken away, and its check-ins no longer free the network it uses from CrowdSec's bans. Clear it under Manage once the device is safe again.</p>` : ""}`,
 						`<div class="body"><dl class="facts"><div><dt>Account</dt><dd>${esc(x.USER)}</dd></div><div><dt>Whose it is</dt><dd>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</dd></div><div><dt>System</dt><dd>${esc(x.OS || SYS[x.PLATFORM] || "Unknown")}${x.OS_VERSION && !String(x.OS).includes(x.OS_VERSION) ? " " + esc(x.OS_VERSION) : ""}</dd></div><div><dt>Enrolled</dt><dd>${seen(x.ENROLLED)}</dd></div><div><dt>Last seen</dt><dd>${seen(x.LAST_SEEN)}</dd></div>${x.SERIAL ? `<div><dt>Serial number</dt><dd class="mono">${esc(x.SERIAL)}</dd></div>` : ""}${x.IMEI ? `<div><dt>IMEI</dt><dd class="mono">${esc(x.IMEI)}<span class="sub">${x.IMEI_FROM === "managed" ? "read by device management" : "said by its owner"}</span></dd></div>` : ""}<div><dt>Passkeys on it</dt><dd>${x.LINKS.PASSKEYS.length ? x.LINKS.PASSKEYS.map((k) => esc(k.NAME)).join(", ") : "None"}</dd></div></dl>
 						${x.OWNERSHIP === "byod" ? `<p class="note" style="margin-top:12px">A personal device: its serial number, hardware details, network adapters and address are not kept (its IMEI only if its owner typed it in), and its owner can see when somebody else looked at it.</p>` : ""}
 						<div style="margin-top:14px">${act1}${imei}${lost}</div></div>`)}</div>
@@ -2046,7 +2091,7 @@
 						["policy", "Policy", `<div class="grid">${block("<h2>Does it keep to the policy?</h2>", `<div class="body">${why}${grace}</div>`)}</div>`],
 						["protection", "Protection", `<div class="grid">${block("<h2>How it is protected</h2><p>and how that is known</p>", posture)}</div>`],
 						["hardware", "Hardware", `<div class="grid">${block("<h2>What it is</h2><p>maker, model and hardware</p>", hardware)}</div>`],
-						["asset", "Asset", assetBox ? `<div class="grid">${outBox}${assetBox}${valueBox}${auditBox}${repairBox}${logBox}</div>` : ""],
+						["asset", "Asset", assetBox ? `<div class="grid">${outBox}${assetBox}${valueBox}${auditBox}${repairBox}${loanBox}${logBox}</div>` : ""],
 						["rules", "Rules", given ? `<div class="grid">${block(`<h2>Rules it was given</h2><p>by ${x.PROVIDER === "app" ? "the Hestia app" : x.PROVIDER === "apple" ? "Apple management" : "Windows management"}, from the device policy</p>`, given)}</div>` : ""],
 						["health", "Health", appHealth(x)],
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
@@ -2417,6 +2462,14 @@
 				const auditNever = owned.filter((x) => x.ASSET.AUDIT_STATE === "never");
 				const fixing = owned.filter((x) => x.ASSET.REPAIRS.some((r) => !r.FINISHED));
 				const worth = live.reduce((t, x) => t + (x.ASSET.VALUE === "" ? 0 : Number(x.ASSET.VALUE)), 0);
+				const allLoans = owned.flatMap(loansOf).sort((p, q) => q.out - p.out);
+				const loanCount = { ok: 0, late: 0, out: 0, over: 0 };
+				allLoans.forEach((l) => { loanCount[loanResult(l)[0]]++; });
+				const loanBlock = !allLoans.length ? "" : `<div class="grid">${block(`<h2>Loan history</h2><p>${plural(allLoans.length, "loan", "loans")} across every device: ${[
+					loanCount.out ? num(loanCount.out) + " out now" : "", loanCount.over ? num(loanCount.over) + " overdue" : "",
+					loanCount.ok ? num(loanCount.ok) + " back on time" : "", loanCount.late ? num(loanCount.late) + " back late" : ""].filter(Boolean).join(", ")}</p>`,
+					`<div class="vi-tools"><label class="sr" for="ln-q">Find a loan</label><input class="vi-q" id="ln-q" type="search" placeholder="Find by device, person, place or note" autocomplete="off"><label class="sr" for="ln-s">How it went</label><select id="ln-s" class="vi-q as-s"><option value="">Every loan</option><option value="out">Still out</option><option value="over">Overdue</option><option value="ok">Back on time</option><option value="late">Back late</option></select><button class="btn" id="ln-csv" type="button">Download as CSV</button></div>
+					<div class="body flush"><div class="scroll"><table id="ln-table" class="loan-table"><thead>${loanHead(true)}</thead><tbody>${allLoans.map((l) => loanRow(l, all)).join("")}</tbody></table></div></div><p class="empty" id="ln-none" hidden><b>No loan matches.</b>Try fewer words or every loan.</p>`)}</div>`;
 				const linkList = (list, tab = "asset") => list.map((x) => `<a href="#mdm/d/${esc(x.ID)}/${tab}">#${x.NUMBER} ${esc(x.NAME)}</a>`).join(", ");
 				const row = (x) => {
 					const a = x.ASSET;
@@ -2447,6 +2500,7 @@
 							${attention ? `<div class="grid">${block("<h2>Needs attention</h2>", `<div class="body"><ul class="plain-list">${attention}</ul></div>`)}</div>` : ""}
 							<div class="grid">${block(`<h2>Assets</h2><p>${plural(owned.length, "device", "devices")}</p>`, `<div class="vi-tools"><label class="sr" for="as-q">Find an asset</label><input class="vi-q" id="as-q" type="search" placeholder="Find by number, name, tag, person, place or vendor" autocomplete="off"><label class="sr" for="as-s">Status</label><select id="as-s" class="vi-q as-s"><option value="">Every status</option>${Object.entries(ASSET_STATUS).filter(([k]) => by[k]).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select><button class="btn" id="as-csv" type="button">Download as CSV</button><a class="btn" href="#mdm/labels">Print labels</a></div>
 								<div class="body flush"><div class="scroll"><table id="as-table"><thead><tr>${d.CAN.all ? "<th>Account</th>" : ""}<th>Device</th><th>Status</th><th>Assigned to</th><th>Location</th><th>Bought on</th><th class="num">Cost</th><th class="num">Worth now</th><th>Warranty</th><th>Next audit</th></tr></thead><tbody>${owned.map(row).join("")}</tbody></table></div></div><p class="empty" id="as-none" hidden><b>No asset matches.</b>Try fewer words or every status.</p>`)}</div>
+							${loanBlock}
 							${d.CAN.manage ? `<div class="grid">${block("<h2>Audits and acceptance</h2><p>for every asset</p>", `<form class="body asset-form" id="as-set"><div class="asset-grid"><label><span>Audit every (months)</span><input name="audit_months" type="number" min="1" max="120" value="${esc(S.AUDIT_MONTHS)}"></label><label><span>Warn this many days before</span><input name="audit_warn_days" type="number" min="0" max="365" value="${esc(S.AUDIT_WARN_DAYS)}"></label></div><label class="asset-notes"><span>What a person agrees to when accepting a device (empty: they only confirm they received it)</span><textarea name="accept_terms" rows="4" maxlength="4000">${esc(S.ACCEPT_TERMS)}</textarea></label><p class="actions"><button class="btn primary">Save</button></p></form>`)}</div>` : `<p class="note">Only administrators change asset records.</p>`}`
 						: `<div class="grid">${block("<h2>Assets</h2>", `<p class="empty"><b>No devices the organization owns yet.</b>A device enrolled as the organization's own, or handed out, becomes an asset.</p>`)}</div>`);
 				if (!owned.length) return;
@@ -2458,6 +2512,27 @@
 				};
 				$("#as-q").oninput = filter;
 				$("#as-s").onchange = filter;
+				if ($("#ln-table")) {
+					const lf = () => {
+						const words = $("#ln-q").value.toLowerCase().split(/\s+/).filter(Boolean), r = $("#ln-s").value;
+						let shown = 0;
+						document.querySelectorAll("#ln-table tbody tr").forEach((tr) => { tr.hidden = !(words.every((w) => tr.dataset.find.includes(w)) && (!r || tr.dataset.result === r)); if (!tr.hidden) shown++; });
+						$("#ln-none").hidden = shown > 0;
+					};
+					$("#ln-q").oninput = lf;
+					$("#ln-s").onchange = lf;
+					$("#ln-csv").onclick = () => {
+						const q = (v) => { const t = String(v == null ? "" : v); return '"' + (/^[=+\-@]/.test(t) ? "'" + t : t).replace(/"/g, '""') + '"'; };
+						const iso = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "");
+						const lines = [["Number", "Device", "Lent to", "Where", "Out (UTC)", "Out by", "Due back", "Returned (UTC)", "Returned to", "Days", "How it went", "Note out", "Note back"]]
+							.concat(allLoans.map((l) => [l.x.NUMBER, l.x.NAME, l.person, l.where, iso(l.out), l.by, l.due, iso(l.back), l.backBy, loanDays(l), loanResult(l)[1], l.note, l.backNote]));
+						const link = document.createElement("a");
+						link.href = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
+						link.download = "loans.csv";
+						link.click();
+						setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+					};
+				}
 				const setForm = $("#as-set");
 				if (setForm) setForm.onsubmit = async (e) => {
 					e.preventDefault();
@@ -2987,7 +3062,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			/* ---- inventory ---- */
 			const c = d.DEVICES.COUNTS;
 			const counts = [["ok", "keep to the policy"], ["grace", "need attention"], ["failing", "fail"], ["unknown", "not checked in full"], ["lost", "lost"], ["retired", "retired"]];
-			const row = (x) => `<tr data-find="${esc([x.NUMBER > 0 ? "#" + x.NUMBER : "", x.USER, x.NAME, x.MODEL, x.MAKER, x.OS, x.IMEI, x.SERIAL, x.OWNERSHIP, x.STATE, x.COMPLIANCE].join(" ").toLowerCase())}">${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}"><b>${esc(x.NAME)}</b></a><span class="sub">${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc(x.MODEL) : ""}</span></td><td>${esc(SYS[x.PLATFORM] ? SYS[x.PLATFORM].replace(/ \(.*/, "") : "")} ${esc(x.OS_VERSION)}</td><td>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</td><td>${status(x)}${rooted(x)}</td><td class="when">${seen(x.LAST_SEEN)}</td></tr>`;
+			const row = (x) => `<tr data-find="${esc([x.NUMBER > 0 ? "#" + x.NUMBER : "", x.USER, x.NAME, x.MODEL, x.MAKER, x.OS, x.IMEI, x.SERIAL, x.OWNERSHIP, x.STATE, x.COMPLIANCE, x.COMPROMISED === "yes" ? "compromised emergency" : ""].join(" ").toLowerCase())}">${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}"><b>${esc(x.NAME)}</b></a><span class="sub">${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc(x.MODEL) : ""}</span></td><td>${esc(SYS[x.PLATFORM] ? SYS[x.PLATFORM].replace(/ \(.*/, "") : "")} ${esc(x.OS_VERSION)}</td><td>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</td><td>${status(x)}${rooted(x)}</td><td class="when">${seen(x.LAST_SEEN)}</td></tr>`;
 			main.innerHTML = nav + lede + (all.length
 				? `<ul class="tags mdm-counts">${counts.filter(([k]) => c[k]).map(([k, t]) => `<li><b>${num(c[k])}</b> ${t}</li>`).join("")}</ul>
 					<div class="grid">${block(`<h2>Inventory</h2><p>${plural(all.length, "device", "devices")}</p>`, `<div class="vi-tools"><label class="sr" for="md-q">Find a device</label><input class="vi-q" id="md-q" type="search" placeholder="Find by name, account, model, IMEI or state" autocomplete="off"><button class="btn" id="md-csv" type="button">Download as CSV</button></div>
@@ -3113,7 +3188,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const list = await get("allowlist");
 			if (mine !== state.token) return;
 			const when = (s) => (s ? esc(String(s).replace("T", " ").replace(/:\d\d(\.\d+)?Z?$/, "")) : "");
-			main.innerHTML = `<p class="lede">CrowdSec never bans an address or range on this list. Bans it already has are not lifted by adding it. The traps also leave alone every address somebody really logged in from.</p>
+			main.innerHTML = `<p class="lede">CrowdSec never bans an address or range on this list. Bans it already has are not lifted by adding it. The traps also leave alone every address somebody really logged in from in the last 14 days, and CrowdSec bans on those are lifted within 5 minutes. Where an enrolled device checks in from is on this list by itself, until 24 hours after its last check-in from there: home and mobile addresses change hands, so a static one you want kept for good is added here.</p>
 				<div class="grid">${block(`<h2>Add an address or range</h2>`, `<div class="body"><form class="field" id="allow-form"><label class="sr" for="allow-ip">Address or range</label><input id="allow-ip" placeholder="203.0.113.9 or 203.0.113.0/24" autocomplete="off" spellcheck="false" required><label class="sr" for="allow-note">Note</label><input id="allow-note" placeholder="Note, e.g. office" maxlength="60" autocomplete="off"><button class="btn primary">Add</button></form></div>`)}</div>
 				<div class="grid">${block(`<h2>On the list</h2><p>${plural(list.length, "entry", "entries")}</p>`, list.length
 					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Address or range</th><th>Note</th><th>Added</th><th>Ends</th><th></th></tr></thead><tbody id="allow-rows">${list.map((a) => `<tr><td class="mono">${esc(a.VALUE)}</td><td>${esc(a.NOTE)}</td><td class="when">${when(a.ADDED)}</td><td class="when">${a.ENDS ? when(a.ENDS) : "never"}</td><td><button class="btn" data-unallow="${esc(a.VALUE)}">Remove</button></td></tr>`).join("")}</tbody></table></div></div>`

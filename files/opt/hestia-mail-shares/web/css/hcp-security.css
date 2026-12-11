@@ -688,3 +688,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 	.lbl-pages[data-layout="roll"] .lbl-page { page: labelroll; }
 	.lbl-page:last-child { break-after: auto; }
 }
+/* loan history: how each loan went */
+.loan-res { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.82rem; font-weight: 600; white-space: nowrap; background: color-mix(in srgb, var(--ink-2) 14%, transparent); }
+.loan-res.r-ok { background: color-mix(in srgb, #008a17 16%, transparent); }
+.loan-res.r-out { background: color-mix(in srgb, #257de0 18%, transparent); }
+.loan-res.r-late { background: color-mix(in srgb, #f2a600 24%, transparent); }
+.loan-res.r-over { background: color-mix(in srgb, #ec4647 22%, transparent); }
+.loan-res.r-late::before, .loan-res.r-over::before { content: "⚠ "; }
+/* a device marked compromised */
+.dev-emergency { margin: 10px 0 0; padding: 9px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, #ec4647 55%, transparent); background: color-mix(in srgb, #ec4647 14%, transparent); }

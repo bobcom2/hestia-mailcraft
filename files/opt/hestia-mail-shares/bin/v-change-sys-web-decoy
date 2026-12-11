@@ -14,7 +14,7 @@
 # /xmlrpc.php) are decoys only on sites that are not WordPress. PATHS adds paths of your own,
 # SKIP names websites to leave out (both separated by spaces; '' empties them). Our own addresses
 # are never recorded or banned: CrowdSec's allowlists and every address somebody really logged in
-# from (SSH, or the panel in the last 90 days). New websites get the paths within 5 minutes
+# from (SSH or the panel, in the last 14 days) and where the enrolled devices checked in from (24 hours). New websites get the paths within 5 minutes
 # (v-update-security-history). The nginx configuration is tested before it is loaded and put
 # back as it was if nginx does not take it. off takes the paths away and leaves the bans made.
 # What was asked for shows on the Patterns tab of the panel's Security page.

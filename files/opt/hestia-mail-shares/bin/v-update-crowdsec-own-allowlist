@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+# info: keep the server's own addresses on the CrowdSec allowlist
+# options: [quiet]
+#
+# example: v-update-crowdsec-own-allowlist
+#
+# This function finds the addresses this server is reached at and puts them on the CrowdSec
+# allowlist "hestia", so CrowdSec never bans the server itself, nor whoever shares its internet
+# connection (behind NAT, the office or home network the server sits in). The addresses are:
+# loopback (127.0.0.0/8, ::1), every address of the server's network cards, the NAT address of
+# each IP in Hestia, and the public IPv4 address the internet sees (asked of api.ipify.org, then
+# ifconfig.co). Entries it added before that are no longer the server's are taken off again, but
+# only after the public address was found: a failed lookup removes nothing. Active bans on these
+# addresses are lifted. reapply.py runs it at install and every hour through the crontab of
+# hestiaweb, so a new public address from the provider is allowed within the hour.
+import glob
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+
+HESTIA = '/usr/local/hestia'
+ALLOWLIST = 'hestia'
+MARK = 'this server (kept up to date by v-update-crowdsec-own-allowlist)'
+E_CONNECT, E_FORBIDEN = 10, 8
+QUIET = 'quiet' in sys.argv[1:]
+
+
+def say(text):
+    if not QUIET:
+        print(text)
+
+
+def run(args, timeout=60):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, '', str(e)
+
+
+def cscli(args, timeout=60):
+    return run(['/usr/bin/cscli'] + args, timeout)
+
+
+def net(text):
+    try:
+        return ipaddress.ip_network(str(text).strip(), strict=False)
+    except ValueError:
+        return None
+
+
+def nat_addresses():
+    """Each IP of Hestia and its NAT address."""
+    found = set()
+    for path in glob.glob(os.path.join(HESTIA, 'data', 'ips', '*')):
+        found.add(os.path.basename(path))
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f:
+                m = re.search(r"^NAT='([^']*)'", f.read(), re.M)
+            if m and m.group(1):
+                found.add(m.group(1))
+        except OSError:
+            pass
+    return found
+
+
+def card_addresses():
+    """The addresses of the server's own network cards (not the containers' bridges)."""
+    found = set()
+    code, out, _ = run(['ip', '-o', 'addr', 'show', 'scope', 'global'], 10)
+    for line in out.splitlines() if code == 0 else []:
+        parts = line.split()
+        if len(parts) >= 4 and not re.match(r'(docker|br-|veth|virbr|lxc)', parts[1]):
+            found.add(parts[3].split('/')[0])
+    return found
+
+
+def public_ipv4():
+    for url in ('https://api.ipify.org', 'https://ifconfig.co/ip'):
+        code, out, _ = run(['curl', '-4', '-s', '--max-time', '10', url], 15)
+        a = out.strip()
+        if code == 0 and re.fullmatch(r'\d+\.\d+\.\d+\.\d+', a) and net(a) and net(a).is_global:
+            return a
+    return ''
+
+
+def main():
+    if os.geteuid() != 0:
+        print('Error: run as root')
+        sys.exit(E_FORBIDEN)
+    if not os.path.exists('/usr/bin/cscli'):
+        say('CrowdSec is not installed: nothing to do.')
+        return
+    public = public_ipv4()
+    wanted = {net('127.0.0.0/8'), net('::1/128')}
+    for a in nat_addresses() | card_addresses() | ({public} if public else set()):
+        n = net(a)
+        if n is not None and not n.is_link_local and not n.is_unspecified:
+            wanted.add(n)
+    wanted.discard(None)
+
+    code, out, err = cscli(['allowlists', 'list', '-o', 'json'])
+    if code != 0:
+        print('Error: CrowdSec does not answer: %s' % (err.strip().splitlines() or ['cscli failed'])[-1])
+        sys.exit(E_CONNECT)
+    try:
+        names = [a.get('name') for a in json.loads(out) or []]
+    except (ValueError, AttributeError, TypeError):
+        names = []
+    if ALLOWLIST not in names:
+        cscli(['allowlists', 'create', ALLOWLIST, '-d', 'Allowed in the Hestia panel'])
+    code, out, _ = cscli(['allowlists', 'inspect', ALLOWLIST, '-o', 'json'])
+    try:
+        items = json.loads(out).get('items') or [] if code == 0 else []
+    except (ValueError, AttributeError, TypeError):
+        items = []
+    have = {}
+    for i in items:
+        n = net(i.get('value', ''))
+        if n is not None:
+            have[n] = str(i.get('description') or i.get('comment') or '')
+
+    def covered(n):
+        return any(n.version == h.version and n.subnet_of(h) for h in have)
+
+    added = [n for n in sorted(wanted, key=lambda x: (x.version, str(x))) if not covered(n)]
+    for n in added:
+        value = str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
+        code, _, err = cscli(['allowlists', 'add', ALLOWLIST, value, '-d', MARK])
+        say(('allowed   %s' % value) if code == 0 else ('could not allow %s: %s' % (value, err.strip()[:200])))
+
+    # what this command allowed before and is no longer the server's (a new public address);
+    # only when the public address is known, so a failed lookup takes nothing away
+    removed = []
+    if public:
+        for n, comment in have.items():
+            if comment == MARK and n not in wanted:
+                value = str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
+                code, _, _ = cscli(['allowlists', 'remove', ALLOWLIST, value])
+                if code == 0:
+                    removed.append(value)
+                    say('no longer the server\'s, taken off   %s' % value)
+
+    # bans already made on these addresses: the allowlist stops new ones only
+    for n in wanted:
+        if n.prefixlen == n.max_prefixlen and n.is_global:
+            code, out, _ = cscli(['decisions', 'delete', '-i', str(n.network_address)])
+            if code == 0 and re.search(r'\b[1-9]\d* decision', out + _):
+                say('lifted a ban on   %s' % n.network_address)
+
+    say('The server\'s addresses on the CrowdSec allowlist "%s": %s%s' % (
+        ALLOWLIST, ', '.join(sorted(str(n) for n in wanted)),
+        '' if public else ' (the public address could not be looked up this time)'))
+
+
+if __name__ == '__main__':
+    main()

@@ -35,12 +35,32 @@ import hcp_security as sec
 try:
     if os.geteuid() != 0:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    # CrowdSec stopped, as a package upgrade can leave it: started again first, as the rest asks it
+    if sec.crowdsec_revive():
+        print('CrowdSec was stopped: it was started again')
     new = sec.collect(full='--full' in sys.argv[1:])
     cloudflare = sec.cloudflare_collect(full='--full' in sys.argv[1:])
     ours = sec.trusted()
+    # the panel's web server ran out of connections: its limit doubled
+    grown = sec.panel_grow()
+    if grown:
+        print("the panel's web server ran out of connections: it now takes %d" % grown)
     # CrowdSec's bans unenforced (its firewall rules gone): its bouncer started again
     if sec.crowdsec_mend():
         print("CrowdSec's firewall rules were missing: its bouncer was started again")
+    # where somebody is signed in to the panel from: on CrowdSec's allowlist while signed in
+    for said in sec.session_allow_run():
+        if 'allowed already' not in said:
+            print('signed in to the panel from ' + said)
+    # where the enrolled devices check in from: on CrowdSec's allowlist for a day after
+    added, gone = sec.device_allow_run()
+    for value in added:
+        print('a device checks in from %s: allowed for 24 hours' % value)
+    for value in gone:
+        print('no device has checked in from %s for 24 hours: taken off the allowlist' % value)
+    # CrowdSec's own bans on an address somebody logged in from: lifted
+    for ip, why in sec.ours_run(ours):
+        print('lifted the CrowdSec ban (%s) on %s: somebody logged in from there' % (why, ip))
     tried, banned = sec.decoy_run(ours)
     repeat = sec.repeat_run(ours)
     web = None

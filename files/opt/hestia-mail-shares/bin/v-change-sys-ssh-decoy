@@ -16,8 +16,8 @@
 # connections of addresses CrowdSec has banned are sent to the decoy instead of being dropped, so
 # what they keep typing is recorded too. Our own addresses are never banned by the decoy and never
 # sent to it, and a password typed there from one of them is not kept: the TRUSTED list (commas),
-# CrowdSec's allowlists, and every address somebody really logged in from (SSH, or the panel in
-# the last 90 days). off stops it and takes the port and the rules away (the history stays).
+# CrowdSec's allowlists, every address somebody really logged in from (SSH or the panel, in the
+# last 14 days) and where the enrolled devices checked in from (the last 24 hours). off stops it and takes the port and the rules away (the history stays).
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')

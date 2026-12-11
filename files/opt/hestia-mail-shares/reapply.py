@@ -456,6 +456,7 @@ def firewall():
 RESTIC_CRON = '40 05 * * * sudo /usr/local/hestia/bin/v-backup-users-restic'
 ALERTS_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-check-alerts'
 CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-cache'
+CROWDSEC_OWN_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-own-allowlist quiet'
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
@@ -757,6 +758,27 @@ def crowdsec_cache():
         once('crowdsec-cache' + done.stderr, 'the CrowdSec lists could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+def crowdsec_own():
+    """The server's own addresses on the CrowdSec allowlist: put there now, and checked every hour
+    by v-update-crowdsec-own-allowlist (a new public address from the provider)."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-update-crowdsec-own-allowlist')
+    if not os.path.exists(cmd) or not os.path.exists('/usr/bin/cscli'):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode == 0 and 'v-update-crowdsec-own-allowlist' not in now.stdout:
+        if STATUS:
+            say("MISSING  the hourly check of the server's own addresses (v-update-crowdsec-own-allowlist) in the crontab of hestiaweb")
+        else:
+            text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+            done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + CROWDSEC_OWN_CRON + '\n', capture_output=True, text=True)
+            if done.returncode == 0:
+                say("put the hourly check of the server's own addresses (v-update-crowdsec-own-allowlist) into the crontab of hestiaweb")
+            else:
+                once('crowdsec-own' + done.stderr, "the check of the server's own addresses could not be scheduled: " + done.stderr.strip()[:200])
+    if not STATUS:
+        subprocess.run([cmd, 'quiet'], capture_output=True, text=True, timeout=180)
+
+
 BOUNCER_DROPIN = '/etc/systemd/system/crowdsec-firewall-bouncer.service.d/hestia-mail-shares.conf'
 BOUNCER_DROPIN_TEXT = '''# hestia-mail-shares: the sets a stop left behind cleared first (v-free-crowdsec-sets), or the
 # bouncer can't make them again and never adds the rules that enforce its bans
@@ -1035,6 +1057,28 @@ def nginx_capacity():
     say('raised nginx to %d connections and %d open files per worker' % (NGINX_CONNECTIONS, NGINX_FILES))
 
 
+def panel_capacity():
+    """Room in the panel's own nginx (port 2083) for many connections at once: Hestia's 128 raised
+    to the kit's start value; the 5-minute run raises it further when the panel runs out."""
+    if os.path.join(HERE, 'lib') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, 'lib'))
+    import hcp_security as sec
+    try:
+        with open(sec.PANEL_NGINX_CONF, encoding='utf-8') as f:
+            m = re.search(r'(?m)^\s*worker_connections\s+(\d+)\s*;', f.read())
+    except OSError:
+        return
+    if not m or int(m.group(1)) >= sec.PANEL_CONNECTIONS:
+        return
+    if STATUS:
+        say("MISSING  room for many connections in the panel's nginx (worker_connections %d)" % sec.PANEL_CONNECTIONS)
+        return
+    if sec.panel_capacity():
+        say("raised the panel's nginx to %d connections" % sec.PANEL_CONNECTIONS)
+    else:
+        once('panelcapacity', "the panel's nginx would not take a higher connection limit")
+
+
 def app_autoscale():
     """The service that lets the web apps' workers and database pools follow the load
     (hestia-app-autoscale.service), written and running once an app asks for either; pgbouncer's
@@ -1166,7 +1210,9 @@ def security_dashboard():
     # (the panel's copy also names the address, for its links to the dashboard)
     # (and it lets through every page the dashboard has now: the enroll page of the devices came later)
     # (and remote access to phones, a websocket, came later still)
+    # (and devices' check-ins getting through a CrowdSec ban, later again)
     if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
+            and '(app|windows|apple)[.]php' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         return
     if STATUS:
@@ -1308,7 +1354,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

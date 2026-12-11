@@ -210,7 +210,7 @@ def connect():
     ''')
     # columns that came later: the IMEI, the model's own number, and the hardware details
     have = [r[1] for r in db.execute('PRAGMA table_info(devices)')]
-    for col in ('imei', 'model_code', 'details', 'provider', 'provider_id'):
+    for col in ('imei', 'model_code', 'details', 'provider', 'provider_id', 'compromised'):
         if col not in have:
             db.execute("ALTER TABLE devices ADD COLUMN %s TEXT DEFAULT ''" % col)
     # each device its own colour on the maps and lists: a number given once, in the order devices
@@ -256,7 +256,7 @@ def imei_of(text):
 
 COLS = ('id', 'user', 'name', 'kind', 'platform', 'maker', 'model', 'os', 'os_version', 'serial', 'ownership', 'state',
         'enrolled', 'last_seen', 'last_ip', 'compliance', 'since', 'fail_since', 'root_allowed', 'computer', 'visitors',
-        'passkeys', 'note', 'imei', 'model_code', 'details', 'provider', 'provider_id')
+        'passkeys', 'note', 'imei', 'model_code', 'details', 'provider', 'provider_id', 'compromised')
 
 # What is kept about the hardware, in the order it is shown. In a record, DETAILS is
 # {item: [text, how it is known]}; the maker and the model have their text in columns of their own.
@@ -1311,7 +1311,7 @@ def _public(db, dev, pol, bosses, now):
         'FAILS': fails, 'UNKNOWN': unknown, 'RULES': _sent_rules(dev),
         'LINKS': {'COMPUTER': dev['computer'] or '', 'PASSKEYS': [{'ID': k, 'NAME': keys[k]} for k in dev['passkeys'] if k in keys],
                   'VISITORS': dev['visitors']},
-        'IMEI': dev['imei'] or '', 'NOTE': dev['note'] or ''}
+        'IMEI': dev['imei'] or '', 'NOTE': dev['note'] or '', 'COMPROMISED': 'yes' if dev['compromised'] == 'yes' else 'no'}
 
 
 # ------------------------------------------------------------------ computers from the check script
@@ -1826,6 +1826,80 @@ def _end_sessions(user):
         pass
 
 
+# ---- a device's check-in vouches for the network it comes from ----
+# An enrolled, active device that proves who it is (its key) frees the address it checks in from
+# from CrowdSec's bans and puts it on the allowlist for 24 hours, so its owner can sign in from
+# there even after CrowdSec banned the address. Not for a device marked compromised, lost or
+# retired, nor a personal one (its address is not kept). At most every 10 minutes per network;
+# the work is done apart, so the check-in doesn't wait for it.
+VOUCHED = os.path.join(STATE, 'vouched.json')
+
+
+def _device_net(ip):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return None
+    if not a.is_global:
+        return None
+    return ipaddress.ip_network('%s/%d' % (a, 64 if a.version == 6 else 32), strict=False)
+
+
+def vouch(dev, ip):
+    if dev.get('compromised') == 'yes' or dev.get('state') != 'active' or dev.get('ownership') == 'byod':
+        return False
+    net = _device_net(ip)
+    if net is None:
+        return False
+    try:
+        with open(VOUCHED, encoding='utf-8') as f:
+            seen = json.load(f)
+    except (OSError, ValueError):
+        seen = {}
+    now = int(time.time())
+    seen = {k: v for k, v in seen.items() if now - int(v) < 86400}
+    if now - int(seen.get(str(net), 0)) < 600:
+        return False
+    seen[str(net)] = now
+    try:
+        with open(VOUCHED + '.new', 'w', encoding='utf-8') as f:
+            json.dump(seen, f)
+        os.replace(VOUCHED + '.new', VOUCHED)
+    except OSError:
+        return False
+    try:
+        subprocess.Popen([os.path.join(HESTIA, 'bin', 'v-add-mdm-device-network'), str(ip).strip(), str(net)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    return True
+
+
+def untrust(dev):
+    """A compromised device's network off the allowlist (the address it last checked in from)."""
+    net = _device_net(dev.get('last_ip') or '')
+    if net is None:
+        return
+    value = str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+    try:
+        code = subprocess.run(['cscli', 'allowlists', 'inspect', 'hestia', '-o', 'json'], capture_output=True, text=True, timeout=30)
+        items = json.loads(code.stdout).get('items') or [] if code.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):
+        return
+    # only what device check-ins put there: never the server's own address or one added by hand
+    if any(i.get('value') == value and 'enrolled device' in str(i.get('description', '')) for i in items):
+        subprocess.run(['cscli', 'allowlists', 'remove', 'hestia', value], capture_output=True, timeout=30)
+    try:
+        with open(VOUCHED, encoding='utf-8') as f:
+            seen = json.load(f)
+        seen.pop(str(net), None)
+        with open(VOUCHED, 'w', encoding='utf-8') as f:
+            json.dump(seen, f)
+    except (OSError, ValueError):
+        pass
+
+
 def revoke(db, dev):
     """Takes a device's access away: its passkeys, its computer registration, the open sessions."""
     done = []
@@ -2087,6 +2161,23 @@ def change(user, did, what, value='', actor=''):
         with db:
             _set(db, did, state='lost')
         said = 'marked lost: ' + ', '.join(revoke(db, dev))
+    elif what == 'compromised':
+        # the emergency switch: somebody else has the device or got into it. Its access is taken
+        # away as for a lost one, and the network it checks in from is no longer trusted: its
+        # check-ins stop freeing that address from CrowdSec's bans.
+        if value not in ('yes', 'no'):
+            raise Fail(sec.E_INVALID, 'yes or no')
+        if value == 'yes':
+            with db:
+                _set(db, did, compromised='yes', **({'state': 'lost'} if dev['state'] == 'active' else {}))
+            taken = revoke(db, dev) if dev['state'] == 'active' else []
+            untrust(dev)
+            said = 'marked compromised (emergency)' + (': ' + ', '.join(taken) if taken else '') + \
+                '; the network it checks in from is no longer trusted'
+        else:
+            with db:
+                _set(db, did, compromised='')
+            said = 'no longer marked compromised' + (' (it stays marked lost until it is marked found)' if dev['state'] == 'lost' else '')
     elif what == 'found':
         if dev['state'] != 'lost':
             raise Fail(sec.E_INVALID, 'it is not marked lost')
@@ -2101,14 +2192,16 @@ def change(user, did, what, value='', actor=''):
         raise Fail(sec.E_INVALID, 'name, maker, model, note, imei, ownership, lost, found, retire, allow-root, rooted, '
                    'lock, wipe, restart or unmanage')
     with db:
-        _event(db, user, dev, {'lost': 'lost', 'found': 'found', 'retire': 'retired', 'allow-root': 'rooted', 'rooted': 'rooted'}.get(what, 'changed'),
+        _event(db, user, dev, {'lost': 'lost', 'found': 'found', 'retire': 'retired', 'allow-root': 'rooted', 'rooted': 'rooted',
+                               'compromised': 'lost' if value == 'yes' else 'changed'}.get(what, 'changed'),
                said, actor)
-    if what in ('lost', 'retire'):
+    if what in ('lost', 'retire') or (what == 'compromised' and value == 'yes'):
         root = _conf(os.path.join(HESTIA, 'conf', 'hestia.conf')).get('ROOT_USER') or 'admin'
+        how = {'lost': 'marked lost', 'retire': 'retired', 'compromised': 'marked compromised (emergency)'}[what]
         html = '<p>The device <b>%s</b> of <b>%s</b> was %s. It can no longer use the panel.</p>' % (
-            _esc(dev['name'] or 'Device'), _esc(user), 'marked lost' if what == 'lost' else 'retired')
+            _esc(dev['name'] or 'Device'), _esc(user), how)
         for who in {user, root}:
-            _tell(who, 'A device was %s' % ('marked lost' if what == 'lost' else 'retired'), html)
+            _tell(who, 'A device was %s' % how, html)
     check_all(tell=False)
     return {'ID': did, 'USER': user, 'DONE': said}
 

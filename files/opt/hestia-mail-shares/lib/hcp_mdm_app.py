@@ -870,6 +870,7 @@ def _fill(db, dev, info, ip, chip=None, proven_before=False):
     cols = {'platform': 'android', 'last_seen': now}
     if not byod and ip:
         cols['last_ip'] = mdm._text(ip, 64)
+        mdm.vouch(dev, ip)  # it proved who it is: its network gets through CrowdSec's bans
     code = mdm._text(info.get('model_code'), 60)
     known = mdm._known('android', code)
     maker = mdm._text(info.get('maker'), 60).title() if info.get('maker') else ''

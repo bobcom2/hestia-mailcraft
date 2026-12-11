@@ -564,6 +564,8 @@ def _fill(db, row, got):
     byod = dev['ownership'] == 'byod'
     det = dict(dev['details'])
     cols = {'platform': 'windows', 'last_seen': now, 'last_ip': '' if byod else row['last_ip']}
+    if not byod and row['last_ip']:
+        mdm.vouch(dev, row['last_ip'])  # it proved who it is: its network gets through CrowdSec's bans
 
     def detail(key, value):
         if value and not byod and det.get(key, ['', ''])[1] != 'declared':

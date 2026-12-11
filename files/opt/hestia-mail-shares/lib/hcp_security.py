@@ -14,7 +14,9 @@ Nothing here bans anyone: it only reports.
 
 /var/lib/hestia-security/history.db (0600), table alerts: one row per CrowdSec alert.
 """
+import calendar
 import collections
+import ipaddress
 import json
 import os
 import re
@@ -308,7 +310,10 @@ DECOY_RENEW = 6 * 86400      # CrowdSec forgets what is older than 7 days: a ban
 DECOY_BAN_REASON = 'hestia/ssh-decoy'
 DECOY_CHAIN = 'HCP_DECOY'
 TRUSTED_SET = 'hcp-decoy-trusted'
-TRUSTED_DAYS = 90            # a successful panel login this recent makes an address ours
+TRUSTED_DAYS = 14            # a successful panel or SSH login this recent makes an address ours
+DEVICE_HOURS = 24            # an enrolled device's check-in this recent makes its address ours
+# Home and mobile addresses are handed to somebody else after a while, so these are kept only so
+# long. A static address goes on the TRUSTED list (v-change-sys-ssh-decoy) or the allowlist: for good.
 LIST_MIN = 3                 # this many addresses trying the same passwords in the same order: one list
 UNIT = '''# HestiaCP kit (v-change-sys-ssh-decoy): a decoy SSH door. It lets nobody in and records what
 # attackers try; an unprivileged throw-away user with nothing but its own state folder.
@@ -455,24 +460,66 @@ ACCEPTED = re.compile(r'(?:\w{3} +\d+ [\d:]+|\S+) \S+ sshd\[\d+\]: Accepted \S+ 
 PANEL_LOGIN = re.compile(r"DATE='([\d-]+)' TIME='[^']*' IP='([^']+)' ACTION='login' STATUS='success'")
 
 
+def _log_day(line):
+    """The day (YYYY-MM-DD) a syslog line was written: an ISO stamp, or "Dec  6 13:59:00", whose
+    year is this one unless that would be in the future."""
+    m = re.match(r'(\d{4}-\d{2}-\d{2})T', line)
+    if m:
+        return m.group(1)
+    try:
+        t = time.strptime(time.strftime('%Y') + ' ' + ' '.join(line.split()[:2]), '%Y %b %d')
+    except ValueError:
+        return ''
+    day = time.strftime('%Y-%m-%d', t)
+    return day if day <= time.strftime('%Y-%m-%d', time.localtime(time.time() + 86400)) else str(t.tm_year - 1) + day[4:]
+
+
+MDM_DB = '/var/lib/hestia-mdm/mdm.db'
+
+
+def device_addresses(hours=DEVICE_HOURS):
+    """Where the enrolled devices checked in from in the last HOURS: {network: last check-in}. A
+    phone's IPv6 address changes within the /64 its carrier gives it, so that whole /64 counts."""
+    found = {}
+    if not os.path.exists(MDM_DB):
+        return found
+    try:
+        db = sqlite3.connect('file:%s?mode=ro' % MDM_DB, uri=True, timeout=10)
+        rows = db.execute("SELECT last_ip, last_seen FROM devices WHERE state != 'retired' AND last_ip != '' AND last_seen >= ?",
+                          (int(time.time()) - hours * 3600,)).fetchall()
+        db.close()
+    except sqlite3.Error:
+        return found
+    for ip, seen in rows:
+        n = _network(ip)
+        if n is None or not n.is_global:
+            continue
+        if n.version == 6:
+            n = ipaddress.ip_network('%s/64' % n.network_address, strict=False)
+        found[n] = max(found.get(n, 0), int(seen or 0))
+    return found
+
+
 def trusted():
     """The addresses that are ours, never banned by the decoy and never sent to it: the TRUSTED
-    list, CrowdSec's allowlists, and wherever somebody really logged in from (SSH as far as the
-    log goes back, the panel in the last TRUSTED_DAYS). A list of networks."""
+    list, CrowdSec's allowlists, wherever somebody really logged in from (SSH or the panel, in the
+    last TRUSTED_DAYS), and where the enrolled devices checked in from (last DEVICE_HOURS). A list
+    of networks."""
     import glob
     import gzip
     found = set(decoy_conf().get('TRUSTED', '').split(','))
+    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - TRUSTED_DAYS * 86400))
     for path in glob.glob('/var/log/auth.log*'):
         try:
             with (gzip.open if path.endswith('.gz') else open)(path, 'rt', errors='replace') as f:
                 for line in f:
                     if ': Accepted ' in line:
                         m = ACCEPTED.match(line)  # from the start of the line: a username cannot fake it
-                        if m:
+                        if m and _log_day(line) >= since:
                             found.add(m.group(1))
         except (OSError, EOFError):
             pass
-    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - TRUSTED_DAYS * 86400))
+    found.update(str(n) for n in device_addresses())
     for path in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'auth.log')):
         try:
             with open(path, encoding='utf-8', errors='replace') as f:
@@ -1568,6 +1615,153 @@ def _kit_bans_keep(db, reason, ours):
                 db.execute('UPDATE kit_bans SET state = 4 WHERE ip = ? AND reason = ?', (ip, reason))
             elif _ban(ip, 0, reason):
                 db.execute('UPDATE kit_bans SET ts = ? WHERE ip = ? AND reason = ?', (now, ip, reason))
+
+
+DEVICE_MARK = 'an enrolled device checked in from here (taken off 24 hours after)'
+
+
+def allow_network(net, seconds, mark):
+    """NET on the allowlist "hestia" for SECONDS from now with the comment MARK. An entry with the
+    same comment that ends sooner is moved on; a lasting entry, or one that covers NET, is left as
+    it is. Returns what was done, in words."""
+    code, out, _ = _run(['cscli', 'allowlists', 'inspect', 'hestia', '-o', 'json'], 30)
+    try:
+        items = json.loads(out).get('items') or [] if code == 0 else []
+    except (ValueError, AttributeError):
+        items = []
+    value = str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+    want = time.time() + seconds
+    for i in items:
+        n = _network(i.get('value', ''))
+        if n is None or n.version != net.version or not net.subnet_of(n):
+            continue
+        try:
+            ends = calendar.timegm(time.strptime(str(i.get('expiration', ''))[:19], '%Y-%m-%dT%H:%M:%S'))
+        except ValueError:
+            ends = 0
+        if not ends or str(i.get('expiration', '')).startswith('0001') or n != net or i.get('description') != mark:
+            return '%s is allowed already' % value
+        if ends >= want - 600:
+            return '%s is allowed already' % value
+        _run(['cscli', 'allowlists', 'remove', 'hestia', value], 30)
+        break
+    code, _, err = _run(['cscli', 'allowlists', 'add', 'hestia', value, '-e', '%ds' % int(seconds), '-d', mark], 30)
+    return ('%s allowed for %d hours' % (value, seconds // 3600)) if code == 0 else ('could not allow %s: %s' % (value, err.strip()[:200]))
+
+
+SESSIONS = os.path.join(HESTIA, 'data', 'sessions')
+SESSION_MARK = 'somebody is signed in to the panel from here (taken off 2 hours after)'
+SESSION_HOURS = 2
+
+
+def signed_in_addresses():
+    """Where somebody is signed in to the panel from right now: the panel's open sessions with a
+    user in them, used within its INACTIVE_SESSION_TIMEOUT (a session made by just opening the
+    login page has no user and doesn't count). A phone's IPv6 address counts as its /64."""
+    try:
+        with open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8') as f:
+            m = re.search(r"^INACTIVE_SESSION_TIMEOUT='(\d+)'", f.read(), re.M)
+        minutes = int(m.group(1)) if m else 60
+    except OSError:
+        minutes = 60
+    since = time.time() - max(5, minutes) * 60
+    found = set()
+    try:
+        entries = list(os.scandir(SESSIONS))
+    except OSError:
+        return found
+    for e in entries:
+        try:
+            if not e.name.startswith('sess_') or e.stat().st_mtime < since:
+                continue
+            with open(e.path, 'rb') as f:
+                data = f.read(65536)
+        except OSError:
+            continue
+        if not re.search(rb'(^|;)user\|s:[1-9]\d*:"', data):
+            continue
+        m = re.search(rb'(?:^|;)user_combined_ip\|s:\d+:"([0-9a-fA-F:.]{2,45})"', data)
+        n = _network(m.group(1).decode()) if m else None
+        if n is None or not n.is_global:
+            continue
+        if n.version == 6:
+            n = ipaddress.ip_network('%s/64' % n.network_address, strict=False)
+        found.add(n)
+    return found
+
+
+def session_allow_run():
+    """Where somebody is signed in to the panel from, on CrowdSec's allowlist until SESSION_HOURS
+    after the 5-minute run last saw the session: CrowdSec then never bans a signed-in person."""
+    return [allow_network(n, SESSION_HOURS * 3600, SESSION_MARK) for n in sorted(signed_in_addresses(), key=str)]
+
+
+def device_allow_run():
+    """Where the enrolled devices check in from, on CrowdSec's allowlist "hestia" until DEVICE_HOURS
+    after their last check-in from there: CrowdSec then doesn't ban a phone for the requests it
+    makes. Each entry ends by itself; a new check-in moves its end on (at most every 30 minutes).
+    Returns (added, taken off)."""
+    code, out, _ = _run(['cscli', 'allowlists', 'inspect', 'hestia', '-o', 'json'], 30)
+    if code != 0:
+        return [], []
+    try:
+        items = json.loads(out).get('items') or []
+    except (ValueError, AttributeError):
+        return [], []
+    now = time.time()
+    mine, others = {}, []
+    for i in items:
+        n = _network(i.get('value', ''))
+        if n is None:
+            continue
+        if i.get('description') == DEVICE_MARK:
+            try:
+                ends = calendar.timegm(time.strptime(str(i.get('expiration', ''))[:19], '%Y-%m-%dT%H:%M:%S'))
+            except ValueError:
+                ends = 0
+            mine[n] = ends
+        else:
+            others.append(n)
+    want = {n: seen + DEVICE_HOURS * 3600 for n, seen in device_addresses().items()
+            if not any(n.version == o.version and n.subnet_of(o) for o in others)}
+    added, gone = [], []
+    for n, ends in want.items():
+        if n in mine and mine[n] >= ends - 1800:
+            continue
+        value = str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
+        if n in mine:
+            _run(['cscli', 'allowlists', 'remove', 'hestia', value], 30)
+        if _run(['cscli', 'allowlists', 'add', 'hestia', value, '-e', '%ds' % max(60, int(ends - now)), '-d', DEVICE_MARK], 30)[0] == 0:
+            added.append(value)
+    for n in mine:
+        if n not in want:
+            value = str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
+            if _run(['cscli', 'allowlists', 'remove', 'hestia', value], 30)[0] == 0:
+                gone.append(value)
+    return added, gone
+
+
+def ours_run(nets=None):
+    """CrowdSec's own bans (its scenarios: a burst of "not found" answers, say) on an address that
+    is ours, lifted. The kit's traps never ban ours, but CrowdSec's scenarios don't know the list:
+    a person who logged in to the panel or SSH from there is not an attacker. Manual bans and the
+    blocklists are left alone. Returns the addresses set free, each with the attack it was taken for."""
+    nets = trusted() if nets is None else nets
+    ours = _ours(nets)
+    code, out, _ = _run(['cscli', 'decisions', 'list', '--origin', 'crowdsec', '-o', 'json', '--limit', '0'], 60)
+    if code != 0:
+        return []
+    try:
+        alerts = json.loads(out) or []
+    except ValueError:
+        return []
+    freed = []
+    for ip, why in sorted({(str(d.get('value')), str(d.get('scenario') or a.get('scenario') or ''))
+                           for a in alerts for d in a.get('decisions') or []
+                           if d.get('type') == 'ban' and d.get('origin') == 'crowdsec' and (d.get('scope') or 'Ip').lower() == 'ip'}):
+        if ours(ip) and _run(['cscli', 'decisions', 'delete', '--ip', ip, '--origin', 'crowdsec'], 30)[0] == 0:
+            freed.append((ip, why))
+    return freed
 
 
 def _ours(nets):
@@ -2724,6 +2918,96 @@ def crowdsec_unenforced():
             if code == 0 and '--match-set ' + prefix not in out:
                 return True
     return False
+
+
+# ---- the panel's own web server: room for connections that grows with need ----
+# Hestia ships the panel's nginx (port 2083, which the dashboard also runs through) with 128
+# connections, which a page loading many pictures at once (the street map) runs out of. A
+# connection slot costs almost nothing until used, so the limit is a ceiling: it starts at
+# PANEL_CONNECTIONS and doubles, up to PANEL_CONNECTIONS_MAX, whenever the panel logs that it ran
+# out. Never lowered. reapply.py puts the start value back after a Hestia update.
+PANEL_NGINX_CONF = '/usr/local/hestia/nginx/conf/nginx.conf'
+PANEL_NGINX = '/usr/local/hestia/nginx/sbin/hestia-nginx'
+PANEL_NGINX_LOG = '/var/log/hestia/nginx-error.log'
+PANEL_CONNECTIONS = 2048
+PANEL_CONNECTIONS_MAX = 16384
+PANEL_SEEN = '/usr/local/hestia/data/crowdsec/.panel-capacity-seen'
+
+
+def panel_capacity(at_least=PANEL_CONNECTIONS):
+    """The panel's worker_connections raised to AT_LEAST when lower, nginx tested and reloaded.
+    Returns the new value, or 0 when nothing changed (or nginx refused it, then put back)."""
+    try:
+        with open(PANEL_NGINX_CONF, encoding='utf-8') as f:
+            old = f.read()
+    except OSError:
+        return 0
+    m = re.search(r'(?m)^(\s*worker_connections\s+)(\d+)(\s*;)', old)
+    want = min(PANEL_CONNECTIONS_MAX, at_least)
+    if not m or int(m.group(2)) >= want:
+        return 0
+    text = old[:m.start(2)] + str(want) + old[m.end(2):]
+    with open(PANEL_NGINX_CONF, 'w', encoding='utf-8') as f:
+        f.write(text)
+    if _run([PANEL_NGINX, '-t', '-c', PANEL_NGINX_CONF], 30)[0] != 0:
+        with open(PANEL_NGINX_CONF, 'w', encoding='utf-8') as f:
+            f.write(old)
+        return 0
+    _run([PANEL_NGINX, '-s', 'reload', '-c', PANEL_NGINX_CONF], 30)
+    return want
+
+
+def panel_grow():
+    """The 5-minute check: when the panel logged that it ran out of connections since the last
+    look, its limit doubles. Returns the new limit, or 0."""
+    try:
+        size = os.path.getsize(PANEL_NGINX_LOG)
+    except OSError:
+        return 0
+    try:
+        with open(PANEL_SEEN, encoding='utf-8') as f:
+            seen = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        seen = size  # first look: only what comes from now on counts
+    if seen > size:
+        seen = 0  # the log was rotated
+    short = False
+    if size > seen:
+        with open(PANEL_NGINX_LOG, 'rb') as f:
+            f.seek(seen)
+            short = b'worker_connections are not enough' in f.read(8 * 1024 * 1024)
+    os.makedirs(os.path.dirname(PANEL_SEEN), exist_ok=True)
+    with open(PANEL_SEEN, 'w', encoding='utf-8') as f:
+        f.write(str(size))
+    if not short:
+        return 0
+    try:
+        with open(PANEL_NGINX_CONF, encoding='utf-8') as f:
+            m = re.search(r'(?m)^\s*worker_connections\s+(\d+)\s*;', f.read())
+    except OSError:
+        return 0
+    return panel_capacity(int(m.group(1)) * 2) if m else 0
+
+
+def crowdsec_revive():
+    """CrowdSec itself started again when it is meant to run (enabled) but doesn't, as a package
+    upgrade can leave it: without it nothing new is banned and the panel's CrowdSec pages wait on
+    it. Not while apt or dpkg is still at work, and at most every 15 minutes. True if it was."""
+    if _run(['systemctl', 'is-enabled', 'crowdsec'], 15)[1].strip() != 'enabled':
+        return False
+    if _run(['systemctl', 'is-active', 'crowdsec'], 15)[1].strip() in ('active', 'activating', 'reloading'):
+        return False
+    if _run(['pgrep', '-x', 'apt|apt-get|dpkg|unattended-upgr'], 15)[0] == 0:
+        return False
+    stamp = '/usr/local/hestia/data/crowdsec/.crowdsec-revived'
+    try:
+        if time.time() - os.path.getmtime(stamp) < 900:
+            return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(stamp), exist_ok=True)
+    open(stamp, 'w').close()
+    return _run(['systemctl', 'start', 'crowdsec'], 180)[0] == 0
 
 
 def crowdsec_mend():

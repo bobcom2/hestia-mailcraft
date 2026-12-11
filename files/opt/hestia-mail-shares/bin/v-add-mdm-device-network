@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: free the network an enrolled device checked in from, and allow it for 24 hours
+# options: IP NETWORK
+#
+# example: v-add-mdm-device-network 2001:db8:1:2::1 2001:db8:1:2::/64
+#
+# This function is run by a device's check-in once the device proved who it is (hcp_mdm.vouch):
+# CrowdSec's bans on IP are lifted and NETWORK (the address, or a phone's IPv6 /64) goes on the
+# CrowdSec allowlist "hestia" until 24 hours from now, so its owner can sign in from there.
+import ipaddress
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+if os.geteuid() != 0:
+    print('Error: run as root')
+    sys.exit(sec.E_FORBIDEN)
+try:
+    ip = ipaddress.ip_address(sys.argv[1])
+    net = ipaddress.ip_network(sys.argv[2], strict=False)
+except (IndexError, ValueError):
+    print('Error: usage: v-add-mdm-device-network IP NETWORK')
+    sys.exit(sec.E_ARGS)
+if not ip.is_global or ip not in net or net.prefixlen < (64 if net.version == 6 else 32):
+    print('Error: not one device\'s public network')
+    sys.exit(sec.E_INVALID)
+print(sec.allow_network(net, 24 * 3600, sec.DEVICE_MARK))
+subprocess.run(['cscli', 'decisions', 'delete', '--ip', str(ip)], capture_output=True, timeout=30)

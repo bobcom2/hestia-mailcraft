@@ -159,7 +159,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"site-block" => "bans_own", "site-unblock" => "bans_own",
 			"mdm-code" => "mdm", "mdm-name" => "mdm", "mdm-lost" => "mdm", "mdm-imei" => "mdm", "mdm-maker" => "mdm", "mdm-model" => "mdm",
 			"mdm-note" => "mdm_manage", "mdm-ownership" => "mdm_manage", "mdm-rooted" => "mdm_manage", "mdm-allow-root" => "mdm_manage",
-			"mdm-found" => "mdm_manage", "mdm-retire" => "mdm_manage", "mdm-delete" => "mdm_manage", "mdm-asset" => "mdm_manage", "mdm-policy" => "mdm_manage",
+			"mdm-found" => "mdm_manage", "mdm-retire" => "mdm_manage", "mdm-delete" => "mdm_manage", "mdm-asset" => "mdm_manage", "mdm-compromised" => "mdm_manage", "mdm-policy" => "mdm_manage",
 			"mdm-checkout" => "mdm_manage", "mdm-checkin" => "mdm_manage", "mdm-audit" => "mdm_manage", "mdm-repair-add" => "mdm_manage",
 			"mdm-repair-change" => "mdm_manage", "mdm-repair-delete" => "mdm_manage", "mdm-asset-settings" => "mdm_manage",
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
@@ -350,7 +350,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			sd_out(["error" => "Unknown device."], 400);
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
-		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
+		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
 			"mdm-watch", "mdm-install", "mdm-remove",
 			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
 			$fp = tmpfile();
@@ -705,7 +705,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$what = [
 				"mdm-name" => "name", "mdm-maker" => "maker", "mdm-model" => "model", "mdm-note" => "note", "mdm-imei" => "imei", "mdm-ownership" => "ownership", "mdm-rooted" => "rooted",
 				"mdm-allow-root" => "allow-root", "mdm-lost" => "lost", "mdm-found" => "found", "mdm-retire" => "retire",
-				"mdm-lock" => "lock", "mdm-wipe" => "wipe", "mdm-restart" => "restart", "mdm-unmanage" => "unmanage", "mdm-locate" => "locate", "mdm-track" => "track",
+				"mdm-lock" => "lock", "mdm-wipe" => "wipe", "mdm-compromised" => "compromised", "mdm-restart" => "restart", "mdm-unmanage" => "unmanage", "mdm-locate" => "locate", "mdm-track" => "track",
 				"mdm-watch" => "watch", "mdm-watch-stop" => "watch", "mdm-install" => "install", "mdm-remove" => "remove",
 			][$action] ?? "";
 			if ($action === "mdm-watch-stop") {
@@ -721,6 +721,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				"lost" => "Marked lost: its access is taken away.", "found" => "Marked found. Its passkeys have to be added again.",
 				"retire" => "Retired: its access is taken away and its record kept.",
 				"maker" => "Saved.", "model" => "Saved.", "lock" => "Its screen is locked.",
+				"compromised" => $value === "yes" ? "Marked compromised: its access is taken away and its network is no longer trusted." : "The emergency is cleared.",
 				"locate" => "Asked where it is. The answer shows on this page within a minute when the phone is online; reload it.",
 				"track" => $value === "0" ? "Live location is off." : "Live location is on. The first place shows here within a minute when the phone is online.",
 				"wipe" => "Erased: the device is told the next time it is online. It is retired here.",
@@ -867,7 +868,13 @@ if ($view === "mdmtile") {
 	$text = sd_run("v-list-mdm-map-tile " . max(0, (int) ($_GET["z"] ?? 0)) . " " . max(0, (int) ($_GET["x"] ?? 0)) . " " . max(0, (int) ($_GET["y"] ?? 0)) . " " . $whose, $code);
 	$png = $code === 0 ? base64_decode(trim($text), true) : false;
 	if ($png === false || $png === "") {
-		sd_out(["error" => "That square of the map could not be read."], 404);
+		// a blank square, not an error: a map asks for many squares at once, and a burst of
+		// "not found" answers looks like somebody scanning the server, so CrowdSec bans the viewer
+		header("Content-Type: image/png");
+		header("Cache-Control: no-store");
+		header("X-Map-Square: missing");
+		echo base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+		exit();
 	}
 	header("Content-Type: image/png");
 	header("Cache-Control: private, max-age=2592000, immutable");
