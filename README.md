@@ -50,6 +50,43 @@ where it was built, and where the installer was run again over the existing inst
 has not been installed on a fresh second server yet**; treat the first one as a test, and keep a
 backup. `--check` refuses a server it wasn't made for (another mail server, Dovecot 2.4, no nginx).
 
+### A test server in WSL (Windows)
+
+A throwaway Ubuntu 22.04 next to any WSL distro you already have, for a first install that touches
+no real server. WSL shares Windows' kernel and network, so firewall, mail delivery and public-address
+results there don't carry over to a real server. Only the first steps below were tried (to the start
+of HestiaCP's own installer); the rest is the order to follow.
+
+In PowerShell:
+
+```
+wsl --install -d Ubuntu-22.04 --name hestia-test --location C:\Users\<you>\WSL\hestia-test --no-launch
+```
+
+Then, as root in it (`wsl -d hestia-test -u root`):
+
+```
+# systemd (HestiaCP needs it) and a full host name; write the file from inside Linux, as
+# PowerShell's pipe adds a byte-order mark that WSL can't read
+printf '[boot]\nsystemd=true\n\n[network]\nhostname=kittest\ngenerateHosts=false\n' > /etc/wsl.conf
+printf '127.0.0.1 localhost\n127.0.1.1 kittest.hestia.test kittest\n' > /etc/hosts
+```
+
+`wsl --terminate hestia-test`, open it again, and `systemctl is-system-running` should say `running`.
+
+- Ubuntu's WSL image has an empty `admin` group, and HestiaCP's installer then refuses the user
+  name `admin` ("Username or Group allready exists"): `groupdel admin` first, or pick another name.
+- HestiaCP 1.10.10 from its own installer at that tag
+  (`https://raw.githubusercontent.com/hestiacp/hestiacp/1.10.10/install/hst-install-ubuntu.sh`), with
+  what this kit expects: `--apache yes --phpfpm yes --named yes --exim yes --dovecot yes --mysql yes
+  --vsftpd yes --iptables yes --fail2ban yes` (nginx is always installed in front). It takes 20 to 30
+  minutes, most of it installing packages.
+- Then this kit, as under Install: `./install.sh --check`, a mail domain in HestiaCP, and
+  `./install.sh <that domain>`. `.test` names never resolve on the internet: good for a test, not
+  for certificates.
+
+Done with it: `wsl --unregister hestia-test` deletes it and everything in it.
+
 ## What the installer does
 
 | Step | Puts | Undo |
