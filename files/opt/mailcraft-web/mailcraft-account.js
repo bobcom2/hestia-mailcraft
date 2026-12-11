@@ -306,6 +306,77 @@
 		try { active = String(sessionStorage.getItem(ACTIVE_KEY) || "").toLowerCase(); } catch (e) {}
 		return list.filter(function (x) { return x.email.toLowerCase() === active; })[0] || list[0] || null;
 	}
+	// Admin mailbox SSO (Hestia panel: Mail, edit an account, "Open mailbox"). The panel sends
+	// the admin here with ?sso=<one-time ticket>, traded at /jmap/sso for a session token
+	// (proxy sso.py). The session is marked with its mode ("read" or "full"); a strip at the
+	// top says whose mailbox it is and how it was opened. The owner's mail isn't kept on the
+	// admin's device: removed at sign-out, and at the next load of any tab that hasn't it open.
+	var SSO_URL = location.origin + "/jmap/sso", SSO_FORGET_KEY = "mailcraft_sso_forget";
+	function ssoOf(address) {
+		var a = String(address).toLowerCase();
+		return sessions().filter(function (x) { return x.sso && x.email.toLowerCase() === a; })[0] || null;
+	}
+	function ssoRemembered() {
+		try { var l = JSON.parse(localStorage.getItem(SSO_FORGET_KEY) || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+	}
+	function ssoRemember(list) {
+		try { if (list.length) localStorage.setItem(SSO_FORGET_KEY, JSON.stringify(list)); else localStorage.removeItem(SSO_FORGET_KEY); } catch (e) {}
+	}
+	function ssoStrip(email) {
+		var old = document.getElementById("mc_sso");
+		var mine = ssoOf(email);
+		if (!mine) { if (old) { old.remove(); document.documentElement.style.removeProperty("--mc-sso"); } return; }
+		var bar = old || document.createElement("div");
+		bar.id = "mc_sso";
+		bar.setAttribute("role", "status");
+		bar.style.cssText = "position:fixed;top:0;left:0;right:0;height:24px;z-index:9;display:flex;align-items:center;" +
+			"justify-content:center;gap:6px;font:12px/1 system-ui,sans-serif;color:#fff;" +
+			"background:" + (mine.sso === "full" ? "#b3261e" : "#8a5a00") + ";white-space:nowrap;overflow:hidden;padding:0 8px";
+		bar.textContent = "Admin view of " + mine.email + " \u2014 " +
+			(mine.sso === "full" ? "full access: what you do here is done as them" : "read-only: nothing is changed or sent") +
+			". The owner was told. Sign out from the account picture to close.";
+		if (!old) document.body.appendChild(bar);
+		// MailCraft's window starts below the strip
+		var canvas = document.getElementById("mailcraft_canvas");
+		if (canvas) {
+			canvas.style.top = "calc(24px + env(safe-area-inset-top, 0px))";
+			canvas.style.height = "calc(100% - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))";
+		}
+	}
+	// A copy of an admin-opened mailbox that no session of this tab has open is removed.
+	(function () {
+		var open = sessions().filter(function (x) { return x.sso; }).map(function (x) { return x.email.toLowerCase(); });
+		var keep = [];
+		ssoRemembered().forEach(function (a) { if (open.indexOf(a) < 0) stored.forget(a); else keep.push(a); });
+		ssoRemember(keep);
+	})();
+	// The ticket from the panel, once: the address bar loses it at once either way.
+	function ssoOpen(ticket, failed) {
+		var params = new URLSearchParams(location.search);
+		params.delete("sso");
+		try { history.replaceState(null, "", location.pathname + (params.toString() ? "?" + params : "") + location.hash); } catch (e) {}
+		fetch(SSO_URL, {
+			method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket: ticket }),
+			credentials: "omit", cache: "no-store", redirect: "error",
+		}).then(function (r) {
+			return r.json().catch(function () { return {}; }).then(function (a) {
+				if (!r.ok || !a || !ok.test(a.email) || typeof a.token !== "string")
+					throw new Error((a && a.error) || "The mailbox couldn't be opened (" + r.status + ").");
+				return a;
+			});
+		}, function () {
+			throw new Error("Couldn't reach the mail server. Check your connection.");
+		}).then(function (a) {
+			var email = a.email.toLowerCase();
+			var list = withoutSession(email);
+			list.push({ email: email, token: a.token, sso: a.mode === "full" ? "full" : "read", admin: String(a.admin || "") });
+			keepSessions(list, email);
+			var forget = ssoRemembered();
+			if (forget.indexOf(email) < 0) { forget.push(email); ssoRemember(forget); }
+			return check(email, a.token).then(function (mailboxes) { signedIn(email, a.token, mailboxes); });
+		}).catch(function (e) { failed(e.message); });
+	}
+
 	function withoutSession(address) {
 		return sessions().filter(function (x) { return x.email.toLowerCase() !== String(address).toLowerCase(); });
 	}
@@ -343,7 +414,7 @@
 		}
 		var rest = withoutSession(email);
 		keepSessions(rest, rest.length ? rest[0].email : "");
-		if (!keeps()) { try { sessionStorage.setItem(SIGNOUT_KEY, email); } catch (e) { stored.forget(email); } }
+		if (!keeps() || (mine && mine.sso)) { try { sessionStorage.setItem(SIGNOUT_KEY, email); } catch (e) { stored.forget(email); } }
 		leave();
 	}
 
@@ -859,8 +930,9 @@
 	function signedInNow(email, password, mailboxes, relayed) {
 		// (`password` is what the server takes for this account: its token, where it gave one.)
 		// Each account has its own stored copy (see `stored`), so one never sees another's.
-		set(EMAIL_KEY, email);
+		if (!ssoOf(email)) set(EMAIL_KEY, email);
 		var SHARED_OF = SHARED_KEY + "|" + email.toLowerCase();
+		ssoStrip(email);
 		// A shared mailbox is opened at its own address with one's own password; the server knows
 		// whose password it is from the address of the session.
 		// (displayName: the name mail from the account goes out under, where the server gives one.)
@@ -1351,6 +1423,15 @@
 	// The account this tab was last in view as is come back to without asking again, while the
 	// server still takes its token; else its sign-in is forgotten and the page asks.
 	function begin() {
+		var ticket = new URLSearchParams(location.search).get("sso");
+		if (ticket) {
+			ssoOpen(ticket, function (text) {
+				form();
+				var err = document.querySelector("#mc_login .err");
+				if (err) { err.textContent = text; err.classList.add("show"); }
+			});
+			return;
+		}
 		var back = activeSession();
 		if (!back) { form(); return; }
 		check(back.email, back.token).then(function (mailboxes) {

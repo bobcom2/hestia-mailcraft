@@ -1,0 +1,159 @@
+#!/bin/bash
+# info: open a mail account's mailbox as an admin, for troubleshooting
+# options: USER DOMAIN ACCOUNT ADMIN [MODE] [REASON]
+#
+# example: v-add-mail-account-sso admin acme.com john admin read
+# example: v-add-mail-account-sso admin acme.com john admin full 'Ticket 1234: stuck folder'
+#
+# Prints a one-time link that opens the mailbox in MailCraft without its password.
+# MODE is read (the default: see the mail, change nothing, send nothing) or full (what the
+# owner can do, sending as them included), which needs a REASON. The link works once,
+# within a minute; the session ends after 2 hours idle or at sign-out.
+# The mailbox owner is emailed each time (which admin, when, how, why), and the opening is
+# written to the owner's and the system's Hestia log. ADMIN is the panel user opening it.
+#
+# Needs the JMAP proxy with sso.py and the Dovecot master logins (sso-dovecot-setup.sh).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Argument definition
+user=$1
+domain=$2
+domain_idn=$2
+account=$3
+admin=$4
+mode=${5-read}
+reason=$6
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source $HESTIA/func/domain.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+# Additional argument formatting
+format_domain
+format_domain_idn
+account=$(echo "$account" | tr '[:upper:]' '[:lower:]')
+# One line, no control characters, at most 300 characters
+reason=$(printf '%s' "$reason" | tr -d '\000-\037\177' | cut -c1-300)
+
+TICKETS=/var/lib/jmap-proxy/sso-tickets
+TICKET_LIFE=60
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '4' "$#" 'USER DOMAIN ACCOUNT ADMIN [MODE] [REASON]'
+is_format_valid 'user' 'domain' 'account'
+is_system_enabled "$MAIL_SYSTEM" 'MAIL_SYSTEM'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'mail' 'DOMAIN' "$domain"
+is_object_valid "mail/$domain" 'ACCOUNT' "$account"
+is_object_valid 'user' 'USER' "$admin"
+admin_role=$(grep "^ROLE=" "$HESTIA/data/users/$admin/user.conf" 2> /dev/null | cut -d"'" -f2)
+if [ "$admin" != "${ROOT_USER:-admin}" ] && [ "$admin_role" != "admin" ]; then
+	check_result "$E_FORBIDEN" "$admin is not an administrator"
+fi
+if [ "$mode" != "read" ] && [ "$mode" != "full" ]; then
+	check_result "$E_INVALID" "MODE must be read or full"
+fi
+if [ "$mode" = "full" ] && [ -z "$reason" ]; then
+	check_result "$E_INVALID" "Full access needs a REASON"
+fi
+if [ ! -d "$TICKETS" ] || [ ! -f /opt/jmap-proxy/sso.py ]; then
+	check_result "$E_NOTEXIST" "The admin mailbox SSO is not installed on this server"
+fi
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+address="$account@$domain"
+
+# Where MailCraft is: this domain's webmail when it uses it, else that of the system's
+# mail domain, else of any domain that does (the proxy opens every mailbox of the server)
+webmail_of() {
+	local u=$1 d=$2
+	grep -q "DOMAIN='$d' .*WEBMAIL='mailcraft'" "$HESTIA/data/users/$u/mail.conf" 2> /dev/null
+}
+host=''
+if webmail_of "$user" "$domain"; then
+	host="$WEBMAIL_ALIAS.$domain"
+else
+	for f in "$HESTIA"/data/users/*/mail.conf; do
+		u=$(basename "$(dirname "$f")")
+		if [ -n "$SYSTEM_MAIL_DOMAIN" ] && webmail_of "$u" "$SYSTEM_MAIL_DOMAIN"; then
+			host="$WEBMAIL_ALIAS.$SYSTEM_MAIL_DOMAIN"
+			break
+		fi
+	done
+	if [ -z "$host" ]; then
+		d=$(grep -h "WEBMAIL='mailcraft'" "$HESTIA"/data/users/*/mail.conf 2> /dev/null | head -1 | sed -E "s/^DOMAIN='([^']+)'.*/\1/")
+		[ -n "$d" ] && host="$WEBMAIL_ALIAS.$d"
+	fi
+fi
+if [ -z "$host" ]; then
+	check_result "$E_NOTEXIST" "No mail domain uses MailCraft as its webmail client"
+fi
+
+# The one-time ticket: only its hash is a file name, for the proxy to find and remove
+ticket=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+name=$(printf '%s' "$ticket" | sha256sum | cut -d' ' -f1)
+expires=$(($(date +%s) + TICKET_LIFE))
+python3 -I -c '
+import json, sys
+address, mode, admin, reason, expires, path = sys.argv[1:]
+with open(path, "w") as f:
+    json.dump({"address": address, "mode": mode, "admin": admin, "reason": reason,
+               "expires": int(expires)}, f)
+' "$address" "$mode" "$admin" "$reason" "$expires" "$TICKETS/$name.tmp"
+chown jmapproxy:jmapproxy "$TICKETS/$name.tmp"
+chmod 600 "$TICKETS/$name.tmp"
+mv "$TICKETS/$name.tmp" "$TICKETS/$name"
+# Tickets never redeemed
+find "$TICKETS" -type f -mmin +10 -delete 2> /dev/null
+
+# Tell the owner
+how="read-only (nothing can be changed or sent)"
+[ "$mode" = "full" ] && how="with full access (reading, changing and sending as you)"
+from_domain=${SYSTEM_MAIL_DOMAIN:-$(hostname -f)}
+when=$(date '+%Y-%m-%d %H:%M %Z')
+{
+	echo "From: Mail server <postmaster@$from_domain>"
+	echo "To: <$address>"
+	echo "Subject: An administrator opened your mailbox"
+	echo "Auto-Submitted: auto-generated"
+	echo "Content-Type: text/plain; charset=UTF-8"
+	echo
+	echo "An administrator ($admin) opened your mailbox $address on $when,"
+	echo "$how, to troubleshoot it."
+	[ -n "$reason" ] && echo && echo "Reason given: $reason"
+	echo
+	echo "Your password was not used or changed. The access ends when they sign out,"
+	echo "or after 2 hours without use. Questions: reply to postmaster@$from_domain."
+} | /usr/sbin/sendmail -f "postmaster@$from_domain" "$address"
+
+echo "https://$host/?sso=$ticket"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+text="Admin $admin opened mailbox $address $([ "$mode" = full ] && echo 'with full access' || echo 'read-only')"
+[ -n "$reason" ] && text="$text (reason: $reason)"
+$BIN/v-log-action "$user" "Warning" "Mail" "$text."
+$BIN/v-log-action "system" "Warning" "Mail" "$text."
+log_event "$OK" "$ARGUMENTS"
+
+exit

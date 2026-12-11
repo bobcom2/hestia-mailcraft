@@ -135,9 +135,16 @@ STEPS = [
     ('33-mdm-accept.py', 'web/inc/prevent_csrf.php', '"/mdm/accept.php"',
      ['web/inc/prevent_csrf.php'],
      "the page where a person accepts a device checked out to them, as one of the panel's ways in", '32-mdm-apple.py'),
+    ('34-trusted-device.py', 'web/login/index.php', 'hcp_td_check',
+     ['web/login/index.php', 'web/templates/pages/login/login_2.php', 'web/templates/pages/login/login_1.php',
+      'web/templates/pages/login/login_a.php'],
+     'trusted devices: a browser trusted at sign-in skips the second factor while its sign-ins look as usual',
+     '26-passkeys.py'),
     ('31-device-alerts.py', 'web/templates/pages/edit_user.php', '"DEVICES" => _(',
      ['web/templates/pages/edit_user.php'],
      'the Devices tick box of the Email alerts on the Edit User page', '10-user-alerts.py'),
+    ('35-admin-sso.py', 'web/templates/pages/edit_mail_acc.php', '/edit/mail/sso.php', MAIL_ACC,
+     'the Open mailbox buttons for administrators on the mail account page (admin mailbox SSO)', '06-personal-accounts.py'),
     ('25-mail-from.py', 'web/inc/mail-wrapper.php', 'data["config"]["FROM_EMAIL"]',
      ['web/inc/mail-wrapper.php'],
      "the server's FROM_EMAIL as the sender of mail sent from the command line", None),
@@ -217,6 +224,39 @@ def webfiles():
             os.chown(target + '.new', 0, 0)
             os.replace(target + '.new', target)
             say(f'restored {target}')
+
+
+ROLE_HOOK = """# Standard role mailboxes (postmaster@, webmaster@, abuse@)
+if [ "${MAIL_ROLE_ACCOUNTS:-no}" = 'yes' ]; then
+	$BIN/v-add-mail-domain-role-accounts "$user" "$domain" > /dev/null 2>&1
+fi
+
+"""
+ROLE_BEFORE = '# Run extension trigger\nif [ -x "$HESTIA/data/extensions/add-mail-domain.sh" ]; then'
+
+
+def role_hook():
+    """New mail domains get their role mailboxes (v-add-mail-domain-role-accounts)."""
+    path = os.path.join(HESTIA, 'bin', 'v-add-mail-domain')
+    try:
+        text = read(path)
+    except OSError:
+        return
+    if 'v-add-mail-domain-role-accounts' in text:
+        return
+    if STATUS:
+        say(f'MISSING  the role mailboxes hook in {path}')
+        return
+    if text.count(ROLE_BEFORE) != 1:
+        once('role' + hashlib.sha256(text.encode()).hexdigest(),
+             f'{path} has changed in this Hestia: the role mailboxes hook was not put back')
+        return
+    mode = os.stat(path).st_mode
+    with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+        f.write(text.replace(ROLE_BEFORE, ROLE_HOOK + ROLE_BEFORE))
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+    say(f'put the role mailboxes hook back into {path}')
 
 
 def delete_hook():
@@ -457,6 +497,7 @@ RESTIC_CRON = '40 05 * * * sudo /usr/local/hestia/bin/v-backup-users-restic'
 ALERTS_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-check-alerts'
 CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-cache'
 CROWDSEC_OWN_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-own-allowlist quiet'
+PATCH_CRON = '1-59/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-patches quiet'
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
@@ -609,7 +650,8 @@ def app_templates():
     if not os.path.isdir(target):
         return
     changed = False
-    for name in ('hestia-app.tpl', 'hestia-app.stpl', 'hestia-security.tpl', 'hestia-security.stpl'):
+    for name in ('hestia-app.tpl', 'hestia-app.stpl', 'hestia-security.tpl', 'hestia-security.stpl',
+                 'hestia-devicecheck.tpl', 'hestia-devicecheck.stpl'):
         source = os.path.join(HERE, 'templates', 'nginx', name)
         dest = os.path.join(target, name)
         if not os.path.exists(source) or (os.path.exists(dest) and filecmp.cmp(source, dest, shallow=False)):
@@ -796,6 +838,25 @@ def crowdsec_own():
                 once('crowdsec-own' + done.stderr, "the check of the server's own addresses could not be scheduled: " + done.stderr.strip()[:200])
     if not STATUS:
         subprocess.run([cmd, 'quiet'], capture_output=True, text=True, timeout=180)
+
+
+def patch_manager():
+    """The update manager's 5-minute work (v-update-sys-patches): services started again after
+    package runs, the nightly server run, app updates by ring."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-update-sys-patches')
+    if not os.path.exists(cmd):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode == 0 and 'v-update-sys-patches' not in now.stdout:
+        if STATUS:
+            say("MISSING  the update manager's regular work (v-update-sys-patches) in the crontab of hestiaweb")
+            return
+        text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+        done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + PATCH_CRON + '\n', capture_output=True, text=True)
+        if done.returncode == 0:
+            say("put the update manager's regular work (v-update-sys-patches) into the crontab of hestiaweb")
+        else:
+            once('patch-cron' + done.stderr, "the update manager could not be scheduled: " + done.stderr.strip()[:200])
 
 
 BOUNCER_DROPIN = '/etc/systemd/system/crowdsec-firewall-bouncer.service.d/hestia-mail-shares.conf'
@@ -1373,7 +1434,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
