@@ -532,13 +532,7 @@ def smtp_credentials(creds, entry, domain, identity):
     policy = json.dumps({'Version': '2012-10-17', 'Statement': [
         {'Effect': 'Allow', 'Action': ['ses:SendRawEmail', 'ses:SendEmail'], 'Resource': arn}]})
     try:
-        try:
-            iam(creds, 'GetUser', UserName=name)
-        except AwsError as e:
-            if e.status != 404 and 'NoSuchEntity' not in e.aws_code:
-                raise
-            iam(creds, 'CreateUser', UserName=name, Path=IAM_PATH,
-                **{'Tags.member.1.Key': 'purpose', 'Tags.member.1.Value': 'hestia-ses-smtp'})
+        make_iam_user(creds, name, tag=True)
         iam(creds, 'PutUserPolicy', UserName=name, PolicyName='ses-send-only', PolicyDocument=policy)
         # Keys left on the user by an earlier attempt that never reached Hestia
         for m in iam(creds, 'ListAccessKeys', UserName=name).iter('AccessKeyId'):
@@ -552,8 +546,44 @@ def smtp_credentials(creds, entry, domain, identity):
     except AwsError as e:
         if not e.denied:
             raise
+        entry['IAM_NOTE'] = str(e)[:200]
     entry.update({'IAM_USER': '', 'SMTP_FROM': 'key'})
     return creds['KEY_ID'], smtp_password(creds['SECRET'], creds['REGION'])
+
+
+def make_iam_user(creds, name, tag=False):
+    """Create the IAM user under /ses-smtp/, or keep the one there. Not looked up first: before a
+    user exists IAM checks a lookup against user/NAME without the path, which a policy limited to
+    user/ses-smtp/* rightly refuses."""
+    extra = {'Tags.member.1.Key': 'purpose', 'Tags.member.1.Value': 'hestia-ses-smtp'} if tag else {}
+    try:
+        iam(creds, 'CreateUser', UserName=name, Path=IAM_PATH, **extra)
+    except AwsError as e:
+        if 'EntityAlreadyExists' not in e.aws_code:
+            raise
+
+
+def upgrade(creds, entry, domain, identity, region):
+    """A domain that logs in with the connected key itself (IAM refused when it was set up, often
+    because a new key's rights hadn't reached IAM yet) gets its own send-only IAM user once IAM
+    allows it."""
+    try:
+        kid, password = smtp_credentials(creds, entry, domain, identity)
+    except Fail as e:
+        entry['IAM_NOTE'] = str(e)[:200]
+        return
+    if entry.get('SMTP_FROM') != 'iam':
+        return
+    time.sleep(15)  # a new IAM key takes a few seconds to reach SES's SMTP servers
+    res = subprocess.run([BIN + '/v-add-mail-domain-smtp-relay', entry['USER'], domain, smtp_host(region), kid, password, SMTP_PORT],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        entry['IAM_NOTE'] = 'Hestia refused the relay: ' + (res.stdout or res.stderr).strip()[:150]
+        return
+    entry['KEY_ID'] = kid
+    entry.pop('IAM_NOTE', None)
+    log_action('Amazon SES: %s now logs in with its own send-only IAM user %s.' % (domain, entry['IAM_USER']),
+               None if entry['ACCOUNT'] == 'server' else entry['USER'])
 
 
 def drop_iam_user(creds, name):
@@ -564,7 +594,8 @@ def drop_iam_user(creds, name):
             iam(creds, 'DeleteUserPolicy', UserName=name, PolicyName=m.text)
         iam(creds, 'DeleteUser', UserName=name)
     except AwsError as e:
-        if e.status != 404 and 'NoSuchEntity' not in e.aws_code:
+        # A user that isn't there (or no longer is): looked up without its path, so maybe "denied"
+        if e.status != 404 and 'NoSuchEntity' not in e.aws_code and not e.denied:
             raise
 
 
@@ -613,6 +644,8 @@ def step(domain, entry, domains, zones):
         production = conf.get('PRODUCTION') == 'yes'
         if relay.get('host'):
             entry['STAGE'] = 'on' if dkim == 'SUCCESS' else 'on-dkim-' + dkim.lower()
+            if entry.get('SMTP_FROM') == 'key' and relay.get('user') == entry.get('KEY_ID'):
+                upgrade(creds, entry, domain, identity, region)
             return changed
         if dkim in ('FAILED', 'TEMPORARY_FAILURE'):
             entry['STAGE'] = 'dkim-failed'
@@ -804,12 +837,7 @@ def system_relay(on):
             {'Effect': 'Allow', 'Action': ['ses:SendRawEmail', 'ses:SendEmail'], 'Resource': '*'}]})
         name = IAM_PREFIX + 'system'
         try:
-            try:
-                iam(creds, 'GetUser', UserName=name)
-            except AwsError as e:
-                if e.status != 404 and 'NoSuchEntity' not in e.aws_code:
-                    raise
-                iam(creds, 'CreateUser', UserName=name, Path=IAM_PATH)
+            make_iam_user(creds, name)
             iam(creds, 'PutUserPolicy', UserName=name, PolicyName='ses-send-only', PolicyDocument=policy)
             for m in iam(creds, 'ListAccessKeys', UserName=name).iter('AccessKeyId'):
                 iam(creds, 'DeleteAccessKey', UserName=name, AccessKeyId=m.text)
