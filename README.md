@@ -181,7 +181,7 @@ What `crowdsec.sh` sets up besides the packages:
   CrowdSec's bans (all but the community list) are also written to an nginx deny list, through the
   custom bouncer. Its hook only queues each change; `cs-nginx-ban-apply` makes them about every 10
   seconds with one check and one reload of nginx (`journalctl -t cs-nginx-ban-apply`), as a refreshed
-  blocklist arrives as tens of thousands of changes.
+  blocklist arrives as tens of thousands of changes. An address on CrowdSec's allowlist `hestia` (the server's own addresses, enrolled devices, the ones added in the panel) is never denied there, and a deny already there for one is taken out: the allowlist reaches nginx too. When CrowdSec doesn't answer, the bans go in as they are; `cs-nginx-ban-apply --sweep` takes allowlisted addresses out at once.
 - **HestiaCP's firewall.** HestiaCP restores its saved rules at boot, CrowdSec's among them, whose
   ipsets don't exist yet, which made the whole restore fail: it loads them without CrowdSec's lines
   now, and the bouncer puts its own back. A rebuild of HestiaCP's rules restarts the bouncer, which

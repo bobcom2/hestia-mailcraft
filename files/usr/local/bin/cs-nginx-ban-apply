@@ -3,18 +3,62 @@
 # all at once: one rewrite of the file, one check of nginx's configuration and one reload, for
 # every ban added or lifted since the last run. Started by the hook 10 seconds after the first
 # change it notes (systemd-run; its output is in the journal: journalctl -t cs-nginx-ban-apply).
+#
+# An address on CrowdSec's allowlist "hestia" (the server's own addresses, enrolled devices, the
+# ones added in the panel) is never denied here, and a deny already in the file for one is taken
+# out: the allowlist would otherwise not reach nginx. When CrowdSec doesn't answer, the file is
+# changed as noted, with no address left out.
+#
+#     cs-nginx-ban-apply --sweep    also with nothing noted: take allowlisted addresses out now
+import calendar
 import fcntl
+import json
 import ipaddress
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 
 RUN = os.environ.get('CS_NGINX_BAN_RUN', '/run/cs-nginx-ban')
 BANS = os.environ.get('CS_NGINX_BAN_FILE', '/etc/nginx/conf.d/crowdsec-bans.conf')
 DRY = os.environ.get('CS_NGINX_BAN_DRY') == '1'  # for tests: nginx is not asked
 LINE = re.compile(r'deny (\S+);')
+ALLOWLIST = 'hestia'
+SWEEP = '--sweep' in sys.argv[1:]
+
+
+def allowed():
+    """The IPv4 networks on the allowlist now (entries that have not ended), or None when
+    CrowdSec doesn't answer."""
+    if os.environ.get('CS_NGINX_BAN_ALLOW') is not None:  # for tests
+        text = os.environ['CS_NGINX_BAN_ALLOW']
+        return [ipaddress.ip_network(t, strict=False) for t in text.split()] if text else []
+    try:
+        done = subprocess.run(['cscli', 'allowlists', 'inspect', ALLOWLIST, '-o', 'json'],
+                              capture_output=True, text=True, timeout=60)
+        items = json.loads(done.stdout).get('items') or [] if done.returncode == 0 else None
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        items = None
+    if items is None:
+        return None
+    now, nets = time.time(), []
+    for i in items:
+        ends = str(i.get('expiration') or '')
+        if ends and not ends.startswith('0001'):
+            try:
+                if calendar.timegm(time.strptime(ends[:19], '%Y-%m-%dT%H:%M:%S')) <= now:
+                    continue
+            except ValueError:
+                pass
+        try:
+            n = ipaddress.ip_network(str(i.get('value', '')).strip(), strict=False)
+        except ValueError:
+            continue
+        if n.version == 4:
+            nets.append(n)
+    return nets
 
 
 def ipv4(text):
@@ -65,7 +109,7 @@ def main():
     with open(os.path.join(RUN, 'apply.lock'), 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one run at a time
         work, notes = take_notes()
-        if not notes:
+        if not notes and not SWEEP:
             return 0
         try:
             with open(BANS) as f:
@@ -87,11 +131,27 @@ def main():
                 lines[f'deny {ip};'] = None
             else:
                 lines.pop(f'deny {ip};', None)
+        nets = allowed()
+        kept = []
+        if nets:
+            for line in list(lines):
+                m = LINE.fullmatch(line)
+                ip = ipv4(m.group(1)) if m else None
+                if ip and any(ipaddress.IPv4Address(ip) in n for n in nets):
+                    lines.pop(line)
+                    kept.append(ip)
+        elif nets is None:
+            print(f'CrowdSec did not answer: the allowlist "{ALLOWLIST}" was not checked this time')
         after = list(lines)
         if after == before:
-            os.unlink(work)
+            try:
+                os.unlink(work)
+            except FileNotFoundError:
+                pass
             return 0
         added, removed = len(set(after) - set(before)), len(set(before) - set(after))
+        if kept:
+            print(f'not denied, on the allowlist "{ALLOWLIST}": {", ".join(sorted(set(kept)))}')
         new = BANS + '.new'  # not *.conf: nginx doesn't read it
         with open(new, 'w') as f:
             f.write(''.join(line + '\n' for line in after))
