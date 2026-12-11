@@ -6,23 +6,11 @@ import sys
 WEB = sys.argv[1]
 
 
-def edit(path, pairs):
-    s = open(path, encoding='utf-8', newline='').read()
-    nl = '\r\n' if '\r\n' in s else '\n'
-    for a, b in pairs:
-        a, b = a.replace('\n', nl), b.replace('\n', nl)
-        assert s.count(a) == 1, (path, a[:70], s.count(a))
-        s = s.replace(a, b)
-    open(path, 'w', encoding='utf-8', newline='').write(s)
 
-
-BACKUPS_END = '''								<p class="main-menu-item-label"><?= _("BACKUP") ?><i class="fas fa-file-zipper"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Backups") ?>: <?= $panel[$user]["U_BACKUPS"] ?> / <?= $panel[$user]["BACKUPS"] == "unlimited" ? "<span class=\\"u-text-bold\\">∞</span>" : $panel[$user]["BACKUPS"] ?>
-									</li>
-								</ul>
-							</a>
+# The Backups item: its label, then the end of the item and of its two ifs. What is between them
+# changes between HestiaCP versions (1.10 lists the backups; later ones add the snapshots too).
+BACKUP_LABEL = '<p class="main-menu-item-label"><?= _("BACKUP") ?>'
+BACKUP_CLOSE = '''</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
@@ -47,7 +35,16 @@ SECURITY = '''				<!-- Security tab (CrowdSec) -->
 
 '''
 
-edit(WEB + '/templates/includes/panel.php', [
-    (BACKUPS_END, BACKUPS_END + SECURITY),
-])
+path = WEB + '/templates/includes/panel.php'
+text = open(path, encoding='utf-8', newline='').read()
+nl = '\r\n' if '\r\n' in text else '\n'
+close, security = BACKUP_CLOSE.replace('\n', nl), SECURITY.replace('\n', nl)
+assert text.count(BACKUP_LABEL) == 1, (path, BACKUP_LABEL, text.count(BACKUP_LABEL))
+at = text.index(BACKUP_LABEL)
+end = text.find(close, at)
+assert end > at, (path, 'the end of the Backups item', 0)
+# nothing but the Backups item between its label and that end
+assert '<li class="main-menu-item">' not in text[at:end], (path, 'the end of the Backups item', 'too far')
+end += len(close)
+open(path, 'w', encoding='utf-8', newline='').write(text[:end] + security + text[end:])
 print('patched')
