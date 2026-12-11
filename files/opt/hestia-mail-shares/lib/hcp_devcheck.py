@@ -31,6 +31,8 @@ NGINX_TEXT = '''# Written by v-change-sys-device-check: the device check at sign
 ssl_verify_client      optional;
 ssl_client_certificate %(ca)s;
 ssl_verify_depth       1;
+# what goes wrong before a request reaches the check (a certificate refused, a handshake that ends)
+error_log /var/log/nginx/device-check.error.log info;
 add_header X-Robots-Tag "noindex, nofollow" always;
 add_header Cache-Control "no-store" always;
 

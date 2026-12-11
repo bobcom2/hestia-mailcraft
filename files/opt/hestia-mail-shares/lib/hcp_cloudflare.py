@@ -295,6 +295,12 @@ def no_proxy(owner=None):
     """Names kept DNS only though they are websites here (a game or other service on the same
     name, which Cloudflare's proxy wouldn't pass): NOPROXY of the server, and of the zone's owner."""
     names = read_conf().get('NOPROXY', '') + ',' + (read_conf(owner).get('NOPROXY', '') if owner and owner != 'server' else '')
+    # the device check at sign-in (v-change-sys-device-check) needs the browser to reach this server itself
+    try:
+        with open(HESTIA + '/data/device-check.panel', encoding='utf-8') as f:
+            names += ',' + ''.join(re.findall(r"^DOMAIN='([^'\n]*)'", f.read(), re.M))
+    except OSError:
+        pass
     return {n.strip().lower() for n in names.split(',') if n.strip()}
 
 
