@@ -175,7 +175,7 @@ def check(force=False):
     old = _load(CACHE)
     if not force and time.time() - old.get('AT', 0) < CHECK_EVERY:
         return old
-    out = {'AT': int(time.time()), 'ERRORS': [], 'SOURCE': {k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}}
+    out = {'AT': int(time.time()), 'ERRORS': [], 'RUNS': old.get('RUNS', []), 'SOURCE': {k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}}
     # the main HestiaCP
     out['HESTIA'] = {'INSTALLED': _hestia_installed()}
     try:
