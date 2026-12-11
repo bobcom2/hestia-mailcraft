@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: change a device: its name, ownership, or mark it lost, found or retired
+# options: USER ID name|maker|model|note|imei|ownership|rooted|allow-root|lost|found|retire|lock|wipe|locate|track|watch|install|remove [VALUE] [ACTOR]
+#
+# example: v-change-mdm-device alice 0123456789abcdef lost
+#
+# This function changes one device. maker and model set what a person knows the device to be ("" goes back to what is worked out from its model number). imei sets the IMEI of a phone or tablet (15 digits; "" removes it). lost and retire take its access away: its passkeys and its
+# computer registration are removed and the account's open sessions are closed; nothing on the
+# device itself is erased. found makes a lost device active again. allow-root yes lets this one
+# device be rooted or jailbroken whatever the policy says. lock and wipe need a device management
+# service, and none is set up.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    if not a[2]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-change-mdm-device USER ID WHAT [VALUE] [ACTOR]')
+    d = mdm.change(a[0], a[1], a[2], a[3], a[4])
+    print(json.dumps(d) if as_json else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

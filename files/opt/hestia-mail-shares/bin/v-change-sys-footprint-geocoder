@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+# info: find visitors' street addresses with Google Maps
+# options: KEY|none|status
+#
+# example: v-change-sys-footprint-geocoder AIzaSyExampleExampleExampleExample123
+# example: v-change-sys-footprint-geocoder status
+#
+# This function keeps a Google Geocoding API key for visitor footprints: the GPS positions visitors
+# share are then looked up at Google first (county address points and OpenStreetMap answer when
+# Google has nothing). Positions already looked up elsewhere are asked of Google too, a few every
+# minute. The key stays on this server (only root reads it); restrict it in the Google Cloud console
+# to this server's public address and to the Geocoding API. none: Google is not asked any more.
+# status: whether a key is kept, Google's answer to one question asked now (and why it refused, if it did), and how many
+# addresses each source gave.
+import collections
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_footprint as fp
+
+try:
+    if os.geteuid() != 0:
+        raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:]
+    if len(args) != 1:
+        raise fp.Fail(fp.sec.E_ARGS, 'Usage: v-change-sys-footprint-geocoder KEY|none|status')
+    if args[0] == 'none':
+        for p in (fp.GOOGLE_KEY_FILE, fp.GOOGLE_LAST_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        print('Google is no longer asked for addresses.')
+    elif args[0] == 'status':
+        db = fp.connect()
+        by = collections.Counter()
+        for (d,) in db.execute('SELECT data FROM addresses'):
+            try:
+                d = json.loads(d or '{}')
+            except ValueError:
+                continue
+            by[d.get('source') or ('error: ' + str(d.get('error', ''))[:80] if d.get('error') else 'nothing near')] += 1
+        print('Google key: %s' % ('kept' if fp._google_key() else 'none'))
+        if fp._google_key():
+            # one question now, so a key fixed in the Google console shows at once
+            try:
+                fp._google(28.2366, -82.7357, fp._google_key())
+            except Exception:
+                pass
+        last = fp.google_last()
+        if fp._google_key():
+            if not last:
+                print('Google last answer: not asked since the key was set')
+            else:
+                ago = max(0, int(time.time()) - int(last.get('time') or 0))
+                when = '%d s' % ago if ago < 120 else '%d min' % (ago // 60) if ago < 7200 else '%d h' % (ago // 3600)
+                ok = last.get('status') in ('OK', 'ZERO_RESULTS')
+                print('Google last answer: %s (%s ago)%s' % (last.get('status'), when, '' if ok else ' - not working'))
+                if last.get('message'):
+                    print('  %s' % last['message'])
+        print('Addresses by source:')
+        for k, n in by.most_common():
+            print('  %-40s %d' % (k, n))
+    else:
+        if not fp.re.fullmatch(r'[A-Za-z0-9_-]{20,100}', args[0]):
+            raise fp.Fail(fp.sec.E_INVALID, 'that does not look like a Google API key')
+        os.makedirs(os.path.dirname(fp.GOOGLE_KEY_FILE), exist_ok=True)
+        with open(fp.GOOGLE_KEY_FILE + '.new', 'w', encoding='utf-8') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(args[0] + '\n')
+        os.replace(fp.GOOGLE_KEY_FILE + '.new', fp.GOOGLE_KEY_FILE)
+        if os.path.exists(fp.GOOGLE_LAST_FILE):
+            os.remove(fp.GOOGLE_LAST_FILE)
+        print('Visitors\' GPS positions are looked up at Google first; the ones already looked up follow within minutes.')
+except fp.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

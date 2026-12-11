@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: show the approximate street address where a device was last placed
+# options: USER ID [json]
+#
+# example: v-list-mdm-device-address alice 0123456789abcdef json
+#
+# This function looks up the street address at the device's last known position (found by the
+# Hestia app or shared by its browser). Addresses are kept, so the same spot is looked up once.
+# A personal device has no position, so no address.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['', '']
+    if not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-device-address USER ID [json]')
+    d = mdm.address(a[0], a[1])
+    print(json.dumps(d) if 'json' in sys.argv[1:] else d.get('ADDRESS', 'No address known.'))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

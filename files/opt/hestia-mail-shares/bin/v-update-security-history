@@ -24,6 +24,8 @@
 # with it (v-update-cloudflare-zones); their token needs Zone > Analytics > Read for that.
 # When CrowdSec's firewall bouncer runs but its rules are gone (its bans unenforced), it starts
 # the bouncer again, at most once an hour.
+# It also ends the blocks from users' own websites (v-add-web-domains-block) whose time is up, and
+# gives the standing ones to websites added since.
 import os
 import subprocess
 import sys
@@ -48,6 +50,11 @@ try:
         except sec.Fail as e:
             print('Error: %s' % e)
         web = sec.web_run(ours)
+    try:
+        import hcp_siteblock
+        hcp_siteblock.sync()
+    except sec.Fail as e:
+        print('Error: %s' % e)
     bait = sec.bait_run(ours)
     trip = sec.trip_run(ours)
     panel = sec.panel_run(ours)

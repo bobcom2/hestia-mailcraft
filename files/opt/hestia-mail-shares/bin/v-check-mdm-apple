@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: answer an iPhone, iPad or Mac's device management request
+# options: SERVICE BASE_URL [IP]
+#
+# example: v-check-mdm-apple server https://panel.example.com:8083 203.0.113.5 < request.plist
+#
+# This function answers one request of the management client on an Apple device (the page
+# /mdm/apple.php hands it over): SERVICE is enroll (standard input holds the enrollment code,
+# the profile is printed), checkin or server (standard input holds the message, the signature
+# is in the environment variable HCP_MDM_SIGNATURE).
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_apple as apple
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['', '', '']
+    body = sys.stdin.buffer.read(apple.MAX_BODY + 1)
+    out = apple.serve(a[0], body, a[1], a[2], os.environ.get('HCP_MDM_SIGNATURE', ''))
+    sys.stdout.buffer.write(out)
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

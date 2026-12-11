@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+# info: delete a repair or maintenance record of a device
+# options: USER ID REPAIR_ID [ACTOR] [json]
+#
+# example: v-delete-mdm-asset-repair alice 0123456789abcdef 3
+#
+# This function deletes a repair or maintenance record.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 6
+    if not all(a[:3]):
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-delete-mdm-asset-repair USER ID REPAIR_ID [ACTOR] [json]')
+    d = mdm.asset_repair(a[0], a[1], {}, a[3], rid=a[2], delete=True)
+    print(json.dumps(d) if 'json' in sys.argv[1:] else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

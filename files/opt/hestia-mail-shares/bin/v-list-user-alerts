@@ -41,7 +41,7 @@ is_object_valid 'user' 'USER' "$user"
 #----------------------------------------------------------#
 
 role=$(get_user_value '$ROLE')
-USER_KEYS="CERTS BACKUPS QUOTA WEBSITES"
+USER_KEYS="CERTS BACKUPS QUOTA WEBSITES DEVICES"
 ADMIN_KEYS="SERVER_DISK SERVER_MEMORY SERVER_SERVICES SERVER_FIREWALL SERVER_UPDATES SERVER_IP SERVER_MAILQ ALL_USERS"
 if [ "$role" = 'admin' ]; then
 	keys="$USER_KEYS $ADMIN_KEYS"
@@ -62,6 +62,8 @@ declare -A value
 for key in $keys; do
 	value[$key]=$default
 done
+# Everybody starts with their own devices on: a device that stops keeping to the policy
+value[DEVICES]='yes'
 if [ -f "$USER_DATA/alerts.conf" ]; then
 	while IFS='=' read -r key val; do
 		val=${val#\'}

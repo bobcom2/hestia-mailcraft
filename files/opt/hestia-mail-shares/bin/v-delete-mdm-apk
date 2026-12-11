@@ -1,0 +1,23 @@
+#!/usr/bin/python3
+# info: delete an Android app kept to put on managed phones
+# options: SHA
+#
+# example: v-delete-mdm-apk 0123...cdef
+#
+# Phones that have the app keep it; remove it from a phone with v-change-mdm-device USER ID remove PACKAGE.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_app as app
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) < 2:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-delete-mdm-apk SHA')
+    app.delete_apk(sys.argv[1])
+    print('Deleted.')
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

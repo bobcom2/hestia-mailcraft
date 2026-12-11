@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+# info: change the device policy
+# options: OWNERSHIP|all KEY VALUE [ACTOR] | push [ACTOR] | preview JSON
+#
+# example: v-change-mdm-policy byod MIN_OS.ios 17.0
+#
+# This function changes one setting of the device policy for own, cope, byod or all three. The
+# policy is kept per kind of device (apple, mac, android, windows, other): put the kind in front,
+# as in windows:own or android:all, or leave it out for every kind that has the rule. KEY is
+# SCREEN_LOCK, ENCRYPTION, FIREWALL, ANTIVIRUS, PASSKEY, ALLOW_ROOTED, PLAY_PROTECT, NO_USB_DEBUG,
+# NO_UNKNOWN_SOURCES (yes or no), MAX_DAYS, GRACE_DAYS, MIN_PATCH_DAYS (days), IDLE_LOCK_MINUTES
+# (minutes; 0: no rule), ACTION (notify or block), MIN_OS.ios, MIN_OS.ipados, MIN_OS.android,
+# MIN_OS.windows, MIN_OS.macos, MIN_OS.linux (a version, or "" for any), or REQUIRE_ENROLLED (yes:
+# a browser that is not an enrolled device is refused at the panel; administrators are never
+# refused). "push" gives the policy as it stands to the management services that are set up;
+# "preview" lists who would be refused if a list of changes were saved, and saves nothing.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    # "json" is a switch only at the end of push and preview: elsewhere it may be a name
+    as_json = len(a) > 1 and a[0] in ('push', 'preview') and a[-1] == 'json'
+    a = (a[:-1] if as_json else a) + [''] * 6
+    if a[0] == 'push':
+        # the policy as it stands, given to the management services that are set up
+        d = mdm.push_all(a[1])
+        failed = [k.lower() for k, v in d.items() if v != 'yes']
+        print(json.dumps(d) if as_json else 'Given to: %s' % (', '.join(k.lower() for k, v in d.items() if v == 'yes') or 'nothing that is set up'))
+        if failed and not as_json:
+            print('Error: the policy could not be given to %s (see the device activity)' % ', '.join(failed))
+        sys.exit(mdm.sec.E_CONNECT if failed else 0)
+    if a[0] == 'preview':
+        # who would be refused if these changes were saved: a JSON list of [OWNERSHIP, KEY, VALUE]
+        changes = json.loads(a[1] or '[]')
+        if not isinstance(changes, list) or any(not isinstance(c, list) or len(c) != 3 for c in changes):
+            raise mdm.Fail(mdm.sec.E_ARGS, 'a JSON list of [OWNERSHIP, KEY, VALUE]')
+        d = mdm.preview(changes)
+        if as_json:
+            print(json.dumps(d))
+        else:
+            for word, rows in (('Refused now', d['NOW']), ('Refused later', d['LATER'])):
+                print('%s: %d' % (word, len(rows)))
+                for r in rows:
+                    print('  %s of %s: %s' % (r['NAME'], r['USER'], ' '.join(r['WHY'])))
+        sys.exit(0)
+    if not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-change-mdm-policy OWNERSHIP|all KEY VALUE [ACTOR] | push [ACTOR] | preview JSON')
+    mdm.set_policy(a[0], a[1], a[2], a[3])
+    print('Changed.')
+except ValueError:
+    print('Error: the changes can not be read')
+    sys.exit(mdm.sec.E_ARGS)
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

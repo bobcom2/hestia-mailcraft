@@ -1,9 +1,14 @@
 # HestiaCP computer check (Windows). Reads this computer's name, maker, model, serial number,
-# Windows version and the hardware (MAC) addresses of its network adapters, shows them, and with
+# Windows version, what it is made of (processor, memory, disks, graphics, motherboard, firmware,
+# security chip), the hardware (MAC) addresses of its network adapters and how it is protected
+# (disk encryption, sign-in, firewall, antivirus, updates, Secure Boot), shows them, and with
 # your consent registers the computer to your account on __SERVER__ (or checks it in again).
-# Nothing is installed and nothing runs in the background; the secret that lets this computer
-# check in again is kept, encrypted for your Windows account, in %LOCALAPPDATA%\HestiaComputerCheck.
-# Run again at any time to check in; delete that folder to forget the registration.
+# Nothing is installed and nothing runs in the background unless you answer yes to "check in by
+# itself every day": then a copy of this script is kept in %LOCALAPPDATA%\HestiaComputerCheck and
+# a task named "Hestia computer check" (Task Scheduler) runs it once a day as you. The secret that
+# lets this computer check in again is kept in that folder too, encrypted for your Windows account.
+# Run again at any time to check in or to stop the daily check; delete that folder and the task
+# to forget the registration.
 $ErrorActionPreference = 'Stop'
 $Server = '__SERVER__'
 $Code = '__CODE__'
@@ -11,6 +16,29 @@ $ForUser = '__USER__'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Dir = Join-Path $env:LOCALAPPDATA 'HestiaComputerCheck'
 $State = Join-Path $Dir (($Server -replace '^https://', '' -replace '[^A-Za-z0-9.-]', '_') + '.json')
+$Task = 'Hestia computer check'
+$Copy = Join-Path $Dir 'hestia-computer-check.ps1'
+# the daily task runs the kept copy with -Auto: nothing is asked and nothing is shown
+$Auto = $args -contains '-Auto'
+
+function Test-Scheduled {
+	try { return [bool](Get-ScheduledTask -TaskName $Task -ErrorAction Stop) } catch { return $false }
+}
+
+function Set-Scheduled {
+	New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+	Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=windows" -OutFile $Copy
+	$run = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Copy`" -Auto"
+	# once a day at a time of its own, and as soon as it can after a day the computer was off
+	$at = New-ScheduledTaskTrigger -Daily -At ('{0:00}:{1:00}' -f (Get-Random -Minimum 9 -Maximum 18), (Get-Random -Maximum 60))
+	$how = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+	Register-ScheduledTask -TaskName $Task -Action $run -Trigger $at -Settings $how -Description "Sends this computer's check to $Server once a day." -Force | Out-Null
+}
+
+function Remove-Scheduled {
+	Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
+	Remove-Item $Copy -ErrorAction SilentlyContinue
+}
 
 function Format-Mac([string]$m) {
 	$m = ($m -replace '[^0-9A-Fa-f]', '').ToUpper()
@@ -40,12 +68,125 @@ function Get-ComputerInfo2 {
 		$board = Get-CimInstance Win32_BaseBoard
 		$serial = "$($board.SerialNumber)".Trim()
 		if ($serial -match '^(|0+|Default string|To be filled by O\.E\.M\.|None)$') { $serial = '' }
-		elseif ($board.Product) { $model = "$model (motherboard $($board.Manufacturer) $($board.Product))" }
 	}
 	return [ordered]@{
 		host = $env:COMPUTERNAME; maker = $maker; model = $model; serial = $serial
-		os = "$($os.Caption) $($os.Version)"; platform = 'windows'; agent = 'ps1/1'; adapters = $adapters
+		os = "$($os.Caption) $($os.Version)"; platform = 'windows'; agent = 'ps1/4'; adapters = $adapters
+		posture = (Get-Posture $os); hardware = (Get-Hardware $cs)
 	}
+}
+
+# What this computer is made of: each part read on its own, and left out when it can't be read
+function Get-Hardware($cs) {
+	$h = [ordered]@{}
+	$junk = '^(|0+|Default string|To be filled by O\.E\.M\.|System SKU|SKU|None|Not Specified)$'
+	try {
+		# the kind of case says what the computer is
+		$kinds = @((Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop).ChassisTypes)
+		$form = ''
+		foreach ($k in $kinds) {
+			if ($k -in 8, 9, 10, 11, 12, 14, 18, 21, 31, 32) { $form = 'Laptop' }
+			elseif ($k -eq 30) { $form = 'Tablet' }
+			elseif ($k -eq 13) { $form = 'All in one' }
+			elseif ($k -in 35, 36) { $form = 'Mini PC' }
+			elseif ($k -in 3, 4, 5, 6, 7, 15, 16) { $form = 'Desktop' }
+			elseif ($k -in 17, 23, 28) { $form = 'Server' }
+			if ($form) { break }
+		}
+		if ($form) { $h.form = $form }
+	} catch { }
+	try { if ("$($cs.SystemSKUNumber)".Trim() -notmatch $junk) { $h.sku = "$($cs.SystemSKUNumber)".Trim() } } catch { }
+	try {
+		$c = @(Get-CimInstance Win32_Processor -ErrorAction Stop)[0]
+		$h.cpu = ("$($c.Name)" -replace '\s+', ' ').Trim()
+		$h.cores = "$($cs.NumberOfLogicalProcessors)"
+		$arch = @{ 0 = 'x86'; 5 = 'ARM'; 9 = 'x64'; 12 = 'ARM64' }[[int]$c.Architecture]
+		if ($arch) { $h.arch = $arch }
+	} catch { }
+	try { $h.memory = "$([Math]::Round($cs.TotalPhysicalMemory / 1GB)) GB" } catch { }
+	try {
+		$disks = @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object { $_.InterfaceType -ne 'USB' -and $_.Size } | Sort-Object Index)
+		if ($disks.Count) { $h.storage = (($disks | ForEach-Object { "$([Math]::Round($_.Size / 1e9)) GB " + ("$($_.Model)" -replace '\s+', ' ').Trim() }) -join '; ') }
+	} catch { }
+	try {
+		$gpu = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name -notmatch 'Remote|Virtual|Basic Display|Mirror' } | ForEach-Object { "$($_.Name)".Trim() } | Select-Object -Unique)
+		if ($gpu.Count) { $h.gpu = ($gpu -join '; ') }
+	} catch { }
+	try {
+		$b = Get-CimInstance Win32_BaseBoard -ErrorAction Stop
+		if ("$($b.Product)".Trim() -notmatch $junk) { $h.board = ("$($b.Manufacturer) $($b.Product)" -replace '\s+', ' ').Trim() }
+	} catch { }
+	try {
+		$bios = Get-CimInstance Win32_BIOS -ErrorAction Stop
+		$when = $(if ($bios.ReleaseDate) { " ($($bios.ReleaseDate.ToString('yyyy-MM-dd')))" } else { '' })
+		$h.firmware = ("$($bios.Manufacturer) $($bios.SMBIOSBIOSVersion)" -replace '\s+', ' ').Trim() + $when
+	} catch { }
+	try {
+		# the security chip (TPM), as Windows lists it among its devices
+		$tpm = @(Get-PnpDevice -Class SecurityDevices -ErrorAction Stop | Where-Object { $_.FriendlyName -match 'Trusted Platform Module' -and $_.Status -eq 'OK' })
+		$h.tpm = $(if ($tpm.Count) { "$($tpm[0].FriendlyName)" -replace 'Trusted Platform Module', 'TPM' } else { 'None found' })
+	} catch { }
+	foreach ($k in @($h.Keys)) { if ("$($h[$k])".Length -gt 200) { $h[$k] = "$($h[$k])".Substring(0, 200) } }
+	return $h
+}
+
+# How this computer is protected: each part read on its own, and left out when it can't be read
+function Get-Posture($os) {
+	$p = [ordered]@{}
+	try {
+		$ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop).UBR
+		$p.os_version = "$($os.Version)" + $(if ($ubr) { ".$ubr" } else { '' })
+	} catch { $p.os_version = "$($os.Version)" }
+	try {
+		# BitLocker on the system drive: 1 on, 2 off, 3 to 5 being turned on or off, or paused
+		$v = (New-Object -ComObject Shell.Application).NameSpace($env:SystemDrive).Self.ExtendedProperty('System.Volume.BitLockerProtection')
+		if ($v -eq 1) { $p.encryption = 'yes' } elseif ($v -eq 2) { $p.encryption = 'no' } elseif ($v -in 3, 4, 5) { $p.encryption = 'partial' }
+	} catch { }
+	try {
+		# signing in by itself at start, or an account that never had a password: no lock
+		$auto = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction Stop).AutoAdminLogon
+		$lock = 'yes'
+		if ("$auto" -eq '1') { $lock = 'no' }
+		else {
+			try {
+				$me = Get-LocalUser -Name $env:USERNAME -ErrorAction Stop
+				if (-not $me.PasswordRequired -and $null -eq $me.PasswordLastSet) { $lock = 'no' }
+			} catch { }
+		}
+		$p.screen_lock = $lock
+	} catch { }
+	try {
+		# locks by itself: the policy's time without use, else a screen saver that asks to sign in
+		$secs = 0
+		try { $secs = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction Stop).InactivityTimeoutSecs } catch { }
+		if (-not $secs) {
+			$d = Get-ItemProperty 'HKCU:\Control Panel\Desktop' -ErrorAction Stop
+			if ("$($d.ScreenSaveActive)" -eq '1' -and "$($d.ScreenSaverIsSecure)" -eq '1') { $secs = [int]$d.ScreenSaveTimeOut }
+		}
+		# 0: it never locks by itself
+		$p.idle_lock = $(if ($secs -gt 0) { [int][Math]::Ceiling($secs / 60) } else { 0 })
+	} catch { }
+	try {
+		$off = @(Get-NetFirewallProfile -ErrorAction Stop | Where-Object { -not $_.Enabled })
+		$p.firewall = $(if ($off.Count) { 'no' } else { 'yes' })
+	} catch { }
+	try {
+		$av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
+		$on = @($av | Where-Object { ([int]$_.productState -band 0x1000) -ne 0 })
+		$p.antivirus = $(if ($on.Count) { 'yes' } else { 'no' })
+		if ($on.Count) { $p.antivirus_name = "$($on[0].displayName)" }
+	} catch { }
+	try {
+		$no = 0
+		try { $no = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction Stop).NoAutoUpdate } catch { }
+		$svc = Get-Service wuauserv -ErrorAction Stop
+		$p.updates = $(if ($no -eq 1 -or $svc.StartType -eq 'Disabled') { 'off' } else { 'auto' })
+	} catch { }
+	try {
+		$sb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -ErrorAction Stop).UEFISecureBootEnabled
+		$p.secure_boot = $(if ("$sb" -eq '1') { 'yes' } else { 'no' })
+	} catch { }
+	return $p
 }
 
 function Send([hashtable]$body) {
@@ -62,6 +203,15 @@ $info = Get-ComputerInfo2
 $saved = $null
 if (Test-Path $State) { try { $saved = Get-Content $State -Raw | ConvertFrom-Json } catch { $saved = $null } }
 $who = if ($saved) { $saved.user } else { $ForUser }
+if ($Auto) {
+	if (-not $saved) { return }
+	try {
+		$info.scheduled = 'yes'
+		$secret = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR(($saved.secret | ConvertTo-SecureString)))
+		Send @{ action = 'check'; user = $saved.user; id = $saved.id; secret = $secret; info = $info } | Out-Null
+	} catch { }
+	return
+}
 if (-not $saved -and -not $Code) {
 	Write-Host 'This computer is not registered yet. Get a code in the security dashboard (Devices, Register a computer) and use the command it shows.' -ForegroundColor Yellow
 	return
@@ -71,9 +221,17 @@ Write-Host ''
 Write-Host "This will be sent to $Server for the account $who" -ForegroundColor Cyan
 Write-Host ("  Name:    {0}`n  Maker:   {1}`n  Model:   {2}`n  Serial:  {3}`n  System:  {4}" -f $info.host, $info.maker, $info.model, $info.serial, $info.os)
 foreach ($a in $info.adapters) { Write-Host ("  Adapter: {0}  {1}  ({2})" -f ($(if ($a.permanent) { $a.permanent } else { $a.mac })), $a.name, $a.kind) }
+$words = [ordered]@{ os_version = 'Version'; encryption = 'Disk encrypted (BitLocker)'; screen_lock = 'Asks to sign in'; idle_lock = 'Locks itself after (minutes)'; firewall = 'Firewall on'; antivirus = 'Antivirus running'; antivirus_name = 'Antivirus'; updates = 'Updates'; secure_boot = 'Secure Boot' }
+$parts = [ordered]@{ form = 'Kind'; sku = 'Product number'; cpu = 'Processor'; cores = 'Processor cores'; arch = 'Processor type'; memory = 'Memory'; storage = 'Disks'; gpu = 'Graphics'; board = 'Motherboard'; firmware = 'Firmware'; tpm = 'Security chip' }
+foreach ($k in $parts.Keys) { if ($info.hardware.Contains($k)) { Write-Host ("  {0}: {1}" -f $parts[$k], $info.hardware[$k]) } }
+foreach ($k in $words.Keys) { if ($info.posture.Contains($k)) { Write-Host ("  {0}: {1}" -f $words[$k], $info.posture[$k]) } }
 Write-Host ''
 $answer = Read-Host ($(if ($saved) { 'Check this computer in again? (y/N)' } else { 'Register this computer? (y/N)' }))
 if ($answer -notmatch '^(y|yes)$') { Write-Host 'Nothing was sent.'; return }
+$was = Test-Scheduled
+$daily = Read-Host ($(if ($was) { 'It checks in by itself every day. Keep that? (Y/n)' } else { 'Check in by itself every day from now on? (y/N)' }))
+$want = $(if ($was) { $daily -notmatch '^(n|no)$' } else { $daily -match '^(y|yes)$' })
+$info.scheduled = $(if ($want) { 'yes' } else { 'no' })
 
 if ($saved) {
 	$secret = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR(($saved.secret | ConvertTo-SecureString)))
@@ -85,4 +243,15 @@ if ($saved) {
 	New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 	[ordered]@{ user = $r.USER; id = $r.ID; secret = ($r.SECRET | ConvertTo-SecureString -AsPlainText -Force | ConvertFrom-SecureString) } | ConvertTo-Json | Set-Content -Path $State -Encoding UTF8
 	Write-Host "Registered to $($r.USER). Run this again at any time to check in." -ForegroundColor Green
+}
+try {
+	if ($want) {
+		Set-Scheduled
+		Write-Host 'It will check in by itself every day (the task "Hestia computer check" in Task Scheduler). Run this again and answer no to stop that.'
+	} elseif ($was) {
+		Remove-Scheduled
+		Write-Host 'It no longer checks in by itself.'
+	}
+} catch {
+	Write-Host "The daily check could not be set: $($_.Exception.Message)" -ForegroundColor Yellow
 }

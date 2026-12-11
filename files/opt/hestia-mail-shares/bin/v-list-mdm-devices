@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# info: list the devices of an account, and whether they keep to the device policy
+# options: USER|all [json] [for:VIEWER]
+#
+# example: v-list-mdm-devices alice json
+#
+# This function lists the phones, tablets and computers enrolled for an account: what they are,
+# whose they are (own, cope, byod), what is known about them and how it is known, and whether they
+# keep to the device policy. "all" lists every account's. for:VIEWER notes that VIEWER looked at
+# somebody else's personal devices.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    viewer = next((x[4:] for x in a if x.startswith('for:')), '')
+    a = [x for x in a if not x.startswith('for:')] + ['']
+    if not a[0]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-devices USER|all [json] [for:VIEWER]')
+    d = mdm.list_devices(None if a[0] == 'all' else a[0], viewer)
+    if as_json:
+        print(json.dumps(d))
+    else:
+        for u in d['USERS']:
+            for x in u['DEVICES']:
+                print('%s  %s  %-9s %-8s %-8s %-8s %s' % (u['USER'], x['ID'], x['KIND'], x['OWNERSHIP'], x['STATE'], x['COMPLIANCE'], x['NAME']))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

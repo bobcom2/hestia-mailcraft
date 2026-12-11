@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: list the apps on a phone the Hestia app manages
+# options: USER ID [json]
+#
+# example: v-list-mdm-device-apps alice 0123456789abcdef json
+#
+# This function lists the apps installed on an Android phone of which the Hestia app is the
+# device owner (the organization's own phones only), as the phone last reported them: name,
+# package, version, where it came from, and whether it came with the phone.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_app as app
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 2
+    if not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-device-apps USER ID [json]')
+    d = app.list_apps(a[0], a[1])
+    if as_json:
+        print(json.dumps(d))
+    else:
+        for x in d['APPS']:
+            print('%-40s %-50s %-16s %s%s' % (x['NAME'][:40], x['PACKAGE'][:50], x['VERSION'][:16], x['SOURCE'],
+                                             ' (came with the phone)' if x['SYSTEM'] else ''))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+# info: turn remote control of phones on or off
+# options: on|off|status [json]
+#
+# example: v-change-sys-mdm-remote on
+#
+# This function runs (on) or stops (off) the remote access relay, hestia-mdm-remote.service on
+# 127.0.0.1:8796, and hands it /mdm/remote/ in the panel's nginx. With it on, an administrator
+# can see and control the screen of an organization's phone that reports through the Hestia app,
+# once remote access is turned on in the app. Personal phones are never reachable.
+import json
+import os
+import re
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_remote as remote
+
+UNIT = '/etc/systemd/system/hestia-mdm-remote.service'
+NGINX = '/usr/local/hestia/nginx/conf/nginx.conf'
+MARK = '# hestia kit: remote access to phones'
+BLOCK = '''		%s
+		location /mdm/remote/ {
+			proxy_pass http://127.0.0.1:%d;
+			proxy_http_version 1.1;
+			proxy_set_header Upgrade $http_upgrade;
+			proxy_set_header Connection "Upgrade";
+			proxy_set_header Host $http_host;
+			proxy_set_header X-Real-IP $remote_addr;
+			proxy_read_timeout 600s;
+			proxy_send_timeout 600s;
+			proxy_buffering off;
+		}
+
+''' % (MARK, remote.PORT)
+SERVICE = '''[Unit]
+Description=HestiaCP kit: remote access to phones (the Hestia app)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -s /opt/hestia-mail-shares/lib/hcp_mdm_remote.py serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+'''
+
+
+def nginx(want):
+    """The /mdm/remote/ location in the panel's nginx: added or taken out; True when it changed."""
+    with open(NGINX, encoding='utf-8') as f:
+        old = f.read()
+    text = re.sub(r'\t\t' + re.escape(MARK) + r'\n\t\tlocation /mdm/remote/ \{.*?\n\t\t\}\n\n', '', old, flags=re.S)
+    if want:
+        anchor = '\t\tlocation ~ \\.php$ {'
+        if anchor not in text:
+            raise mdm.Fail(mdm.sec.E_INVALID, "the panel's nginx configuration has an unexpected shape")
+        text = text.replace(anchor, BLOCK + anchor, 1)
+    if text == old:
+        return False
+    with open(NGINX + '.hcp-before', 'w', encoding='utf-8') as f:
+        f.write(old)
+    with open(NGINX, 'w', encoding='utf-8') as f:
+        f.write(text)
+    test = subprocess.run(['/usr/local/hestia/nginx/sbin/hestia-nginx', '-t', '-c', NGINX], capture_output=True, text=True)
+    if test.returncode != 0:
+        with open(NGINX, 'w', encoding='utf-8') as f:
+            f.write(old)
+        raise mdm.Fail(mdm.sec.E_INVALID, "the panel's nginx would not take it: " + test.stderr.strip()[-200:])
+    # the panel's own nginx takes the change without dropping anyone's connection
+    subprocess.run(['/usr/local/hestia/nginx/sbin/hestia-nginx', '-c', NGINX, '-s', 'reload'], capture_output=True)
+    return True
+
+
+def status():
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-mdm-remote.service']).returncode == 0
+    with open(NGINX, encoding='utf-8') as f:
+        routed = MARK in f.read()
+    return {'ON': 'yes' if remote.on() else 'no', 'RUNNING': 'yes' if active else 'no', 'ROUTED': 'yes' if routed else 'no',
+            'PORT': remote.PORT, 'PHONES': connected()}
+
+
+def connected():
+    """How many phones keep their remote access link open now."""
+    import time
+    try:
+        db = remote.connect()
+        return db.execute('SELECT COUNT(*) FROM app_devices WHERE remote_seen > ?', (int(time.time()) - remote.ONLINE_SECONDS,)).fetchone()[0]
+    except Exception:
+        return 0
+
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + ['status']
+    what = a[0]
+    if what == 'on':
+        with open(remote.CONF, 'w') as f:
+            f.write("ON='yes'\n")
+        os.chmod(remote.CONF, 0o640)
+        old = open(UNIT).read() if os.path.exists(UNIT) else ''
+        if old != SERVICE:
+            with open(UNIT, 'w') as f:
+                f.write(SERVICE)
+            subprocess.run(['systemctl', 'daemon-reload'], check=True)
+        subprocess.run(['systemctl', 'enable', '--now', 'hestia-mdm-remote.service'], check=True, capture_output=True)
+        subprocess.run(['systemctl', 'restart', 'hestia-mdm-remote.service'], check=True)
+        nginx(True)
+    elif what == 'off':
+        with open(remote.CONF, 'w') as f:
+            f.write("ON='no'\n")
+        subprocess.run(['systemctl', 'disable', '--now', 'hestia-mdm-remote.service'], capture_output=True)
+        nginx(False)
+    elif what != 'status':
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-change-sys-mdm-remote on|off|status [json]')
+    s = status()
+    if as_json:
+        print(json.dumps(s))
+    else:
+        print('Remote access: %s; relay %s; panel route %s' % (
+            'on' if s['ON'] == 'yes' else 'off', 'running' if s['RUNNING'] == 'yes' else 'stopped',
+            'in place' if s['ROUTED'] == 'yes' else 'not there') + '; phones connected: %d' % s['PHONES'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
+except (OSError, subprocess.CalledProcessError) as e:
+    print('Error: %s' % e)
+    sys.exit(mdm.sec.E_INVALID)

@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+# info: answer a Windows PC's device management request
+# options: SERVICE BASE_URL [IP]
+#
+# example: v-check-mdm-windows manage https://panel.example.com:8083 203.0.113.5 < request.xml
+#
+# This function answers one request of the management client in Windows (the page
+# /mdm/windows.php hands it over): SERVICE is discovery, policy, enroll or manage, the request
+# is read from standard input and the answer is printed.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_windows as windows
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['', '', '']
+    body = sys.stdin.buffer.read(windows.MAX_BODY + 1)
+    sys.stdout.write(windows.serve(a[0], body, a[1], a[2]))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

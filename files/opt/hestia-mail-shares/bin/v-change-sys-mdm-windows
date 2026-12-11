@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+# info: set up the management of Windows PCs
+# options: status | on | off
+#
+# example: v-change-sys-mdm-windows on
+#
+# This function lets Windows 10 and 11 PCs enroll in device management on this server, through
+# the management client Windows carries (Settings, Accounts, Access work or school, "Enroll only
+# in device management"). An enrolled PC calls in by itself and reports what it is and how it is
+# protected. Nothing is needed from Microsoft.
+#   status   what is set up
+#   on       makes the server's own certificate authority for the PCs (once) and lets PCs enroll
+#   off      no PC can enroll and none is answered; PCs keep their enrollment until taken out of
+#            management on the PC itself
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_windows as windows
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['']
+    as_json = 'json' in sys.argv[1:]
+    what = a[0] or 'status'
+    if what == 'status':
+        d = windows.status()
+    elif what == 'on':
+        d = windows.on()
+    elif what == 'off':
+        d = windows.off()
+    elif what == 'rules':
+        # which PCs are held to the policy: off, all, or one PC by its id in the inventory
+        d = windows.set_rules(a[1] if len(a) > 1 else '')
+    else:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'status, on, off, or rules off|all|DEVICE')
+    if as_json:
+        print(json.dumps(d))
+    else:
+        print('Windows management: %s' % ('on' if d['ON'] == 'yes' else 'off'))
+        print('PCs enrolled:       %d (%d orders waiting)' % (d['DEVICES'], d['WAITING']))
+        print('Rules go to:        %s' % {'off': 'no PC', 'all': 'every PC', 'one': 'one PC (%s)' % d['RULES_DEVICE']}[d['RULES']])
+        if d['LAST_SEEN']:
+            print('Last call:          %d minutes ago' % ((mdm.time.time() - d['LAST_SEEN']) // 60))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

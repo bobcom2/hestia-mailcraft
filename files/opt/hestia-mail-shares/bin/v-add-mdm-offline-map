@@ -1,0 +1,33 @@
+#!/bin/bash
+# info: fetch or refresh the offline map the device map falls back to
+# options: [WEST,SOUTH,EAST,NORTH]
+#
+# example: v-add-mdm-offline-map -87.7,24.4,-79.9,31.1
+#
+# This function cuts an area out of the newest Protomaps basemap (OpenStreetMap data) with the
+# pmtiles tool (/opt/pmtiles/pmtiles) and keeps it as /var/lib/hestia-mdm-offline/florida.pmtiles.
+# When OpenStreetMap can't be reached, the device map draws its squares from this file.
+# The default area is Florida, at full detail (about 1.1 GB).
+
+BBOX="${1:--87.7,24.4,-79.9,31.1}"
+TOOL=/opt/pmtiles/pmtiles
+DIR=/var/lib/hestia-mdm-offline
+
+if [ "$(id -u)" != 0 ]; then echo "Error: run as root"; exit 4; fi
+if ! [[ "$BBOX" =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]]; then echo "Error: the area is WEST,SOUTH,EAST,NORTH"; exit 2; fi
+if [ ! -x "$TOOL" ]; then echo "Error: the pmtiles tool is not at $TOOL"; exit 3; fi
+install -d -m 755 "$DIR"
+src=""
+for d in 0 1 2 3 4; do
+    day=$(date -u -d "-$d day" +%Y%m%d)
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' -I "https://build.protomaps.com/$day.pmtiles")" = 200 ]; then
+        src="https://build.protomaps.com/$day.pmtiles"; break
+    fi
+done
+if [ -z "$src" ]; then echo "Error: no Protomaps build found in the last five days"; exit 9; fi
+if ! "$TOOL" extract "$src" "$DIR/florida.pmtiles.part" --bbox="$BBOX" >/dev/null 2>&1; then
+    rm -f "$DIR/florida.pmtiles.part"; echo "Error: the map could not be fetched"; exit 9
+fi
+mv "$DIR/florida.pmtiles.part" "$DIR/florida.pmtiles"
+rm -rf "$DIR/drawn"
+echo "Offline map ready: $(du -h "$DIR/florida.pmtiles" | cut -f1), from $src"

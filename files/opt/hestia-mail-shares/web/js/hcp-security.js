@@ -4,9 +4,14 @@
 	const $ = (s, r = document) => r.querySelector(s);
 	const main = $("#main"), title = $("#title"), tip = $("#tip"), toast = $("#toast");
 	const TOKEN = document.body.dataset.token;
-	/* a user (not an administrator): their own websites, visitors and devices only */
+	/* a user (not an administrator): only what their role allows (the sections the page lists) */
 	const USER_MODE = document.body.dataset.role === "user";
-	const USER_VIEWS = ["sites", "visitors", "devices"];
+	const CAPS = (document.body.dataset.caps || "").split(",");
+	const can = (c) => !USER_MODE || CAPS.includes(c);
+	const ALLOWED = [...document.querySelectorAll(".nav a[data-view]")].map((a) => a.dataset.view);
+	const HOME = document.body.dataset.home || "overview";
+	/* controls the role can't use: the server refuses them, the page doesn't offer them */
+	if (USER_MODE) document.body.classList.add("role-user", ...["ban", "allow"].filter((c) => !can(c)).map((c) => "no-" + c));
 	const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 	const num = (n) => Number(n || 0).toLocaleString("en");
 	const plural = (n, one, many) => `${num(n)} ${Number(n) === 1 ? one : many}`;
@@ -17,7 +22,7 @@
 	];
 	const DECOYS = ["ssh-decoy", "web-decoy", "bait", "tripwire", "panel-decoy", "mail-trap"];
 	const group = (kind) => (DECOYS.includes(kind) ? "decoys" : kind);
-	const colour = (kind) => `var(${SERIES.find((s) => s[0] === group(kind))[2]})`;
+	const colour = (kind) => `var(${(SERIES.find((s) => s[0] === group(kind)) || [0, 0, "--accent"])[2]})`;
 	const ICON = {
 		ban: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.500"/><path d="M4.200 4.200l7.600 7.600"/></svg>',
 		ok: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.500 8.500l3 3 6-7"/></svg>',
@@ -34,7 +39,7 @@
 	const state = { days: 7, token: 0 };
 	try { state.days = [1, 7, 30, 90].includes(+localStorage.getItem("hcpSecDays")) ? +localStorage.getItem("hcpSecDays") : 7; } catch (e) { /* private mode */ }
 	const period = () => (state.days === 1 ? "the last 24 hours" : `the last ${state.days} days`);
-	const ipLink = (ip) => (USER_MODE ? `<span class="ip">${esc(ip)}</span>` : `<a class="ip" href="#address/${encodeURIComponent(ip)}">${esc(ip)}</a>`);
+	const ipLink = (ip) => (!can("history") ? `<span class="ip">${esc(ip)}</span>` : `<a class="ip" href="#address/${encodeURIComponent(ip)}">${esc(ip)}</a>`);
 
 	async function get(view, arg) {
 		const q = new URLSearchParams({ view, days: state.days });
@@ -65,6 +70,430 @@
 		say(data.error || data.ok || "Done.", !!data.error);
 		return !data.error;
 	}
+	/* a street map with places on it. Its squares are OpenStreetMap's, fetched and kept by this
+	   server (view mdmtile), so the browser asks nothing of any other site. Drag or use the arrow
+	   keys to move; the buttons zoom. pts: [{lat, lon, acc, name, href, note}] */
+	function streetMap(el, pts, trail = [], opts = {}) {
+		if (!el || !pts.length) return;
+		const T = 256, MINZ = 3, MAXZ = 18;
+		const at = (lat, lon, z) => {
+			const n = T * 2 ** z, s = Math.sin(Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180);
+			return [(lon + 180) / 360 * n, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n];
+		};
+		const perMetre = (lat, z) => 2 ** z / (156543.03392 * Math.cos(lat * Math.PI / 180));
+		const box = (z) => {
+			const P = pts.concat(trail).map((p) => { const [x, y] = at(p.lat, p.lon, z), r = (p.acc || 0) * perMetre(p.lat, z); return [x - r, y - r, x + r, y + r]; });
+			return [Math.min(...P.map((p) => p[0])), Math.min(...P.map((p) => p[1])), Math.max(...P.map((p) => p[2])), Math.max(...P.map((p) => p[3]))];
+		};
+		el.innerHTML = `<div class="sm-view" tabindex="0" role="application" aria-label="${esc(`Street map with ${plural(pts.length, "device", "devices")}: ${pts.map((p) => p.name).join(", ")}. Arrow keys move it, plus and minus zoom.`)}"><div class="sm-tiles"></div><div class="sm-marks"></div></div>
+			<div class="sm-zoom"><button class="btn" type="button" data-z="1" aria-label="Zoom in">+</button><button class="btn" type="button" data-z="-1" aria-label="Zoom out">&minus;</button><button class="btn" type="button" data-z="0" aria-label="Show every device">Fit</button></div>
+			<span class="sm-credit">&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors</span>
+			<p class="sm-offline" role="status" hidden></p>`;
+		const view = el.querySelector(".sm-view"), tiles = el.querySelector(".sm-tiles"), marks = el.querySelector(".sm-marks");
+		const have = new Map();
+		let z = 17, cx = 0, cy = 0;
+		/* a label while the squares come from the map kept on the server, because OpenStreetMap
+		   can't be reached: asked a moment after squares load, at most every 10 seconds */
+		let offTimer = 0, offAsked = 0;
+		const checkOffline = () => {
+			clearTimeout(offTimer);
+			offTimer = setTimeout(async () => {
+				if (Date.now() - offAsked < 10000 || !el.isConnected) return;
+				offAsked = Date.now();
+				let s = {};
+				try { s = await get("mdmmapstate"); } catch (e) { return; }
+				const lab = el.querySelector(".sm-offline");
+				if (!lab) return;
+				lab.hidden = s.OFFLINE !== "yes";
+				if (s.OFFLINE === "yes") lab.innerHTML = `<b>Offline map</b> OpenStreetMap can't be reached, so this map is drawn from the copy kept on the server${s.MAP_MADE ? ` (Florida, ${esc(new Date(s.MAP_MADE * 1000).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))})` : ""}. New roads may be missing.`;
+			}, 500);
+		};
+		const size = () => [view.clientWidth || 600, view.clientHeight || 360];
+		const fit = () => {
+			const [W, H] = size();
+			for (z = 17; z > MINZ; z--) { const b = box(z); if (b[2] - b[0] <= W * 0.7 && b[3] - b[1] <= H * 0.7) break; }
+			const b = box(z);
+			cx = (b[0] + b[2]) / 2; cy = (b[1] + b[3]) / 2;
+		};
+		/* a live view moves one pin and one line every frame: the same elements are kept and moved,
+		   to the fraction of a pixel, rather than drawn anew */
+		const drawLive = (left, top, W, H) => {
+			if (!marks.dataset.live) {
+				marks.dataset.live = "1";
+				marks.innerHTML = `<svg class="sm-trail" aria-hidden="true"><polyline points=""/></svg><i class="sm-ring" hidden></i><i class="sm-dir" hidden aria-hidden="true"></i><span class="sm-pin"><span class="sr"></span></span>`;
+			}
+			const svg = marks.firstChild, pl = svg.firstChild, ring = svg.nextSibling, dir = ring.nextSibling, pin = dir.nextSibling;
+			svg.setAttribute("width", W);
+			svg.setAttribute("height", H);
+			pl.setAttribute("points", trail.length > 1 ? trail.map((q) => { const [x, y] = at(q.lat, q.lon, z); return `${(x - left).toFixed(1)},${(y - top).toFixed(1)}`; }).join(" ") : "");
+			const p = pts[0], [x, y] = at(p.lat, p.lon, z), px = (x - left).toFixed(1), py = (y - top).toFixed(1), r = (p.acc || 0) * perMetre(p.lat, z);
+			pin.style.left = px + "px";
+			pin.style.top = py + "px";
+			if (p.color) { pin.style.setProperty("--pin", p.color); marks.style.setProperty("--pin", p.color); }
+			if (pin.title !== p.name) { pin.title = p.name; pin.firstChild.textContent = p.name; }
+			ring.hidden = !(r > 9);
+			if (r > 9) ring.style.cssText = `left:${px}px;top:${py}px;width:${(2 * r).toFixed(0)}px;height:${(2 * r).toFixed(0)}px`;
+			dir.hidden = p.brg === undefined;
+			if (p.brg !== undefined) dir.style.cssText = `left:${px}px;top:${py}px;transform:translate(-50%,-50%) rotate(${p.brg.toFixed(1)}deg) translateY(-17px)`;
+		};
+		const draw = () => {
+			const [W, H] = size(), n = 2 ** z, b = box(z), slack = T * 1.5;
+			cx = Math.max(b[0] - slack, Math.min(b[2] + slack, cx));
+			cy = Math.max(b[1] - slack, Math.min(b[3] + slack, cy));
+			const left = cx - W / 2, top = cy - H / 2, seen = new Set();
+			for (let x = Math.floor(left / T); x <= Math.floor((left + W) / T); x++) {
+				for (let y = Math.floor(top / T); y <= Math.floor((top + H) / T); y++) {
+					if (x < 0 || y < 0 || x >= n || y >= n) continue;
+					const key = `${z}/${x}/${y}`;
+					seen.add(key);
+					let img = have.get(key);
+					if (!img) {
+						img = new Image(T, T);
+						img.alt = ""; img.draggable = false; img.decoding = "async";
+						img.onerror = () => { img.style.visibility = "hidden"; };
+						img.onload = checkOffline;
+						img.src = `/list/security/data.php?view=mdmtile&z=${z}&x=${x}&y=${y}`;
+						have.set(key, img);
+						tiles.appendChild(img);
+					}
+					img.style.transform = opts.live ? `translate(${(x * T - left).toFixed(1)}px, ${(y * T - top).toFixed(1)}px)` : `translate(${Math.round(x * T - left)}px, ${Math.round(y * T - top)}px)`;
+				}
+			}
+			for (const [key, img] of have) if (!seen.has(key)) { img.remove(); have.delete(key); }
+			// a map of one device: its line and ring in its colour too
+			marks.style.setProperty("--pin", pts.length === 1 && pts[0].color ? pts[0].color : "");
+			if (opts.live) { drawLive(left, top, W, H); return; }
+			/* the way it went: a line through the places it reported, oldest faint */
+			const line = trail.length > 1 ? (() => {
+				const xy = trail.map((p) => { const [x, y] = at(p.lat, p.lon, z); return [Math.round(x - left), Math.round(y - top)]; });
+				return `<svg class="sm-trail" width="${W}" height="${H}" aria-hidden="true"><polyline points="${xy.map((q) => q.join(",")).join(" ")}"/>${xy.length > 200 ? "" : xy.slice(0, -1).map((q, i) => `<circle cx="${q[0]}" cy="${q[1]}" r="3" style="opacity:${(0.35 + 0.65 * i / xy.length).toFixed(2)}"/>`).join("")}</svg>`;
+			})() : "";
+			marks.innerHTML = line + pts.map((p) => {
+				const [x, y] = at(p.lat, p.lon, z), r = (p.acc || 0) * perMetre(p.lat, z), px = Math.round(x - left), py = Math.round(y - top);
+				const tip = esc(`${p.name}${p.note ? ": " + p.note : ""}`);
+				return `${p.brg !== undefined ? `<i class="sm-dir" style="left:${px}px;top:${py}px;transform:translate(-50%,-50%) rotate(${Math.round(p.brg)}deg) translateY(-17px)${p.color ? ";--pin:" + p.color : ""}" aria-hidden="true"></i>` : ""}${r > 9 ? `<i class="sm-ring" style="left:${px}px;top:${py}px;width:${(2 * r).toFixed(0)}px;height:${(2 * r).toFixed(0)}px${p.color ? ";--pin:" + p.color : ""}"></i>` : ""}<${p.href ? `a href="${esc(p.href)}"` : "span"} class="sm-pin" style="left:${px}px;top:${py}px${p.color ? ";--pin:" + p.color : ""}" title="${tip}"><span class="sr">${tip}</span></${p.href ? "a" : "span"}>${pts.length > 1 ? `<span class="sm-name" style="left:${px}px;top:${py}px${p.color ? ";--pin:" + p.color : ""}" aria-hidden="true">${esc(p.name)}</span>` : ""}`;
+			}).join("");
+		};
+		const zoom = (by) => {
+			if (!by) { fit(); draw(); return; }
+			const to = Math.max(MINZ, Math.min(MAXZ, z + by));
+			if (to === z) return;
+			const f = 2 ** (to - z);
+			cx *= f; cy *= f; z = to;
+			draw();
+		};
+		el.querySelector(".sm-zoom").onclick = (e) => { const b = e.target.closest("[data-z]"); if (b) zoom(+b.dataset.z); };
+		let grab = null;
+		view.onpointerdown = (e) => { if (e.target.closest("a")) return; grab = [e.clientX, e.clientY, cx, cy]; view.setPointerCapture(e.pointerId); view.classList.add("moving"); };
+		view.onpointermove = (e) => { if (!grab) return; cx = grab[2] - (e.clientX - grab[0]); cy = grab[3] - (e.clientY - grab[1]); draw(); };
+		view.onpointerup = view.onpointercancel = () => { grab = null; view.classList.remove("moving"); };
+		view.onkeydown = (e) => {
+			const step = { ArrowLeft: [-80, 0], ArrowRight: [80, 0], ArrowUp: [0, -80], ArrowDown: [0, 80] }[e.key];
+			if (step) { cx += step[0]; cy += step[1]; draw(); e.preventDefault(); } else if (e.key === "+" || e.key === "=") zoom(1); else if (e.key === "-") zoom(-1);
+		};
+		fit();
+		draw();
+		if (window.ResizeObserver) new ResizeObserver(() => { if (el.isConnected) draw(); }).observe(view);
+		/* for a live view: the pin and the line moved, and the map kept on the pin when asked */
+		return {
+			set(p, t, keep) { pts = p; if (t) trail = t; if (keep && pts.length) { const [x, y] = at(pts[0].lat, pts[0].lon, z); cx = x; cy = y; } draw(); },
+			moving: () => !!grab,
+		};
+	}
+	/* each device its own colour on the maps and lists: the server gives every device a number of
+	   its own (COLOUR) that stays with it. The first eight are picked to tell apart well; after
+	   them each number gets a hue of its own, turned on by the golden angle so none repeats. */
+	const PIN_COLOURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+	const colourOf = (n) => (n < PIN_COLOURS.length ? PIN_COLOURS[n] : `hsl(${((n - PIN_COLOURS.length) * 137.508 + 20) % 360} 62% ${n % 2 ? 42 : 52}%)`);
+	const pinColour = (list, id) => {
+		const v = list.find((x) => x.ID === id);
+		return colourOf(v && v.COLOUR >= 0 ? v.COLOUR : Math.max(0, list.map((x) => x.ID).sort().indexOf(id)));
+	};
+	const swatch = (c) => `<i class="dev-swatch" style="--pin:${c}" aria-hidden="true"></i>`;
+	/* a device's own number, 1, 2, 3... in the order it was enrolled */
+	const devNo = (x) => (x.NUMBER > 0 ? `<span class="dev-no">#${x.NUMBER}</span>` : "");
+	/* asset records: what the business keeps about a device it owns */
+	const ASSET_STATUS = { in_use: "In use", in_stock: "In stock", in_repair: "In repair", loaned: "On loan", lost: "Lost", retired: "Retired", disposed: "Disposed of" };
+	const ASSET_FIELDS = [
+		["tag", "Asset tag", "text", 40], ["assigned_to", "Assigned to", "text", 80], ["department", "Department", "text", 80],
+		["location", "Location", "text", 120], ["vendor", "Bought from", "text", 80], ["order_no", "Order or invoice number", "text", 60],
+		["purchased", "Bought on", "date"], ["cost", "Cost", "cost"], ["warranty_until", "Warranty ends", "date"],
+		["dep_months", "Depreciated over (months)", "int"], ["dep_floor", "Worth at the end", "cost"],
+		["disposed_on", "Disposed of on", "date"], ["disposal", "How it was disposed of", "text", 120],
+	];
+	const money = (n) => (n === "" || n == null ? "" : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" }));
+	const ymd = (v) => (v ? new Date(v + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "");
+	/* days from today to a YYYY-MM-DD date: below 0 once it has passed */
+	const daysTo = (v) => (v ? Math.round((new Date(v + "T12:00:00") - new Date(new Date().toDateString() + " 12:00")) / 86400000) : null);
+	const warrantyWords = (v) => {
+		const n = daysTo(v);
+		if (n === null) return "";
+		if (n < 0) return `<span class="asset-warn gone">ended ${ymd(v)}</span>`;
+		if (n <= 90) return `<span class="asset-warn soon">ends ${ymd(v)}, in ${plural(n, "day", "days")}</span>`;
+		return esc(ymd(v));
+	};
+	const assetStatus = (a) => `<span class="asset-status s-${esc(a.STATUS)}">${esc(ASSET_STATUS[a.STATUS] || a.STATUS)}</span>`;
+	/* check-out, check-in, audits, depreciation, repairs and labels: as in Snipe-IT */
+	const ASSET_LOG = { checkout: "Checked out", checkin: "Checked in", audit: "Audited", accepted: "Accepted", declined: "Declined" };
+	const localDay = (plus = 0) => { const t = new Date(); t.setDate(t.getDate() + plus); return t.toLocaleDateString("en-CA"); };
+	const auditWords = (a) => (a.AUDIT_STATE === "none" ? ""
+		: a.AUDIT_STATE === "never" ? `<span class="asset-warn soon">never audited</span>`
+		: a.AUDIT_STATE === "overdue" ? `<span class="asset-warn gone">was due ${esc(ymd(a.AUDIT_NEXT))}</span>`
+		: a.AUDIT_STATE === "soon" ? `<span class="asset-warn soon">due ${esc(ymd(a.AUDIT_NEXT))}</span>`
+		: esc(ymd(a.AUDIT_NEXT)));
+	/* Code 128, set B: the barcode label printers and handheld scanners read. Drawn as SVG, with
+	   the quiet zone a scanner needs on each side. */
+	const C128 = ("212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 "
+		+ "221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 "
+		+ "231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 "
+		+ "314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 "
+		+ "111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 "
+		+ "114131 311141 411131 211412 211214 211232 2331112").split(" ");
+	const code128 = (text, label) => {
+		const t = String(text || "").replace(/[^\x20-\x7e]/g, "").slice(0, 40);
+		if (!t) return "";
+		const vals = [104, ...[...t].map((c) => c.charCodeAt(0) - 32)];
+		vals.push(vals.reduce((sum, v, i) => sum + v * (i || 1), 0) % 103, 106);
+		let x = 10, path = "";
+		[...vals.map((v) => C128[v]).join("")].forEach((w, i) => { if (i % 2 === 0) path += `M${x} 0h${w}v1h-${w}z`; x += +w; });
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${x + 10} 1" preserveAspectRatio="none" role="img" aria-label="${esc(label || "Barcode " + t)}" shape-rendering="crispEdges"><rect width="${x + 10}" height="1" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+	};
+	/* live location: how often a phone says where it is */
+	const TRACK = [[0, "Off"], [15, "Every 15 seconds"], [30, "Every 30 seconds"], [60, "Every minute"], [180, "Every 3 minutes"], [300, "Every 5 minutes"], [900, "Every 15 minutes"], [86400, "Every 24 hours"], [172800, "Every 48 hours"]];
+	const everyWords = (n) => (n < 60 ? `${n} seconds` : n === 60 ? "minute" : n < 3600 ? `${n / 60} minutes` : `${n / 3600} hours`);
+	let following = null;
+	/* the approximate street address of where a device was last placed: a spot drawn first and
+	   filled in when the server has looked it up (one at a time, as the address services ask) */
+	const addrSpot = (x) => `<span class="addr" data-addr="${esc(x.USER + ":" + x.ID)}" data-at="${esc(x.WHERE.AT)}"><span class="muted">Looking up…</span></span>`;
+	const addrKept = new Map();
+	async function fillAddresses() {
+		const token = state.token;
+		for (const el of [...document.querySelectorAll("[data-addr]")]) {
+			if (token !== state.token) return;
+			const key = el.dataset.addr + "@" + el.dataset.at;
+			let a = addrKept.get(key);
+			if (!a) {
+				try { a = await get("mdmaddress", el.dataset.addr); } catch (e) { a = { error: 1 }; }
+				if (!a.error) addrKept.set(key, a);
+			}
+			if (token !== state.token || !el.isConnected) return;
+			el.innerHTML = a.ADDRESS
+				? `${esc(a.ADDRESS)}<span class="sub">${a.PRECISION === "house" ? "the nearest house" : "the nearest street"}${a.SOURCE ? ", from " + esc(a.SOURCE) : ""}</span>`
+				: `<span class="muted">${a.error ? "Could not be looked up just now." : "No address found near it."}</span>`;
+		}
+	}
+	/* how a device's place is known, in words */
+	const whereWords = (w) => `${w.FROM === "app" ? (w.LIVE === "yes" ? "Sent by the phone (live location)" : "Found by the Hestia app") : "A position its browser shared with the panel"}, ${stamp(w.AT)}${w.ACCURACY ? `, to within ${num(w.ACCURACY)} m` : ""}`;
+	/* what a phone the Hestia app manages says about itself beyond the policy: battery, network,
+	   SIM, waiting updates, added certificates, and where it was when last found */
+	function appHealth(x) {
+		const e = x.APP_EXTRA || {}, h = e.HEALTH || {}, loc = e.LOCATED;
+		if (!h.at && !loc && e.LOCATING !== "yes") return "";
+		const row = (t, v) => (v === "" || v === null || v === undefined ? "" : `<div><dt>${t}</dt><dd>${v}</dd></div>`);
+		const when = (t) => (t ? esc(new Date(t * 1000).toLocaleString()) : "");
+		const certs = (h.certs || []).map((c) => esc(c.name)).join("<br>");
+		const map = loc ? `https://www.openstreetmap.org/?mlat=${loc.LAT}&mlon=${loc.LON}#map=17/${loc.LAT}/${loc.LON}` : "";
+		return `<div class="grid">${block("<h2>Health and network</h2><p>as it last reported" + (h.at ? ", " + when(h.at) : "") + "</p>", `<div class="body"><dl class="facts">
+			${row("Battery", h.battery !== undefined && h.battery !== null ? esc(h.battery + "%" + (h.charging ? ", charging" : "") + (h.battery_health && h.battery_health !== "good" ? ", " + h.battery_health : "")) : "")}
+			${row("Free storage", h.storage_free_gb !== undefined && h.storage_free_gb !== null ? esc(h.storage_free_gb + " GB") : "")}
+			${row("Running since", when(h.boot))}
+			${row("Wrong PINs in a row", h.failed_unlocks ? `<b>${esc(h.failed_unlocks)}</b>` : h.failed_unlocks === 0 ? "None" : "")}
+			${row("Wi-Fi", esc(h.wifi || ""))}
+			${row("Addresses", esc((h.ip || []).join(", ")))}
+			${row("Wi-Fi MAC address", h.mac ? `<span class="mono">${esc(h.mac)}</span>` : "")}
+			${row("Mobile network", esc([h.carrier, h.sim && h.sim !== h.carrier ? "SIM: " + h.sim : ""].filter(Boolean).join(", ")))}
+			${row("Phone number", esc(h.phone || ""))}
+			${row("System update", h.pending_update ? `waiting since ${when(h.pending_update)}` : h.at ? "None waiting" : "")}
+			${row("Certificates added", certs ? `<b>${certs}</b><span class="sub">Added by someone: they can let that party read its encrypted traffic.</span>` : h.at ? "None" : "")}
+			${row("Location", h.at ? (h.location_on ? "On" : "Off") : "")}
+			${row("Last found", loc ? `<a href="${esc(map)}" target="_blank" rel="noopener noreferrer">${esc(loc.LAT.toFixed(5) + ", " + loc.LON.toFixed(5))}</a><span class="sub">to within ${esc(loc.ACCURACY)} m, ${when(loc.AT)}${loc.BY ? ", asked by " + esc(loc.BY) : ""}. The link opens OpenStreetMap.</span>` : e.LOCATING === "yes" ? "Being asked: reload in a minute." : "")}
+			</dl></div>`)}</div>`;
+	}
+	/* a managed phone's logs (v-list-mdm-device-logs), shown after the password */
+	async function showLogs(x) {
+		const box = $("#md-logs"), pass = ($("#md-logs-pass") || {}).value || ($("#md-pass") || {}).value || "";
+		if (!pass) { say("Type your password first.", true); if ($("#md-logs-pass")) $("#md-logs-pass").focus(); return; }
+		let d = {};
+		try {
+			const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-logs", user: x.USER, id: x.ID, password: pass }) });
+			d = await r.json();
+		} catch (e) { d = { error: "The logs could not be read." }; }
+		if (d.error || !d.LOGS) { say(d.error || "The logs could not be read.", true); return; }
+		const L = d.LOGS, t = (a) => esc(new Date(a * 1000).toLocaleString());
+		box.innerHTML = `<h3 class="sub-h">Security log</h3>${L.SECURITY.length ? `<div class="scroll" style="max-height:420px"><table><thead><tr><th>When</th><th>What</th><th>Detail</th></tr></thead><tbody>${L.SECURITY.map((e) => `<tr><td class="when">${t(e.AT)}</td><td>${esc(e.WHAT)}</td><td class="mono">${esc(e.TEXT)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty">Nothing logged. Turn on “Security log” in the policy; Android hands the log over every few hours.</p>`}
+			<h3 class="sub-h">Servers reached, by app</h3>${L.NETWORK.length ? `<form class="field" onsubmit="return false"><label class="sr" for="md-net-q">Find</label><input class="text" id="md-net-q" type="search" placeholder="Find an app or server" autocomplete="off"></form><div class="scroll" style="max-height:520px"><table><thead><tr><th>App</th><th>Server</th><th class="num">Times</th><th>Last day</th></tr></thead><tbody id="md-net-rows"></tbody></table></div>` : `<p class="empty">Nothing logged. Turn on “Network log” in the policy.</p>`}`;
+		const q = $("#md-net-q");
+		const draw = () => { const w = (q.value || "").toLowerCase(); $("#md-net-rows").innerHTML = L.NETWORK.filter((n) => !w || (n.APP + " " + n.PACKAGE + " " + n.HOST).toLowerCase().includes(w)).slice(0, 500).map((n) => `<tr><td>${esc(n.APP)}<span class="sub mono">${esc(n.PACKAGE)}</span></td><td class="mono">${esc(n.HOST)}</td><td class="num">${esc(n.COUNT)}</td><td class="when">${esc(n.LAST)}</td></tr>`).join(""); };
+		if (q) { q.oninput = draw; draw(); }
+	}
+	/* the apps on a phone the Hestia app manages (v-list-mdm-device-apps): what was installed by
+	   someone first, then what came with the phone, behind a switch */
+	async function showApps(x, canPush) {
+		const box = $("#md-apps");
+		let d = {};
+		try {
+			const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-apps", user: x.USER, id: x.ID }) });
+			d = await r.json();
+		} catch (e) { d = { error: "The list could not be read." }; }
+		if (!box.isConnected) return;
+		if (d.error || !d.APPS) { box.innerHTML = `<p class="empty">${esc(d.error || "The list could not be read.")}</p>`; return; }
+		const all = d.APPS.APPS || [];
+		if (!all.length) { box.innerHTML = `<p class="empty"><b>No list yet.</b>The phone sends it at its next check-in (Check now in the Hestia app sends it at once).</p>`; return; }
+		const day = (t) => (t ? new Date(t * 1000).toLocaleDateString() : "");
+		const draw = () => {
+			const q = ($("#md-apps-q").value || "").toLowerCase(), sys = $("#md-apps-sys").checked;
+			const rows = all.filter((a) => (sys || !a.SYSTEM) && (!q || (a.NAME + " " + a.PACKAGE + " " + a.SOURCE).toLowerCase().includes(q)));
+			$("#md-apps-rows").innerHTML = rows.map((a) => `<tr><td>${esc(a.NAME || a.PACKAGE)}<span class="sub mono">${esc(a.PACKAGE)}</span></td><td class="mono">${esc(a.VERSION)}</td><td>${esc(a.SYSTEM ? "came with the phone" : a.SOURCE || "unknown")}</td><td class="when">${esc(day(a.INSTALLED))}</td><td class="when">${esc(day(a.UPDATED))}</td>${canPush ? `<td>${a.SYSTEM || a.PACKAGE === "app.hestiakit.devicecheck" ? "" : `<button class="btn" type="button" data-app-remove="${esc(a.PACKAGE)}" data-sure="Yes, remove it">Remove</button>`}</td>` : ""}</tr>`).join("") || `<tr><td colspan="${canPush ? 6 : 5}" class="empty">None match.</td></tr>`;
+			$("#md-apps-n").textContent = `${rows.length} of ${all.length}`;
+		};
+		const own = all.filter((a) => !a.SYSTEM).length;
+		box.innerHTML = `<form class="field pad" onsubmit="return false"><label class="sr" for="md-apps-q">Find an app</label><input class="text" id="md-apps-q" type="search" placeholder="Find an app" autocomplete="off">
+			<label><input type="checkbox" id="md-apps-sys"> Also what came with the phone</label><span class="note" id="md-apps-n"></span></form>
+			<p class="note pad">${esc(own)} installed by someone, ${esc(all.length - own)} came with the phone. Reported ${esc(new Date(d.APPS.SEEN * 1000).toLocaleString())}; it is sent at every check-in, and what came and went is written to the phone's history.</p>
+			<div class="scroll"><table><thead><tr><th>App</th><th>Version</th><th>From</th><th>Installed</th><th>Updated</th>${canPush ? "<th></th>" : ""}</tr></thead><tbody id="md-apps-rows"></tbody></table></div>`;
+		$("#md-apps-q").oninput = draw;
+		$("#md-apps-sys").onchange = draw;
+		$("#md-apps-rows").onclick = async (e) => {
+			const b = e.target.closest("[data-app-remove]");
+			if (!b) return;
+			const pass = $("#md-push-pass");
+			if (!pass || !pass.value) { say("Type your password in the box above first.", true); if (pass) pass.focus(); return; }
+			if (!b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = b.dataset.sure; return; }
+			b.disabled = true;
+			if (await act({ action: "mdm-remove", user: x.USER, id: x.ID, value: b.dataset.appRemove, password: pass.value })) { b.textContent = "Removing…"; pass.value = ""; } else b.disabled = false;
+		};
+		draw();
+	}
+	/* remote control of a phone (v-add-mdm-remote-session): its screen in a window over the page,
+	   video through WebCodecs, or pictures where the browser has no video decoder */
+	function openRemote(r, name) {
+		const box = document.createElement("div");
+		box.className = "remote-view";
+		box.setAttribute("role", "dialog");
+		box.setAttribute("aria-modal", "true");
+		box.setAttribute("aria-label", "Remote control of " + name);
+		box.innerHTML = `<div class="remote-bar"><b>${esc(name)}</b><span class="remote-state" aria-live="polite">Connecting…</span>
+			<span class="remote-keys"><button class="btn" data-k="back">Back</button><button class="btn" data-k="home">Home</button><button class="btn" data-k="recents">Apps</button><button class="btn" data-k="notifications">Notifications</button><button class="btn" data-k="lock">Lock screen</button></span>
+			<form class="remote-type"><label class="sr" for="rv-text">Type on the phone</label><input id="rv-text" class="text" placeholder="Type on the phone" autocomplete="off"><button class="btn">Send</button><button class="btn" type="button" data-k="backspace" title="Delete one character">⌫</button><button class="btn" type="button" data-k="enter">Enter</button></form>
+			<button class="btn danger" id="rv-end">End session</button></div>
+			<div class="remote-stage"><canvas tabindex="0" aria-label="The phone's screen: click to tap, drag to swipe, hold to long-press, scroll to scroll"></canvas></div>`;
+		document.body.appendChild(box);
+		const cv = $("canvas", box), ctx = cv.getContext("2d"), st = $(".remote-state", box);
+		const ws = new WebSocket(`wss://${location.host}/mdm/remote/view`);
+		ws.binaryType = "arraybuffer";
+		let dec = null, config = null, gotKey = false, closed = false, mode = "";
+		const send = (m) => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); };
+		const close = () => {
+			if (closed) return;
+			closed = true;
+			try { send({ in: "end" }); ws.close(); } catch (e) { /* already gone */ }
+			if (dec && dec.state !== "closed") dec.close();
+			box.remove();
+			document.removeEventListener("keydown", onKey);
+		};
+		const draw = (img, w, h) => {
+			if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+			ctx.drawImage(img, 0, 0, w, h);
+		};
+		// the codec name from the stream's SPS: avc1.PPCCLL
+		const codecOf = (b) => {
+			for (let i = 0; i + 4 < b.length; i++) {
+				if (b[i] === 0 && b[i + 1] === 0 && b[i + 2] === 1 && (b[i + 3] & 0x1f) === 7) {
+					const h = (n) => n.toString(16).padStart(2, "0");
+					return "avc1." + h(b[i + 4]) + h(b[i + 5]) + h(b[i + 6]);
+				}
+			}
+			return "avc1.42e01f";
+		};
+		const video = (kind, ts, data) => {
+			if (kind === 1) {
+				config = data;
+				if (dec && dec.state !== "closed") dec.close();
+				dec = new VideoDecoder({
+					output: (f) => { draw(f, f.displayWidth, f.displayHeight); f.close(); },
+					error: () => { gotKey = false; send({ in: "want", w: "key" }); },
+				});
+				dec.configure({ codec: codecOf(data), optimizeForLatency: true });
+				gotKey = false;
+				return;
+			}
+			if (!dec || dec.state !== "configured") return;
+			if (kind === 2) {
+				const both = new Uint8Array(config.length + data.length);
+				both.set(config, 0);
+				both.set(data, config.length);
+				data = both;
+				gotKey = true;
+			} else if (!gotKey) return;
+			// a decoder that falls behind skips ahead to the next key frame
+			if (dec.decodeQueueSize > 30) { gotKey = false; send({ in: "want", w: "key" }); return; }
+			dec.decode(new EncodedVideoChunk({ type: kind === 2 ? "key" : "delta", timestamp: ts, data }));
+		};
+		ws.onopen = () => send({ hello: "view", token: r.TOKEN });
+		ws.onmessage = async (e) => {
+			if (typeof e.data === "string") {
+				let m = {};
+				try { m = JSON.parse(e.data); } catch (err) { return; }
+				if (m.ended) { st.textContent = m.ended; closed = true; ws.close(); setTimeout(() => box.isConnected && box.remove(), 6000); return; }
+				if (m.state === "waiting") {
+					st.textContent = "Waiting for the phone…";
+					if (!("VideoDecoder" in window)) send({ in: "want", w: "shots" });
+				}
+				if (m.mode) { mode = m.mode; st.textContent = m.mode === "video" ? "Live" : "Live (pictures: the phone could not start video)"; }
+				if (m.note) st.textContent = m.note;
+				return;
+			}
+			const b = new Uint8Array(e.data);
+			if (b.length < 9) return;
+			const kind = b[0], ts = Number(new DataView(e.data).getBigUint64(1)), data = b.subarray(9);
+			if (kind === 4) {
+				const bmp = await createImageBitmap(new Blob([data], { type: "image/jpeg" }));
+				draw(bmp, bmp.width, bmp.height);
+				bmp.close();
+			} else if ("VideoDecoder" in window) {
+				try { video(kind, ts, data.slice()); } catch (err) { send({ in: "want", w: "key" }); }
+			}
+		};
+		ws.onclose = () => { if (!closed) { st.textContent = "The connection ended."; closed = true; } };
+		// pointer: a click taps, a drag swipes, a hold long-presses, the wheel scrolls
+		const at = (e) => {
+			const rc = cv.getBoundingClientRect();
+			return [Math.min(1, Math.max(0, (e.clientX - rc.left) / rc.width)), Math.min(1, Math.max(0, (e.clientY - rc.top) / rc.height))];
+		};
+		let down = null;
+		cv.onpointerdown = (e) => { cv.setPointerCapture(e.pointerId); down = { p: at(e), t: performance.now(), px: [e.clientX, e.clientY] }; e.preventDefault(); };
+		cv.onpointerup = (e) => {
+			if (!down) return;
+			const p = at(e), dt = performance.now() - down.t, moved = Math.hypot(e.clientX - down.px[0], e.clientY - down.px[1]);
+			if (moved < 8) send(dt < 450 ? { in: "tap", x: p[0], y: p[1] } : { in: "long", x: p[0], y: p[1] });
+			else send({ in: "swipe", x1: down.p[0], y1: down.p[1], x2: p[0], y2: p[1], ms: Math.max(80, Math.min(1500, Math.round(dt))) });
+			down = null;
+		};
+		cv.onpointercancel = () => { down = null; };
+		let wheelAt = 0;
+		cv.onwheel = (e) => {
+			e.preventDefault();
+			if (performance.now() - wheelAt < 350) return;
+			wheelAt = performance.now();
+			const p = at(e), dy = e.deltaY > 0 ? -0.3 : 0.3;
+			send({ in: "swipe", x1: p[0], y1: p[1], x2: p[0], y2: Math.min(0.98, Math.max(0.02, p[1] + dy)), ms: 250 });
+		};
+		box.addEventListener("click", (e) => { const k = e.target.closest("[data-k]"); if (k) { send({ in: "key", k: k.dataset.k }); cv.focus(); } });
+		$(".remote-type", box).onsubmit = (e) => { e.preventDefault(); const t = $("#rv-text", box); if (t.value) send({ in: "text", t: t.value }); t.value = ""; };
+		$("#rv-end", box).onclick = close;
+		// typing straight into the screen, once it has the focus
+		function onKey(e) {
+			if (document.activeElement !== cv) { if (e.key === "Escape") close(); return; }
+			if (e.key === "Backspace") send({ in: "key", k: "backspace" });
+			else if (e.key === "Enter") send({ in: "key", k: "enter" });
+			else if (e.key === "Escape") send({ in: "key", k: "back" });
+			else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) send({ in: "text", t: e.key });
+			else return;
+			e.preventDefault();
+		}
+		document.addEventListener("keydown", onKey);
+		cv.focus();
+	}
 	let toastTimer;
 	function say(text, bad) {
 		toast.textContent = text;
@@ -75,6 +504,38 @@
 	}
 	const wait = (tall) => `<div class="wait" aria-hidden="true">${tall ? '<i class="tall"></i>' : ""}<i></i><i></i><i></i></div>`;
 	const block = (head, body, more = "") => `<section class="block"><header>${head}</header>${more}${body}</section>`;
+	/* tabs inside one item's page (a device, an address, a visitor, a website): its summary stays
+	   on top and the rest shows one tab at a time. LIST: [key, label, html]; an item without html
+	   is left out. The tab picked is kept (by KEY) while the page is drawn again. */
+	const tabMemory = {};
+	function itemTabs(key, label, list, first = "") {
+		const items = list.filter((t) => t && t[2]);
+		if (!items.length) return "";
+		const has = (k) => items.some((t) => t[0] === k);
+		const pick = has(tabMemory[key]) ? tabMemory[key] : has(first) ? first : items[0][0];
+		const id = (k) => `it-${key}-${k}`.replace(/[^\w-]/g, "_");
+		return `<div class="itabs" data-itabs="${esc(key)}"><div class="itab-bar" role="tablist" aria-label="${esc(label)}">${items
+			.map(([k, t]) => `<button type="button" role="tab" id="${id(k)}-t" aria-controls="${id(k)}" aria-selected="${k === pick}" tabindex="${k === pick ? 0 : -1}" data-itab="${esc(k)}">${t}</button>`)
+			.join("")}</div>${items.map(([k, , html]) => `<div class="itab-panel" role="tabpanel" id="${id(k)}" aria-labelledby="${id(k)}-t" tabindex="0"${k === pick ? "" : " hidden"}>${html}</div>`).join("")}</div>`;
+	}
+	function showItemTab(btn, focus) {
+		const box = btn.closest(".itabs");
+		if (!box) return;
+		for (const b of box.querySelectorAll(":scope > .itab-bar > [role=tab]")) {
+			const on = b === btn;
+			b.setAttribute("aria-selected", String(on));
+			b.tabIndex = on ? 0 : -1;
+		}
+		for (const p of box.querySelectorAll(":scope > .itab-panel")) p.hidden = p.id !== btn.getAttribute("aria-controls");
+		tabMemory[box.dataset.itabs] = btn.dataset.itab;
+		if (focus) btn.focus();
+		// on a narrow screen the row of tabs scrolls: keep the one picked in sight
+		const bar = btn.parentElement;
+		if (btn.offsetLeft < bar.scrollLeft || btn.offsetLeft + btn.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = btn.offsetLeft - 16;
+		// charts and maps in a tab that was hidden take their size now
+		dispatchEvent(new Event("resize"));
+	}
+	const count = (n) => (n ? ` <span class="itab-n">${num(n)}</span>` : "");
 
 	/* ---- hover ---- */
 	let tipHtml = "", tipW = 0, tipH = 0;
@@ -164,12 +625,43 @@
 		const max = Math.max(...rows.map((r) => r[1]));
 		return `<ol class="rank">${rows.map((r) => `<li><span class="name" title="${esc(r[0])}">${r[2] || esc(r[0])}</span><span class="n">${num(r[1])}</span><span class="track"><i style="width:${(r[1] / max) * 100}%;${cssVar ? `--c:var(${cssVar})` : ""}"></i></span></li>`).join("")}</ol>`;
 	};
-	const feed = (rows, withIp = true) => `<div class="scroll"><table><thead><tr><th>When</th>${withIp ? "<th>Address</th>" : ""}<th>What</th><th>Detail</th><th></th></tr></thead><tbody>${rows.map((e) => `<tr>
+	/* a row of KIND "device" is what happened to an enrolled device: it has no address, and
+	   links to the device's page */
+	const feed = (rows, withIp = true) => `<div class="scroll"><table><thead><tr><th>When</th>${withIp ? `<th>${rows.some((e) => e.KIND === "device") ? "Address or device" : "Address"}</th>` : ""}<th>What</th><th>Detail</th><th></th></tr></thead><tbody>${rows.map((e) => `<tr data-kind="${e.KIND === "device" ? "device" : "attack"}">
 		<td class="when">${esc(e.TIME.slice(5))}</td>
-		${withIp ? `<td>${ipLink(e.IP)}<span class="sub">${esc([country(e.COUNTRY), e.NETWORK].filter(Boolean).join(" · ").slice(0, 46))}</span></td>` : ""}
+		${!withIp ? "" : e.KIND === "device" ? `<td>${e.DEVICE ? `<a href="#mdm/d/${esc(e.DEVICE)}">${esc(e.NAME)}</a>` : `<a href="#mdm/policy">${esc(e.NAME)}</a>`}<span class="sub">${esc([e.USER, e.ACTOR && e.ACTOR !== e.USER ? "by " + e.ACTOR : ""].filter(Boolean).join(" · "))}</span></td>` : `<td>${ipLink(e.IP)}<span class="sub">${esc([country(e.COUNTRY), e.NETWORK].filter(Boolean).join(" · ").slice(0, 46))}</span></td>`}
 		<td><span class="kind"><i style="--c:${colour(e.KIND)}"></i>${esc(e.WHAT)}</span>${e.SITE ? `<span class="sub"><a href="#sites/${encodeURIComponent(e.SITE)}">${esc(e.SITE)}</a></span>` : ""}</td>
 		<td class="detail">${e.DETAIL ? `<span title="${esc(e.DETAIL)}">${esc(e.DETAIL)}</span>` : ""}</td>
 		<td>${e.BANNED === "yes" ? pill("bad", "ban", "Banned") : ""}</td></tr>`).join("")}</tbody></table></div>`;
+
+	/* what happened to enrolled devices, one entry per account and, inside it, per device:
+	   kept apart from the attacks */
+	const deviceFeed = (rows) => {
+		const users = new Map();
+		for (const e of rows) {
+			const u = e.USER || "everyone";
+			if (!users.has(u)) users.set(u, new Map());
+			const key = e.DEVICE || "policy:" + e.NAME;
+			const devs = users.get(u);
+			if (!devs.has(key)) devs.set(key, { ID: e.DEVICE, NAME: e.NAME, ROWS: [] });
+			devs.get(key).ROWS.push(e);
+		}
+		return `<div class="dev-feed">${[...users].map(([u, devs], i) => {
+			const all = [...devs.values()], n = all.reduce((a, d) => a + d.ROWS.length, 0);
+			return `<details class="dev-user"${i === 0 ? " open" : ""}><summary><b>${esc(u)}</b><span class="muted">${plural(n, "event", "events")} on ${plural(all.length, "device", "devices")} · last ${esc(all[0].ROWS[0].TIME.slice(5))}</span></summary>
+				${all.map((d) => `<div class="dev-one"><h3 class="sub-h">${d.ID ? `<a href="#mdm/d/${esc(d.ID)}">${esc(d.NAME)}</a>` : `<a href="#mdm/policy">${esc(d.NAME)}</a>`}</h3><ol class="dev-rows">${d.ROWS.map((e) => `<li><span class="when">${esc(e.TIME.slice(5))}</span><span>${esc(e.DETAIL || e.WHAT)}${e.ACTOR && e.ACTOR !== e.USER ? ` <span class="muted">by ${esc(e.ACTOR)}</span>` : ""}</span></li>`).join("")}</ol></div>`).join("")}</details>`;
+		}).join("")}</div>`;
+	};
+	/* the overview's Latest: attacks, and device activity in a tab of its own */
+	const latestBlock = (rows) => {
+		const attacks = rows.filter((e) => e.KIND !== "device"), devices = rows.filter((e) => e.KIND === "device");
+		const quiet = `<p class="empty"><b>Quiet.</b>Nothing was recorded in ${period()}. Pick a longer period above to look further back.</p>`;
+		if (!devices.length) return block(`<h2>Latest</h2><p>newest first</p>`, attacks.length ? `<div class="body flush">${feed(attacks)}</div>` : quiet);
+		return block(`<h2>Latest</h2><p>newest first</p>`, itemTabs("latest", "Latest", [
+			["attacks", "Attacks" + count(attacks.length), attacks.length ? `<div class="body flush">${feed(attacks)}</div>` : quiet],
+			["devices", "Device activity" + count(devices.length), `<div class="body">${deviceFeed(devices)}</div>`],
+		]));
+	};
 
 	/* ---- the threat map ---- */
 	let landShape = null, mapSeen = null;
@@ -379,7 +871,7 @@
 		const paths = shape.AREAS.map((a, i) => { byCode[a.CODE] = a; return `<path class="cbsa ${a.KIND === "Metro" ? "metro" : "micro"}" data-code="${esc(a.CODE)}" d="${a.D}"/>`; }).join("");
 		el.innerHTML = `<div class="us-tools" role="toolbar" aria-label="Map">
 				<button type="button" class="btn" data-z="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" class="btn" data-z="out" aria-label="Zoom out" title="Zoom out">−</button><button type="button" class="btn" data-z="home" title="Show all of the US">Reset</button>
-				<label class="us-check"><input type="checkbox" data-o="dots" checked> Addresses</label><label class="us-check"><input type="checkbox" data-o="arcs" checked> Arcs to this server</label><label class="us-check"><input type="checkbox" data-o="quiet"> Hide quiet areas</label>
+				${opts.tip ? "" : `<label class="us-check"><input type="checkbox" data-o="dots" checked> Addresses</label><label class="us-check"><input type="checkbox" data-o="arcs" checked> Arcs to this server</label>`}<label class="us-check"><input type="checkbox" data-o="quiet"> Hide quiet areas</label>
 			</div>
 			<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Map of the United States by metro and micro area"><defs><pattern id="us-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path class="gridline" d="M20 0H0V20"/></pattern><radialGradient id="us-glow"><stop offset="0" stop-color="#5ee7ff" stop-opacity="0.55"/><stop offset="1" stop-color="#5ee7ff" stop-opacity="0"/></radialGradient></defs>
 				<rect width="100%" height="100%" fill="url(#us-grid)"/>
@@ -446,7 +938,7 @@
 		svg.addEventListener("pointerup", () => setTimeout(() => el.classList.remove("dragging"), 0));
 		svg.ondblclick = (e) => { const p = pt(e); zoomAt(p.x, p.y, 2.2); };
 		const areaTip = (a, shp) => `<b>${esc(shp.NAME)}</b><span>${esc(shp.KIND)} area · CBSA ${esc(shp.CODE)}</span>`
-			+ (a ? `<span>${plural(a.EVENTS, "attack", "attacks")} from ${plural(a.ADDRESSES, "address", "addresses")}${a.BANNED ? `, ${num(a.BANNED)} banned now` : ""}</span>`
+			+ (opts.tip ? opts.tip(a) : a ? `<span>${plural(a.EVENTS, "attack", "attacks")} from ${plural(a.ADDRESSES, "address", "addresses")}${a.BANNED ? `, ${num(a.BANNED)} banned now` : ""}</span>`
 				+ SERIES.filter((x) => a[x[0].toUpperCase()]).map((x) => `<span><i style="--c:var(${x[2]})"></i>${x[1]}<em>${num(a[x[0].toUpperCase()])}</em></span>`).join("")
 				+ (a.NETWORKS.length ? `<span>${esc(a.NETWORKS.join(", ").slice(0, 60))}</span>` : "") + `<span>last ${ago(a.AGO)}</span>` : `<span>nothing in ${period()}</span>`);
 		svg.addEventListener("pointermove", (e) => {
@@ -461,7 +953,8 @@
 		svg.addEventListener("pointerleave", () => { hideTip(); el.querySelectorAll(".cbsa.hover").forEach((x) => x.classList.remove("hover")); });
 		svg.addEventListener("click", (e) => {
 			if (moved > 3) return;
-			const p = e.target.closest(".cbsa");
+			/* the map holds the pointer while pressed (for dragging): find the area under it */
+			const p = document.elementsFromPoint(e.clientX, e.clientY).find((x) => x.classList && x.classList.contains("cbsa"));
 			select(p ? p.dataset.code : "");
 		});
 		const select = (code, zoom) => {
@@ -505,21 +998,24 @@
 		const mine = state.token;
 		main.innerHTML = `<p class="lede" id="us-lede">Reading the history…</p>
 			<div class="grid two us-wrap">
-				${block(`<h2>US metro areas</h2><p>live, ${period()}</p><span class="end live" id="us-live"><i></i>Live</span>`, `<div class="map radar us" id="us-map">${wait(true)}</div>`, `<div class="legend" id="us-key"></div>`)}
+				${block(`<h2>US metro areas</h2><p>live, ${period()}</p><span class="end live" id="us-live"><i></i>Live</span>`, `<div class="map radar us" id="us-map">${wait(true)}</div><div class="us-pick" id="us-pick-wrap" hidden><header><h3 id="us-pick-h"></h3><p id="us-pick-p"></p><button type="button" class="btn" id="us-back">Close</button></header><div id="us-pick"></div></div>`, `<div class="legend" id="us-key"></div>`)}
 				${block(`<h2 id="us-side-h">Newest</h2><p id="us-side-p">attacks from US metro areas</p>`, `<div class="body flush us-side" id="us-side">${wait()}</div>`)}
-			</div>
-			<div class="grid">${block(`<h2>Areas</h2><p>click a row to find it on the map</p>`, `<div class="body flush" id="us-rows">${wait()}</div>`)}</div>`;
-		let shape, u;
-		try { [shape, u] = await Promise.all([usShapes(), get("us")]); } catch (err) {
+				</div>
+				<div class="grid">${block(`<h2>Areas</h2><p>click a row to find it on the map</p>`, `<div class="body flush" id="us-rows">${wait()}</div>`)}</div>`;
+			let m, u;
+			try { [m, u] = await Promise.all([usMapFor($("#us-map"), { onSelect: (...a) => side(...a) }), get("us")]); } catch (err) {
 			if (mine === state.token) $("#us-map").innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`;
 			return;
 		}
 		if (mine !== state.token) return;
 		let feedRows = u.FEED;
-		const side = (code, a, shp) => {
-			const box = $("#us-side");
-			if (!box) return;
-			if (!code || !shp) {
+			let shown = "";
+			const side = (code, a, shp) => {
+				let box = $("#us-side");
+				if (!box) return;
+				$("#us-pick-wrap").hidden = !(code && shp);
+				if (!code || !shp) {
+					shown = "";
 				$("#us-side-h").textContent = "Newest";
 				$("#us-side-p").textContent = "attacks from US metro areas";
 				/* the same thing from the same address one after the other: one line, how many times */
@@ -529,15 +1025,19 @@
 					: `<p class="empty"><b>Quiet.</b>No attack from a US metro area in ${period()}.</p>`;
 				return;
 			}
-			$("#us-side-h").textContent = shp.NAME;
-			$("#us-side-p").textContent = `${shp.KIND} area · CBSA ${shp.CODE}`;
+				/* the area picked: its addresses under the map */
+				box = $("#us-pick");
+				$("#us-pick-h").textContent = shp.NAME;
+				$("#us-pick-p").textContent = `${shp.KIND} area · CBSA ${shp.CODE}`;
+				$("#us-back").onclick = () => m.select("");
+				if (shown !== code) requestAnimationFrame(() => $("#us-pick-wrap").scrollIntoView({ block: "nearest", behavior: "smooth" }));
+				shown = code;
 			box.innerHTML = `<div class="us-area">${a ? `<dl class="facts"><div><dt>Attacks</dt><dd>${num(a.EVENTS)}</dd></div><div><dt>Addresses</dt><dd>${num(a.ADDRESSES)}</dd></div><div><dt>Banned now</dt><dd>${num(a.BANNED)}</dd></div><div><dt>Last</dt><dd>${ago(a.AGO)}</dd></div></dl>
 				<div class="legend">${SERIES.filter((x) => a[x[0].toUpperCase()]).map((x) => `<span><i style="--c:var(${x[2]})"></i>${x[1]} <b>${num(a[x[0].toUpperCase()])}</b></span>`).join("")}</div>
 				<table><thead><tr><th>Address</th><th class="num">Attacks</th><th></th></tr></thead><tbody>${a.IPS.map((r) => `<tr><td>${ipLink(r.IP)}<span class="sub">${esc((r.NETWORK || "").slice(0, 40))}</span></td><td class="num">${num(r.EVENTS)}</td><td>${r.BANNED === "yes" ? pill("bad", "ban", "Banned") : ""}</td></tr>`).join("")}</tbody></table>
 				${a.ADDRESSES > a.IPS.length ? `<p class="muted" style="margin:8px 16px">and ${plural(a.ADDRESSES - a.IPS.length, "more address", "more addresses")}</p>` : ""}`
 				: `<p class="empty"><b>Nothing here.</b>No attack came from this area in ${period()}.</p>`}
-				<p style="margin:12px 16px"><button type="button" class="btn" id="us-back">Back to the newest attacks</button></p></div>`;
-			$("#us-back").onclick = () => m.select("");
+</div>`;
 		};
 		const rows = (u) => {
 			$("#us-rows").innerHTML = u.AREAS.length ? `<div class="scroll map-table"><table><thead><tr><th>Area</th><th class="num">Attacks</th><th class="num">Addresses</th><th class="num">Banned now</th><th>Last</th></tr></thead><tbody>${u.AREAS.map((a) => `<tr class="pick" data-area="${esc(a.CODE)}" tabindex="0"><td>${esc(a.NAME)}<span class="sub">${esc(a.KIND)}${a.NETWORKS.length ? " · " + esc(a.NETWORKS[0].slice(0, 40)) : ""}</span></td><td class="num">${num(a.EVENTS)}</td><td class="num">${num(a.ADDRESSES)}</td><td class="num">${num(a.BANNED)}</td><td class="when">${ago(a.AGO)}</td></tr>`).join("")}</tbody></table></div>`
@@ -552,7 +1052,7 @@
 				+ `<span><i class="metro-key"></i>Metro area</span><span><i class="micro-key"></i>Micro area</span>` + (u.SERVER && u.SERVER.CITY ? `<span><i class="srv-key"></i>This server, ${esc(u.SERVER.CITY)}</span>` : "");
 			$("#us-live").title = "Updated " + new Date().toLocaleTimeString("en");
 		};
-		const m = usMap($("#us-map"), shape, { onSelect: side });
+
 		m.update(u, false);
 		lede(u);
 		rows(u);
@@ -582,6 +1082,125 @@
 		setTimeout(tick, LIVE_EVERY);
 	}
 
+
+	/* ---- the same map on Google Maps (v-change-sys-security-dashboard-maps): the Census areas drawn on top ---- */
+	const GKEY = document.body.dataset.gmaps || "";
+	let gLoad = null, gFailed = false;
+	function gmapsReady() {
+		if (!GKEY || gFailed) return Promise.reject(new Error("no Google Maps"));
+		gLoad = gLoad || new Promise((ok, no) => {
+			/* Google calls this when it refuses the key: back to the dashboard's own map */
+			window.gm_authFailure = () => { gFailed = true; say("Google refused the Maps key (check its restrictions). Showing the dashboard's own map.", true); route(); };
+			window.__hcpGmaps = () => ok(window.google.maps);
+			const sc = document.createElement("script");
+			sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GKEY)}&v=weekly&loading=async&callback=__hcpGmaps`;
+			sc.async = true;
+			sc.onerror = () => { gFailed = true; no(new Error("Google Maps could not be loaded")); };
+			document.head.appendChild(sc);
+		});
+		return gLoad;
+	}
+	let usGeo = null;
+	const usGeoAreas = () => (usGeo = usGeo || get("usgeo").catch((e) => { usGeo = null; throw e; }));
+	/* Google's map when there is a key and it loads, else the dashboard's own */
+	async function usMapFor(el, opts) {
+		if (GKEY && !gFailed) {
+			try {
+				const [, geo] = await Promise.all([gmapsReady(), usGeoAreas()]);
+				return gMap(el, geo, opts);
+			} catch (err) { /* the own map below */ }
+		}
+		return usMap(el, await usShapes(), opts);
+	}
+	const GDARK = [
+		{ elementType: "geometry", stylers: [{ color: "#0d1a20" }] }, { elementType: "labels.text.fill", stylers: [{ color: "#7f9ba3" }] },
+		{ elementType: "labels.text.stroke", stylers: [{ color: "#0b1418" }] }, { featureType: "administrative", elementType: "geometry.stroke", stylers: [{ color: "#2a8696" }] },
+		{ featureType: "administrative.land_parcel", stylers: [{ visibility: "off" }] }, { featureType: "poi", stylers: [{ visibility: "off" }] },
+		{ featureType: "road", elementType: "geometry", stylers: [{ color: "#1b2c33" }] }, { featureType: "road", elementType: "labels", stylers: [{ visibility: "off" }] },
+		{ featureType: "transit", stylers: [{ visibility: "off" }] }, { featureType: "water", elementType: "geometry", stylers: [{ color: "#06222b" }] },
+	];
+	function gMap(el, geo, opts) {
+		const G = window.google.maps;
+		const byCode = {};
+		el.classList.add("gm");
+		el.innerHTML = `<div class="us-tools" role="toolbar" aria-label="Map">${opts.tip ? "" : `<label class="us-check"><input type="checkbox" data-o="dots" checked> Addresses</label><label class="us-check"><input type="checkbox" data-o="arcs" checked> Arcs to this server</label>`}<label class="us-check"><input type="checkbox" data-o="quiet"> Hide quiet areas</label></div>
+			<div class="gmap" role="region" aria-label="Map of the United States by metro and micro area"></div><p class="us-hint">Click an area for its addresses.</p>`;
+		const dark = document.documentElement.dataset.theme === "dark";
+		const mapId = document.body.dataset.gmapsId || "";
+		const map = new G.Map(el.querySelector(".gmap"), {
+			center: { lat: 38.6, lng: -96.5 }, zoom: 4, minZoom: 3, mapTypeControl: false, streetViewControl: false, clickableIcons: false,
+			gestureHandling: "cooperative", ...(mapId ? { mapId } : { styles: dark ? GDARK : null, backgroundColor: dark ? "#0b1418" : undefined }),
+		});
+		/* shapefile rings: an outer ring runs clockwise, a hole the other way, after its outer ring */
+		const area = (r) => r.reduce((t, p, i) => { const q = r[(i + 1) % r.length]; return t + (q[0] - p[0]) * (q[1] + p[1]); }, 0);
+		map.data.addGeoJson({ type: "FeatureCollection", features: geo.AREAS.map((a) => {
+			byCode[a.CODE] = a;
+			const polys = [];
+			for (const r of a.RINGS) { if (area(r) >= 0 || !polys.length) polys.push([r]); else polys[polys.length - 1].push(r); }
+			return { type: "Feature", id: a.CODE, properties: { code: a.CODE }, geometry: { type: "MultiPolygon", coordinates: polys } };
+		}) });
+		let data = null, selected = "", hover = "", quiet = false, showDots = true, showArcs = true;
+		const colour = {};
+		const style = (f) => {
+			const c = f.getProperty("code"), a = data && data.byCode[c], sel = c === selected, hov = c === hover;
+			return { fillColor: a ? colour[c] : "#5ee7ff", fillOpacity: a ? 0.62 : quiet ? 0 : 0.05, strokeColor: sel ? "#5ee7ff" : hov ? "#e9fbff" : a ? "#ffb46b" : "#3aa7c0",
+				strokeOpacity: sel || hov ? 1 : a ? 0.7 : quiet ? 0 : 0.3, strokeWeight: sel ? 2.6 : hov ? 1.6 : a ? 1 : 0.5, zIndex: sel ? 3 : a ? 2 : 1 };
+		};
+		map.data.setStyle(style);
+		const restyle = () => map.data.setStyle(style);
+		const tipOf = (code) => {
+			const a = data && data.byCode[code], shp = byCode[code];
+			return `<b>${esc(shp.NAME)}</b><span>${esc(shp.KIND)} area · CBSA ${esc(shp.CODE)}</span>` + (opts.tip ? opts.tip(a)
+				: a ? `<span>${plural(a.EVENTS, "attack", "attacks")} from ${plural(a.ADDRESSES, "address", "addresses")}${a.BANNED ? `, ${num(a.BANNED)} banned now` : ""}</span>` + `<span>last ${ago(a.AGO)}</span>` : `<span>nothing in ${period()}</span>`);
+		};
+		map.data.addListener("mouseover", (e) => { hover = e.feature.getProperty("code"); restyle(); });
+		map.data.addListener("mousemove", (e) => { if (e.domEvent && "clientX" in e.domEvent) showTip(tipOf(e.feature.getProperty("code")), e.domEvent.clientX, e.domEvent.clientY); });
+		map.data.addListener("mouseout", () => { hover = ""; restyle(); hideTip(); });
+		map.data.addListener("click", (e) => select(e.feature.getProperty("code")));
+		const dots = new G.Data({ map });
+		dots.setStyle((f) => ({ clickable: false, icon: { path: G.SymbolPath.CIRCLE, scale: Math.min(6, 2 + Math.sqrt(f.getProperty("n")) * 0.8), fillColor: "#ffe2b8", fillOpacity: 0.9, strokeColor: "#2a1505", strokeWeight: 0.6 } }));
+		let arcs = [], srv = null;
+		el.querySelector(".us-tools").onchange = (e) => {
+			const o = e.target.dataset.o;
+			if (o === "quiet") { quiet = e.target.checked; restyle(); }
+			if (o === "dots") { showDots = e.target.checked; dots.setMap(showDots ? map : null); }
+			if (o === "arcs") { showArcs = e.target.checked; arcs.forEach((x) => x.setMap(showArcs ? map : null)); }
+		};
+		const zoomTo = (code) => {
+			const b = byCode[code] && byCode[code].BOX;
+			if (b) map.fitBounds(new G.LatLngBounds({ lat: b[1], lng: b[0] }, { lat: b[3], lng: b[2] }), 60);
+		};
+		const select = (code, zoom) => {
+			selected = code || "";
+			restyle();
+			if (zoom && code) zoomTo(code);
+			opts.onSelect(selected, data && data.byCode[selected], byCode[selected]);
+		};
+		const cssColour = (name) => getComputedStyle(document.body).getPropertyValue(name).trim() || "#ffb46b";
+		const update = (u) => {
+			data = { ...u, byCode: Object.fromEntries(u.AREAS.map((a) => [a.CODE, a])) };
+			const max = Math.max(1, ...u.AREAS.map((a) => a.EVENTS));
+			for (const a of u.AREAS) colour[a.CODE] = HEAT[Math.min(HEAT.length - 1, Math.floor((Math.log(1 + a.EVENTS) / Math.log(1 + max)) * (HEAT.length - 0.01)))];
+			restyle();
+			dots.forEach((f) => dots.remove(f));
+			(u.DOTS || []).filter((d) => typeof d.LAT === "number").forEach((d) => dots.add({ geometry: new G.LatLng(d.LAT, d.LON), properties: { n: d.N } }));
+			arcs.forEach((x) => x.setMap(null));
+			arcs = [];
+			const s = u.SERVER && typeof u.SERVER.LAT === "number" ? u.SERVER : null;
+			if (s) {
+				u.AREAS.slice(0, 30).forEach((a) => {
+					const b = byCode[a.CODE] && byCode[a.CODE].BOX;
+					if (!b) return;
+					arcs.push(new G.Polyline({ path: [{ lat: (b[1] + b[3]) / 2, lng: (b[0] + b[2]) / 2 }, { lat: s.LAT, lng: s.LON }], geodesic: true, clickable: false,
+						strokeColor: cssColour(SERIES.find((x) => x[0] === lead(a))[2]), strokeOpacity: 0.45, strokeWeight: 1.2, map: showArcs ? map : null }));
+				});
+				if (!srv) srv = new G.Marker({ map, position: { lat: s.LAT, lng: s.LON }, title: `This server${s.CITY ? ", " + s.CITY : ""}`, clickable: false,
+					icon: { path: G.SymbolPath.CIRCLE, scale: 6, fillColor: "#5ee7ff", fillOpacity: 1, strokeColor: "#ffffff", strokeWeight: 2 } });
+			}
+			if (selected) opts.onSelect(selected, data.byCode[selected], byCode[selected]);
+		};
+		return { update, select, byCode };
+	}
 
 	/* ---- Visitors: visitor footprints (v-change-sys-footprint) ---- */
 	const FLAG = {
@@ -728,10 +1347,10 @@
 		if (d.PROFILE && d.PROFILE.LOGINS) {
 			const p = d.PROFILE;
 			html += `<div class="grid">${block(`<div class="who"><h2>${esc(p.USER)}</h2>${pill("good", "ok", "Account")}</div><p>security profile</p>`, `<div class="body"><dl class="facts">
-				<div><dt>Logins</dt><dd>${num(p.LOGINS)}</dd></div><div><dt>Last login</dt><dd>${esc(stamp(p.LAST_LOGIN))}</dd></div><div><dt>From</dt><dd>${esc([p.LAST_PLACE.city, p.LAST_PLACE.region, p.LAST_PLACE.country].filter(Boolean).join(", ") || "Unknown")}</dd></div><div><dt>Browsers</dt><dd>${num(p.VISITORS.length)}</dd></div>${(p.METROS || []).length ? `<div><dt>Signs in from</dt><dd>${p.METROS.map((m) => `${esc(m.NAME)} <span class="muted">${plural(m.COUNT, "login", "logins")}</span>`).join("<br>")}<span class="sub">US metro areas: a new one asks for a step up</span></dd></div>` : ""}</dl>
-				<h3 class="sub-h" style="margin-top:18px">Known places</h3></div>
-				<div class="body flush"><div class="scroll"><table><thead><tr><th>Place</th><th>Network</th><th>Time zone</th><th class="num">Logins</th><th>First</th><th>Last</th></tr></thead><tbody>${p.PLACES.map((x) => `<tr><td>${esc([x.CITY, x.REGION, country(x.COUNTRY)].filter(Boolean).join(", "))}</td><td>${esc(x.NETWORK || "")}<span class="sub mono">${esc(x.ASN || "")}</span></td><td>${esc(x.TZ || "")}</td><td class="num">${num(x.COUNT)}</td><td class="when">${esc(stamp(x.FIRST))}</td><td class="when">${esc(stamp(x.LAST))}</td></tr>`).join("")}</tbody></table></div></div>
-				<div class="body"><h3 class="sub-h">Last logins</h3></div><div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Address</th><th>What it asked for</th></tr></thead><tbody>${p.RECENT.map((l) => `<tr><td class="when">${esc(stamp(l.TS))}</td><td>${ipLink(l.IP)}</td><td>${l.first ? pill("off", "ok", "First login: the baseline") : (l.reasons || []).length ? `${pill("warn", "warn", "Step up")} <span class="sub">${esc(l.reasons.join("; "))}</span>` : pill("good", "ok", "Known place")}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`;
+				<div><dt>Logins</dt><dd>${num(p.LOGINS)}</dd></div><div><dt>Last login</dt><dd>${esc(stamp(p.LAST_LOGIN))}</dd></div><div><dt>From</dt><dd>${esc([p.LAST_PLACE.city, p.LAST_PLACE.region, p.LAST_PLACE.country].filter(Boolean).join(", ") || "Unknown")}</dd></div><div><dt>Browsers</dt><dd>${num(p.VISITORS.length)}</dd></div>${(p.METROS || []).length ? `<div><dt>Signs in from</dt><dd>${p.METROS.map((m) => `${esc(m.NAME)} <span class="muted">${plural(m.COUNT, "login", "logins")}</span>`).join("<br>")}<span class="sub">US metro areas: a new one asks for a step up</span></dd></div>` : ""}</dl></div>`)}</div>${itemTabs("account", "About this account", [
+				["places", "Known places" + count(p.PLACES.length), `<div class="grid">${block("<h2>Known places</h2><p>where it signs in from</p>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>Place</th><th>Network</th><th>Time zone</th><th class="num">Logins</th><th>First</th><th>Last</th></tr></thead><tbody>${p.PLACES.map((x) => `<tr><td>${esc([x.CITY, x.REGION, country(x.COUNTRY)].filter(Boolean).join(", "))}</td><td>${esc(x.NETWORK || "")}<span class="sub mono">${esc(x.ASN || "")}</span></td><td>${esc(x.TZ || "")}</td><td class="num">${num(x.COUNT)}</td><td class="when">${esc(stamp(x.FIRST))}</td><td class="when">${esc(stamp(x.LAST))}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
+				["logins", "Last logins" + count(p.RECENT.length), `<div class="grid">${block("<h2>Last logins</h2>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Address</th><th>What it asked for</th></tr></thead><tbody>${p.RECENT.map((l) => `<tr><td class="when">${esc(stamp(l.TS))}</td><td>${ipLink(l.IP)}</td><td>${l.first ? pill("off", "ok", "First login: the baseline") : (l.reasons || []).length ? `${pill("warn", "warn", "Step up")} <span class="sub">${esc(l.reasons.join("; "))}</span>` : pill("good", "ok", "Known place")}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
+			])}`;
 		}
 		if (!vs.length && !(d.PROFILE && d.PROFILE.LOGINS)) {
 			main.innerHTML = back + `<p class="empty"><b>Nothing recorded for ${esc(key)}.</b>Footprints only hold visitors of the panel (and of websites given them) since they were turned on.</p>`;
@@ -764,18 +1383,29 @@
 				<div><dt>Cookies</dt><dd>${num(v.COOKIES.length)}</dd></div>
 				<div><dt>Fingerprints</dt><dd>${num(v.FINGERPRINTS.length)}</dd></div>
 				<div><dt>Global Privacy Control</dt><dd>${v.GPC === "yes" ? "Sent: no fingerprint kept" : "Not sent"}</dd></div></dl>
-				${notes.length ? `<h3 class="sub-h" style="margin-top:18px">Risk notes</h3><ul class="vi-notelist">${notes.map(note).join("")}</ul>` : ""}
-				${v.FINGERPRINTS.length ? `<h3 class="sub-h" style="margin-top:18px">Fingerprints</h3><p class="mono vi-hash">${v.FINGERPRINTS.map((f) => `${esc(f.HASH.slice(0, 16))}… <span class="when">${esc(stamp(f.TS))}</span>`).join("<br>")}</p>` : ""}</div>
-				${v.LOCATIONS.some((l) => typeof l.WX === "number") ? `<div class="body vi-mapwrap"><h3 class="sub-h">Where the coordinates were</h3><div class="map radar vi-map" id="vi-map-${vi}">${wait(true)}</div></div>` : ""}
-				<div class="grid half" style="margin:0 16px 16px">
-					<div><h3 class="sub-h">Location layers</h3><div class="scroll vi-small"><table><tbody>${v.LOCATIONS.map((l) => `<tr><td class="when">${esc(stamp(l.ts))}</td><td>${pill(tier[l.tier] ? tier[l.tier][0] : "off", "ok", tier[l.tier] ? tier[l.tier][1] : l.tier)}</td><td>${layer(l)}</td></tr>`).join("")}</tbody></table></div></div>
-					<div><h3 class="sub-h">Requests</h3><div class="scroll vi-small"><table><tbody>${v.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td><td>${esc(e.KIND)}${e.CONSENT ? ` ${pill("good", "ok", "Agreed")}` : ""}<span class="sub">${esc(e.HOST || e.SITE || "")}</span></td><td class="mono">${esc(e.ROUTE || "")}</td><td>${e.IP ? ipLink(e.IP) : ""}</td></tr>`).join("")}</tbody></table></div></div>
-				</div>`)}</div>`;
+				</div>`)}</div>${itemTabs("visitor" + vi, "About this browser", [
+					["notes", "Risk notes" + count(notes.length), notes.length ? `<div class="grid">${block("<h2>Risk notes</h2><p>newest first</p>", `<div class="body"><ul class="vi-notelist">${notes.map(note).join("")}</ul></div>`)}</div>` : ""],
+					["where", "Where it was", `<div class="grid">${block("<h2>Where it was</h2><p>each layer: the network, what the browser said, and GPS where it was shared</p>", `${v.LOCATIONS.some((l) => typeof l.WX === "number") ? `<div class="body vi-mapwrap"><div class="map radar vi-map" id="vi-map-${vi}">${wait(true)}</div></div>` : ""}<div class="body flush"><div class="scroll"><table><tbody>${v.LOCATIONS.map((l) => `<tr><td class="when">${esc(stamp(l.ts))}</td><td>${pill(tier[l.tier] ? tier[l.tier][0] : "off", "ok", tier[l.tier] ? tier[l.tier][1] : l.tier)}</td><td>${layer(l)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
+					["requests", "Requests" + count(v.EVENTS.length), `<div class="grid">${block("<h2>Requests</h2>", `<div class="body flush"><div class="scroll"><table><tbody>${v.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td><td>${esc(e.KIND)}${e.CONSENT ? ` ${pill("good", "ok", "Agreed")}` : ""}<span class="sub">${esc(e.HOST || e.SITE || "")}</span></td><td class="mono">${esc(e.ROUTE || "")}</td><td>${e.IP ? ipLink(e.IP) : ""}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
+					["fingerprints", "Fingerprints" + count(v.FINGERPRINTS.length), v.FINGERPRINTS.length ? `<div class="grid">${block("<h2>Fingerprints</h2>", `<div class="body"><p class="mono vi-hash">${v.FINGERPRINTS.map((f) => `${esc(f.HASH.slice(0, 16))}… <span class="when">${esc(stamp(f.TS))}</span>`).join("<br>")}</p></div>`)}</div>` : ""],
+				])}`;
 		}).join("");
 		main.innerHTML = html;
 		vs.forEach((v, vi) => miniMap($(`#vi-map-${vi}`), v.LOCATIONS, mine));
 	}
 
+	/* the inventory as a spreadsheet, one row a device (Inventory and Report tabs) */
+	function inventoryCsv(all) {
+		const q = (v) => { const s = String(v == null ? "" : v); return '"' + (/^[=+\-@]/.test(s) ? "'" + s : s).replace(/"/g, '""') + '"'; };
+		const day = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "");
+		const lines = [["Account", "Name", "Kind", "Maker", "Model", "Model number", "System", "Version", "Serial", "IMEI", "Whose", "State", "Policy", "Refused", "Rooted", "Enrolled (UTC)", "Last seen (UTC)", "What fails"]]
+			.concat(all.map((x) => [x.USER, x.NAME, x.KIND, x.MAKER, x.MODEL, x.MODEL_CODE, x.PLATFORM, x.OS_VERSION, x.SERIAL, x.IMEI, x.OWNERSHIP, x.STATE, x.COMPLIANCE, x.BLOCKED, x.ROOTED, day(x.ENROLLED), day(x.LAST_SEEN), x.FAILS.map((f) => f.WHAT).join(" ")]));
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(new Blob(["﻿" + lines.map((l) => l.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
+		a.download = "devices.csv";
+		a.click();
+		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+	}
 	/* ---- views ---- */
 	const views = {
 		visitors: (arg) => visitorsView(arg),
@@ -801,7 +1431,7 @@
 				<div class="grid">${block(`<h2>Activity</h2><p>${hourly ? "per hour" : "per day"}</p><a class="end" href="#time">More over time</a>`, `<div class="chart" id="c-activity"></div>${numbers(t.LABELS, series, hourly)}`, legend(series))}</div>
 				<div class="grid">${mapBlock(true)}</div>
 				<div class="grid two">
-					${block(`<h2>Latest</h2><p>newest first</p>`, o.FEED.length ? `<div class="body flush">${feed(o.FEED)}</div>` : `<p class="empty"><b>Quiet.</b>Nothing was recorded in ${period()}. Pick a longer period above to look further back.</p>`)}
+					${latestBlock(o.FEED)}
 					<div class="grid" style="margin-top:0;align-content:start">
 						${block(`<h2>Bans standing</h2><p>${num(o.BANS)} in all, by reason</p>`, `<div class="body flush">${rank(reasons, "--s-bans", "<b>No bans stand.</b>CrowdSec bans an address when it catches one; nothing is caught at the moment.")}</div>`)}
 						${block(`<h2>Traps</h2><a class="end" href="#traps">Switch them</a>`, `<div class="body flush"><table><tbody>${o.SWITCHES.map((s) => `<tr><td>${esc(s.NAME)}</td><td class="num">${s.ON === "yes" ? pill("good", "ok", "On") : pill("off", "off", "Off")}</td></tr>`).join("")}</tbody></table></div>`)}
@@ -902,14 +1532,15 @@
 			const lede = s.EVENTS
 				? `In ${period()}, <b>${plural(s.EVENTS, "attack", "attacks")}</b> from <b>${plural(s.ADDRESSES, "address", "addresses")}</b> ${s.EVENTS === 1 ? "was" : "were"} aimed at <b>${esc(domain)}</b>.`
 				: `Nothing was aimed at <b>${esc(domain)}</b> in ${period()}, as far as the logs and traps show.`;
-			main.innerHTML = `${pick}<p class="lede" style="margin-top:14px">${lede}</p>` + (s.EVENTS ? `
-				<div class="grid">${block(`<h2>Attacks per day</h2>`, `<div class="chart" id="c-s"></div>${numbers(labels, per, false)}`)}</div>
-				<div class="grid half">
+			main.innerHTML = `${pick}<p class="lede" style="margin-top:14px">${lede}</p>` + (s.EVENTS ? itemTabs("site", "About this website", [
+				["day", "Attacks per day", `<div class="grid">${block(`<h2>Attacks per day</h2>`, `<div class="chart" id="c-s"></div>${numbers(labels, per, false)}`)}</div>`],
+				["tried", "What was tried", `<div class="grid half">
 					${block(`<h2>What was tried</h2>`, `<div class="body flush">${rank(Object.entries(s.ATTACKS), "--s-crowdsec", "")}</div>`)}
 					${block(`<h2>Paths asked for</h2>`, `<div class="body flush">${rank(Object.entries(s.PATHS).slice(0, 14).map(([k, v]) => [k, v, `<span class="mono">${esc(k)}</span>`]), "--s-crowdsec", "<b>No paths.</b>The attacks on this site were not requests for pages.")}</div>`)}
-				</div>
-				<div class="grid">${block(`<h2>Who</h2><p>the addresses with the most attacks on this site</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Where</th><th class="num">Attacks</th><th>Caught by</th><th></th></tr></thead><tbody>${s.TOP.map((r) => `<tr><td>${ipLink(r.IP)}</td><td>${esc(country(r.COUNTRY))}<span class="sub">${esc(r.NETWORK)}</span></td><td class="num">${num(r.EVENTS)}</td><td>${esc(r.KINDS.join(", "))}</td><td>${r.BANNED === "yes" ? pill("bad", "ban", "Banned") : ""}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>
-				<div class="grid">${block(`<h2>Latest</h2>`, `<div class="body flush">${feed(s.FEED)}</div>`)}</div>` : "");
+				</div>`],
+				["who", "Who", `<div class="grid">${block(`<h2>Who</h2><p>the addresses with the most attacks on this site</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Where</th><th class="num">Attacks</th><th>Caught by</th><th></th></tr></thead><tbody>${s.TOP.map((r) => `<tr><td>${ipLink(r.IP)}</td><td>${esc(country(r.COUNTRY))}<span class="sub">${esc(r.NETWORK)}</span></td><td class="num">${num(r.EVENTS)}</td><td>${esc(r.KINDS.join(", "))}</td><td>${r.BANNED === "yes" ? pill("bad", "ban", "Banned") : ""}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
+				["latest", "Latest", `<div class="grid">${block(`<h2>Latest</h2>`, `<div class="body flush">${feed(s.FEED)}</div>`)}</div>`],
+			]) : "");
 			bind();
 			if (s.EVENTS) { redraw = () => columns($("#c-s"), labels, per, false, 170); redraw(); }
 		},
@@ -950,13 +1581,15 @@
 				<div class="grid">${block(`<div class="who"><h2>${esc(a.IP)}</h2>${marks}</div>`, `<div class="body"><dl class="facts">${facts.map((f) => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl>
 					<div class="actions" style="margin-top:18px" id="doing">${doing}</div>
 					${a.OURS === "yes" ? `<p class="note" style="margin-top:10px">Somebody really logged in from this address, or it is on the allowlist, so the traps never ban it.</p>` : ""}</div>`)}</div>
-				${whereBlock(a.GEO)}
-				${a.EVENTS ? `<div class="grid half">
+				${itemTabs("address", "About this address", [
+					["recorded", "Everything recorded" + count(a.EVENTS), `<div class="grid">${block(`<h2>Everything recorded</h2><p>${a.EVENTS > a.LIST.length ? `the newest ${a.LIST.length} of ${num(a.EVENTS)}` : "newest first"}</p>`, a.EVENTS ? `<div class="body flush">${feed(a.LIST, false)}</div>` : `<p class="empty"><b>Nothing on record.</b>This address never set off CrowdSec, Cloudflare's firewall or a trap in the 400 days the history keeps.</p>`)}</div>`],
+					["where", "Where it is", whereBlock(a.GEO)],
+					["did", "What it did", a.EVENTS ? `<div class="grid half">
 					${block(`<h2>Caught by</h2>`, `<div class="body flush">${rank(Object.entries(a.KINDS), "--s-bans", "")}</div>`)}
 					${block(`<h2>Websites it went for</h2>`, `<div class="body flush">${rank(Object.entries(a.SITES).map(([k, v]) => [k, v, `<a href="#sites/${encodeURIComponent(k)}">${esc(k)}</a>`]), "--s-bans", "<b>None.</b>What it did was not aimed at a website: SSH, mail or a port.")}</div>`)}
-				</div>` : ""}
-				${a.BANS.length ? `<div class="grid">${block(`<h2>Bans the traps made</h2>`, `<div class="body flush"><table><thead><tr><th>When</th><th>Why</th><th>Now</th></tr></thead><tbody>${a.BANS.map((b) => `<tr><td class="when">${esc(b.TIME)}</td><td>${esc(b.REASON)}</td><td>${esc(b.STATE)}</td></tr>`).join("")}</tbody></table></div>`)}</div>` : ""}
-				<div class="grid">${block(`<h2>Everything recorded</h2><p>${a.EVENTS > a.LIST.length ? `the newest ${a.LIST.length} of ${num(a.EVENTS)}` : "newest first"}</p>`, a.EVENTS ? `<div class="body flush">${feed(a.LIST, false)}</div>` : `<p class="empty"><b>Nothing on record.</b>This address never set off CrowdSec, Cloudflare's firewall or a trap in the 400 days the history keeps.</p>`)}</div>`;
+				</div>` : ""],
+					["bans", "Bans" + count(a.BANS.length), a.BANS.length ? `<div class="grid">${block(`<h2>Bans the traps made</h2>`, `<div class="body flush"><table><thead><tr><th>When</th><th>Why</th><th>Now</th></tr></thead><tbody>${a.BANS.map((b) => `<tr><td class="when">${esc(b.TIME)}</td><td>${esc(b.REASON)}</td><td>${esc(b.STATE)}</td></tr>`).join("")}</tbody></table></div>`)}</div>` : ""],
+				], "recorded")}`;
 			bind();
 			pinMap(a.GEO, mine);
 			$("#doing").onclick = async (e) => {
@@ -987,10 +1620,12 @@
 			const since = p.SINCE && p.SINCE > Date.now() / 1000 - state.days * 86400 + 86400 ? ` The history starts on ${day(p.SINCE)}, so longer periods fill up as time passes.` : "";
 			const cf = O(p.CLOUDFLARE), cfn = (k) => CF_NAMES[k] || k, cfNamed = (m) => Object.fromEntries(Object.entries(O(m)).map(([k, v]) => [cfn(k), v]));
 			const out = [];
-			out.push(`<p class="lede">In ${period()}, <b>${plural(p.ALERTS, "alert", "alerts")}</b> came from <b>${plural(p.ADDRESSES, "address", "addresses")}</b>, and ${num(p.BANNED)} of those alerts ended in a ban.${since}</p>`);
+			const own = !can("history");
+			out.push(`<p class="lede">In ${period()}, <b>${plural(p.ALERTS, "alert", "alerts")}</b> ${own ? "against your websites " : ""}came from <b>${plural(p.ADDRESSES, "address", "addresses")}</b>, and ${num(p.BANNED)} of those alerts ended in a ban.${since}</p>`);
+			if (own) out.push(attackersBlock(p.ATTACKERS, null));
 
 			out.push(`<div class="grid">${block(`<h2>Repeat offenders</h2><p>caught 3 times or more: each ban ran out and they came back</p>`,
-				`<p class="note pad">${auto.ON === "yes" ? `${pill("good", "ok", "Banned automatically")} One caught on 3 separate occasions is banned for 30 days, and for good when it is caught again after that. ${plural(Object.keys(autoBans).length, "address is", "addresses are")} banned this way now. Your own addresses never are.` : `A longer ban stops them. <a href="#traps">Repeat offenders</a> can be banned automatically.`}</p>
+				`<p class="note pad">${own ? `The server bans an address when it catches one; a ban runs out and some come back.${can("bans_own") ? ` To keep one away from your websites for longer, <a href="#bans">block it</a>.` : ""}` : auto.ON === "yes" ? `${pill("good", "ok", "Banned automatically")} One caught on 3 separate occasions is banned for 30 days, and for good when it is caught again after that. ${plural(Object.keys(autoBans).length, "address is", "addresses are")} banned this way now. Your own addresses never are.` : `A longer ban stops them. <a href="#traps">Repeat offenders</a> can be banned automatically.`}</p>
 				<div class="body flush">${rows([["Address"], ["Caught"], ["Attacks"], ["Now"]], L(p.REPEAT).map((r) => {
 					const until = autoBans[r.IP];
 					return `<td>${who(r)}</td><td>${r.DAYS > 1 ? `${num(r.ALERTS)} times on ${num(r.DAYS)} days<span class="sub">${day(r.FIRST)} to ${day(r.LAST)}</span>` : `${num(r.ALERTS)} times<span class="sub">${day(r.FIRST)}</span>`}</td><td>${esc(attacks(r.ATTACKS))}</td><td>${until !== undefined ? pill("bad", "ban", +until > 0 ? `Banned until ${day(until)}` : "Banned for good") : `<a href="#address/${encodeURIComponent(r.IP)}">Look up or ban</a>`}</td>`;
@@ -1019,6 +1654,7 @@
 				${block(`<h2>Websites probed</h2>`, `<div class="body">${tags(p.SITES)}</div>`)}
 			</div>`);
 
+			if (own) { main.innerHTML = out.join(""); siteActions(); return; }
 			if (cf.ON === "yes") {
 				out.push(`<h2 class="part">Stopped at Cloudflare</h2><p class="note">Requests Cloudflare blocked or challenged before they reached this server: ${num(cf.STOPPED)} from ${plural(cf.ADDRESSES, "address", "addresses")}, across ${plural(cf.ZONES, "zone", "zones")}. Read from Cloudflare every 15 minutes; Cloudflare keeps about 8 days itself, the history keeps them longer.</p>
 					${Object.entries(O(cf.ERRORS)).map(([z, e]) => `<p class="error">${esc(z)} could not be read: ${esc(e)}</p>`).join("")}`);
@@ -1082,6 +1718,13 @@
 		async bans() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Bans</h2>", wait());
+			if (USER_MODE && can("bans_own")) {
+				const s = await get("siteblocks");
+				if (mine !== state.token) return;
+				main.innerHTML = siteBlocks(s) + (can("bans_view") ? `<div id="server-bans"></div>` : "");
+				siteActions();
+				if (!can("bans_view")) return;
+			}
 			const [list, bl] = await Promise.all([get("bans"), get("blocklists").catch(() => null)]);
 			if (mine !== state.token) return;
 			const held = bl && Array.isArray(bl.LISTS) ? bl.LISTS.filter((l) => l.KIND !== "local" && l.TOTAL) : [];
@@ -1097,7 +1740,8 @@
 			const mineCount = list.filter((d) => d.ORIGIN === "crowdsec").length;
 			const why = {};
 			list.forEach((d) => { const w = reason(d.REASON); why[w] = (why[w] || 0) + 1; });
-			main.innerHTML = `<p class="lede"><b>${plural(list.length, "ban", "bans")} made on this server</b> ${list.length === 1 ? "stands" : "stand"} right now: ${num(mineCount)} by CrowdSec when it caught an attack, ${num(list.length - mineCount)} by the traps, repeat-offender bans or by hand. The addresses the blocklists block are not in this list (the overview counts them too); they are counted below and under <a href="#blocklists">Blocklists</a>.</p>
+			const into = $("#server-bans") || main;
+			into.innerHTML = `${into === main ? "" : `<h2 class="part">The server's bans</h2>`}<p class="lede"><b>${plural(list.length, "ban", "bans")} made on this server</b> ${list.length === 1 ? "stands" : "stand"} right now: ${num(mineCount)} by CrowdSec when it caught an attack, ${num(list.length - mineCount)} by the traps, repeat-offender bans or by hand. The addresses the blocklists block are not in this list (the overview counts them too); they are counted below and under <a href="#blocklists">Blocklists</a>.</p>
 				${list.length ? `<div class="grid two">
 					${block(`<h2>Every ban</h2><p id="ban-count">${plural(list.length, "ban", "bans")}</p>`, `<div class="body"><form class="field" id="ban-find" role="search"><label class="sr" for="ban-filter">Filter the bans</label><input id="ban-filter" placeholder="Filter by address, reason, country or network" autocomplete="off" spellcheck="false"></form></div>
 						<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Why</th><th>Runs out</th><th></th></tr></thead><tbody id="ban-rows">${list.map((d) => `<tr data-find="${esc([d.IP, reason(d.REASON), d.REASON, country(d.COUNTRY), d.AS].join(" ").toLowerCase())}"><td>${ipLink(d.IP)}<span class="sub">${esc([country(d.COUNTRY), d.AS].filter(Boolean).join(" · ").slice(0, 46))}</span></td><td>${esc(reason(d.REASON))}<span class="sub">${d.ORIGIN === "crowdsec" ? "CrowdSec" : "added"}</span></td><td class="when">${esc(left(d))}</td><td><button class="btn" data-lift="${esc(d.IP)}">Lift</button></td></tr>`).join("")}</tbody></table></div></div>`)}
@@ -1131,9 +1775,9 @@
 			};
 		},
 
-		async devices() {
-			const mine = state.token;
-			main.innerHTML = block("<h2>Trusted devices</h2>", wait());
+		async devices(arg, box) {
+			const mine = state.token, root = box || main;
+			root.innerHTML = block("<h2>Trusted devices</h2>", wait());
 			const [d, pcs] = await Promise.all([get("passkeys"), get("computers").catch(() => null)]);
 			if (mine !== state.token) return;
 			const P = window.HcpPasskey;
@@ -1146,7 +1790,7 @@
 				? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Passkey and device</th><th>Added</th><th>Last sign-in</th><th></th></tr></thead><tbody>${rows(u)}</tbody></table></div></div>`
 				: `<p class="empty"><b>No passkeys yet.</b>Add one on each phone or computer you sign in from.</p>`);
 			const requireBox = (u) => `<div class="body"><label class="check"><input type="checkbox" data-pk-require="${esc(u.USER)}"${u.REQUIRE === "yes" ? " checked" : ""}${u.KEYS.length ? "" : " disabled"}> Only trusted devices can sign in to <b>${esc(u.USER)}</b></label><p class="note">${u.REQUIRE === "yes" ? "A device without one of these passkeys can't sign in, even with the password and a code." : "A device without a passkey can still sign in with the password and a code from the authenticator app or by email."}</p></div>`;
-			main.innerHTML = `<p class="lede">A passkey turns a phone or computer into a trusted device: signing in from it takes its fingerprint, face or PIN, and the server checks a key that never leaves the device. It can't be phished or copied, and each one shows here with the device it was made on.</p>
+			root.innerHTML = `<h2 class="part">Trusted devices</h2><p class="lede">A passkey turns a phone or computer into a trusted device: signing in from it takes its fingerprint, face or PIN, and the server checks a key that never leaves the device. It can't be phished or copied, and each one shows here with the device it was made on.</p>
 				<div class="grid">${block(`<h2>Add this device</h2><p>to ${esc(d.ME)}</p>`, can
 					? `<div class="body"><form class="field" id="pk-add"><label class="sr" for="pk-name">Name</label><input id="pk-name" placeholder="Name, e.g. My phone" maxlength="60" autocomplete="off" required><label class="sr" for="pk-pass">Password of ${esc(d.ME)}</label><input id="pk-pass" type="password" placeholder="Password of ${esc(d.ME)}" autocomplete="current-password" required><button class="btn primary">Add passkey</button></form><p class="note" style="margin-top:10px">The password is asked again so that a session left open can't add a device. The browser then asks for this device's fingerprint, face or PIN.</p></div>`
 					: `<p class="empty"><b>This browser can't make passkeys.</b>Use a current browser on the phone or computer you want to trust.</p>`)}</div>
@@ -1161,7 +1805,7 @@
 				btn.disabled = false;
 				if (!r) return;
 				const c = r.CODE, base = `${location.origin}/device-check/?code=${encodeURIComponent(c.CODE)}&script=`;
-				$("#pc-howto").innerHTML = `<p>Run one of these on the computer within ${c.MINUTES} minutes, as the person who uses it. The script shows everything it read and sends nothing until they answer yes. The code works once.</p>
+				$("#pc-howto").innerHTML = `<p>Run one of these on the computer within ${c.MINUTES} minutes, as the person who uses it. The script shows everything it read and sends nothing until they answer yes. It then asks whether the computer should check in by itself every day: answer yes and it keeps its record current without anybody running it again. The code works once.</p>
 					<h3>Windows (PowerShell)</h3><pre class="cmd" tabindex="0">irm '${esc(base)}windows' | iex</pre>
 					<h3>Mac or Linux (Terminal)</h3><pre class="cmd" tabindex="0">curl -fsSL '${esc(base)}unix' | sh</pre>
 					<p class="note">On Linux, <code>| sudo sh</code> includes the serial number, which only root can read. To check the computer in later, run the same line without <code>code=…&amp;</code>. Code <b class="mono">${esc(c.CODE)}</b> is for <b>${esc(c.USER)}</b>.</p>`;
@@ -1214,6 +1858,1253 @@
 				box.disabled = true;
 				if (await act({ action: "passkey-require", user: box.dataset.pkRequire, to: box.checked ? "require" : "offer" })) route(); else { box.checked = !box.checked; box.disabled = false; }
 			};
+		},
+
+		/* the account: who, the role and what it allows, its domains, then its trusted devices */
+		/* devices (v-list-mdm-devices): every phone, tablet and computer, whose it is, what is known
+		   about it and how, and whether it keeps to the device policy */
+		async mdm(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Devices</h2>", wait());
+			const [tab, id, part] = (arg || "").split("/");
+			// a link straight to one part of a device page (#mdm/d/ID/asset)
+			if (tab === "d" && part) tabMemory.device = part;
+			const [d, ev] = await Promise.all([get("mdm"), tab === "activity" || tab === "d" ? get("mdmevents") : null]);
+			if (mine !== state.token) return;
+			const all = d.DEVICES.USERS.flatMap((u) => u.DEVICES);
+			const manage = d.CAN.manage, pol = d.POLICY;
+			const OWN = { own: "Administrator's own", cope: "Handed out", byod: "Personal" };
+			const OWN_LONG = { own: "The administrator's own devices", cope: "Devices the administrator hands out", byod: "People's personal devices" };
+			const KIND = { phone: "Phone", tablet: "Tablet", computer: "Computer" };
+			const SYS = { ios: "iPhone (iOS)", ipados: "iPad (iPadOS)", android: "Android", windows: "Windows", macos: "Mac (macOS)", linux: "Linux" };
+			const EVID = { managed: "read by device management", reported: "read on the device", attested: "proven by its security chip", proven: "proven by a passkey", inferred: "worked out", declared: "said by its owner" };
+			const status = (x) => (x.STATE === "lost" ? pill("bad", "warn", "Lost")
+				: x.STATE === "retired" ? pill("off", "off", "Retired")
+				: x.COMPLIANCE === "ok" ? pill("good", "ok", "Keeps to the policy")
+				: x.COMPLIANCE === "grace" ? pill("warn", "warn", "Needs attention")
+				: x.COMPLIANCE === "failing" ? pill("bad", "ban", x.BLOCKED === "yes" ? "Refused at the panel" : "Fails the policy")
+				: pill("off", "off", "Not checked in full"));
+			const rooted = (x) => (x.ROOTED === "yes" ? " " + pill("warn", "warn", "Rooted") : x.ROOTED === "suspected" ? " " + pill("warn", "warn", "May be rooted") : "");
+			const seen = (t) => (t ? esc(stamp(t)) : "never");
+			const andro = d.ANDROID || {};
+			const win = d.WINDOWS || {};
+			const apl = d.APPLE || {};
+			const tabs = [["", "Inventory"], ["assets", "Assets"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
+			const nav = `<nav class="mdm-tabs" aria-label="Parts of Devices">${tabs.map(([k, t]) => `<a class="btn" href="#mdm${k ? "/" + k : ""}"${tab === k || (tab === "d" && !k) || (!tab && !k) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
+			const lede = `<p class="lede">Every phone, tablet and computer that is enrolled, whose it is, and whether it keeps to the device policy. Nothing here can lock or erase a device from afar: marking one lost or retiring it takes away its access.</p>`;
+			const eventsTable = (list, withDevice) => (list.length
+				? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th>${d.CAN.all ? "<th>Account</th>" : ""}${withDevice ? "<th>Device</th>" : ""}<th>What happened</th><th>By</th></tr></thead><tbody>${list.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td>${d.CAN.all ? `<td>${esc(e.USER || "everyone")}</td>` : ""}${withDevice ? `<td>${e.DEVICE && all.some((x) => x.ID === e.DEVICE) ? `<a href="#mdm/d/${esc(e.DEVICE)}">${esc(e.NAME || "Device")}</a>` : esc(e.NAME || "")}</td>` : ""}<td>${esc(e.TEXT)}</td><td>${esc(e.ACTOR || "")}</td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>Nothing yet.</b>What happens to devices shows here.</p>`);
+
+			/* one device's history: a day at a time, newest first, one short line per event */
+			const deviceHistory = (list) => {
+				if (!list.length) return `<p class="empty"><b>Nothing yet.</b>What happens to this device shows here.</p>`;
+				const days = new Map();
+				for (const e of list) {
+					const t = new Date(e.TS * 1000), key = t.toDateString();
+					if (!days.has(key)) days.set(key, { DATE: t, ROWS: [] });
+					days.get(key).ROWS.push(e);
+				}
+				const today = new Date().toDateString(), yday = new Date(Date.now() - 86400000).toDateString();
+				return `<div class="body"><div class="dev-feed">${[...days].map(([key, g], i) => `<details class="dev-user"${i === 0 ? " open" : ""}><summary><b>${esc(key === today ? "Today" : key === yday ? "Yesterday" : g.DATE.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: g.DATE.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }))}</b><span class="muted">${plural(g.ROWS.length, "event", "events")}</span></summary>
+					<div class="dev-one"><ol class="dev-rows">${g.ROWS.map((e) => `<li><span class="when">${esc(new Date(e.TS * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span><span>${esc(e.TEXT)}${e.ACTOR && e.ACTOR !== e.USER ? ` <span class="muted">by ${esc(e.ACTOR)}</span>` : ""}</span></li>`).join("")}</ol></div></details>`).join("")}</div></div>`;
+			};
+
+			/* ---- one device ---- */
+			if (tab === "d") {
+				const x = all.find((v) => v.ID === id);
+				if (!x) { main.innerHTML = nav + `<p class="empty"><b>No such device.</b><a href="#mdm">Back to the inventory</a></p>`; return; }
+				const val = (p) => (p.ITEM === "idle_lock" ? `${esc(p.VALUE)} min`
+					: p.ITEM === "check_in" ? esc(stamp(+p.VALUE))
+					: p.ITEM === "updates" ? { auto: "Automatic", manual: "By hand", off: "Off" }[p.VALUE] || esc(p.VALUE)
+					: p.ITEM === "rooted" ? { no: "No", yes: "Yes", suspected: "Maybe" }[p.VALUE] || esc(p.VALUE)
+					: p.ITEM === "encryption" && p.VALUE === "partial" ? "Partly"
+					: p.VALUE === "yes" ? "Yes" : p.VALUE === "no" ? "No" : esc(p.VALUE));
+				const why = x.FAILS.length || x.UNKNOWN.length
+					? `<ul class="plain-list">${x.FAILS.map((f) => `<li>${pill("bad", "ban", "Fails")} ${esc(f.WHAT)}${f.FIX ? `<span class="sub">To put it right: ${esc(f.FIX)}</span>` : ""}</li>`).join("")}${x.UNKNOWN.map((f) => `<li>${pill("off", "off", "Not known")} ${esc(f.WHAT)}</li>`).join("")}</ul>`
+					: `<p class="note">Nothing to put right.</p>`;
+				const grace = x.COMPLIANCE === "grace" && x.GRACE_ENDS ? `<p class="note">${((pol[x.GROUP] || {})[x.OWNERSHIP] || {}).ACTION === "block" ? "It will be refused at the panel" : "It counts as failing"} from ${esc(stamp(x.GRACE_ENDS))} unless this is put right.</p>` : "";
+				const posture = x.POSTURE.length
+					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Value</th><th>How it is known</th><th>When</th></tr></thead><tbody>${x.POSTURE.map((p) => `<tr><td>${esc(p.LABEL)}</td><td><b>${val(p)}</b>${p.NOTE ? `<span class="sub">${esc(p.NOTE)}</span>` : ""}</td><td><span class="evid ${esc(p.EVIDENCE)}">${esc(EVID[p.EVIDENCE] || p.EVIDENCE)}</span></td><td class="when">${seen(p.SEEN)}</td></tr>`).join("")}</tbody></table></div><p class="note pad"><b>Read by device management</b>: the device's own management agent reported it. <b>Read on the device</b>: the check script or the Hestia app on it read this. <b>Proven by its security chip</b>: the phone's security chip signed it, and the signature leads to Google. <b>Proven by a passkey</b>: a passkey that asks for the screen lock was used on it. <b>Worked out</b>: it follows from other facts. <b>Said by its owner</b>: nobody checked.</p>${x.KIND === "computer" && x.STATE === "active" && !x.PROVIDER && !x.POSTURE.some((p) => p.ITEM === "auto_check" && p.VALUE === "yes") ? `<p class="note pad"><b>This computer is checked by hand.</b> What is shown is from the last time somebody ran the computer check on it. Run the check on it again and answer yes to "check in by itself every day", and it reports once a day from then on.</p>` : ""}</div>`
+					: `<p class="empty"><b>Nothing is known about it yet.</b>${x.KIND === "computer" ? "Run the computer check on it." : "Sign in to the panel on it with a passkey."}</p>`;
+				const RULE = { kept: ["good", "ok", "Taken"], refused: ["bad", "ban", "Refused"], waiting: ["off", "off", "Waiting for its next call"], "taking back": ["off", "off", "Being taken back"] };
+				const given = (x.RULES || []).length
+					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Rule</th><th>What it said</th><th>When</th></tr></thead><tbody>${x.RULES.map((r) => `<tr><td>${esc(r.LABEL)}</td><td>${pill(...(RULE[r.STATE] || RULE.waiting))}${r.STATE === "refused" ? `<span class="sub">answer ${esc(r.RESULT)}: this Windows edition or a protection on the PC does not take it</span>` : ""}</td><td class="when">${seen(r.WHEN)}</td></tr>`).join("")}</tbody></table></div><p class="note pad">“Taken” means Windows accepted the setting. Whether the PC keeps to it shows under “How it is protected” after its next call.</p></div>`
+					: "";
+				const mineDev = x.USER === d.ME;
+				const u = `data-user="${esc(x.USER)}" data-id="${esc(x.ID)}"`;
+				const act1 = x.STATE === "retired" ? "" : `<form class="field" id="md-name"><label class="sr" for="md-name-in">Name</label><input class="text" id="md-name-in" value="${esc(x.NAME)}" maxlength="60" autocomplete="off" required><button class="btn">Rename</button></form>`;
+				const imei = x.KIND !== "computer" && x.STATE !== "retired" && (mineDev || manage) ? `<form class="field" id="md-imei" style="margin-top:10px"><label for="md-imei-in">IMEI</label><input id="md-imei-in" value="${esc(x.IMEI)}" maxlength="20" inputmode="numeric" placeholder="15 digits: dial *#06# on it" autocomplete="off"><button class="btn">Save</button></form>` : "";
+				const hwRows = (x.HARDWARE || []).map((h) => `<tr><td>${esc(h.LABEL)}</td><td><b>${esc(h.VALUE)}</b></td><td><span class="evid ${esc(h.EVIDENCE)}">${esc(h.EVIDENCE === "declared" ? "typed in" : h.EVIDENCE === "inferred" ? (x.KIND === "computer" ? "worked out" : "from what its browser says") : EVID[h.EVIDENCE] || h.EVIDENCE)}</span></td></tr>`).join("");
+				const hwEdit = x.STATE !== "retired" && (mineDev || manage) ? `<form class="field pad" id="md-what"><label for="md-maker-in">Maker</label><input class="text" id="md-maker-in" value="${esc(x.MAKER)}" maxlength="60" autocomplete="off"><label for="md-model-in">Model</label><input class="text" id="md-model-in" value="${esc(x.MODEL)}" maxlength="80" autocomplete="off"><button class="btn">Save</button></form><p class="note pad">Type what the device is sold as when the dashboard has it wrong or only knows its model number. Empty a box to go back to what was worked out.</p>` : "";
+				const hardware = `<div class="body flush">${hwRows ? `<div class="scroll"><table><thead><tr><th>What</th><th>Value</th><th>How it is known</th></tr></thead><tbody>${hwRows}</tbody></table></div>` : `<p class="empty"><b>Nothing is known about what it is yet.</b>${x.KIND === "computer" ? "Run the computer check on it again." : "Type its maker and model below."}</p>`}${x.KIND !== "computer" && !x.HARDWARE.some((h) => h.ITEM === "model" && h.VALUE !== x.MODEL_CODE) && x.MODEL_CODE ? `<p class="note pad">Only its model number is known. An administrator can fetch the list that gives Android model numbers their names (v-update-mdm-models), or type the model below.</p>` : ""}${hwEdit}</div>`;
+				const lost = x.STATE === "active" && (mineDev || manage) ? `<p class="actions" style="margin-top:12px"><button class="btn danger" data-md="lost" data-sure="Yes, mark it lost" ${u}>Mark lost</button><span class="note">Takes its access away now: its passkeys are removed and the account's open sessions are closed.</span></p>` : "";
+				/* live location: the phone says where it is by itself, as often as picked */
+				const track = (x.APP_EXTRA || {}).TRACK || { EVERY: 0 };
+				const canTrack = manage && x.PROVIDER === "app" && x.APP_OWNER === "yes" && x.OWNERSHIP !== "byod" && x.STATE !== "retired";
+				const watching = canTrack && track.WATCH_UNTIL > Date.now() / 1000;
+				/* apps put on it from here: kept on the server, installed by the Hestia app without asking */
+				const canPush = canTrack, apks = d.APKS || [];
+				const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+				const pushBox = !canPush ? "" : block(`<h2>Put an app on it</h2><p>installed without asking, as the phone's owner</p>`, `<div class="body">
+					${apks.length ? `<form class="field" id="md-push"><label for="md-push-in">App</label><select id="md-push-in">${apks.map((a) => `<option value="${esc(a.SHA)}">${esc(a.LABEL)} ${esc(a.VERSION)}</option>`).join("")}</select><label class="sr" for="md-push-pass">Your password</label><input id="md-push-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn primary">Install</button></form>
+					<p class="note" style="margin-top:6px">The same password lets you remove an app from the list below.</p>` : `<p class="note">No app is kept here yet. Add one below, then install it.</p><div class="field"><label class="sr" for="md-push-pass">Your password</label><input id="md-push-pass" type="password" placeholder="Your password, to remove an app below" autocomplete="current-password"></div>`}
+					<h3 class="sub-h">Apps kept here</h3>
+					${apks.length ? `<div class="scroll"><table><thead><tr><th>App</th><th>Version</th><th class="num">Size</th><th>On phones</th><th></th></tr></thead><tbody>${apks.map((a) => `<tr><td>${esc(a.LABEL)}<span class="sub mono">${esc(a.PACKAGE)}</span></td><td class="mono">${esc(a.VERSION)}</td><td class="num">${esc(mb(a.SIZE))}</td><td>${a.ON.length ? plural(a.ON.length, "phone", "phones") : "none"}</td><td><button class="btn danger" type="button" data-apk-del="${esc(a.SHA)}" data-sure="Yes, delete it">Delete</button></td></tr>`).join("")}</tbody></table></div>` : ""}
+					<form class="field" id="md-apk-add" style="margin-top:10px"><label for="md-apk-file">Add an app (.apk)</label><input id="md-apk-file" type="file" accept=".apk,application/vnd.android.package-archive"><label class="sr" for="md-apk-name">Its name</label><input class="text" id="md-apk-name" placeholder="Its name (optional)" maxlength="80" autocomplete="off"><button class="btn">Add</button></form>
+					<p class="note" style="margin-top:6px">Up to 256 MB. Only apps from a source you trust: the phone installs whatever is kept here when told to. Deleting an app here leaves it on the phones that have it.</p></div>`);
+				const liveBox = !canTrack && !track.EVERY ? "" : block(`<h2>Live location</h2><p>${track.EVERY ? `on: every ${esc(everyWords(track.EVERY))}${track.BY ? ", set by " + esc(track.BY) : ""}, ${esc(stamp(track.SINCE))}` : "off: it says where it is only when asked (Find it)"}</p>`, `<div class="body">
+					${canTrack ? `<form class="field" id="md-track"><label for="md-track-in">How often it says where it is</label><select id="md-track-in">${TRACK.map(([n, t]) => `<option value="${n}"${n === track.EVERY ? " selected" : ""}>${t}</option>`).join("")}</select><label class="sr" for="md-track-pass">Your password</label><input id="md-track-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn">Set</button></form>` : ""}
+					${canTrack ? `<h3 class="sub-h">Watch it live</h3>${watching ? `<p class="live-on"><span class="live-dot" aria-hidden="true"></span>Being watched live${track.WATCH_BY ? ", started by " + esc(track.WATCH_BY) : ""}. <button class="btn" type="button" id="md-watch-stop">Stop</button></p>` : `<form class="field" id="md-watch"><label class="sr" for="md-watch-pass">Your password</label><input id="md-watch-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn primary">Watch live</button></form>`}<p class="note" style="margin-top:8px">The phone says where it is every second and the map moves with it, like a navigation app, for as long as this page is open. It stops a minute or so after the page closes, or when you press Stop, and goes back to the pace set above. It keeps the GPS on, so the phone's battery runs down faster while you watch.</p>` : ""}
+					<p class="note"${canTrack ? ' style="margin-top:10px"' : ""}>Every 15 seconds to 5 minutes keeps its GPS on: the phone shows a notice that its location is shared, and it uses the battery noticeably. Every 15 minutes or more comes when Android lets it, so it can be a few minutes late. The places are kept 7 days and listed under Location history, on or off. A personal phone is never followed.</p></div>`);
+				/* where it has been: live places and Find it answers of the last 7 days, live location on or off */
+				const hist = (x.APP_EXTRA || {}).HISTORY || [];
+				const HIST_RANGE = [[3600, "Last hour"], [86400, "Last 24 hours"], [259200, "Last 3 days"], [604800, "Last 7 days"]];
+				const histBox = !hist.length ? "" : block(`<h2>Location history</h2><p id="md-hist-count">${plural((x.APP_EXTRA || {}).HISTORY_ALL || hist.length, "place", "places")} in the last 7 days</p>`, `<div class="body flush">
+					<form class="field pad" id="md-hist" onsubmit="return false"><label for="md-hist-range">Show</label><select id="md-hist-range">${HIST_RANGE.map(([n, t]) => `<option value="${n}"${n === 86400 ? " selected" : ""}>${t}</option>`).join("")}</select></form>
+					<div class="scroll" style="max-height:420px"><table><thead><tr><th>When</th><th>Where</th><th class="num">Within</th><th class="num">Speed</th><th>How</th></tr></thead><tbody id="md-hist-rows"></tbody></table></div><p class="note pad" id="md-hist-note"></p></div>`);
+				const a = x.ASSET;
+				const assetBox = !a ? "" : manage
+					? block(`<h2>Asset record</h2><a class="end" href="#mdm/labels/${esc(x.ID)}">Print its label</a><p>${a.UPDATED ? `last changed ${esc(stamp(a.UPDATED))}${a.UPDATED_BY ? " by " + esc(a.UPDATED_BY) : ""}` : "not filled in yet"}</p>`, `<form class="body asset-form" id="md-asset">
+						<div class="asset-grid">
+							<label><span>Status</span><select name="status"><option value=""${a.STATUS_SET === "no" ? " selected" : ""}>From its state (${esc(ASSET_STATUS[a.STATUS])})</option>${Object.entries(ASSET_STATUS).map(([k, t]) => `<option value="${k}"${a.STATUS_SET === "yes" && a.STATUS === k ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+							${ASSET_FIELDS.map(([k, t, type, max]) => `<label><span>${t}</span><input name="${k}" ${type === "date" ? 'type="date"' : type === "cost" ? 'inputmode="decimal" placeholder="0.00"' : type === "int" ? 'type="number" min="1" max="600" step="1"' : `type="text" maxlength="${max}"`} value="${esc(a[k.toUpperCase()] === "" ? "" : type === "cost" ? Number(a[k.toUpperCase()]).toFixed(2) : a[k.toUpperCase()])}" autocomplete="off"></label>`).join("")}
+						</div>
+						<label class="asset-notes"><span>Notes</span><textarea name="notes" rows="3" maxlength="1000">${esc(a.NOTES)}</textarea></label>
+						<p class="actions"><button class="btn primary">Save the asset record</button></p>
+					</form>`)
+					: block(`<h2>Asset record</h2><a class="end" href="#mdm/labels/${esc(x.ID)}">Print its label</a><p>kept by the administrators</p>`, `<div class="body"><dl class="asset-dl">
+						<dt>Status</dt><dd>${assetStatus(a)}</dd>
+						${ASSET_FIELDS.filter(([k]) => a[k.toUpperCase()] !== "").map(([k, t, type]) => `<dt>${t}</dt><dd>${type === "cost" ? money(a[k.toUpperCase()]) : type === "int" ? esc(plural(a[k.toUpperCase()], "month", "months")) : k === "warranty_until" ? warrantyWords(a.WARRANTY_UNTIL) : type === "date" ? esc(ymd(a[k.toUpperCase()])) : esc(a[k.toUpperCase()])}</dd>`).join("")}
+						${a.NOTES ? `<dt>Notes</dt><dd class="asset-note">${esc(a.NOTES)}</dd>` : ""}
+					</dl></div>`);
+				const S = d.DEVICES.ASSET_SETTINGS || { AUDIT_MONTHS: 12, AUDIT_WARN_DAYS: 30 };
+				const RK = d.DEVICES.REPAIR_KINDS || {};
+				const outBox = !a ? "" : (() => {
+					const c = a.ACCEPT;
+					const accepted = !c ? ""
+						: c.STATE === "pending" ? `<p style="margin-top:12px">${pill("warn", "warn", "Waiting for them to accept it")} asked ${esc(stamp(c.ASKED))}. The link was shown once, at check-out; check it in and out again for a new one.</p>`
+						: c.STATE === "accepted" ? `<p style="margin-top:12px">${pill("good", "ok", "Accepted")} by ${esc(c.NAME)}, ${esc(stamp(c.ANSWERED))}</p>${c.SIGNATURE ? `<img class="asset-sig" src="${esc(c.SIGNATURE)}" alt="${esc("Signature of " + c.NAME)}">` : ""}`
+						: c.STATE === "declined" ? `<p style="margin-top:12px">${pill("bad", "warn", "Declined")} ${esc(stamp(c.ANSWERED))}. Check it in when it comes back.</p>`
+						: c.STATE === "expired" ? `<p style="margin-top:12px">${pill("off", "off", "Not answered")}: the link expired.</p>` : "";
+					if (a.OUT_SINCE) {
+						return block(`<h2>Who has it</h2><p>checked out ${esc(stamp(a.OUT_SINCE))}</p>`, `<div class="body"><dl class="asset-dl"><dt>Checked out to</dt><dd><b>${esc(a.ASSIGNED_TO)}</b></dd>${a.LOCATION ? `<dt>Kept at</dt><dd>${esc(a.LOCATION)}</dd>` : ""}${a.DUE_BACK ? `<dt>Due back</dt><dd>${a.OVERDUE === "yes" ? `<span class="asset-warn gone">was due ${esc(ymd(a.DUE_BACK))}</span>` : esc(ymd(a.DUE_BACK))}</dd>` : ""}</dl>${accepted}
+							${manage ? `<form class="asset-form" id="md-checkin" style="margin-top:16px"><h3 class="sub-h">Check it in</h3><div class="asset-grid"><label><span>Now it is</span><select name="status">${["in_stock", "in_repair", "lost", "retired"].map((k) => `<option value="${k}">${ASSET_STATUS[k]}</option>`).join("")}</select></label><label><span>Where it now is</span><input name="location" maxlength="120" placeholder="${esc(a.LOCATION || "Where it is kept")}" autocomplete="off"></label><label><span>Note</span><input name="note" maxlength="300" autocomplete="off"></label></div><p class="actions"><button class="btn primary">Check in</button></p></form>` : ""}</div>`);
+					}
+					const canOut = manage && x.STATE !== "retired" && !["in_repair", "lost", "retired", "disposed"].includes(a.STATUS);
+					return block(`<h2>Who has it</h2><p>${a.ASSIGNED_TO ? `assigned to ${esc(a.ASSIGNED_TO)}, not checked out` : "not checked out"}</p>`, canOut
+						? `<form class="body asset-form" id="md-checkout"><div class="asset-grid"><label><span>Hand it to</span><input name="person" maxlength="80" required value="${esc(a.ASSIGNED_TO)}" autocomplete="off"></label><label><span>Where it will be kept</span><input name="location" maxlength="120" placeholder="${esc(a.LOCATION)}" autocomplete="off"></label><label><span>Due back (for a loan)</span><input name="due" type="date" min="${localDay()}"></label><label><span>Note</span><input name="note" maxlength="300" autocomplete="off"></label></div>
+							<label class="asset-check"><input type="checkbox" name="accept" value="yes"> Ask them to accept it: a link to sign, good for 30 days</label><p class="actions"><button class="btn primary">Check out</button></p></form>`
+						: `<div class="body"><p class="note">${manage ? `It is ${esc((ASSET_STATUS[a.STATUS] || a.STATUS).toLowerCase())}: set it in stock or in use to hand it out.` : "Administrators check devices out and in."}</p></div>`);
+				})();
+				const valueBox = !a || a.COST === "" ? "" : block(`<h2>Value</h2><p>${a.DEP_MONTHS ? `straight-line over ${plural(a.DEP_MONTHS, "month", "months")}` : "not depreciated"}</p>`, `<div class="body"><dl class="asset-dl"><dt>Cost</dt><dd>${money(a.COST)}${a.PURCHASED ? `, bought ${esc(ymd(a.PURCHASED))}` : ""}</dd>${a.VALUE !== ""
+					? `<dt>Worth now</dt><dd><b>${money(a.VALUE)}</b></dd><dt>Fully depreciated</dt><dd>${esc(ymd(a.DEP_END))}${a.DEP_FLOOR !== "" && a.DEP_FLOOR > 0 ? `, then worth ${money(a.DEP_FLOOR)}` : ""}</dd>`
+					: `<dt>Worth now</dt><dd class="muted">${a.DEP_MONTHS ? "add the day it was bought to work it out" : manage ? "fill in “Depreciated over” in the asset record to work it out" : "not worked out"}</dd>`}</dl></div>`);
+				const auditBox = !a ? "" : block(`<h2>Audits</h2><p>every ${plural(S.AUDIT_MONTHS, "month", "months")}, unless a date is picked</p>`, `<div class="body"><dl class="asset-dl"><dt>Last audit</dt><dd>${a.LAST_AUDIT ? esc(stamp(a.LAST_AUDIT)) : "never"}</dd><dt>Next audit</dt><dd>${auditWords(a) || "none: it is " + esc((ASSET_STATUS[a.STATUS] || "").toLowerCase())}</dd></dl>
+					${manage && a.AUDIT_STATE !== "none" ? `<form class="asset-form" id="md-audit" style="margin-top:16px"><h3 class="sub-h">Audit it now</h3><div class="asset-grid"><label><span>Where it is</span><input name="location" maxlength="120" value="${esc(a.LOCATION)}" autocomplete="off"></label><label><span>Note</span><input name="note" maxlength="300" autocomplete="off"></label><label><span>Next audit (empty: in ${plural(S.AUDIT_MONTHS, "month", "months")})</span><input name="next" type="date" min="${localDay(1)}"></label></div><p class="actions"><button class="btn primary">Record the audit</button></p></form>` : ""}</div>`);
+				const fixCost = !a ? 0 : a.REPAIRS.reduce((t, r) => t + (r.COST === "" ? 0 : Number(r.COST)), 0);
+				const repairBox = !a ? "" : block(`<h2>Repairs and maintenance</h2><p>${a.REPAIRS.length ? plural(a.REPAIRS.length, "record", "records") + (fixCost ? `, ${money(fixCost)} in all` : "") : "none yet"}</p>`,
+					(a.REPAIRS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Started</th><th>Finished</th><th>By</th><th class="num">Cost</th>${manage ? "<th></th>" : ""}</tr></thead><tbody>${a.REPAIRS.map((r) => `<tr><td><b>${esc(r.TITLE)}</b><span class="sub">${esc([RK[r.KIND] || r.KIND, r.NOTES].filter(Boolean).join(" · "))}</span></td><td class="when">${esc(ymd(r.STARTED))}</td><td class="when">${r.FINISHED ? esc(ymd(r.FINISHED)) : pill("warn", "warn", "Open")}</td><td>${esc(r.VENDOR)}</td><td class="num">${money(r.COST)}</td>${manage ? `<td class="asset-acts">${r.FINISHED ? "" : `<button class="btn" type="button" data-rfin="${esc(r.ID)}">Finished today</button>`}<button class="btn" type="button" data-rdel="${esc(r.ID)}">Delete</button></td>` : ""}</tr>`).join("")}</tbody></table></div></div>` : "")
+					+ (manage ? `<form class="body asset-form" id="md-repair"><h3 class="sub-h">Add a record</h3><div class="asset-grid"><label><span>Kind</span><select name="kind">${Object.entries(RK).map(([k, t]) => `<option value="${esc(k)}"${k === "repair" ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label><label><span>What is done</span><input name="title" maxlength="120" required autocomplete="off"></label><label><span>By (shop or vendor)</span><input name="vendor" maxlength="80" autocomplete="off"></label><label><span>Started</span><input name="started" type="date" value="${localDay()}"></label><label><span>Finished</span><input name="finished" type="date"></label><label><span>Cost</span><input name="cost" inputmode="decimal" placeholder="0.00" autocomplete="off"></label></div><label class="asset-notes"><span>Notes</span><textarea name="notes" rows="2" maxlength="1000"></textarea></label><p class="actions"><button class="btn primary">Add the record</button></p></form>`
+						: a.REPAIRS.length ? "" : `<p class="empty"><b>None yet.</b>Repairs and maintenance show here.</p>`));
+				const logBox = !a || !a.LOG.length ? "" : block(`<h2>Check-outs, check-ins and audits</h2><p>${plural(a.LOG.length, "entry", "entries")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Who</th><th>Where</th><th>Note</th><th>By</th></tr></thead><tbody>${a.LOG.map((l) => `<tr><td class="when">${esc(stamp(l.TS))}</td><td>${esc(ASSET_LOG[l.KIND] || l.KIND)}${l.DUE ? `<span class="sub">${l.KIND === "audit" ? "next audit" : "due back"} ${esc(ymd(l.DUE))}</span>` : ""}</td><td>${esc(l.PERSON)}</td><td>${esc(l.LOCATION)}</td><td>${esc(l.NOTE)}</td><td>${esc(l.ACTOR)}</td></tr>`).join("")}</tbody></table></div></div>`);
+				const managing = !manage ? "" : block("<h2>Manage</h2><p>for administrators</p>", `<div class="body">
+					${x.STATE === "retired" ? "" : `<form class="field" id="md-own"><label for="md-own-in">Whose it is</label><select id="md-own-in">${Object.keys(OWN).map((k) => `<option value="${k}"${k === x.OWNERSHIP ? " selected" : ""}>${OWN[k]}</option>`).join("")}</select><button class="btn">Change</button></form>`}
+					<form class="field" id="md-note" style="margin-top:10px"><label class="sr" for="md-note-in">Note</label><input class="text wide" id="md-note-in" value="${esc(x.NOTE)}" maxlength="300" placeholder="Note (only administrators see it)" autocomplete="off"><button class="btn">Save note</button></form>
+					${x.KIND !== "computer" && x.STATE !== "retired" ? `<form class="field" id="md-root" style="margin-top:10px"><label for="md-root-in">Rooted or jailbroken</label><select id="md-root-in">${[["no", "No"], ["yes", "Yes"], ["suspected", "Maybe"]].map(([k, t]) => `<option value="${k}"${k === x.ROOTED ? " selected" : ""}>${t}</option>`).join("")}</select><button class="btn">Set</button></form>` : ""}
+					<h3 class="sub-h">These ask for your password</h3>
+					<div class="field"><label class="sr" for="md-pass">Your password</label><input id="md-pass" type="password" placeholder="Your password" autocomplete="current-password"></div>
+					<p class="actions" style="margin-top:10px">
+						${x.PROVIDER === "android" && x.STATE !== "retired" ? `<button class="btn" data-md="lock" ${u}>Lock its screen now</button><button class="btn danger" data-md="wipe" data-sure="Yes, erase it" data-pass="1" ${u}>Erase it</button>` : ""}
+						${x.PROVIDER === "app" && x.STATE === "active" && (x.REMOTE || {}).ALLOWED === "yes" && (x.REMOTE || {}).ON === "yes" ? `<button class="btn primary" data-remote="1" data-name="${esc(x.NAME)}" ${u}${x.REMOTE.READY === "yes" && x.REMOTE.ONLINE === "yes" ? "" : " disabled"}>Remote control</button>` : ""}
+						${x.PROVIDER === "app" && x.APP_OWNER === "yes" && x.STATE !== "retired" ? `<button class="btn" data-md="locate" data-pass="1" ${u}>Find it</button>` : ""}
+						${x.PROVIDER === "app" && x.APP_OWNER === "yes" && x.STATE !== "retired" ? `<button class="btn" data-md="lock" ${u}>Lock its screen now</button><button class="btn" data-md="restart" data-sure="Yes, restart it" ${u}>Restart it</button><button class="btn danger" data-md="wipe" data-sure="Yes, erase it" data-pass="1" ${u}>Erase it</button>` : ""}
+						${x.PROVIDER === "app" && x.STATE !== "retired" ? `<button class="btn" data-md="unmanage" data-sure="${x.APP_OWNER === "yes" ? "Yes, let it go" : "Yes, stop its reports"}" ${u}>${x.APP_OWNER === "yes" ? "Take out of management" : "Stop the app's reports"}</button>` : ""}
+						${x.PROVIDER === "windows" && x.STATE !== "retired" ? `<button class="btn" data-md="restart" data-sure="Yes, restart it" ${u}>Restart it</button><button class="btn" data-md="unmanage" data-sure="Yes, take it out" ${u}>Take out of management</button><button class="btn danger" data-md="wipe" data-sure="Yes, erase it" data-pass="1" ${u}>Erase it</button>` : ""}
+						${x.PROVIDER === "apple" && x.STATE !== "retired" ? `<button class="btn" data-md="lock" ${u}>Lock it now</button><button class="btn" data-md="restart" data-sure="Yes, restart it" ${u}>Restart it</button><button class="btn" data-md="unmanage" data-sure="Yes, take it out" ${u}>Take out of management</button><button class="btn danger" data-md="wipe" data-sure="Yes, erase it" data-pass="1" ${u}>Erase it</button>` : ""}
+						${x.STATE === "lost" ? `<button class="btn" data-md="found" data-pass="1" ${u}>Mark found</button>` : ""}
+						${x.KIND !== "computer" && x.STATE !== "retired" ? (x.ROOT_ALLOWED === "yes"
+							? `<button class="btn" data-md="allow-root" data-value="no" data-pass="1" ${u}>Stop allowing it rooted</button>`
+							: `<button class="btn" data-md="allow-root" data-value="yes" data-pass="1" ${u}>Allow it although rooted</button>`) : ""}
+						${x.STATE !== "retired" ? `<button class="btn danger" data-md="retire" data-sure="Yes, retire it" data-pass="1" ${u}>Retire</button>` : `<button class="btn danger" data-md="delete" data-sure="Yes, delete the record" ${u}>Delete the record</button>`}
+					</p>
+					${x.PROVIDER === "android" && x.STATE !== "retired" ? `<p class="note" style="margin-top:10px">Erase resets a wholly managed device to new, or removes the work profile from one that has only that. It can't be undone, and it happens the next time the device is online. Lock locks the screen (of a work profile: the work side).</p>` : ""}
+					${x.PROVIDER === "app" && x.STATE === "active" && (x.REMOTE || {}).ON === "yes" ? `<p class="note" style="margin-top:10px">${(x.REMOTE || {}).ALLOWED !== "yes" ? "Remote control is only for the organization's own phones: this one is personal." : x.REMOTE.READY !== "yes" ? "Remote control: not turned on on the phone yet. In the Hestia app, under Remote access, follow the steps." : x.REMOTE.ONLINE !== "yes" ? "Remote control: the phone is not connected now" + (x.REMOTE.SEEN ? " (last connected " + esc(new Date(x.REMOTE.SEEN * 1000).toLocaleString()) + ")" : "") + ". It may be off or without a network." : "Remote control: the phone is connected. It shows a red frame and a notification while a session is open, and the session is written to its history."}</p>` : ""}
+					${x.PROVIDER === "app" && x.STATE !== "retired" && x.APP_OWNER === "yes" ? `<p class="note" style="margin-top:10px">The Hestia app is this phone's device owner. It keeps the phone to the policy and reads its IMEI and serial number. Lock, restart and erase happen within seconds when the phone is connected for remote access, otherwise at its next check-in (every 12 hours, or when Check now is pressed on it). Erase resets the phone to new; it can't be undone. Taking it out of management lifts the rules and the app lets go of the phone.</p>` : ""}
+					${x.PROVIDER === "app" && x.STATE !== "retired" && x.APP_OWNER !== "yes" ? `<p class="note" style="margin-top:10px">It reports through the Hestia app every 12 hours. The app only reads: it can't lock or erase the phone. To take its access away, mark it lost or retire it.</p>
+						${x.OWNERSHIP !== "byod" ? `<h3 class="sub-h">Device owner</h3><p class="note">Made the phone's device owner, the app also reads the IMEI and serial number, keeps the phone to the policy, and lets the dashboard lock, restart and erase it. A new phone: use the second QR code under <a href="#mdm/enrol">Enroll a device</a>. A phone already in use, without a reset:</p>
+						<ol class="plain-list"><li>On the phone, remove every account in Settings, Passwords and accounts (Google and others). Android allows a device owner only on a phone without accounts; add them back afterwards.</li><li>Turn on USB debugging (Settings, About phone, tap Build number seven times; then System, Developer options) and connect the phone to a computer with Android's platform tools.</li><li>Run: <span class="mono">adb shell dpm set-device-owner app.hestiakit.devicecheck/.AdminReceiver</span></li><li>Add the accounts back, turn USB debugging off, and press Check now in the app.</li></ol>` : ""}` : ""}
+					${x.PROVIDER === "windows" && x.STATE !== "retired" ? `<p class="note" style="margin-top:10px">A managed PC is told at its next call: every ${esc(Math.round((win.POLL_MINUTES || 480) / 60))} hours, when someone signs in on it, or at once when Sync is pressed on it (Settings, Accounts, Access work or school, the connection, Info). Erase resets Windows and removes everything on the PC; it can't be undone. Windows has no lock from afar for a PC: mark it lost instead.</p>` : ""}
+					${x.PROVIDER === "apple" && x.STATE !== "retired" ? `<p class="note" style="margin-top:10px">Apple's push service tells it within seconds when it is online, else when it next is. Erase resets it to new and removes everything on it; it can't be undone.${x.PLATFORM === "macos" ? " A Mac locked or erased from here asks for a six-digit code: it is in the History tab." : " An iPhone or iPad locked from here opens with its own passcode."}</p>` : ""}
+					<p class="note" style="margin-top:10px">Retiring takes the device's access away for good and keeps its record. Erase the device itself first: see the checklist in the <a href="#mdm/guide">guide</a>.</p></div>`);
+				main.innerHTML = nav + `<p class="lede"><a href="#mdm">Inventory</a> / ${esc(x.NAME)}</p>
+					<div class="grid">${block(`<h2>${swatch(pinColour(all, x.ID))}${devNo(x)}${esc(x.NAME)}</h2><p>${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc([x.MAKER, x.MODEL].filter(Boolean).join(" ")) : ""}</p>${status(x)}${rooted(x)}`,
+						`<div class="body"><dl class="facts"><div><dt>Account</dt><dd>${esc(x.USER)}</dd></div><div><dt>Whose it is</dt><dd>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</dd></div><div><dt>System</dt><dd>${esc(x.OS || SYS[x.PLATFORM] || "Unknown")}${x.OS_VERSION && !String(x.OS).includes(x.OS_VERSION) ? " " + esc(x.OS_VERSION) : ""}</dd></div><div><dt>Enrolled</dt><dd>${seen(x.ENROLLED)}</dd></div><div><dt>Last seen</dt><dd>${seen(x.LAST_SEEN)}</dd></div>${x.SERIAL ? `<div><dt>Serial number</dt><dd class="mono">${esc(x.SERIAL)}</dd></div>` : ""}${x.IMEI ? `<div><dt>IMEI</dt><dd class="mono">${esc(x.IMEI)}<span class="sub">${x.IMEI_FROM === "managed" ? "read by device management" : "said by its owner"}</span></dd></div>` : ""}<div><dt>Passkeys on it</dt><dd>${x.LINKS.PASSKEYS.length ? x.LINKS.PASSKEYS.map((k) => esc(k.NAME)).join(", ") : "None"}</dd></div></dl>
+						${x.OWNERSHIP === "byod" ? `<p class="note" style="margin-top:12px">A personal device: its serial number, hardware details, network adapters and address are not kept (its IMEI only if its owner typed it in), and its owner can see when somebody else looked at it.</p>` : ""}
+						<div style="margin-top:14px">${act1}${imei}${lost}</div></div>`)}</div>
+					${itemTabs("device", "About this device", [
+						["policy", "Policy", `<div class="grid">${block("<h2>Does it keep to the policy?</h2>", `<div class="body">${why}${grace}</div>`)}</div>`],
+						["protection", "Protection", `<div class="grid">${block("<h2>How it is protected</h2><p>and how that is known</p>", posture)}</div>`],
+						["hardware", "Hardware", `<div class="grid">${block("<h2>What it is</h2><p>maker, model and hardware</p>", hardware)}</div>`],
+						["asset", "Asset", assetBox ? `<div class="grid">${outBox}${assetBox}${valueBox}${auditBox}${repairBox}${logBox}</div>` : ""],
+						["rules", "Rules", given ? `<div class="grid">${block(`<h2>Rules it was given</h2><p>by ${x.PROVIDER === "app" ? "the Hestia app" : x.PROVIDER === "apple" ? "Apple management" : "Windows management"}, from the device policy</p>`, given)}</div>` : ""],
+						["health", "Health", appHealth(x)],
+						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
+						["apps", "Apps", (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
+						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
+						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
+						["history", "History", `<div class="grid">${block(`<h2>What happened to it</h2><p>last 90 days</p>`, deviceHistory(ev.EVENTS.filter((e) => e.DEVICE === x.ID)))}</div>`],
+					])}`;
+				if ($("#md-apps")) showApps(x, canPush);
+				const assetForm = $("#md-asset");
+				if (assetForm) assetForm.onsubmit = async (e) => {
+					e.preventDefault();
+					const fields = Object.fromEntries(new FormData(assetForm));
+					if (await act({ action: "mdm-asset", user: x.USER, id: x.ID, fields: JSON.stringify(fields) })) route();
+				};
+				const assetAct = (sel, action) => {
+					const f = $(sel);
+					if (f) f.onsubmit = async (e) => {
+						e.preventDefault();
+						if (await act({ action, user: x.USER, id: x.ID, fields: JSON.stringify(Object.fromEntries(new FormData(f))) })) route();
+					};
+				};
+				assetAct("#md-checkin", "mdm-checkin");
+				assetAct("#md-audit", "mdm-audit");
+				assetAct("#md-repair", "mdm-repair-add");
+				const outForm = $("#md-checkout");
+				if (outForm) outForm.onsubmit = async (e) => {
+					e.preventDefault();
+					const fields = Object.fromEntries(new FormData(outForm));
+					const r = await act({ action: "mdm-checkout", user: x.USER, id: x.ID, fields: JSON.stringify(fields) });
+					if (!r) return;
+					if (!r.LINK) { route(); return; }
+					// the acceptance link: shown this once, as a link and a QR code to scan
+					const link = `https://${location.host}/mdm/accept.php?t=${r.LINK}`;
+					outForm.innerHTML = `<h3 class="sub-h">Checked out. Give ${esc(fields.person)} this link to accept it</h3>
+						<p class="note">It shows only now, works once and lasts ${plural(r.DAYS || 30, "day", "days")}. They can scan the QR code with their phone.</p>
+						${window.hcpQR ? `<div class="mdm-qr">${hcpQR.svg(link, "QR code for the link to accept the device")}</div>` : ""}<p class="mono asset-link">${esc(link)}</p>
+						<p class="actions"><button class="btn" type="button" id="md-acc-copy">Copy the link</button> <button class="btn primary" type="button" id="md-acc-done">Done</button></p>`;
+					$("#md-acc-copy").onclick = async () => { try { await navigator.clipboard.writeText(link); say("Copied."); } catch (err) { say("Copy it by hand.", true); } };
+					$("#md-acc-done").onclick = () => route();
+				};
+				document.querySelectorAll("[data-rfin]").forEach((b) => b.onclick = async () => {
+					const r = (a.REPAIRS || []).find((q) => String(q.ID) === b.dataset.rfin);
+					if (!r) return;
+					const fields = { kind: r.KIND, title: r.TITLE, vendor: r.VENDOR, started: r.STARTED, finished: localDay() < r.STARTED ? r.STARTED : localDay(), cost: r.COST === "" ? "" : Number(r.COST).toFixed(2), notes: r.NOTES };
+					if (await act({ action: "mdm-repair-change", user: x.USER, id: x.ID, repair: b.dataset.rfin, fields: JSON.stringify(fields) })) route();
+				});
+				document.querySelectorAll("[data-rdel]").forEach((b) => b.onclick = async () => {
+					// a second press deletes: one slip of the mouse does not
+					if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Press again to delete"; b.classList.add("danger"); return; }
+					if (await act({ action: "mdm-repair-delete", user: x.USER, id: x.ID, repair: b.dataset.rdel })) route();
+				});
+				const pushForm = $("#md-push");
+				if (pushForm) pushForm.onsubmit = async (e) => {
+					e.preventDefault();
+					const pass = $("#md-push-pass");
+					if (!pass.value) { say("Type your password first.", true); pass.focus(); return; }
+					if (await act({ action: "mdm-install", user: x.USER, id: x.ID, value: $("#md-push-in").value, password: pass.value })) route();
+				};
+				const addForm = $("#md-apk-add");
+				if (addForm) addForm.onsubmit = async (e) => {
+					e.preventDefault();
+					const file = $("#md-apk-file").files[0];
+					if (!file) { say("Pick the app's .apk file.", true); return; }
+					const f = new FormData();
+					f.set("action", "mdm-apk-add");
+					f.set("value", $("#md-apk-name").value.trim());
+					f.set("file", file);
+					const b = addForm.querySelector("button");
+					b.disabled = true; b.textContent = "Adding…";
+					const ok = await send(f);
+					b.disabled = false; b.textContent = "Add";
+					if (ok) route();
+				};
+				main.querySelectorAll("[data-apk-del]").forEach((b) => b.onclick = async () => {
+					if (!b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = b.dataset.sure; return; }
+					if (await act({ action: "mdm-apk-delete", value: b.dataset.apkDel })) route();
+				});
+				/* speed in miles an hour; below 1 is standing still */
+				const mph = (h) => (h.SPEED === undefined ? "" : h.SPEED * 2.23694 < 1 ? "still" : `${Math.round(h.SPEED * 2.23694)} mph`);
+				const histWords = (h) => `${h.HOW === "find" ? "Find it" + (h.BY ? ", asked by " + h.BY : "") : "Live location"}, ${stamp(h.AT)}, to within ${num(h.ACCURACY)} m${mph(h) ? ", " + mph(h) : ""}`;
+				/* the map is drawn once; later the pin and the line move on it, keeping its zoom and place */
+				let whereMap = null, picked = null;
+				const drawWhere = (pin, keep) => {
+					picked = pin || null;
+					const range = +(($("#md-hist-range") || {}).value || 86400), from = Date.now() / 1000 - range;
+					const shown = hist.filter((h) => h.AT >= from);
+					const p = pin || (x.WHERE ? { lat: x.WHERE.LAT, lon: x.WHERE.LON, acc: x.WHERE.ACCURACY, note: whereWords(x.WHERE) } : shown.length ? { lat: shown[shown.length - 1].LAT, lon: shown[shown.length - 1].LON, acc: shown[shown.length - 1].ACCURACY, note: histWords(shown[shown.length - 1]) } : null);
+					if (p && $("#md-map") && !watching) {
+						const pin1 = [{ ...p, name: x.NAME, color: pinColour(all, x.ID) }], line = shown.map((h) => ({ lat: h.LAT, lon: h.LON }));
+						if (keep && whereMap && $("#md-map").querySelector(".sm-view")) whereMap.set(pin1, line, false);
+						else whereMap = streetMap($("#md-map"), pin1, line);
+					}
+					const rows = $("#md-hist-rows");
+					if (!rows) return shown;
+					const newest = shown.slice().reverse(), cut = newest.slice(0, 300);
+					rows.innerHTML = cut.length ? cut.map((h) => `<tr class="pick" tabindex="0" data-at="${h.AT}"><td class="when">${esc(stamp(h.AT))}</td><td class="mono">${esc(h.LAT.toFixed(5) + ", " + h.LON.toFixed(5))}</td><td class="num">${num(h.ACCURACY)} m</td><td class="num"${h.SPEED_HOW === "worked out" ? ' title="Worked out from the distance to the place before"' : ""}>${esc(mph(h))}${h.SPEED_HOW === "worked out" && mph(h) ? "*" : ""}</td><td>${h.HOW === "find" ? `Find it${h.BY ? `<span class="sub">asked by ${esc(h.BY)}</span>` : ""}` : "Live location"}</td></tr>`).join("") : `<tr><td colspan="5" class="empty">Nothing in this period.</td></tr>`;
+					$("#md-hist-note").textContent = (newest.length > cut.length ? `The newest 300 of ${num(newest.length)} are listed; the map shows them all. ` : "") + "Places are kept 7 days. Pick a row to show it on the map. Speed is the GPS's own reading; * marks one worked out from the distance to the place before.";
+					return shown;
+				};
+				drawWhere();
+				fillAddresses();
+				if ($("#md-hist-range")) $("#md-hist-range").onchange = () => drawWhere();
+				if ($("#md-hist-rows")) {
+					const pickRow = (tr) => {
+						const h = tr && hist.find((v) => String(v.AT) === tr.dataset.at);
+						if (!h) return;
+						drawWhere({ lat: h.LAT, lon: h.LON, acc: h.ACCURACY, note: histWords(h) });
+						const m = $("#md-map"); if (m) m.scrollIntoView({ block: "nearest", behavior: "smooth" });
+					};
+					$("#md-hist-rows").onclick = (e) => pickRow(e.target.closest("tr[data-at]"));
+					$("#md-hist-rows").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickRow(e.target.closest("tr[data-at]")); } };
+				}
+				const trackForm = $("#md-track");
+				if (trackForm) trackForm.onsubmit = async (e) => {
+					e.preventDefault();
+					const pass = $("#md-track-pass");
+					if (!pass.value) { say("Type your password first.", true); pass.focus(); return; }
+					if (await act({ action: "mdm-track", user: x.USER, id: x.ID, value: $("#md-track-in").value, password: pass.value })) route();
+				};
+				const watchForm = $("#md-watch");
+				if (watchForm) watchForm.onsubmit = async (e) => {
+					e.preventDefault();
+					const pass = $("#md-watch-pass");
+					if (!pass.value) { say("Type your password first.", true); pass.focus(); return; }
+					if (await act({ action: "mdm-watch", user: x.USER, id: x.ID, value: "on", password: pass.value })) route();
+				};
+				if ($("#md-watch-stop")) $("#md-watch-stop").onclick = async () => { if (await act({ action: "mdm-watch-stop", user: x.USER, id: x.ID })) route(); };
+				/* watching live, smoothly: the phone says where it is every second; the page plays its track
+				   back DELAY behind, moving between fixes it already has, so the pin never stops and waits.
+				   Past the newest fix it carries on along its speed and heading for a moment, and any jump
+				   is eased away. */
+				clearTimeout(following);
+				if (watching && $("#md-map")) {
+					const token = state.token, start = x.WHERE || hist[hist.length - 1], mapEl = $("#md-map"), follow = $("#md-live-follow");
+					const MPH = 2.23694, buf = [];
+					// how far behind it plays: a second more than the usual gap between fixes (a phone
+					// lying still may send less often than asked), at least 2.5 s
+					let DELAY = 2500, since = Math.floor(Date.now() / 1000) - 120, last = null, offset = null, target = null, shown = null, heading, lastFrame = performance.now(), map = null, told = 0;
+					if (start) map = streetMap(mapEl, [{ lat: start.LAT, lon: start.LON, acc: start.ACCURACY, name: x.NAME, color: pinColour(all, x.ID) }], [], { live: true });
+					const compass = (b) => ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round(b / 45) % 8];
+					const moving = (spd) => spd !== undefined && spd !== null && spd * MPH >= 1;
+					const turn = (a, b, k) => (a + ((((b - a) % 360) + 540) % 360 - 180) * k + 360) % 360;
+					const tell = () => {
+						if (!last) return;
+						const ago = Math.max(0, Math.round(Date.now() / 1000 - last.AT));
+						$("#md-live-text").textContent = [last.SPEED !== undefined ? (moving(last.SPEED) ? `${Math.round(last.SPEED * MPH)} mph` : "standing still") : "", last.HEADING !== undefined && moving(last.SPEED) ? "heading " + compass(last.HEADING) : "", `to within ${num(last.ACCURACY)} m`, ago < 3 ? "just now" : `${ago} s ago`].filter(Boolean).join(" · ");
+					};
+					// where the phone was at time t: between two fixes, or a little past the newest one
+					const where = (t) => {
+						const n = buf.length - 1;
+						if (t <= buf[0].t) return { ...buf[0] };
+						if (t >= buf[n].t) {
+							const p = buf[n];
+							if (!moving(p.spd) || p.brg === undefined || p.brg === null) return { ...p };
+							const m = p.spd * (Math.min(3000, t - p.t) / 1000), r = (p.brg * Math.PI) / 180;
+							return { ...p, lat: p.lat + (m * Math.cos(r)) / 111320, lon: p.lon + (m * Math.sin(r)) / (111320 * Math.cos((p.lat * Math.PI) / 180)) };
+						}
+						let i = n - 1;
+						while (i > 0 && buf[i].t > t) i--;
+						const a = buf[i], b = buf[i + 1], k = (t - a.t) / Math.max(1, b.t - a.t);
+						return { lat: a.lat + (b.lat - a.lat) * k, lon: a.lon + (b.lon - a.lon) * k, acc: a.acc + (b.acc - a.acc) * k, spd: b.spd, brg: b.brg };
+					};
+					const frame = (now) => {
+						if (token !== state.token || !mapEl.isConnected) return;
+						requestAnimationFrame(frame);
+						const dt = Math.min(250, now - lastFrame);
+						lastFrame = now;
+						if (target === null || !buf.length) return;
+						// the clock never jumps: it runs a little fast or slow (more when far off) until it is where it should be
+						const gap = target - (offset === null ? target : offset), rate = Math.abs(gap) > 1000 ? 0.3 : 0.05;
+						offset = offset === null || Math.abs(gap) > 15000 ? target : offset + Math.max(-rate * dt, Math.min(rate * dt, gap));
+						const t = now + offset, p = where(t), k = 1 - Math.exp(-dt / 180);
+						shown = shown ? { lat: shown.lat + (p.lat - shown.lat) * k, lon: shown.lon + (p.lon - shown.lon) * k, acc: p.acc } : { lat: p.lat, lon: p.lon, acc: p.acc };
+						if (moving(p.spd) && p.brg !== undefined && p.brg !== null) heading = heading === undefined ? p.brg : turn(heading, p.brg, k);
+						const trail = [];
+						for (const b of buf) { if (b.t > t) break; trail.push(b); }
+						trail.push(shown);
+						const pin = [{ ...shown, brg: moving(p.spd) ? heading : undefined, name: x.NAME, color: pinColour(all, x.ID) }];
+						if (map && map.moving()) follow.checked = false;
+						if (!map) map = streetMap(mapEl, pin, trail, { live: true });
+						else map.set(pin, trail, follow.checked);
+					};
+					requestAnimationFrame(frame);
+					const look = async () => {
+						if (token !== state.token) return;
+						let r = {};
+						try {
+							const res = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-live", user: x.USER, id: x.ID, since }) });
+							r = await res.json();
+						} catch (err) { r = {}; }
+						if (token !== state.token || !$("#md-live")) return;
+						const L = r.LIVE;
+						if (L) {
+							for (const p of L.PLACES) {
+								const t = p.T || p.AT * 1000;
+								since = Math.max(since, p.AT);
+								if (buf.length && t <= buf[buf.length - 1].t) continue;
+								buf.push({ t, lat: p.LAT, lon: p.LON, acc: p.ACCURACY, spd: p.SPEED, brg: p.HEADING });
+								last = p;
+							}
+							if (buf.length > 7200) buf.splice(0, buf.length - 7200);
+							if (buf.length && last && L.PLACES.includes(last)) {
+								// the playback clock should run DELAY behind the newest fix
+								const gaps = buf.slice(-11).map((b, i, a) => (i ? b.t - a[i - 1].t : 0)).slice(1).sort((a, b) => a - b);
+								if (gaps.length) DELAY = Math.min(12000, Math.max(2500, gaps[gaps.length >> 1] + 1000));
+								const want = buf[buf.length - 1].t - DELAY - performance.now();
+								target = target === null ? want : target + (want - target) * 0.3;
+							}
+							if (Date.now() - told > 900) { tell(); told = Date.now(); }
+							if (!L.WATCH_UNTIL) { $("#md-live").innerHTML = `<b>The live view ended.</b> <a href="#" onclick="location.reload();return false">Reload</a> to watch again.`; return; }
+						}
+						following = setTimeout(look, 1000);
+					};
+					look();
+				}
+				/* while live location is on, the page follows the phone: it looks again as often as the phone reports */
+				if (!watching && track.EVERY && track.EVERY <= 900 && x.WHERE) {
+					const token = state.token;
+					let seen = x.WHERE.AT, addrAt = { lat: x.WHERE.LAT, lon: x.WHERE.LON };
+					const look = async () => {
+						if (token !== state.token) return;
+						const panel = $("#md-map") && $("#md-map").closest(".itab-panel");
+						if (document.hidden || (panel && panel.hidden) || $(".sm-view.moving") || main.contains(document.activeElement) && document.activeElement.matches("input, select, textarea")) { following = setTimeout(look, 5000); return; }
+						try {
+							const d2 = await get("mdm"), y = d2.DEVICES.USERS.flatMap((u) => u.DEVICES).find((v) => v.ID === x.ID);
+							if (token !== state.token) return;
+							if (y && y.WHERE && y.WHERE.AT !== seen) {
+								// only the map, the line under "Where it is" and the location history change
+								seen = y.WHERE.AT;
+								x.WHERE = y.WHERE;
+								x.APP_EXTRA = y.APP_EXTRA;
+								const fresh = (y.APP_EXTRA || {}).HISTORY || [];
+								if (!$("#md-hist-rows") && fresh.length) { route(); return; }
+								hist.splice(0, hist.length, ...fresh);
+								if ($("#md-where-words")) $("#md-where-words").textContent = whereWords(x.WHERE);
+								if ($("#md-hist-count")) $("#md-hist-count").textContent = `${plural((x.APP_EXTRA || {}).HISTORY_ALL || hist.length, "place", "places")} in the last 7 days`;
+								drawWhere(picked, true);
+								// the address is looked up again only once the phone has moved more than 25 m
+								const spot = $(".where-addr .addr"), moved = Math.hypot((x.WHERE.LAT - addrAt.lat) * 111320, (x.WHERE.LON - addrAt.lon) * 111320 * Math.cos(x.WHERE.LAT * Math.PI / 180));
+								if (spot && moved > 25) { addrAt = { lat: x.WHERE.LAT, lon: x.WHERE.LON }; spot.dataset.at = x.WHERE.AT; fillAddresses(); }
+							}
+						} catch (err) { /* tried again next time */ }
+						following = setTimeout(look, Math.max(15, track.EVERY) * 1000);
+					};
+					following = setTimeout(look, Math.max(15, track.EVERY) * 1000);
+				}
+				if ($("#md-logs-form")) $("#md-logs-form").onsubmit = (ev) => { ev.preventDefault(); showLogs(x); };
+				const form = (sel, fields) => { const f = $(sel); if (f) f.onsubmit = async (e) => { e.preventDefault(); if (await act({ user: x.USER, id: x.ID, ...fields() })) route(); }; };
+				form("#md-name", () => ({ action: "mdm-name", value: $("#md-name-in").value.trim() }));
+				form("#md-own", () => ({ action: "mdm-ownership", value: $("#md-own-in").value }));
+				form("#md-imei", () => ({ action: "mdm-imei", value: $("#md-imei-in").value.trim() }));
+				const what = $("#md-what");
+				if (what) what.onsubmit = async (e) => {
+					e.preventDefault();
+					let ok = true;
+					for (const [key, now, was] of [["maker", $("#md-maker-in").value.trim(), x.MAKER], ["model", $("#md-model-in").value.trim(), x.MODEL]]) {
+						if (ok && now !== was) ok = !!(await act({ user: x.USER, id: x.ID, action: "mdm-" + key, value: now }));
+					}
+					if (ok) route();
+				};
+				form("#md-note", () => ({ action: "mdm-note", value: $("#md-note-in").value.trim() }));
+				form("#md-root", () => ({ action: "mdm-rooted", value: $("#md-root-in").value }));
+				main.onclick = async (e) => {
+					const rb = e.target.closest("[data-remote]");
+					if (rb) {
+						const p = $("#md-pass");
+						if (!p.value) { say("Type your password first.", true); p.focus(); return; }
+						rb.disabled = true;
+						const r = await act({ action: "mdm-remote", user: rb.dataset.user, id: rb.dataset.id, password: p.value });
+						rb.disabled = false;
+						if (r && r.REMOTE) { p.value = ""; openRemote(r.REMOTE, rb.dataset.name || "Phone"); }
+						return;
+					}
+					const b = e.target.closest("[data-md]");
+					if (!b) return;
+					const f = { action: "mdm-" + b.dataset.md, user: b.dataset.user, id: b.dataset.id };
+					if (b.dataset.value !== undefined) f.value = b.dataset.value;
+					if (b.dataset.pass) {
+						const p = $("#md-pass");
+						if (!p.value) { say("Type your password first.", true); p.focus(); return; }
+						f.password = p.value;
+					}
+					if (b.dataset.sure && !b.classList.contains("sure")) {
+						const was = b.textContent;
+						b.classList.add("sure");
+						b.textContent = b.dataset.sure;
+						setTimeout(() => { if (b.isConnected) { b.classList.remove("sure"); b.textContent = was; } }, 5000);
+						return;
+					}
+					b.disabled = true;
+					if (await act(f)) { if (b.dataset.md === "delete") location.hash = "#mdm"; else route(); } else b.disabled = false;
+				};
+				return;
+			}
+
+			/* ---- the report: totals, what fails and why, what is not known, what happened ---- */
+			if (tab === "labels") {
+				/* asset labels to print: a QR code that opens the device's Asset tab here, and a Code 128
+				   barcode of its asset tag (or its number) for a handheld scanner, as in Snipe-IT */
+				const owned = all.filter((x) => x.ASSET).sort((p, q) => (p.NUMBER || 1e9) - (q.NUMBER || 1e9));
+				const LAYOUT = {
+					sheet30: ["Avery 5160 or 8160: 30 on a letter sheet, 2⅝ × 1 in", 30],
+					sheet10: ["Avery 5163 or 8163: 10 on a letter sheet, 4 × 2 in", 10],
+					roll: ["Label printer: one 2¼ × 1¼ in label at a time", 1],
+				};
+				let layout = "sheet30";
+				try { layout = LAYOUT[localStorage.getItem("hcpLabelLayout")] ? localStorage.getItem("hcpLabelLayout") : layout; } catch (e) { /* private mode */ }
+				const picked = new Set(id && owned.some((x) => x.ID === id) ? [id] : owned.map((x) => x.ID));
+				main.innerHTML = nav + `<div class="rp-noprint"><p class="lede">Labels to stick on the devices the organization owns. The QR code opens the device's Asset tab in this dashboard (after signing in); the barcode holds its asset tag, or its number when it has none, which the search on the Assets page finds.</p>`
+					+ (owned.length
+						? `<div class="grid">${block("<h2>Labels</h2><p>pick the devices and the paper</p>", `<form class="body asset-form" id="lb-form" onsubmit="return false"><div class="asset-grid"><label><span>Paper</span><select id="lb-layout">${Object.entries(LAYOUT).map(([k, [t]]) => `<option value="${k}"${k === layout ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label><label><span>Start at label (to use a sheet already started)</span><input id="lb-skip" type="number" min="1" max="30" value="1"></label></div>
+							<fieldset class="lb-pick"><legend>Devices</legend><label class="asset-check"><input type="checkbox" id="lb-all"${picked.size === owned.length ? " checked" : ""}> All ${plural(owned.length, "device", "devices")}</label>${owned.map((x) => `<label class="asset-check"><input type="checkbox" data-lb="${esc(x.ID)}"${picked.has(x.ID) ? " checked" : ""}> ${swatch(pinColour(all, x.ID))}#${esc(x.NUMBER)} ${esc(x.NAME)}${x.ASSET.TAG ? ` <span class="muted">tag ${esc(x.ASSET.TAG)}</span>` : ""}</label>`).join("")}</fieldset>
+							<p class="actions"><button class="btn primary" type="button" id="lb-print">Print</button> <a class="btn" href="#mdm/assets">Back to Assets</a></p><p class="note">In the print window, pick the actual size (100%, no "fit to page") and no margins or headers.</p></form>`)}</div></div>
+							<div class="lbl-pages" id="lb-pages"></div>`
+						: `<div class="grid">${block("<h2>Labels</h2>", `<p class="empty"><b>No devices the organization owns yet.</b>Labels are for its assets.</p>`)}</div></div>`);
+				if (!owned.length) return;
+				const base = `${location.origin}${location.pathname}`;
+				const label = (x) => {
+					const a = x.ASSET, code = a.TAG || `#${x.NUMBER}`;
+					return `<div class="lbl"><div class="lbl-qr">${window.hcpQR ? hcpQR.svg(`${base}#mdm/d/${x.ID}/asset`, `QR code for ${x.NAME}`) : ""}</div><div class="lbl-text"><b>#${esc(x.NUMBER)} ${esc(x.NAME)}</b>${a.TAG ? `<span>Tag ${esc(a.TAG)}</span>` : ""}${x.SERIAL ? `<span>SN ${esc(x.SERIAL)}</span>` : x.MODEL ? `<span>${esc(x.MODEL)}</span>` : ""}<div class="lbl-bar">${code128(code, "Barcode " + code)}</div><span class="lbl-code">${esc(code)}</span></div></div>`;
+				};
+				const draw = () => {
+					const per = LAYOUT[layout][1];
+					const skip = per > 1 ? Math.max(0, Math.min(per - 1, (+$("#lb-skip").value || 1) - 1)) : 0;
+					const cells = Array(skip).fill(`<div class="lbl blank"></div>`).concat(owned.filter((x) => picked.has(x.ID)).map(label));
+					const pages = [];
+					for (let i = 0; i < cells.length; i += per) pages.push(`<div class="lbl-page">${cells.slice(i, i + per).join("")}</div>`);
+					const box = $("#lb-pages");
+					box.dataset.layout = layout;
+					box.innerHTML = pages.join("") || `<p class="empty rp-noprint"><b>No device picked.</b>Tick the devices to print.</p>`;
+					$("#lb-print").disabled = !picked.size;
+				};
+				$("#lb-layout").onchange = (e) => { layout = e.target.value; try { localStorage.setItem("hcpLabelLayout", layout); } catch (err) { /* private mode */ } draw(); };
+				$("#lb-skip").oninput = draw;
+				$("#lb-all").onchange = (e) => {
+					document.querySelectorAll("[data-lb]").forEach((c) => { c.checked = e.target.checked; if (c.checked) picked.add(c.dataset.lb); else picked.delete(c.dataset.lb); });
+					draw();
+				};
+				document.querySelectorAll("[data-lb]").forEach((c) => c.onchange = () => {
+					if (c.checked) picked.add(c.dataset.lb); else picked.delete(c.dataset.lb);
+					$("#lb-all").checked = picked.size === owned.length;
+					draw();
+				});
+				$("#lb-print").onclick = () => window.print();
+				draw();
+				return;
+			}
+			if (tab === "assets") {
+				/* asset management: every device the organization owns, with what the business keeps about it */
+				const owned = all.filter((x) => x.ASSET).sort((p, q) => (p.NUMBER || 1e9) - (q.NUMBER || 1e9));
+				const personal = all.length - owned.length;
+				const by = {};
+				owned.forEach((x) => { by[x.ASSET.STATUS] = (by[x.ASSET.STATUS] || 0) + 1; });
+				const live = owned.filter((x) => !["retired", "disposed"].includes(x.ASSET.STATUS));
+				const spent = owned.reduce((t, x) => t + (x.ASSET.COST === "" ? 0 : Number(x.ASSET.COST)), 0);
+				const inUseValue = live.reduce((t, x) => t + (x.ASSET.COST === "" ? 0 : Number(x.ASSET.COST)), 0);
+				const soon = live.filter((x) => { const n = daysTo(x.ASSET.WARRANTY_UNTIL); return n !== null && n >= 0 && n <= 90; });
+				const ended = live.filter((x) => { const n = daysTo(x.ASSET.WARRANTY_UNTIL); return n !== null && n < 0; });
+				const blank = owned.filter((x) => !x.ASSET.UPDATED);
+				const S = d.DEVICES.ASSET_SETTINGS || { AUDIT_MONTHS: 12, AUDIT_WARN_DAYS: 30, ACCEPT_TERMS: "" };
+				const out = owned.filter((x) => x.ASSET.OUT_SINCE);
+				const late = out.filter((x) => x.ASSET.OVERDUE === "yes");
+				const waiting = out.filter((x) => x.ASSET.ACCEPT && x.ASSET.ACCEPT.STATE === "pending");
+				const declined = out.filter((x) => x.ASSET.ACCEPT && x.ASSET.ACCEPT.STATE === "declined");
+				const auditLate = owned.filter((x) => x.ASSET.AUDIT_STATE === "overdue");
+				const auditSoon = owned.filter((x) => x.ASSET.AUDIT_STATE === "soon");
+				const auditNever = owned.filter((x) => x.ASSET.AUDIT_STATE === "never");
+				const fixing = owned.filter((x) => x.ASSET.REPAIRS.some((r) => !r.FINISHED));
+				const worth = live.reduce((t, x) => t + (x.ASSET.VALUE === "" ? 0 : Number(x.ASSET.VALUE)), 0);
+				const linkList = (list, tab = "asset") => list.map((x) => `<a href="#mdm/d/${esc(x.ID)}/${tab}">#${x.NUMBER} ${esc(x.NAME)}</a>`).join(", ");
+				const row = (x) => {
+					const a = x.ASSET;
+					return `<tr data-find="${esc(["#" + x.NUMBER, x.USER, x.NAME, x.MODEL, x.SERIAL, x.IMEI, ASSET_STATUS[a.STATUS], a.TAG, a.ASSIGNED_TO, a.DEPARTMENT, a.LOCATION, a.VENDOR, a.ORDER_NO, a.NOTES].join(" ").toLowerCase())}" data-status="${esc(a.STATUS)}">
+						${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}/asset"><b>${esc(x.NAME)}</b></a><span class="sub">${esc([x.MODEL, a.TAG ? "tag " + a.TAG : ""].filter(Boolean).join(" · "))}</span></td>
+						<td>${assetStatus(a)}</td><td>${esc(a.ASSIGNED_TO)}${a.DEPARTMENT ? `<span class="sub">${esc(a.DEPARTMENT)}</span>` : ""}</td><td>${esc(a.LOCATION)}</td>
+						<td class="when">${esc(ymd(a.PURCHASED))}</td><td class="num">${money(a.COST)}</td><td class="num">${a.VALUE === "" ? "" : money(a.VALUE)}</td><td>${warrantyWords(a.WARRANTY_UNTIL)}</td><td>${auditWords(a)}</td></tr>`;
+				};
+				const facts = [
+					[owned.length, "owned by the organization"], [by.in_use || 0, "in use"], [by.in_stock || 0, "in stock"], [by.in_repair || 0, "in repair"],
+					[by.loaned || 0, "on loan"], [by.lost || 0, "lost"], [(by.retired || 0) + (by.disposed || 0), "retired or disposed of"], [out.length, "checked out"],
+				].filter(([n], i) => i === 0 || n);
+				const attention = [
+					soon.length ? `<li><b>${plural(soon.length, "warranty ends", "warranties end")} within 90 days:</b> ${soon.map((x) => `<a href="#mdm/d/${esc(x.ID)}/asset">#${x.NUMBER} ${esc(x.NAME)}</a>`).join(", ")}</li>` : "",
+					ended.length ? `<li><b>${plural(ended.length, "device in use is", "devices in use are")} out of warranty:</b> ${ended.map((x) => `<a href="#mdm/d/${esc(x.ID)}/asset">#${x.NUMBER} ${esc(x.NAME)}</a>`).join(", ")}</li>` : "",
+					late.length ? `<li><b>${plural(late.length, "device is", "devices are")} past the day due back:</b> ${linkList(late)}</li>` : "",
+					declined.length ? `<li><b>${plural(declined.length, "device was", "devices were")} declined by the person it was handed to:</b> ${linkList(declined)}</li>` : "",
+					waiting.length ? `<li><b>${plural(waiting.length, "acceptance is", "acceptances are")} still waiting:</b> ${linkList(waiting)}</li>` : "",
+					auditLate.length ? `<li><b>${plural(auditLate.length, "audit is", "audits are")} overdue:</b> ${linkList(auditLate)}</li>` : "",
+					auditSoon.length ? `<li><b>${plural(auditSoon.length, "audit is", "audits are")} due within ${plural(S.AUDIT_WARN_DAYS, "day", "days")}:</b> ${linkList(auditSoon)}</li>` : "",
+					auditNever.length ? `<li><b>${plural(auditNever.length, "device has", "devices have")} never been audited:</b> ${linkList(auditNever)}</li>` : "",
+					fixing.length ? `<li><b>${plural(fixing.length, "repair is", "repairs are")} still open:</b> ${linkList(fixing)}</li>` : "",
+					blank.length ? `<li><b>${plural(blank.length, "record has", "records have")} not been filled in:</b> ${blank.map((x) => `<a href="#mdm/d/${esc(x.ID)}/asset">#${x.NUMBER} ${esc(x.NAME)}</a>`).join(", ")}</li>` : "",
+				].join("");
+				main.innerHTML = nav + `<p class="lede">The devices the organization owns, as assets: who has each one, where it is kept, what it cost and when its warranty ends.${personal ? ` ${plural(personal, "personal device is", "personal devices are")} left out: they belong to their owners.` : ""}</p>`
+					+ (owned.length
+						? `<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${spent ? `<li><b>${money(spent)}</b> spent in all</li>` : ""}${inUseValue && inUseValue !== spent ? `<li><b>${money(inUseValue)}</b> still in service</li>` : ""}${worth ? `<li><b>${money(worth)}</b> worth now, after depreciation</li>` : ""}</ul>
+							${attention ? `<div class="grid">${block("<h2>Needs attention</h2>", `<div class="body"><ul class="plain-list">${attention}</ul></div>`)}</div>` : ""}
+							<div class="grid">${block(`<h2>Assets</h2><p>${plural(owned.length, "device", "devices")}</p>`, `<div class="vi-tools"><label class="sr" for="as-q">Find an asset</label><input class="vi-q" id="as-q" type="search" placeholder="Find by number, name, tag, person, place or vendor" autocomplete="off"><label class="sr" for="as-s">Status</label><select id="as-s" class="vi-q as-s"><option value="">Every status</option>${Object.entries(ASSET_STATUS).filter(([k]) => by[k]).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select><button class="btn" id="as-csv" type="button">Download as CSV</button><a class="btn" href="#mdm/labels">Print labels</a></div>
+								<div class="body flush"><div class="scroll"><table id="as-table"><thead><tr>${d.CAN.all ? "<th>Account</th>" : ""}<th>Device</th><th>Status</th><th>Assigned to</th><th>Location</th><th>Bought on</th><th class="num">Cost</th><th class="num">Worth now</th><th>Warranty</th><th>Next audit</th></tr></thead><tbody>${owned.map(row).join("")}</tbody></table></div></div><p class="empty" id="as-none" hidden><b>No asset matches.</b>Try fewer words or every status.</p>`)}</div>
+							${d.CAN.manage ? `<div class="grid">${block("<h2>Audits and acceptance</h2><p>for every asset</p>", `<form class="body asset-form" id="as-set"><div class="asset-grid"><label><span>Audit every (months)</span><input name="audit_months" type="number" min="1" max="120" value="${esc(S.AUDIT_MONTHS)}"></label><label><span>Warn this many days before</span><input name="audit_warn_days" type="number" min="0" max="365" value="${esc(S.AUDIT_WARN_DAYS)}"></label></div><label class="asset-notes"><span>What a person agrees to when accepting a device (empty: they only confirm they received it)</span><textarea name="accept_terms" rows="4" maxlength="4000">${esc(S.ACCEPT_TERMS)}</textarea></label><p class="actions"><button class="btn primary">Save</button></p></form>`)}</div>` : `<p class="note">Only administrators change asset records.</p>`}`
+						: `<div class="grid">${block("<h2>Assets</h2>", `<p class="empty"><b>No devices the organization owns yet.</b>A device enrolled as the organization's own, or handed out, becomes an asset.</p>`)}</div>`);
+				if (!owned.length) return;
+				const filter = () => {
+					const words = $("#as-q").value.toLowerCase().split(/\s+/).filter(Boolean), st = $("#as-s").value;
+					let shown = 0;
+					document.querySelectorAll("#as-table tbody tr").forEach((tr) => { tr.hidden = !(words.every((w) => tr.dataset.find.includes(w)) && (!st || tr.dataset.status === st)); if (!tr.hidden) shown++; });
+					$("#as-none").hidden = shown > 0;
+				};
+				$("#as-q").oninput = filter;
+				$("#as-s").onchange = filter;
+				const setForm = $("#as-set");
+				if (setForm) setForm.onsubmit = async (e) => {
+					e.preventDefault();
+					if (await act({ action: "mdm-asset-settings", fields: JSON.stringify(Object.fromEntries(new FormData(setForm))) })) route();
+				};
+				$("#as-csv").onclick = () => {
+					const q = (v) => { const t = String(v == null ? "" : v); return '"' + (/^[=+\-@]/.test(t) ? "'" + t : t).replace(/"/g, '""') + '"'; };
+					const lines = [["Number", "Account", "Name", "Maker", "Model", "Serial", "IMEI", "Whose", "Status", "Asset tag", "Assigned to", "Department", "Location", "Bought from", "Order number", "Bought on", "Cost (USD)", "Warranty ends", "Disposed of on", "How it was disposed of", "Notes",
+						"Checked out since", "Due back", "Depreciated over (months)", "Worth at the end (USD)", "Worth now (USD)", "Fully depreciated", "Last audit", "Next audit", "Open repairs", "Repairs cost (USD)"]]
+						.concat(owned.map((x) => { const a = x.ASSET; return [x.NUMBER, x.USER, x.NAME, x.MAKER, x.MODEL, x.SERIAL, x.IMEI, x.OWNERSHIP, ASSET_STATUS[a.STATUS], a.TAG, a.ASSIGNED_TO, a.DEPARTMENT, a.LOCATION, a.VENDOR, a.ORDER_NO, a.PURCHASED, a.COST === "" ? "" : Number(a.COST).toFixed(2), a.WARRANTY_UNTIL, a.DISPOSED_ON, a.DISPOSAL, a.NOTES,
+						a.OUT_SINCE ? new Date(a.OUT_SINCE * 1000).toLocaleDateString("en-CA") : "", a.DUE_BACK, a.DEP_MONTHS, a.DEP_FLOOR === "" ? "" : Number(a.DEP_FLOOR).toFixed(2), a.VALUE === "" ? "" : Number(a.VALUE).toFixed(2), a.DEP_END,
+						a.LAST_AUDIT ? new Date(a.LAST_AUDIT * 1000).toLocaleDateString("en-CA") : "", a.AUDIT_NEXT, a.REPAIRS.filter((r) => !r.FINISHED).length, a.REPAIRS.reduce((t, r) => t + (r.COST === "" ? 0 : Number(r.COST)), 0).toFixed(2)]; }));
+					const link = document.createElement("a");
+					link.href = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
+					link.download = "assets.csv";
+					link.click();
+					setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+				};
+				return;
+			}
+			if (tab === "report") {
+				const span = [7, 30, 90, 365].includes(+id) ? +id : 30;
+				main.innerHTML = nav + block("<h2>Report</h2>", wait());
+				const r = await get("mdmreport", String(span));
+				if (mine !== state.token) return;
+				const S = r.SCHEDULE;
+				const who = (x) => `<a href="#mdm/d/${esc(x.ID)}">${esc(x.NAME)}</a>${d.CAN.all ? `<span class="sub">${esc(x.USER)}</span>` : ""}`;
+				const n = (k) => (r.BY_STATE.find((s) => s.KEY === k) || {}).COUNT || 0;
+				const tile = (v, t, pillHtml) => `<div class="rp-tile"><b>${num(v)}</b><span>${t}</span>${pillHtml || ""}</div>`;
+				const devTable = (rows, cols, empty) => (rows.length
+					? `<div class="body flush"><div class="scroll"><table><thead><tr>${cols.map((c) => `<th${c[2] ? ' class="num"' : ""}>${c[0]}</th>`).join("")}</tr></thead><tbody>${rows.map((x) => `<tr>${cols.map((c) => `<td${c[2] ? ' class="num"' : ""}>${c[1](x)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`
+					: `<p class="empty">${empty}</p>`);
+				const groupTable = (groups, fix) => devTable(groups, [["What", (g) => esc(g.WHAT) + (fix && g.FIX ? `<span class="sub">To put it right: ${esc(g.FIX)}</span>` : "")], ["Devices", (g) => g.DEVICES.map((x) => `<a href="#mdm/d/${esc(x.ID)}">${esc(x.NAME)}</a>${d.CAN.all ? ` <span class="muted">(${esc(x.USER)})</span>` : ""}`).join(", ")], ["How many", (g) => num(g.DEVICES.length), 1]], "");
+				const evid = Object.entries(r.EVIDENCE).map(([k, v]) => [EVID[k] || k, v]);
+				const periods = [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "A year"]];
+				const every = { off: "not mailed", weekly: "mailed every week", monthly: "mailed every month" };
+				main.innerHTML = nav + `<div class="rp-printhead"><b>Device report</b> · ${esc(r.HOST)} · the last ${esc(r.DAYS)} days · made ${esc(stamp(r.MADE))}</div>
+					<div class="rp-tools rp-noprint"><nav class="mdm-tabs sub" aria-label="Period of the report">${periods.map(([k, t]) => `<a class="btn" href="#mdm/report/${k}"${k === span ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>
+						<span class="rp-gap"></span><button class="btn" type="button" id="rp-print">Print or save as PDF</button><button class="btn" type="button" id="rp-csv">Download the inventory as CSV</button></div>
+					<p class="lede">Over the last ${esc(r.DAYS)} days${d.CAN.all ? "" : ", your devices"}: <b>${plural(r.TOTAL, "device", "devices")}</b>, of which <b>${num(n("ok"))}</b> keep to the policy${n("grace") + n("failing") ? ` and <b>${num(n("grace") + n("failing"))}</b> do not` : ""}${n("unknown") ? `; <b>${num(n("unknown"))}</b> could not be checked in full` : ""}. ${num(r.MANAGED)} ${r.MANAGED === 1 ? "is" : "are"} under management, the rest report through the check script or their browser.${r.RETIRED ? ` ${plural(r.RETIRED, "retired device is", "retired devices are")} left out.` : ""}</p>
+					<div class="rp-tiles">${tile(r.TOTAL, "Devices")}${tile(n("ok"), "Keep to the policy", n("ok") ? pill("good", "ok", "Fine") : "")}${tile(n("grace") + n("failing"), "Do not keep to it", n("grace") + n("failing") ? pill("bad", "ban", "Act") : "")}${tile(n("unknown"), "Not checked in full")}${tile(r.MANAGED, "Under management")}${tile(r.BLOCKED, "Refused at the panel", r.BLOCKED ? pill("bad", "ban", "Refused") : "")}${n("lost") ? tile(n("lost"), "Lost", pill("warn", "warn", "Lost")) : ""}</div>
+					<div class="grid two">
+						${block("<h2>By kind</h2>", `<div class="body flush">${rank(r.BY_GROUP.map((g) => [g.LABEL, g.COUNT]), "--accent", "<b>No devices.</b>")}</div>`)}
+						${block("<h2>By whose</h2>", `<div class="body flush">${rank(r.BY_OWNERSHIP.map((g) => [g.LABEL, g.COUNT]), "--accent", "<b>No devices.</b>")}</div>`)}
+					</div>
+					<div class="grid">${block(`<h2>What fails</h2><p>${r.FAILS.length ? "and how to put it right" : ""}</p>`, r.FAILS.length ? groupTable(r.FAILS, true) : `<p class="empty"><b>Nothing fails.</b>Every device that could be checked keeps to the policy.</p>`)}</div>
+					<div class="grid">${block("<h2>What is not known</h2><p>a rule that can't be checked counts as not checked, never as fine</p>", r.UNKNOWN.length ? groupTable(r.UNKNOWN, false) : `<p class="empty"><b>Nothing missing.</b>Every rule could be checked on every device.</p>`)}</div>
+					<div class="grid two">
+						${block("<h2>How the facts are known</h2><p>across every device</p>", `<div class="body flush">${rank(evid, "--accent", "<b>Nothing reported yet.</b>")}</div>`)}
+						${block("<h2>What happened</h2><p>in the period</p>", `<div class="body flush">${rank(r.HAPPENED.map((h) => [h.LABEL, h.COUNT]), "--accent", "<b>Nothing happened.</b>")}</div>`)}
+					</div>
+					${r.ENROLLED.length ? `<div class="grid">${block("<h2>Came and went</h2><p>enrolled, lost, found, retired and deleted</p>", devTable(r.ENROLLED, [["When", (e) => `<span class="when">${esc(stamp(e.TS))}</span>`], ...(d.CAN.all ? [["Account", (e) => esc(e.USER)]] : []), ["Device", (e) => (e.DEVICE && all.some((x) => x.ID === e.DEVICE) ? `<a href="#mdm/d/${esc(e.DEVICE)}">${esc(e.NAME)}</a>` : esc(e.NAME))], ["What happened", (e) => esc(e.TEXT)]], ""))}</div>` : ""}
+					<div class="grid">${block(`<h2>Not seen for over ${esc(r.STALE_DAYS)} days</h2>`, devTable(r.STALE, [["Device", who], ["Last seen", (x) => `<span class="when">${esc(stamp(x.LAST_SEEN))}</span>`], ["Days", (x) => num(x.DAYS), 1]], "<b>None.</b>Every device was seen this week."))}</div>
+					<div class="grid two">
+						${block("<h2>Computers checked by hand only</h2><p>they report only when the check is run</p>", devTable(r.UNWATCHED, [["Computer", who]], "<b>None.</b>Every computer checks itself or is under management."))}
+						${block("<h2>Rooted or jailbroken</h2>", devTable(r.ROOTED, [["Device", who], ["Rooted", (x) => (x.ROOTED === "yes" ? "Yes" : "Maybe")], ["Allowed", (x) => (x.ALLOWED === "yes" ? "Yes, as an exception" : "By the policy, or not")]], "<b>None found.</b>"))}
+					</div>
+					${S && manage ? `<div class="grid rp-noprint">${block("<h2>By email</h2><p>to the main administrator</p>", `<div class="body"><form class="field" id="rp-sched"><label for="rp-every">The report is</label><select id="rp-every">${Object.entries(every).map(([k, t]) => `<option value="${k}"${k === S.EVERY ? " selected" : ""}>${t}</option>`).join("")}</select><button class="btn primary">Save</button><button class="btn" type="button" id="rp-send">Send one now</button></form>
+						<p class="note" style="margin-top:10px">${S.EVERY !== "off" && S.NEXT ? `The next one goes out about ${esc(stamp(S.NEXT))}. ` : ""}${S.TO.length ? `It goes to ${esc(S.TO[0])} with every account's devices${(S.TO_OWN || []).length ? `, and to ${esc(S.TO_OWN.join(", "))} with only their own devices` : ""}, at each account's contact address. An administrator with no devices gets none.` : "The main administrator has no contact address yet: set one on its Edit User page."} A weekly report covers 7 days, a monthly one 30.</p></div>`)}</div>` : ""}`;
+				$("#rp-print").onclick = () => window.print();
+				$("#rp-csv").onclick = () => inventoryCsv(all);
+				if ($("#rp-sched")) {
+					$("#rp-sched").onsubmit = async (e) => { e.preventDefault(); if (await act({ action: "mdm-report-schedule", value: $("#rp-every").value })) route(); };
+					$("#rp-send").onclick = async (e) => { e.target.disabled = true; await act({ action: "mdm-report-send" }); e.target.disabled = false; };
+				}
+				return;
+			}
+
+			/* ---- the map: every device that has a place ---- */
+			if (tab === "map") {
+				const live = all.filter((x) => x.STATE !== "retired");
+				const placed = live.filter((x) => x.WHERE).sort((a, b) => b.WHERE.AT - a.WHERE.AT), rest = live.filter((x) => !x.WHERE);
+				const whyNot = (x) => (x.OWNERSHIP === "byod" ? "A personal device: its place is never kept."
+					: x.PROVIDER === "app" && x.APP_OWNER === "yes" ? "Not asked yet: open it and press Find it."
+					: x.KIND === "computer" ? "Its browser has not shared a position with the panel."
+					: "Only a phone the Hestia app owns can be asked where it is; its browser has not shared a position either.");
+				/* the address is looked up again only once a device has moved more than 25 m */
+				const addrPos = new Map();
+				const addrOf = (x) => {
+					const w = x.WHERE, o = addrPos.get(x.ID);
+					if (o && Math.hypot((w.LAT - o.lat) * 111320, (w.LON - o.lon) * 111320 * Math.cos(w.LAT * Math.PI / 180)) <= 25) return addrSpot({ ...x, WHERE: { ...w, AT: o.at } });
+					addrPos.set(x.ID, { lat: w.LAT, lon: w.LON, at: w.AT });
+					return addrSpot(x);
+				};
+				const mapRow = (x) => `<tr>${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}"><b>${esc(x.NAME)}</b></a><span class="sub">${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc(x.MODEL) : ""}</span></td><td>${addrOf(x)}</td><td>${x.WHERE.FROM === "app" ? "Found by the Hestia app" : "Shared by its browser"}</td><td class="num">${x.WHERE.ACCURACY ? num(x.WHERE.ACCURACY) + " m" : ""}</td><td class="when">${esc(stamp(x.WHERE.AT))}</td><td class="mono">${esc(x.WHERE.LAT.toFixed(5) + ", " + x.WHERE.LON.toFixed(5))}</td></tr>`;
+				const pinsOf = (list) => list.map((x) => ({ lat: x.WHERE.LAT, lon: x.WHERE.LON, acc: x.WHERE.ACCURACY, name: (x.NUMBER > 0 ? "#" + x.NUMBER + " " : "") + x.NAME, href: "#mdm/d/" + x.ID, note: whereWords(x.WHERE), color: pinColour(all, x.ID) }));
+				main.innerHTML = nav + `<p class="lede">Where the devices were when they were last placed: <b>${plural(placed.length, "device", "devices")}</b> of ${num(live.length)}. A phone the Hestia app owns is placed when somebody presses Find it; any device is placed when its browser shares its position with the panel at sign-in. Personal devices are never placed.</p>`
+					+ (placed.length
+						? `<div class="grid">${block(`<h2>Where the devices are</h2><p>${placed.length === 1 ? "zoomed in on the one that has a place" : "zoomed in as far as shows them all"}</p>`, `<div class="smap tall" id="md-map"></div>
+							<div class="body flush"><div class="scroll"><table><thead><tr>${d.CAN.all ? "<th>Account</th>" : ""}<th>Device</th><th>Approximate address</th><th>How it was placed</th><th class="num">To within</th><th>When</th><th>Coordinates</th></tr></thead><tbody id="md-map-rows">${placed.map(mapRow).join("")}</tbody></table></div></div>
+							<p class="note pad">A pin is where a device was at the time shown, not where it is now. The map's pictures are OpenStreetMap's; this server fetched them and keeps them for 30 days, so your browser asked nothing of anyone else. OpenStreetMap sees which squares of the map this server asked for.</p>`)}</div>`
+						: `<div class="grid">${block("<h2>Where the devices are</h2>", `<p class="empty"><b>No device has a place yet.</b>Open a phone the Hestia app owns and press Find it, under Manage.</p>`)}</div>`)
+					+ (rest.length ? `<div class="grid">${block(`<h2>No place known</h2><p>${plural(rest.length, "device", "devices")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr>${d.CAN.all ? "<th>Account</th>" : ""}<th>Device</th><th>Why</th></tr></thead><tbody>${rest.map((x) => `<tr>${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}"><b>${esc(x.NAME)}</b></a><span class="sub">${esc(KIND[x.KIND] || x.KIND)}</span></td><td>${whyNot(x)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : "");
+				const devMap = placed.length ? streetMap($("#md-map"), pinsOf(placed)) : null;
+				/* when a device reports a new place, only its pin and its row change: the map keeps its
+				   zoom and place, the page its scroll. A device gaining or losing a place redraws the page. */
+				clearTimeout(following);
+				if (devMap) {
+					const token = state.token, seen = new Map(placed.map((x) => [x.ID, x.WHERE.AT]));
+					const paces = placed.map((x) => ((x.APP_EXTRA || {}).TRACK || {}).EVERY).filter((n) => n > 0);
+					const every = Math.max(15, paces.length ? Math.min(...paces) : 60) * 1000;
+					const look = async () => {
+						if (token !== state.token) return;
+						if (document.hidden || $(".sm-view.moving")) { following = setTimeout(look, 5000); return; }
+						try {
+							const d2 = await get("mdm");
+							if (token !== state.token) return;
+							const now = d2.DEVICES.USERS.flatMap((u) => u.DEVICES).filter((x) => x.STATE !== "retired" && x.WHERE).sort((p, q) => q.WHERE.AT - p.WHERE.AT);
+							if (now.length !== seen.size || now.some((x) => !seen.has(x.ID))) { route(); return; }
+							if (now.some((x) => seen.get(x.ID) !== x.WHERE.AT)) {
+								now.forEach((x) => seen.set(x.ID, x.WHERE.AT));
+								devMap.set(pinsOf(now), [], false);
+								$("#md-map-rows").innerHTML = now.map(mapRow).join("");
+								fillAddresses();
+							}
+						} catch (err) { /* tried again next time */ }
+						following = setTimeout(look, every);
+					};
+					following = setTimeout(look, every);
+				}
+				fillAddresses();
+				return;
+			}
+
+			/* ---- enroll ---- */
+			if (tab === "enrol") {
+				const kept = (o) => (o === "byod"
+					? ["Its kind, maker, model and system version", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "When it was last seen", "Phones and tablets: the IMEI, if its owner types it in", "Not kept: serial number, hardware details, network adapters, address, location, apps, files"]
+					: ["Its kind, maker, model, serial number and system version", "Its hardware: processor, memory, storage, screen, graphics, firmware and security chip, as far as they can be read", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "Computers: their network adapters. Phones and tablets: their IMEI", "When and from which address it was last seen", "Where it was: when its browser shares a position with the panel at sign-in, and for a phone the Hestia app owns when it is asked to find itself", "A phone the Hestia app owns: its list of apps", "Not kept: files"]);
+				main.innerHTML = nav + `<p class="lede">Enrolling takes a one-time code, good for 10 minutes. A phone or tablet opens the enroll page in its own browser; a computer runs a short check script.</p>
+					<div class="grid">${block("<h2>Make a code</h2>", `<div class="body"><form class="field" id="md-code">
+						<label for="md-kind">Device</label><select id="md-kind"><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="computer">Computer</option></select>
+						${manage ? `<label for="md-who">Account</label><select id="md-who">${d.ACCOUNTS.map((a) => `<option${a === d.ME ? " selected" : ""}>${esc(a)}</option>`).join("")}</select><label for="md-ownership">Whose it is</label><select id="md-ownership">${Object.keys(OWN).map((k) => `<option value="${k}"${k === (d.ADMIN ? "own" : "byod") ? " selected" : ""}>${OWN[k]}</option>`).join("")}</select>` : ""}
+${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option value="profile">Managed: a work profile (the device keeps its data)</option>${manage ? `<option value="full">Managed: the whole device (it must be new or reset)</option>` : ""}<option value="browser">From its browser (you type the details)</option></select>` : ""}
+						<button class="btn primary">Make a code</button></form>
+						${andro.ENTERPRISE ? `<p class="note" style="margin-top:10px">Managed is for Android phones and tablets: the device reports what it is and how it is protected by itself. An iPhone, an iPad or a computer enrolls the other way.</p>` : ""}
+						${manage ? "" : `<p class="note" style="margin-top:10px">The device is enrolled as your personal device. An administrator enrolls devices that belong to them.</p>`}
+						<div id="md-code-out" class="howto" aria-live="polite"></div></div>`)}</div>
+					<div class="grid three">${Object.keys(OWN).map((o) => block(`<h2>${OWN[o]}</h2><p>what is kept</p>`, `<div class="body"><ul class="plain-list">${kept(o).map((t) => `<li>${t}</li>`).join("")}</ul></div>`)).join("")}</div>`;
+				const winServer = `https://${location.host}/mdm/windows.php`;
+				const winLink = (c) => `ms-device-enrollment:?mode=mdm&username=${encodeURIComponent(c.USER + "@" + location.hostname)}&servername=${encodeURIComponent(winServer)}`;
+				$("#md-code").onsubmit = async (e) => {
+					e.preventDefault();
+					const kind = $("#md-kind").value;
+					const how = $("#md-how") && kind !== "computer" ? $("#md-how").value : "browser";
+					if (how !== "browser") {
+						const own = manage ? $("#md-ownership").value : "byod";
+						if (how === "full" && own === "byod") { say("A personal device gets a work profile: managing all of it would mean erasing it.", true); return; }
+						const t = await act({ action: "mdm-android-token", user: manage ? $("#md-who").value : d.ME, ownership: own, kind, mode: how });
+						if (!t || !t.ANDROID) return;
+						const a = t.ANDROID, code = window.hcpQR && a.QR ? hcpQR.svg(a.QR, "QR code to enroll the device") : "";
+						$("#md-code-out").innerHTML = `<h3 class="sub-h">Ready for ${esc(a.USER)}: ${how === "full" ? "manage the whole " + esc(kind) : "a work profile on the " + esc(kind)}</h3><p class="note">Good for ${esc(a.MINUTES)} minutes, for one ${esc(kind)}.</p>
+							<ol class="plain-list">${how === "full"
+								? `<li>Start with the ${esc(kind)} new or reset to factory settings. Everything on it is erased by a reset.</li><li>At its very first screen, tap the same spot six times. It opens a QR reader (it may ask for Wi-Fi first).</li><li>Scan the square below and follow the steps on the ${esc(kind)}.</li>`
+								: `<li>On the ${esc(kind)}, point the camera at the square below, or open this link: <span class="mono mdm-link">${esc(a.LINK)}</span></li><li>Follow the steps: Android sets up a work profile and installs Google's "Android Device Policy". What is already on the ${esc(kind)} stays.</li>`}
+							<li>The ${esc(kind)} shows up in the inventory within about ten minutes. "Fetch now" under Android management brings it sooner.</li></ol>
+							${code ? `<div class="mdm-qr${how === "full" ? " big" : ""}">${code}</div>` : `<p class="note">The code is too long to draw here.</p>`}
+							${a.LINK ? `<p class="actions" style="margin-top:8px"><button class="btn" type="button" id="md-copy">Copy the link</button></p>` : ""}`;
+						if ($("#md-copy")) $("#md-copy").onclick = async () => { try { await navigator.clipboard.writeText(a.LINK); say("Copied."); } catch (err) { say("Copy it by hand.", true); } };
+						return;
+					}
+					const r = await act({ action: "mdm-code", user: manage ? $("#md-who").value : d.ME, ownership: manage ? $("#md-ownership").value : "byod", kind });
+					if (!r || !r.CODE) return;
+					const c = r.CODE, link = `https://${location.host}/mdm/?code=${c.CODE}`;
+					const qr = kind !== "computer" && window.hcpQR ? hcpQR.svg(link, "QR code for the enroll link") : "";
+					$("#md-code-out").innerHTML = `<h3 class="sub-h">Code for ${esc(c.USER)}: <span class="mono mdm-code">${esc(c.CODE)}</span></h3><p class="note">Good for ${esc(c.MINUTES)} minutes, for one ${esc(kind)}.</p>
+						<ol class="plain-list">${kind === "computer"
+							? `<li>On the computer, open this page in its browser: <a class="mono" href="${esc(link)}">${esc(link)}</a></li><li>Copy the command it shows into PowerShell (Windows) or Terminal (Mac, Linux).</li><li>The script lists what it read and asks before sending.</li>`
+							: `${qr ? `<li>Point the ${esc(kind)}'s camera at the square below and open the link it shows.</li>` : ""}<li>${qr ? "Or, in its browser, open" : `On the ${esc(kind)}, open this page in its browser:`} <span class="mono mdm-link">${esc(link)}</span></li><li>Or open <span class="mono">${esc(location.host)}/mdm/</span> and type the code.</li><li>Answer the questions there, then sign in to the panel on the ${esc(kind)} and add a passkey: that proves it has a screen lock.</li><li>On Android, that page can also offer the Hestia app: it reads the screen lock, encryption, security update, USB debugging and signs of rooting, and checks in by itself every 12 hours.</li>`}</ol>
+						${qr ? `<div class="mdm-qr">${qr}</div><p class="note">The square holds only the link above. It stops working when the code does.</p>` : ""}
+						<p class="actions" style="margin-top:8px"><button class="btn" type="button" id="md-copy">Copy the link</button></p>
+						${kind === "computer" && win.ON === "yes" ? `<h3 class="sub-h">Or, for a Windows PC: put it under management</h3><p class="note">The PC then reports by itself through the management client Windows carries, and nothing has to be run on it again. It needs Windows 10 or 11; Home takes part but ignores most rules.</p>
+						<ol class="plain-list"><li>On the PC, open <b>Settings</b>, <b>Accounts</b>, <b>Access work or school</b>, and choose <b>Enroll only in device management</b>. Or open this on the PC: <a class="mono mdm-link" href="${esc(winLink(c))}">${esc(winLink(c))}</a></li><li>Email address: <span class="mono">${esc(c.USER)}@${esc(location.hostname)}</span>. If it asks for the server, type <span class="mono mdm-link">${esc(winServer)}</span></li><li>When it asks to sign in: any user name, and as the password the code <span class="mono">${esc(c.CODE)}</span>.</li><li>The PC shows up in the inventory within a minute or two.</li></ol>` : ""}`;
+					$("#md-copy").onclick = async () => { try { await navigator.clipboard.writeText(link); say("Copied."); } catch (err) { say("Copy it by hand: " + link, true); } };
+					if (apl.ON === "yes") {
+						// an iPhone, iPad or Mac under Apple's own management, with a profile made for this code
+						const prof = `https://${location.host}/mdm/apple.php?s=enroll&code=${encodeURIComponent(c.CODE)}`;
+						const aqr = kind !== "computer" && window.hcpQR ? hcpQR.svg(prof, "QR code for the Apple enrollment profile") : "";
+						$("#md-code-out").insertAdjacentHTML("beforeend", `<h3 class="sub-h">Or, for ${kind === "computer" ? "a Mac" : kind === "tablet" ? "an iPad" : "an iPhone"}: put it under Apple management</h3>
+							<p class="note">It then reports by itself, and can be locked or erased from here. The code works once, for whichever way is used first.</p>
+							<ol class="plain-list">${kind === "computer"
+								? `<li>On the Mac, open this link in Safari: <a class="mono mdm-link" href="${esc(prof)}">${esc(prof)}</a></li><li>Open <b>System Settings</b>, <b>Privacy &amp; Security</b>, <b>Profiles</b> (on older Macs, <b>General</b>, <b>Device Management</b>), double-click the downloaded profile and press <b>Install</b>.</li>`
+								: `<li>${aqr ? "Point the camera at the square below and open the link in Safari, or open" : "In Safari, open"} <span class="mono mdm-link">${esc(prof)}</span> and allow the download.</li><li>Open <b>Settings</b>: <b>Profile Downloaded</b> is at the top. Press <b>Install</b>, type the passcode, and press <b>Trust</b> for remote management.</li>`}
+							<li>It shows up in the inventory within a minute.</li></ol>
+							${aqr ? `<div class="mdm-qr">${aqr}</div>` : ""}`);
+					}
+					if (kind !== "computer" && c.APP_SUM && window.hcpQR) {
+						// a new phone set up wholly managed by the Hestia app (it becomes the device owner)
+						const prov = JSON.stringify({
+							"android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "app.hestiakit.devicecheck/.AdminReceiver",
+							"android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": `https://${location.host}/mdm/app.php`,
+							"android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM": c.APP_SUM,
+							"android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true,
+							"android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE": { server: `https://${location.host}`, code: c.CODE },
+						});
+						$("#md-code-out").insertAdjacentHTML("beforeend", `<h3 class="sub-h">Or: a new Android ${esc(kind)} wholly managed by the Hestia app</h3>
+							<p class="note">The app becomes the ${esc(kind)}'s device owner: it reads the IMEI and serial number, keeps the ${esc(kind)} to the policy (screen lock, USB debugging, apps from outside the Play Store), can't be removed, and the dashboard can lock, restart or erase the ${esc(kind)}. No Google account or Google management is needed.</p>
+							<ol class="plain-list"><li>Start with the ${esc(kind)} new or reset to factory settings. A reset erases everything on it.</li><li>At its very first screen, tap the same spot six times. It opens a QR reader (it may ask for Wi-Fi first).</li><li>Scan the square below. The ${esc(kind)} fetches the Hestia app from this server, sets itself up and enrolls with code ${esc(c.CODE)}.</li><li>Open the Hestia app afterwards to turn on remote access, if you want it.</li></ol>
+							<div class="mdm-qr big">${hcpQR.svg(prov, "QR code to set up the device managed by the Hestia app")}</div>
+							<p class="note">A ${esc(kind)} already in use: see "Device owner" on its page once it is enrolled with the app.</p>`);
+					}
+				};
+				return;
+			}
+
+			/* ---- Windows management ---- */
+			if (tab === "windows" && manage) {
+				const isOn = win.ON === "yes";
+				main.innerHTML = nav + `<p class="lede">With this, a Windows PC reports what it is and how it is protected by itself, through the management client Windows 10 and 11 carry. Nothing is installed on the PC and nothing is needed from Microsoft.</p>
+					<div class="grid">${block(`<h2>${isOn ? "Windows PCs can enroll" : "Windows management is off"}</h2><p>${isOn ? `since ${seen(win.SINCE)}` : "one switch"}</p>`, `<div class="body">
+						<dl class="facts"><div><dt>PCs under management</dt><dd>${esc(win.DEVICES || 0)}</dd></div><div><dt>Last call from a PC</dt><dd>${win.LAST_SEEN ? seen(win.LAST_SEEN) : "Not yet"}</dd></div><div><dt>Orders waiting for a PC</dt><dd>${esc(win.WAITING || 0)}</dd></div></dl>
+						<div class="field" style="margin-top:12px"><label class="sr" for="md-pass">Your password</label><input id="md-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn${isOn ? "" : " primary"}" type="button" id="md-win">${isOn ? "Turn it off" : "Turn it on"}</button></div>
+						<p class="note" style="margin-top:10px">${isOn ? "Off: no PC can enroll and none is answered. PCs keep their enrollment until taken out of management." : "Turning it on makes this server's own certificate authority for the PCs, once. Then enroll a PC under <a href=\"#mdm/enrol\">Enroll a device</a>, Computer."}</p></div>`)}</div>
+					${isOn ? `<div class="grid">${block(`<h2>Hold PCs to the policy</h2><p>${{ off: "off", one: "one PC first", all: "every managed PC" }[win.RULES || "off"]}</p>`, `<div class="body">
+						<p>The device <a href="#mdm/policy/windows">policy for Windows</a> can be sent to the PCs as Windows settings, so that a PC is set right and not only judged. Try it on one PC before all of them.</p>
+						<ul class="plain-list">
+						<li><b>Computers: firewall on</b> turns the Windows firewall on for work, private and public networks.</li>
+						<li><b>Computers: antivirus running</b> turns Defender's real-time protection on. A PC with tamper protection or another antivirus may not take it.</li>
+						<li><b>Storage must be encrypted</b> makes Windows ask whoever uses the PC to turn BitLocker on. It does not encrypt behind their back.</li>
+						<li><b>Lock after idle minutes</b> makes the PC lock itself after that long.</li>
+						<li><b>The rest</b> of the rules marked “also set” or “set, not checked” on the policy's Windows tab: updates that install by themselves and a deadline for them, Defender's cloud protection and blocking of unwanted apps, SmartScreen, and the guest account off.</li></ul>
+						<form class="field" id="md-rules" style="margin-top:12px"><label for="md-rules-to">Send the rules to</label><select id="md-rules-to"><option value="off"${(win.RULES || "off") === "off" ? " selected" : ""}>No PC</option>${(win.PCS || []).map((p) => `<option value="${esc(p.ID)}"${win.RULES === "one" && win.RULES_DEVICE === p.ID ? " selected" : ""}>Only ${esc(p.NAME)} (${esc(p.USER)})</option>`).join("")}<option value="all"${win.RULES === "all" ? " selected" : ""}>Every managed PC</option></select><label class="sr" for="md-rules-pass">Your password</label><input id="md-rules-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn">Save</button></form>
+						<p class="note" style="margin-top:10px">A PC gets the rules at its next call, and each PC's page shows what it answered. Back to “No PC” takes the settings back at the next call, except the firewall, which Windows leaves on.</p></div>`)}</div>` : ""}
+					<div class="grid">${block("<h2>What it does and does not do</h2>", `<div class="body"><ul class="plain-list">
+						<li><b>Reads by itself:</b> maker, model, serial number, Windows edition and version, whether the disk is encrypted (BitLocker), whether antivirus and the firewall are on, Secure Boot, the security chip, memory and storage size.</li>
+						<li><b>When:</b> the PC calls in every ${esc(Math.round((win.POLL_MINUTES || 480) / 60))} hours and when someone signs in on it. Sync on the PC (Settings, Accounts, Access work or school) calls in at once.</li>
+						<li><b>From here:</b> restart it, erase it, or take it out of management. Each happens at the PC's next call. There is no lock from afar for a PC.</li>
+						<li><b>Rules:</b> off unless switched on above. Without them the PCs are only asked to report, and whether a PC keeps to your policy is judged here.</li>
+						<li><b>The owner stays in charge:</b> anyone with administrator rights on the PC can take it out of management under Settings, Accounts, Access work or school. That shows here.</li>
+						<li><b>A PC already added with the computer check</b> keeps its record: the two are joined by its name or network adapter.</li>
+						<li><b>Windows Home</b> enrolls and reports, but ignores most rules. Rules need Pro, Enterprise or Education.</li></ul></div>`)}</div>`;
+				if ($("#md-rules")) $("#md-rules").onsubmit = async (e) => {
+					e.preventDefault();
+					if (await act({ action: "mdm-windows-rules", to: $("#md-rules-to").value, password: $("#md-rules-pass").value })) route();
+				};
+				$("#md-win").onclick = async () => {
+					const r = await act({ action: isOn ? "mdm-windows-off" : "mdm-windows-on", password: $("#md-pass").value });
+					if (r) route();
+				};
+				return;
+			}
+
+			/* ---- Apple management ---- */
+			if (tab === "apple" && manage) {
+				const step = (done, title, body) => `<li class="mdm-step"><b>${done ? pill("good", "ok", "Done") : pill("off", "off", "To do")} ${title}</b><div>${body}</div></li>`;
+				const at = apl.STEP || "request", order = ["request", "send", "decrypt", "apple", "off", "done"];
+				const past = (s) => order.indexOf(at) > order.indexOf(s);
+				const pass = (id) => `<label class="sr" for="${id}">Your password</label><input id="${id}" type="password" placeholder="Your password" autocomplete="current-password">`;
+				const until = apl.CERT_UNTIL ? new Date(apl.CERT_UNTIL * 1000).toLocaleDateString() : "";
+				const renewing = !!apl.TOPIC && at !== "done" && at !== "off";
+				const steps = `<ol class="plain-list mdm-steps">
+					${step(past("request"), "Make the request on this server", past("request")
+						? `For <span class="mono">${esc(apl.EMAIL)}</span>, made ${seen(apl.MADE)}.`
+						: `<p>This server makes the key for the push certificate and keeps it. The email address is where the signed request is sent; it does not have to be the Apple ID.</p>
+						<form class="field" id="ap-req"><label class="sr" for="ap-email">Email address</label><input id="ap-email" type="email" placeholder="Email address" required value="${esc(apl.EMAIL || "")}">
+						<label class="sr" for="ap-country">Country</label><input id="ap-country" size="3" maxlength="2" value="US" aria-label="Two-letter country code">${pass("ap-pass1")}<button class="btn primary">Make the request</button></form>`)}
+					${step(past("send"), "Have it signed by mdmcert.download", past("send")
+						? `Sent ${seen(apl.SENT)}.`
+						: at === "send" ? `<p>Apple only takes a request signed by a company it knows. mdmcert.download is a free service, run by the people behind MicroMDM, that signs it for servers like this one. Pressing the button sends them the request and the email address above. Nothing else leaves this server, and the key stays here.</p>
+						<div class="field">${pass("ap-pass2")}<button class="btn primary" type="button" id="ap-send">Send it to mdmcert.download</button></div>
+						<p class="note">The first time, mdmcert.download may email a link to confirm the address first. Open it, then press the button again.</p>` : "After the request is made.")}
+					${step(past("decrypt"), "Open the file they email", past("decrypt")
+						? "Opened."
+						: at === "decrypt" ? `<p>The email has a file named like <span class="mono">mdm_signed_request…plist.b64.p7</span>. It is locked so that only this server can open it. Save it, then choose it here.</p>
+						<form class="field" id="ap-dec"><label class="sr" for="ap-p7">The emailed file</label><input id="ap-p7" type="file" required>${pass("ap-pass3")}<button class="btn primary">Open it</button></form>
+						<p class="note">No email after an hour? Check the spam folder, or <button class="btn link" type="button" id="ap-resend">send the request again</button>.</p>` : "After it is signed.")}
+					${step(past("apple"), "Upload it at Apple and download the certificate", past("apple")
+						? "Done."
+						: at === "apple" ? `<ol class="plain-list"><li><button class="btn" type="button" id="ap-file">Download the request</button></li>
+						<li>Open <a href="https://identity.apple.com/pushcert/" target="_blank" rel="noopener noreferrer">identity.apple.com/pushcert</a> and sign in with an Apple ID. Use one the organization keeps, not a personal one: the certificate can only be renewed with the same Apple ID.</li>
+						<li>${renewing ? "Press <b>Renew</b> next to the certificate you have" : "Press <b>Create a Certificate</b>"}, accept the terms, and upload the request.</li>
+						<li>Download the certificate Apple makes (a <span class="mono">.pem</span> file) and choose it in the next step.</li></ol>` : "After the file is opened.")}
+					${step(past("off"), "Put the certificate on this server", past("off")
+						? `${esc(apl.TOPIC)}, valid until ${esc(until)}.`
+						: at === "apple" ? `<form class="field" id="ap-cert"><label class="sr" for="ap-pem">The certificate from Apple</label><input id="ap-pem" type="file" accept=".pem,.cer,.crt" required>${pass("ap-pass4")}<button class="btn primary">Put it in</button></form>
+						${renewing ? `<p class="note">It has to be the renewal of the certificate in use now. A new one would mean enrolling every device again.</p>` : ""}` : "After Apple gives it.")}
+					</ol>`;
+				const isOn = apl.ON === "yes", warn = apl.TOPIC && apl.DAYS_LEFT <= 30;
+				main.innerHTML = nav + `<p class="lede">With this, an iPhone, iPad or Mac reports what it is and how it is protected by itself, through the management client Apple puts in them, and can be locked or erased from here. It needs a push certificate from Apple, which is free with any Apple ID.</p>
+					${apl.TOPIC ? `<div class="grid">${block(`<h2>${isOn ? "iPhones, iPads and Macs can enroll" : "Apple management is off"}</h2><p>${isOn ? "push certificate in place" : "one switch"}</p>`, `<div class="body">
+						<dl class="facts"><div><dt>Devices under management</dt><dd>${esc(apl.DEVICES || 0)}</dd></div><div><dt>Last call from a device</dt><dd>${apl.LAST_SEEN ? seen(apl.LAST_SEEN) : "Not yet"}</dd></div>
+						<div><dt>Orders waiting</dt><dd>${esc(apl.WAITING || 0)}</dd></div><div><dt>Push certificate</dt><dd>${warn ? pill("warn", "warn", apl.DAYS_LEFT < 0 ? "Ran out" : `${apl.DAYS_LEFT} days left`) : ""} valid until ${esc(until)}</dd></div></dl>
+						${apl.LAST_PUSH_ERROR ? `<p class="note"><b>Last time Apple's push service said no:</b> ${esc(apl.LAST_PUSH_ERROR)} (${seen(apl.LAST_PUSH_ERROR_AT)})</p>` : ""}
+						<div class="field" style="margin-top:12px">${pass("ap-pass5")}<button class="btn${isOn ? "" : " primary"}" type="button" id="ap-on">${isOn ? "Turn it off" : "Turn it on"}</button>${isOn ? `<button class="btn" type="button" id="ap-sync">Ask every device to report now</button>` : ""}</div>
+						<p class="note" style="margin-top:10px">${isOn ? "Off: no device can enroll and none is woken. Enrolled devices keep their profile." : "Then enroll a device under <a href=\"#mdm/enrol\">Enroll a device</a>."}</p></div>`)}</div>` : ""}
+					${isOn ? `<div class="grid">${block(`<h2>Ask for a passcode</h2><p>${apl.RULES === "all" ? "on" : "off"}</p>`, `<div class="body">
+						<p>When the device <a href="#mdm/policy/apple">policy</a> asks for a screen lock, the organization's own and handed-out iPhones, iPads and Macs can be given a rule that makes them ask for a passcode and lock themselves when idle (the policy's idle minutes; iPhones and iPads at most 5). Personal devices are never given it.</p>
+						<form class="field" id="ap-rules"><label for="ap-rules-to">Passcode rule</label><select id="ap-rules-to"><option value="off"${apl.RULES !== "all" ? " selected" : ""}>Off</option><option value="all"${apl.RULES === "all" ? " selected" : ""}>On</option></select>${pass("ap-pass6")}<button class="btn">Save</button></form></div>`)}</div>` : ""}
+					<div class="grid">${block(`<h2>${apl.TOPIC && !renewing ? "Renewing the push certificate" : "Getting the push certificate"}</h2><p>${apl.TOPIC && !renewing ? "once a year" : "five steps, two of them by email and at Apple"}</p>`, `<div class="body">
+						${apl.TOPIC && !renewing
+							? `<p>Apple's push certificate lasts a year. A month before it runs out, the alerts say so. Renew it with the same Apple ID, and the devices stay enrolled.</p>
+							<form class="field" id="ap-renew">${pass("ap-pass7")}<button class="btn">Start the renewal</button></form>
+							<p class="note">This makes a new request with the same key. Then follow the same steps as the first time, and press Renew at Apple.</p>`
+							: steps}</div>`)}</div>
+					<div class="grid">${block("<h2>What it does and does not do</h2>", `<div class="body"><ul class="plain-list">
+						<li><b>Reads by itself:</b> model, serial number, IMEI, system version, storage, whether there is a passcode and data protection, and on a Mac FileVault, the firewall, Secure Boot and System Integrity Protection. Every ${esc(apl.REFRESH_HOURS || 8)} hours, and the list of apps once a day.</li>
+						<li><b>From here:</b> lock it, restart it, erase it, or take it out of management, within seconds when it is online. A Mac locked or erased from here asks for a six-digit code, which the device's Activity shows.</li>
+						<li><b>Personal devices:</b> no serial number, IMEI or apps are kept, and no rules are sent. Apple also keeps a personal device's own data out of reach of management.</li>
+						<li><b>The owner stays in charge:</b> the profile can be removed on the device (Settings, General, VPN &amp; Device Management on an iPhone or iPad; System Settings, Privacy &amp; Security, Profiles on a Mac). That shows here.</li>
+						<li><b>Not here:</b> Apple Business Manager and supervision, so no activation lock bypass, no silent app installs, and no lost mode. Jailbreaks are not reported by Apple; the browser signs stay as they are.</li></ul></div>`)}</div>`;
+				const text = async (input) => { const f = input.files[0]; return f ? f.text() : ""; };
+				if ($("#ap-req")) $("#ap-req").onsubmit = async (e) => {
+					e.preventDefault();
+					if (await act({ action: "mdm-apple-request", email: $("#ap-email").value, country: $("#ap-country").value, password: $("#ap-pass1").value })) route();
+				};
+				if ($("#ap-renew")) $("#ap-renew").onsubmit = async (e) => {
+					e.preventDefault();
+					if (await act({ action: "mdm-apple-request", email: apl.EMAIL || "", country: "US", renew: "yes", password: $("#ap-pass7").value })) route();
+				};
+				if ($("#ap-send")) $("#ap-send").onclick = async () => { if (await act({ action: "mdm-apple-send", password: $("#ap-pass2").value })) route(); };
+				if ($("#ap-resend")) $("#ap-resend").onclick = async () => { if (await act({ action: "mdm-apple-send", password: $("#ap-pass3").value })) route(); };
+				if ($("#ap-dec")) $("#ap-dec").onsubmit = async (e) => {
+					e.preventDefault();
+					if (await act({ action: "mdm-apple-decrypt", file: await text($("#ap-p7")), password: $("#ap-pass3").value })) route();
+				};
+				if ($("#ap-file")) $("#ap-file").onclick = async () => {
+					const r = await act({ action: "mdm-apple-file" });
+					if (!r || !r.FILE) return;
+					const bin = Uint8Array.from(atob(r.FILE), (c) => c.charCodeAt(0));
+					const a = document.createElement("a");
+					a.href = URL.createObjectURL(new Blob([bin], { type: "application/octet-stream" }));
+					a.download = "PushCertificateRequest.plist";
+					document.body.append(a);
+					a.click();
+					a.remove();
+					say("Downloaded. Upload it at Apple.");
+				};
+				if ($("#ap-cert")) $("#ap-cert").onsubmit = async (e) => {
+					e.preventDefault();
+					const f = $("#ap-pem").files[0];
+					if (!f) return;
+					const raw = new Uint8Array(await f.arrayBuffer());
+					const pem = new TextDecoder().decode(raw).includes("BEGIN CERTIFICATE");
+					const file = pem ? new TextDecoder().decode(raw) : btoa(String.fromCharCode(...raw));
+					if (await act({ action: "mdm-apple-cert", file, password: $("#ap-pass4").value })) route();
+				};
+				if ($("#ap-on")) $("#ap-on").onclick = async () => { if (await act({ action: isOn ? "mdm-apple-off" : "mdm-apple-on", password: $("#ap-pass5").value })) route(); };
+				if ($("#ap-sync")) $("#ap-sync").onclick = async () => { if (await act({ action: "mdm-apple-sync" })) route(); };
+				if ($("#ap-rules")) $("#ap-rules").onsubmit = async (e) => {
+					e.preventDefault();
+					if (await act({ action: "mdm-apple-rules", to: $("#ap-rules-to").value, password: $("#ap-pass6").value })) route();
+				};
+				return;
+			}
+
+			/* ---- Android management ---- */
+			if (tab === "android" && manage) {
+				const step = (done, title, body) => `<li class="mdm-step"><b>${done ? pill("good", "ok", "Done") : pill("off", "off", "To do")} ${title}</b><div>${body}</div></li>`;
+				const keyOk = andro.KEY === "yes", ent = !!andro.ENTERPRISE;
+				main.innerHTML = nav + `<p class="lede">With this, an Android phone or tablet reports what it is and how it is protected by itself, through Google's Android Management service and its agent on the device. Nothing has to be typed in, and a managed device can be locked or erased from here.</p>
+					<div class="grid">${block(`<h2>Setting it up</h2><p>${ent ? "done" : "three steps, the first two at Google"}</p>`, `<div class="body"><ol class="plain-list mdm-steps">
+						${step(keyOk, "A Google Cloud project and its key file", keyOk
+							? `Project <span class="mono">${esc(andro.PROJECT)}</span>, service account <span class="mono">${esc(andro.ACCOUNT)}</span>.`
+							: `${andro.KEY_ERROR ? `<p class="note"><b>${esc(andro.KEY_ERROR)}</b></p>` : ""}In the Google Cloud console: make a project, turn on the <b>Android Management API</b>, make a <b>service account</b>, give it the role <b>Android Management User</b>, and make a JSON key for it. Put that file on this server as <span class="mono">${esc(andro.KEY_FILE || "/usr/local/hestia/conf/mdm-android.json")}</span>, owned by root, with <span class="mono">chmod 600</span>. Google may ask you to request a device quota for the project before devices can enroll.`)}
+						${step(ent, "Sign up with a Google account", ent
+							? `Enterprise <span class="mono">${esc(andro.ENTERPRISE)}</span>.`
+							: keyOk ? `Google asks you to sign in and name your organisation, then sends you back here. Use a Google account that is not tied to another device management service.<div class="field" style="margin-top:10px"><label class="sr" for="md-pass">Your password</label><input id="md-pass" type="password" placeholder="Your password here" autocomplete="current-password"><button class="btn primary" type="button" id="md-signup">Open the sign-up page</button></div>${andro.SIGNUP ? `<p class="note" style="margin-top:8px">A sign-up was started and not finished. Starting again is fine.</p>` : ""}<div id="md-signup-out" aria-live="polite"></div>` : "After the key file is in place.")}
+						${step(ent && andro.MANAGED > 0, "Enroll a device", ent ? `<a href="#mdm/enrol">Enroll a device</a> and pick one of the managed ways.` : "After the sign-up.")}
+						</ol></div>`)}</div>
+					${ent ? `<div class="grid">${block("<h2>Now</h2>", `<div class="body"><dl class="facts"><div><dt>Devices under management</dt><dd>${esc(andro.MANAGED)}</dd></div><div><dt>Tokens waiting to be used</dt><dd>${esc(andro.WAITING)}</dd></div><div><dt>Last fetched</dt><dd>${andro.LAST_SYNC ? seen(andro.LAST_SYNC) : "Not yet"}</dd></div>${andro.LAST_ERROR ? `<div><dt>Last error from Google</dt><dd>${esc(andro.LAST_ERROR)}${andro.LAST_ERROR_AT ? `<span class="sub">${seen(andro.LAST_ERROR_AT)}</span>` : ""}</dd></div>` : ""}</dl>
+						<p class="actions" style="margin-top:12px"><button class="btn" type="button" id="md-sync">Fetch now</button><span class="note">What the devices reported is fetched every ten minutes.</span></p></div>`)}</div>` : ""}
+					<div class="grid">${block("<h2>What it does and does not do</h2>", `<div class="body"><ul class="plain-list">
+						<li><b>Reads by itself:</b> maker, model, Android version and security update, whether the screen lock is set, whether storage is encrypted, Google's own verdict on whether the system was tampered with (rooted), memory and storage size.</li>
+						<li><b>The whole device managed:</b> also its serial number, IMEI and screen. This needs the device new or reset.</li>
+						<li><b>A work profile only:</b> Android keeps the serial number and IMEI to itself on a device its owner keeps using. Type the IMEI on the device's page if you want it.</li>
+						<li><b>Sets no restrictions:</b> the devices are only asked to report. Whether a device keeps to your policy is still judged here.</li>
+						<li><b>Personal devices:</b> not asked for network details or screens, and only the work profile can be locked or removed.</li>
+						<li><b>Android only.</b> iPhones and iPads need Apple's own management service, which is not set up.</li></ul></div>`)}</div>`;
+				const up = $("#md-signup");
+				if (up) up.onclick = async () => {
+					const r = await act({ action: "mdm-android-signup", password: $("#md-pass").value });
+					if (r && r.ANDROID && r.ANDROID.URL) $("#md-signup-out").innerHTML = `<p style="margin-top:10px"><a class="btn primary" href="${esc(r.ANDROID.URL)}" rel="noopener">Continue at Google</a></p><p class="note">It opens Google's sign-up page. When you finish, Google brings you back to this dashboard.</p>`;
+				};
+				const sy = $("#md-sync");
+				if (sy) sy.onclick = async () => { sy.disabled = true; const r = await act({ action: "mdm-android-sync" }); if (r) route(); else sy.disabled = false; };
+				return;
+			}
+
+			/* ---- policy ---- */
+			if (tab === "policy") {
+				const GROUPS = { apple: "iPhone and iPad", mac: "Mac", android: "Android", windows: "Windows", other: "Linux and other" };
+				const GOF = { ios: "apple", ipados: "apple", macos: "mac", android: "android", windows: "windows" };
+				// the fifth kind only shows once a device of it is enrolled
+				const kinds = Object.keys(GROUPS).filter((k) => k !== "other" || all.some((x) => !GOF[x.PLATFORM]));
+				const g = kinds.includes(id) ? id : kinds[0];
+				const SET = ` <span class="evid">also set</span>`, ONLY = ` <span class="evid">set, not checked</span>`;
+				const PASSKEY = ["PASSKEY", "A passkey must be used on it"];
+				const ROOT = (word) => ["ALLOW_ROOTED", `Allow ${word} devices`, "", `Off: one known to be ${word} fails. On: it is let through, with a “Rooted” mark in the inventory.`];
+				const IDLE = (tag) => ["IDLE_LOCK_MINUTES", "Lock after idle minutes (0: no rule)", 240, tag];
+				const PARTS = {
+					apple: { lede: "iPhones and iPads. Until Apple management is set up, these are judged from what the device's browser and its passkeys show.", parts: [
+						{ sw: [["SCREEN_LOCK", "Must have a passcode"], ["ENCRYPTION", "Storage must be encrypted", "", "An iPhone or iPad with a passcode encrypts itself."], PASSKEY, ROOT("jailbroken")] }] },
+					mac: { lede: "Macs. These are read by the computer check on the Mac.", parts: [
+						{ sw: [["SCREEN_LOCK", "Must ask for a password to sign in"], ["ENCRYPTION", "Disk must be encrypted (FileVault)"], ["FIREWALL", "Firewall on"], ["ANTIVIRUS", "Antivirus running"], PASSKEY], nums: [IDLE("")] }] },
+					android: { lede: "Android phones and tablets. The rules marked “needs management” are only known for a device under Android management, which is also held to them by Google. A screen lock, encryption and the oldest system are judged here and never handed to Google to enforce, because Google would lock out and in the end erase a phone over them.", parts: [
+						{ sw: [["SCREEN_LOCK", "Must have a screen lock"], ["ENCRYPTION", "Storage must be encrypted"], PASSKEY, ROOT("rooted")] },
+						{ h: "Apps and debugging (needs management)", sw: [["PLAY_PROTECT", "Play Protect on"], ["NO_USB_DEBUG", "USB debugging off"], ["NO_UNKNOWN_SOURCES", "No apps from outside the store"]],
+							nums: [["MIN_PATCH_DAYS", "Security update no older than, in days (0: no rule)", 3650, ""]] },
+						{ h: "Apps", owner: 1, sw: [["NO_INSTALL_APPS", "Installing apps blocked"], ["NO_UNINSTALL_APPS", "Removing apps blocked"]],
+							texts: [["BLOCKED_APPS", "Blocked apps (hidden on the phone)", "Package names, such as com.zhiliaoapp.musically, separated by spaces. The app's page on the Play Store shows it after id= in the address."]] },
+						{ h: "Hardware and network", owner: 1, sw: [["NO_CAMERA", "Camera off"], ["NO_MIC", "Microphone off"], ["NO_BLUETOOTH", "Bluetooth off"], ["NO_USB_FILES", "No file transfer over USB"], ["NO_SD_CARD", "No memory cards or USB storage"], ["NO_WIFI_CHANGE", "Wi-Fi settings locked"], ["NO_TETHERING", "No hotspot or tethering"], ["NO_VPN_CHANGE", "VPN settings locked"], ["NO_AIRPLANE", "Airplane mode blocked"]] },
+						{ h: "Accounts, settings and updates", owner: 1, sw: [["NO_ACCOUNT_CHANGE", "Accounts can't be added or removed"], ["NO_DATE_CHANGE", "Date and time locked"], ["NO_SAFE_BOOT", "Safe mode blocked"], ["NO_FACTORY_RESET", "Reset from Settings blocked", "", "An erase from this dashboard still works."]],
+							nums: [["IDLE_LOCK_MINUTES", "Lock after idle minutes (0: no rule)", 240, ""], ["WIPE_AFTER_FAILS", "Erase after this many wrong PINs (0: never)", 50, ""]],
+							sels: [["UPDATE_MODE", "System updates", [["", "As the phone's user chooses"], ["auto", "Installed as soon as they come"], ["night", "Installed at night (2 to 5)"], ["postpone", "Held back for 30 days"]]]] },
+						{ h: "Screen and kiosk", owner: 1, sw: [["NO_SCREENSHOTS", "Screenshots and screen recording blocked", "", "Allowed again while a remote control session is open, since that is a screen recording itself."], ["NO_LOCK_CAMERA", "No camera on the lock screen"], ["NO_LOCK_NOTIFICATIONS", "No notifications on the lock screen"]],
+							texts: [["KIOSK_APPS", "Kiosk mode: keep the phone to these apps", "Package names separated by spaces; the first is opened. Empty: no kiosk mode. The phone's user can't leave these apps."]] },
+						{ h: "Monitoring", owner: 1, sw: [["SECURITY_LOG", "Security log", "", "Unlocks and wrong PINs, USB debugging, memory cards, certificates, restarts, and which apps were started. Kept 30 days."], ["NETWORK_LOG", "Network log", "", "Every website and server each app reached, counted per day. Kept 30 days. Very revealing: only for phones used for work."]] }] },
+					windows: { lede: `Windows PCs. Rules are checked here from what the PC reports. One marked “also set” is sent as a Windows setting too, to PCs under <a href="#mdm/windows">Windows management</a> once rules are switched on there. One marked “set, not checked” is only sent: a PC is not failed over it.`, parts: [
+						{ sw: [["SCREEN_LOCK", "Must ask for a password or PIN to sign in"], ["ENCRYPTION", "Disk must be encrypted (BitLocker)", SET, "On a managed PC, Windows asks whoever uses it to turn BitLocker on."], ["FIREWALL", "Firewall on", SET], ["ANTIVIRUS", "Antivirus running", SET], PASSKEY] },
+						{ h: "The PC itself", sw: [["SECURE_BOOT", "Secure Boot on"], ["TPM", "Has a TPM 2.0 security chip"]] },
+						{ h: "Protection against bad software", sw: [["AV_CURRENT", "Antivirus has its latest updates", "", "Only known for a managed PC."], ["CLOUD_PROTECTION", "Defender cloud protection on", ONLY], ["BLOCK_UNWANTED", "Block unwanted apps (adware and the like)", ONLY], ["SMARTSCREEN", "SmartScreen checks downloaded programs", ONLY]] },
+						{ h: "Updates", sw: [["AUTO_UPDATE", "Updates install by themselves", SET]], nums: [["UPDATE_DEADLINE_DAYS", "Updates must be installed within, in days (0: no rule)", 30, ONLY]], after: "Past that many days Windows installs the update and restarts the PC, also during working hours." },
+						{ h: "Signing in and locking", sw: [["NO_GUEST", "Guest account off", ONLY]], nums: [IDLE(SET)] }] },
+					other: { lede: "Linux computers and devices whose system is not known. These are read by the computer check.", parts: [
+						{ sw: [["SCREEN_LOCK", "Must ask for a password to sign in"], ["ENCRYPTION", "Disk must be encrypted"], ["FIREWALL", "Firewall on"], ["ANTIVIRUS", "Antivirus running"], PASSKEY], nums: [IDLE("")] }] },
+				};
+				const dis = manage ? "" : " disabled";
+				const col = (o) => {
+					const p = pol[g][o];
+					const sw = ([k, t, tag, hint]) => `<label class="check"><input type="checkbox" data-pk="${k}"${p[k] === "yes" ? " checked" : ""}${dis}> <span>${t}${tag || ""}</span></label>${hint ? `<p class="note">${hint}</p>` : ""}`;
+					const num = ([k, t, max, tag]) => `<label><span>${t}${tag || ""}</span><input data-pk="${k}" type="number" min="0" max="${max}" value="${esc(p[k] || 0)}"${dis}></label>`;
+					const txt = ([k, t, hint]) => `<label class="wide-field"><span>${t}</span><input class="text wide" data-pk="${k}" value="${esc(p[k] || "")}" autocomplete="off" spellcheck="false"${dis}></label>${hint ? `<p class="note">${hint}</p>` : ""}`;
+					const sel = ([k, t, opts]) => `<label><span>${t}</span><select data-pk="${k}"${dis}>${opts.map(([v, w]) => `<option value="${v}"${(p[k] || "") === v ? " selected" : ""}>${w}</option>`).join("")}</select></label>`;
+					// rules only the Hestia app as device owner can set: never on a personal phone
+					const parts = PARTS[g].parts.filter((part) => !(part.owner && o === "byod"));
+					return block(`<h2>${OWN[o]}</h2><p>${OWN_LONG[o]}</p>`, `<form class="body mdm-policy" data-own="${o}">
+					${parts.map((part, i) => `${part.owner && !parts.slice(0, i).some((x) => x.owner) ? `<p class="note" style="margin:14px 0 0">The rules below are set on the phone by the Hestia app where it is the device owner (the organization's own phones). Other phones are not judged on them.</p>` : ""}${part.h ? `<h3 class="sub-h">${part.h}</h3>` : ""}${(part.sw || []).map(sw).join("")}${part.nums || part.sels ? `<div class="mdm-os">${(part.nums || []).map(num).join("")}${(part.sels || []).map(sel).join("")}</div>` : ""}${(part.texts || []).map(txt).join("")}${part.after ? `<p class="note" style="margin-left:0">${part.after}</p>` : ""}`).join("")}
+					<h3 class="sub-h">Oldest system allowed</h3>
+					<div class="mdm-os">${Object.keys(p.MIN_OS).map((s) => `<label>${SYS[s] || s}<input data-pk="MIN_OS.${s}" value="${esc(p.MIN_OS[s] || "")}" placeholder="any" inputmode="decimal" maxlength="20" autocomplete="off"${dis}></label>`).join("")}</div>
+					<h3 class="sub-h">When a device fails</h3>
+					<div class="mdm-os"><label>Days it may stay unseen (0: no limit)<input data-pk="MAX_DAYS" type="number" min="0" max="3650" value="${esc(p.MAX_DAYS)}"${dis}></label>
+					<label>Days to put it right<input data-pk="GRACE_DAYS" type="number" min="0" max="90" value="${esc(p.GRACE_DAYS)}"${dis}></label>
+					<label>Then<select data-pk="ACTION"${dis}><option value="notify"${p.ACTION === "notify" ? " selected" : ""}>Tell its owner and the administrator</option><option value="block"${p.ACTION === "block" ? " selected" : ""}>Also refuse it at the panel</option></select></label></div>
+					</form>`);
+				};
+				const count = (k) => all.filter((x) => (GOF[x.PLATFORM] || "other") === k && x.STATE !== "retired").length;
+				main.innerHTML = nav + `<p class="lede">What each kind of device must keep to. A rule that can't be checked on a device never counts as kept: the device shows as “Not checked in full”. Administrators are never refused at the panel.</p>
+					<nav class="mdm-tabs sub" aria-label="Kinds of device">${kinds.map((k) => `<a class="btn" href="#mdm/policy/${k}"${k === g ? ' aria-current="page"' : ""}>${GROUPS[k]} <span class="count">${count(k)}</span></a>`).join("")}</nav>
+					<p class="note" style="margin:0 0 12px">${PARTS[g].lede}${manage ? " Save before you switch to another kind of device." : ""}</p>
+					<div class="grid three">${Object.keys(OWN).map(col).join("")}</div>
+					<div class="grid">${block("<h2>Only enrolled devices</h2>", `<div class="body"><label class="check"><input type="checkbox" id="md-require"${pol.REQUIRE_ENROLLED === "yes" ? " checked" : ""}${manage ? "" : " disabled"}> Only enrolled devices may use the panel</label><p class="warnline">${pill("warn", "warn", "Careful")} With this on, every account except administrators is refused on a phone or computer that is not enrolled. Enroll people's devices first.</p></div>`)}</div>
+					${manage ? `<div class="grid">${block("<h2>Save</h2>", `<div class="body"><form class="field" id="md-save"><label class="sr" for="md-pass">Your password</label><input id="md-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn primary">Save the policy</button></form><div id="md-preview" role="status" aria-live="polite"></div><p class="note" style="margin-top:10px">The password is asked again so that a session left open can't change the rules. Before a change that would refuse somebody is saved, you are shown who. Devices under Windows or Android management are given the same rules where their system can hold them to it.</p></div>`)}</div>` : `<p class="note">Only an administrator can change the policy.</p>`}`;
+				let shown = "";
+				if (manage) $("#md-save").onsubmit = async (e) => {
+					e.preventDefault();
+					const changes = [];
+					document.querySelectorAll(".mdm-policy").forEach((f) => f.querySelectorAll("[data-pk]").forEach((i) => {
+						const o = f.dataset.own, k = i.dataset.pk;
+						const now = i.type === "checkbox" ? (i.checked ? "yes" : "no") : i.value.trim();
+						const was = k.startsWith("MIN_OS.") ? pol[g][o].MIN_OS[k.slice(7)] || "" : String(pol[g][o][k]);
+						if (now !== was) changes.push([g + ":" + o, k, now]);
+					}));
+					const req = $("#md-require").checked ? "yes" : "no";
+					if (req !== pol.REQUIRE_ENROLLED) changes.push(["all", "REQUIRE_ENROLLED", req]);
+					if (!changes.length) { say("Nothing was changed."); return; }
+					const sent = JSON.stringify(changes);
+					if (sent !== shown) {
+						// who these changes would keep out, shown once before they are saved
+						const body = new URLSearchParams({ token: TOKEN, action: "mdm-policy-preview", changes: sent });
+						let p = null, bad = "";
+						try { const r = await (await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body })).json(); p = r.PREVIEW || null; bad = r.error || ""; } catch (err) { p = null; }
+						// no answer on who would be refused: nothing is saved blind
+						if (!p) { say(bad || "The changes could not be checked. Nothing was saved.", true); return; }
+						const lock = req === "yes" && pol.REQUIRE_ENROLLED !== "yes";
+						const line = (r) => `<li><b>${esc(r.NAME)}</b> of ${esc(r.USER)}: ${esc(r.WHY.join(" "))}</li>`;
+						if (p.NOW.length || p.LATER.length || lock) {
+							shown = sent;
+							$("#md-preview").innerHTML = (lock ? `<div class="warnline" style="margin-top:12px">${pill("warn", "warn", "Check first")} With “Only enrolled devices” on, every account except administrators is refused on any phone or computer that is not enrolled, from its next page on.</div>` : "") + (!p.NOW.length && !p.LATER.length ? "" : `<div class="warnline" style="margin-top:12px">${pill("warn", "warn", "Check first")} With these changes${p.NOW.length ? `, ${p.NOW.length === 1 ? "one device is" : p.NOW.length + " devices are"} refused at the panel straight away` : ""}${p.NOW.length && p.LATER.length ? " and" : ""}${p.LATER.length ? ` ${p.LATER.length === 1 ? "one device is" : p.LATER.length + " devices are"} refused once the days to put it right are over` : ""}. Administrators are never refused.</div>
+								${p.NOW.length ? `<h3 class="sub-h">Refused straight away</h3><ul class="plain-list">${p.NOW.map(line).join("")}</ul>` : ""}
+								${p.LATER.length ? `<h3 class="sub-h">Refused later</h3><ul class="plain-list">${p.LATER.map((r) => line(r).replace("</li>", ` <span class="sub">from ${esc(stamp(r.ENDS))}</span></li>`)).join("")}</ul>` : ""}
+`) + `<p class="note">Press “Save the policy” again to go ahead.</p>`;
+							say("Check who would be refused, then save again.");
+							return;
+						}
+					}
+					if (await act({ action: "mdm-policy", changes: sent, password: $("#md-pass").value })) route();
+				};
+				return;
+			}
+
+			/* ---- activity ---- */
+			if (tab === "activity") {
+				main.innerHTML = nav + `<p class="lede">What happened to devices in the last 90 days${d.CAN.all ? "" : ", yours only"}. When somebody else looks at a personal device, that shows here too.</p><div class="grid">${block("<h2>Activity</h2>", eventsTable(ev.EVENTS, true))}</div>`;
+				return;
+			}
+
+			/* ---- guide ---- */
+			if (tab === "guide") {
+				const G = { c: pill("good", "ok", "Covered"), p: pill("warn", "warn", "Partly"), l: pill("off", "off", "Needs a management service"), n: pill("off", "off", "Not covered") };
+				const rows = (list) => list.map(([what, how, s]) => `<tr><td>${what}</td><td>${G[s]}</td><td>${how}</td></tr>`).join("");
+				const table = (list) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>Risk or task</th><th>Here</th><th>How</th></tr></thead><tbody>${rows(list)}</tbody></table></div></div>`;
+				main.innerHTML = nav + `<p class="lede">How this section measures up to NIST SP 800-124r2, the US guide to managing phones and tablets at work. “Needs a management service” means Apple's or Google's device management, which can reach into a device; it is not set up here.</p>
+					<div class="grid">${block("<h2>Risks to devices</h2>", table([
+						["Flaws in an old system", "The oldest system allowed is a rule. A phone's version is what its browser says, or what its owner typed.", "p"],
+						["Loss and theft", "Mark lost takes the device's access away at once. It can't be locked or erased from here.", "p"],
+						["Tampered devices from the seller", "Buy from sellers you trust.", "n"],
+						["A badly set up device reaching your data", "Computers: read by the check script. Phones: screen lock proven by a passkey, the rest worked out.", "p"],
+						["Passwords stolen by a fake page", "Passkeys can't be given to a fake page.", "c"],
+						["Rogue certificates on a device", "", "l"],
+						["Devices nobody knows", "Enrollment, and the switch “Only enrolled devices”.", "c"],
+						["Listening in on Wi-Fi", "Everything here is encrypted in transit. A VPN can't be pushed.", "p"],
+						["Malware", "Computers: antivirus rule. Phones: the rooted check, as far as a browser shows it.", "p"],
+						["A device without a screen lock", "A rule; proven on phones by a passkey.", "c"],
+						["People's privacy", "Less is kept for personal devices, and their owners see who looked.", "c"],
+						["Work data copied to personal cloud", "", "l"],
+						["Devices and apps the administrator never approved", "The inventory shows what is enrolled; apps are not looked at.", "p"],
+					]))}</div>
+					<div class="grid">${block("<h2>Risks to this system itself</h2>", table([
+						["Flaws in the management system", "Keep the server and the panel updated.", "p"],
+						["The administrator's password stolen", "Changing rules, retiring and allowing devices ask for the password again; passkeys for sign-in.", "c"],
+						["Somebody inside misusing it", "Everything done is in Activity and in the account's log.", "c"],
+						["Rogue management profiles", "", "l"],
+					]))}</div>
+					<div class="grid">${block("<h2>From first use to retirement</h2>", table([
+						["Know what you have", "The inventory, with a CSV file to keep.", "c"],
+						["Decide whose each device is", "Administrator's own, handed out, or personal, each with its own rules.", "c"],
+						["Set the rules", "The policy, with days to put things right before anything is refused.", "c"],
+						["Enroll", "A one-time code per device.", "c"],
+						["Check regularly", "Every hour; changes are told to the owner and the administrator.", "c"],
+						["Retire", "Access is taken away and the record kept. The device is erased by hand: see below.", "p"],
+					]))}</div>
+					<div class="grid two">${block("<h2>Before retiring a device</h2>", `<div class="body"><ol class="plain-list"><li>Sign out of the panel, mail and other accounts on it.</li><li>Remove the mail accounts from it.</li><li>Erase it. iPhone and iPad: Settings, General, Transfer or Reset, Erase All Content and Settings. Android: Settings, System, Reset options, Erase all data. Windows: Settings, System, Recovery, Reset this PC, Remove everything. Mac: System Settings, General, Transfer or Reset, Erase All Content and Settings.</li><li>Take out the SIM and any memory card, and remove an eSIM.</li><li>Press Retire on its page here.</li></ol></div>`)}
+					${block("<h2>What people agree to</h2>", `<div class="body"><ul class="plain-list"><li><b>Administrator's own and handed-out devices:</b> they belong to the administrator, who may see their serial number, system, address and state, and take their access away.</li><li><b>Personal devices:</b> only what the policy needs is kept. No location, apps or files. The owner sees when somebody else looked, and can ask for the device to be retired at any time.</li><li>Everybody: keep a screen lock, install updates, and say at once when a device is lost.</li></ul></div>`)}</div>`;
+				return;
+			}
+
+			/* ---- inventory ---- */
+			const c = d.DEVICES.COUNTS;
+			const counts = [["ok", "keep to the policy"], ["grace", "need attention"], ["failing", "fail"], ["unknown", "not checked in full"], ["lost", "lost"], ["retired", "retired"]];
+			const row = (x) => `<tr data-find="${esc([x.NUMBER > 0 ? "#" + x.NUMBER : "", x.USER, x.NAME, x.MODEL, x.MAKER, x.OS, x.IMEI, x.SERIAL, x.OWNERSHIP, x.STATE, x.COMPLIANCE].join(" ").toLowerCase())}">${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}"><b>${esc(x.NAME)}</b></a><span class="sub">${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc(x.MODEL) : ""}</span></td><td>${esc(SYS[x.PLATFORM] ? SYS[x.PLATFORM].replace(/ \(.*/, "") : "")} ${esc(x.OS_VERSION)}</td><td>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</td><td>${status(x)}${rooted(x)}</td><td class="when">${seen(x.LAST_SEEN)}</td></tr>`;
+			main.innerHTML = nav + lede + (all.length
+				? `<ul class="tags mdm-counts">${counts.filter(([k]) => c[k]).map(([k, t]) => `<li><b>${num(c[k])}</b> ${t}</li>`).join("")}</ul>
+					<div class="grid">${block(`<h2>Inventory</h2><p>${plural(all.length, "device", "devices")}</p>`, `<div class="vi-tools"><label class="sr" for="md-q">Find a device</label><input class="vi-q" id="md-q" type="search" placeholder="Find by name, account, model, IMEI or state" autocomplete="off"><button class="btn" id="md-csv" type="button">Download as CSV</button></div>
+						<div class="body flush"><div class="scroll"><table id="md-table"><thead><tr>${d.CAN.all ? "<th>Account</th>" : ""}<th>Device</th><th>System</th><th>Whose</th><th>State</th><th>Last seen</th></tr></thead><tbody>${all.map(row).join("")}</tbody></table></div></div><p class="empty" id="md-none" hidden><b>No device matches.</b>Try fewer words.</p>`)}</div>`
+				: `<div class="grid">${block("<h2>Inventory</h2>", `<p class="empty"><b>No devices yet.</b><a href="#mdm/enrol">Enroll the first one.</a></p>`)}</div>`);
+			if (!all.length) return;
+			$("#md-q").oninput = (e) => {
+				const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+				let shown = 0;
+				document.querySelectorAll("#md-table tbody tr").forEach((tr) => { tr.hidden = !words.every((w) => tr.dataset.find.includes(w)); if (!tr.hidden) shown++; });
+				$("#md-none").hidden = shown > 0;
+			};
+			$("#md-csv").onclick = () => inventoryCsv(all);
+		},
+		async profile() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Profile</h2>", wait());
+			const p = await get("profile");
+			if (mine !== state.token) return;
+			const list = (a, empty) => (a && a.length ? `<ul class="tags">${a.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : `<p class="note">${empty}</p>`);
+			const zones = p.ZONES === null ? "" : `<h3 class="sub-h">On Cloudflare</h3>${list((p.ZONES || []).map((z) => z.ZONE), "None of your domains is on Cloudflare.")}`;
+			main.innerHTML = `<p class="lede">Signed in as <b>${esc(p.USER)}</b>. ${p.ADMIN === "yes" ? "As an administrator you see and do everything here." : `Your role here is <b>${esc(p.ROLE)}</b>${p.DEFAULT === "yes" ? " (the default role)" : ""}. An administrator can change it.`}</p>
+				<div class="grid two">
+					${block(`<h2>What you can see and do</h2>`, `<div class="body"><ul class="plain-list">${p.CAN.map((c) => `<li>${esc(USER_MODE ? c.replace(/\bTheir\b/g, "Your").replace(/\btheir\b/g, "your") : c)}</li>`).join("")}</ul></div>`)}
+					${block(`<h2>Your domains</h2><p>${plural(p.SITES.length, "website", "websites")}${p.DNS.length ? `, ${plural(p.DNS.length, "DNS domain", "DNS domains")}` : ""}</p>`,
+						`<div class="body"><h3 class="sub-h">Websites</h3>${list(p.SITES, "No websites.")}${p.DNS.length ? `<h3 class="sub-h">DNS domains</h3>${list(p.DNS)}` : ""}${zones}
+						${USER_MODE && can("cloudflare_own") ? `<p class="note"><a href="#mydomains">Details of your domains</a></p>` : ""}
+						${p.BLOCKS !== null ? `<p class="note">${plural(p.BLOCKS, "address is", "addresses are")} blocked from your websites. <a href="#bans">Manage blocks</a></p>` : ""}</div>`)}
+				</div>
+				${can("devices") ? `<div id="pf-devices"></div>` : ""}`;
+			if (can("devices")) await views.devices("", $("#pf-devices"));
+		},
+
+		/* a user's websites, DNS domains and the Cloudflare zones they are in, whoever added the zone */
+		async mydomains() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Your domains</h2>", wait());
+			const d = await get("mydomains");
+			if (mine !== state.token) return;
+			const zones = d.ZONES || [];
+			const status = (z) => (z.LINKED !== "yes" ? pill("off", "off", "Not on Cloudflare") : z.STATUS === "active" ? pill("good", "ok", "Active") : pill("warn", "warn", z.STATUS ? `Cloudflare: ${z.STATUS}` : "Waiting"));
+			const sites = d.SITES.map((site) => {
+				const z = zones.find((x) => x.SITES.includes(site));
+				return `<td>${esc(site)}</td><td>${z ? `${esc(z.ZONE)} ${status(z)}` : `<span class="sub">not on Cloudflare</span>`}</td><td>${(can("sites") || can("sites_all")) && d.WATCHED.includes(site) ? `<a href="#sites/${encodeURIComponent(site)}">Attacks on it</a>` : ""}</td>`;
+			});
+			const zrow = (z) => `<td><b>${esc(z.ZONE)}</b>${z.SHARED === "yes" ? `<span class="sub">shared with other accounts</span>` : ""}</td><td>${status(z)}</td><td>${esc(z.BY || "—")}</td>
+				<td>${esc([...z.SITES, ...z.DNS.filter((x) => !z.SITES.includes(x))].join(", "))}</td>
+				<td class="num">${num(z.RECORDS)}${z.PROXIED ? `<span class="sub">${num(z.PROXIED)} through Cloudflare</span>` : ""}</td>
+				<td class="mono">${esc((z.NS || []).join(", ")) || "—"}</td><td class="when">${z.SYNCED ? esc(stamp(z.SYNCED)) : "—"}${z.PROBLEM ? `<span class="sub">${esc(z.PROBLEM)}</span>` : ""}</td>`;
+			main.innerHTML = `<p class="lede">Your websites, your DNS domains and the Cloudflare zones they are in, whether you, the administrator or another account added the zone. In a shared zone you see only your own domains.</p>
+				<div class="grid">${block(`<h2>Websites</h2><p>${plural(d.SITES.length, "website", "websites")}</p>`, d.SITES.length ? `<div class="body flush">${rows([["Website"], ["Cloudflare"], [""]], sites, 50)}</div>` : `<p class="empty"><b>No websites.</b>Add one in the panel.</p>`)}</div>
+				${d.ZONES === null ? "" : `<div class="grid">${block(`<h2>Cloudflare zones</h2><p>${plural(zones.length, "zone", "zones")}</p>`, zones.length
+					? `<div class="body flush">${rows([["Zone"], ["Status"], ["Added by"], ["Your domains in it"], ["Records", 1], ["Cloudflare name servers"], ["Last sync"]], zones.map(zrow), 50)}</div>`
+					: `<p class="empty"><b>None.</b>None of your domains is in a Cloudflare zone. The administrator can link one.</p>`)}</div>`}`;
+		},
+
+		/* the visitors of the user's websites (or everybody's) by US metro area */
+		async visitormap() {
+			const mine = state.token;
+			main.innerHTML = `<p class="lede" id="vm-lede">Reading the visitors…</p>
+				<div class="grid two us-wrap">
+					${block(`<h2>Visitors by US metro area</h2><p>${period()}</p>`, `<div class="map radar us" id="vm-map">${wait(true)}</div><div class="us-pick" id="vm-pick-wrap" hidden><header><h3 id="vm-pick-h"></h3><p id="vm-pick-p"></p><button type="button" class="btn" id="vm-back">Close</button></header><div id="vm-pick"></div></div>`, `<div class="legend" id="vm-key"></div>`)}
+					${block(`<h2 id="vm-side-h">Newest</h2><p id="vm-side-p">visitors placed in a US metro area</p>`, `<div class="body flush us-side" id="vm-side">${wait()}</div>`)}
+				</div>
+				<div class="grid">${block(`<h2>Areas</h2><p>click a row to find it on the map</p>`, `<div class="body flush" id="vm-rows">${wait()}</div>`)}</div>`;
+			let m, u;
+			const tip = (a) => (a ? `<span>${plural(a.VISITORS, "visitor", "visitors")} · ${plural(a.EVENTS, "request", "requests")}</span><span>${plural(a.ADDRESSES, "address", "addresses")}${a.BANNED ? `, ${num(a.BANNED)} blocked` : ""}</span>${a.FLAGGED ? `<span>${plural(a.FLAGGED, "flagged visitor", "flagged visitors")}</span>` : ""}<span>last ${ago(a.AGO)}</span>` : `<span>no visitors in ${period()}</span>`);
+			try { [m, u] = await Promise.all([usMapFor($("#vm-map"), { onSelect: (...a) => side(...a), tip }), get("visitormap")]); } catch (err) {
+				if (mine === state.token) $("#vm-map").innerHTML = `<p class="error" role="alert">${esc(err.message || err)}</p>`;
+				return;
+			}
+			if (mine !== state.token) return;
+			const blocking = USER_MODE && can("bans_own");
+			const vLink = (ip) => `<a class="ip" href="#visitors/${encodeURIComponent(ip)}">${esc(ip)}</a>`;
+			const flags = (f) => (f && f.length ? ` ${pill("warn", "warn", plural(f.length, "flag", "flags"))}` : "");
+			let shown = "";
+			const side = (code, a, shp) => {
+				let box = $("#vm-side");
+				if (!box) return;
+				$("#vm-pick-wrap").hidden = !(code && shp);
+				if (!code || !shp) {
+					shown = "";
+					$("#vm-side-h").textContent = "Newest";
+					$("#vm-side-p").textContent = "visitors placed in a US metro area";
+					box.innerHTML = u.FEED.length ? `<ol class="us-feed">${u.FEED.map((e) => `<li><span class="when">${esc(stamp(e.TS))}</span><span>${e.USER ? `<b>${esc(e.USER)}</b>` : "A guest"} on ${esc(e.SITE)} from ${vLink(e.IP)}${flags(e.FLAGS)}<button type="button" class="linkish" data-area="${esc(e.CODE)}">${esc(e.AREA)}</button></span></li>`).join("")}</ol>`
+						: `<p class="empty"><b>Nobody placed.</b>No visitor in ${period()} could be placed in a US metro area.</p>`;
+					return;
+				}
+				/* the area picked: its addresses under the map */
+				box = $("#vm-pick");
+				$("#vm-pick-h").textContent = shp.NAME;
+				$("#vm-pick-p").textContent = `${shp.KIND} area · CBSA ${shp.CODE}`;
+				$("#vm-back").onclick = () => m.select("");
+				if (shown !== code) requestAnimationFrame(() => $("#vm-pick-wrap").scrollIntoView({ block: "nearest", behavior: "smooth" }));
+				shown = code;
+				box.innerHTML = `<div class="us-area">${a ? `<dl class="facts"><div><dt>Visitors</dt><dd>${num(a.VISITORS)}</dd></div><div><dt>Requests</dt><dd>${num(a.EVENTS)}</dd></div><div><dt>Signed in</dt><dd>${num(a.SIGNED_IN)}</dd></div><div><dt>Last</dt><dd>${ago(a.AGO)}</dd></div></dl>
+					<table><thead><tr><th>Address</th><th class="num">Requests</th><th></th></tr></thead><tbody>${a.IPS.map((r) => `<tr><td>${vLink(r.IP)}${flags(r.FLAGS)}<span class="sub">${esc([r.CITY, (r.NETWORK || "").slice(0, 36), r.HOW === "gps" ? "by GPS" : "by address"].filter(Boolean).join(" · "))}</span></td><td class="num">${num(r.EVENTS)}</td><td>${r.BANNED === "yes" ? pill("bad", "ban", "Blocked") : blocking ? `<button class="btn" data-block="${esc(r.IP)}" data-note="from the visitor map">Block</button>` : ""}</td></tr>`).join("")}</tbody></table>
+					${a.ADDRESSES > a.IPS.length ? `<p class="muted" style="margin:8px 16px">and ${plural(a.ADDRESSES - a.IPS.length, "more address", "more addresses")}</p>` : ""}`
+					: `<p class="empty"><b>Nobody here.</b>No visitor came from this area in ${period()}.</p>`}
+</div>`;
+			};
+
+			m.update(u, false);
+			$("#vm-lede").innerHTML = u.VISITORS
+				? `In ${period()}, <b>${plural(u.VISITORS, "visitor", "visitors")}</b>${USER_MODE && !can("visitors_all") ? " of your websites" : ""} came from <b>${plural(u.AREAS.length, "metro or micro area", "metro and micro areas")}</b> (${num(u.US_PLACED)} of ${plural(u.ALL, "visitor", "visitors")} placed). A visitor is placed by GPS when they shared it, otherwise by their address, which is often where their provider is.`
+				: `No visitor in ${period()} could be placed in a US metro area${u.ALL ? ` (${plural(u.ALL, "visitor", "visitors")} in all)` : ""}.`;
+			$("#vm-key").innerHTML = `<span><i class="heat-key"></i>Fewer to more requests</span><span><i class="metro-key"></i>Metro area</span><span><i class="micro-key"></i>Micro area</span>`;
+			$("#vm-rows").innerHTML = u.AREAS.length ? `<div class="scroll map-table"><table><thead><tr><th>Area</th><th class="num">Visitors</th><th class="num">Requests</th><th class="num">Addresses</th><th class="num">Signed in</th><th>Last</th></tr></thead><tbody>${u.AREAS.map((a) => `<tr class="pick" data-area="${esc(a.CODE)}" tabindex="0"><td>${esc(a.NAME)}<span class="sub">${esc(a.KIND)}${a.NETWORKS.length ? " · " + esc(a.NETWORKS[0].slice(0, 40)) : ""}</span></td><td class="num">${num(a.VISITORS)}</td><td class="num">${num(a.EVENTS)}</td><td class="num">${num(a.ADDRESSES)}</td><td class="num">${num(a.SIGNED_IN)}</td><td class="when">${ago(a.AGO)}</td></tr>`).join("")}</tbody></table></div>`
+				: `<p class="empty"><b>None placed.</b>Visitors are placed when their GPS or address is precise enough.</p>`;
+			side("", null, null);
+			const pick = (e) => {
+				const r = e.target.closest("[data-area]");
+				if (r) { m.select(r.dataset.area, true); $("#vm-map").scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+			};
+			$("#vm-rows").onclick = $("#vm-side").onclick = pick;
+			$("#vm-rows").onkeydown = (e) => { const r = e.target.closest("tr[data-area]"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); r.click(); } };
+			if (blocking) siteActions();
 		},
 
 		async allowlist() {
@@ -1323,6 +3214,52 @@
 					: `<p class="empty"><b>No zones.</b>Set a Cloudflare token in the panel to copy the DNS zones there.</p>`)}</div>`;
 		},
 
+		async access() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Who can see what</h2>", wait());
+			const d = await get("roles");
+			if (mine !== state.token) return;
+			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices" };
+			const roleName = (k) => (d.ROLES.find((r) => r.KEY === k) || {}).NAME || k;
+			const options = (sel, withDefault) => (withDefault ? [`<option value="default"${sel === "default" ? " selected" : ""}>Default (${esc(roleName(d.DEFAULT))})</option>`] : [])
+				.concat(d.ROLES.filter((r) => withDefault || r.KEY !== "custom").map((r) => `<option value="${r.KEY}"${r.KEY === sel ? " selected" : ""}>${esc(r.NAME)}</option>`)).join("");
+			const capList = (caps) => (caps.length ? caps.map((c) => SHORT[c] || c).join(" · ") : "nothing");
+			const boxes = (a) => `<div class="role-caps" data-caps-of="${esc(a.USER)}"${a.ROLE === "custom" ? "" : " hidden"}>${d.CAPS.map((c) => `<label class="check"><input type="checkbox" value="${c.KEY}"${(a.ROLE === "custom" ? a.CUSTOM : a.CAPS).includes(c.KEY) ? " checked" : ""}> ${esc(c.LABEL)}</label>`).join("")}<button class="btn primary" data-save-of="${esc(a.USER)}">Save ${esc(a.USER)}'s permissions</button></div>`;
+			const users = d.ACCOUNTS.filter((a) => a.PANEL_ROLE !== "admin"), admins = d.ACCOUNTS.filter((a) => a.PANEL_ROLE === "admin");
+			main.innerHTML = `<p class="lede">Administrators see and do everything. ${d.USERS_ON === "yes" ? `Users sign in here with their panel login and see what their role allows.` : `<b>Users can't sign in here now.</b> Let them in below; each then sees what their role allows.`}</p>
+				<div class="grid half">
+					${block(`<h2>Users</h2><p>whether users can open this dashboard</p>`, `<div class="body"><label class="check"><input type="checkbox" id="users-access"${d.USERS_ON === "yes" ? " checked" : ""}> Users can sign in here</label>
+						<div class="field" style="margin-top:12px"><label for="users-default">Role of a user without one of their own</label><select id="users-default" class="btn">${options(d.DEFAULT, false)}</select></div>
+						<p class="note">A user only ever sees their own websites' visitors, with only what was recorded on those websites, unless their role includes every visitor.</p></div>`)}
+					${block(`<h2>Roles</h2><p>what each one allows</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Role</th><th>Sees and does</th></tr></thead><tbody>${d.ROLES.filter((r) => r.KEY !== "custom").map((r) => `<tr><td><b>${esc(r.NAME)}</b>${r.KEY === d.DEFAULT ? `<span class="sub">the default</span>` : ""}</td><td>${esc(capList(r.CAPS))}</td></tr>`).join("")}<tr><td><b>Custom</b></td><td>the permissions picked for that account</td></tr></tbody></table></div></div>`)}
+				</div>
+				<div class="grid">${block(`<h2>Accounts</h2><p>${plural(users.length, "user", "users")}${admins.length ? ` and ${plural(admins.length, "administrator", "administrators")}` : ""}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Account</th><th>Role</th><th>Sees and does</th></tr></thead><tbody>
+					${users.map((a) => `<tr><td><b>${esc(a.USER)}</b></td><td><label class="sr" for="role-${esc(a.USER)}">Role of ${esc(a.USER)}</label><select class="btn" id="role-${esc(a.USER)}" data-role-of="${esc(a.USER)}">${options(a.ROLE, true)}</select></td><td>${d.USERS_ON === "yes" ? esc(capList(a.CAPS)) : `<span class="muted">${esc(capList(a.CAPS))} (once users are let in)</span>`}${boxes(a)}</td></tr>`).join("")}
+					${admins.map((a) => `<tr><td><b>${esc(a.USER)}</b></td><td>Administrator</td><td>everything</td></tr>`).join("")}
+					</tbody></table></div></div>`)}</div>`;
+			const users_on = async () => {
+				if (await act({ action: "users-access", to: $("#users-access").checked ? "yes" : "no", default: $("#users-default").value })) route();
+			};
+			$("#users-access").onchange = users_on;
+			$("#users-default").onchange = users_on;
+			main.onchange = async (e) => {
+				const sel = e.target.closest("[data-role-of]");
+				if (!sel) return;
+				const box = main.querySelector(`[data-caps-of="${CSS.escape(sel.dataset.roleOf)}"]`);
+				if (sel.value === "custom") { box.hidden = false; return; }
+				box.hidden = true;
+				sel.disabled = true;
+				if (await act({ action: "role-set", user: sel.dataset.roleOf, role: sel.value })) { refocus = `#role-${CSS.escape(sel.dataset.roleOf)}`; route(); } else sel.disabled = false;
+			};
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-save-of]");
+				if (!b) return;
+				const who = b.dataset.saveOf, caps = [...main.querySelectorAll(`[data-caps-of="${CSS.escape(who)}"] input:checked`)].map((i) => i.value);
+				b.disabled = true;
+				if (await act({ action: "role-set", user: who, role: "custom", caps: caps.join(",") })) { refocus = `#role-${CSS.escape(who)}`; route(); } else b.disabled = false;
+			};
+		},
+
 		async status() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Status</h2>", wait());
@@ -1333,7 +3270,6 @@
 			const pull = (t) => (t ? new Date(t).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
 			const allOk = ok(s.CROWDSEC) && bouncers.length && bouncers.every((b) => ok(b.SERVICE_ACTIVE));
 			main.innerHTML = `<p class="lede">${allOk ? "CrowdSec and its bouncers are running." : "<b>Something is not running.</b> Look at the parts marked below."}</p>
-				<div class="grid">${block(`<h2>Users</h2><p>who else can open this dashboard</p>`, `<div class="body"><label class="check"><input type="checkbox" id="users-access"${d.USERS === "yes" ? " checked" : ""}> Users can sign in here for their own websites</label><p class="note">A user then sees only what is theirs: the attacks aimed at their websites, the visitors of their websites (only what was recorded there) and the accounts that signed in there, and their own sign-ins, passkeys and computers. Bans, allowlists, blocklists, Cloudflare, traps and the server's wider history stay with administrators.</p></div>`)}</div>
 				<div class="grid half">
 					${block(`<h2>CrowdSec</h2>`, `<div class="body"><dl class="facts">
 						<div><dt>Service</dt><dd>${ok(s.CROWDSEC) ? pill("good", "ok", "Running") : pill("bad", "warn", s.CROWDSEC || "Unknown")}</dd></div>
@@ -1351,11 +3287,6 @@
 						? `<div class="body flush"><div class="scroll"><table><tbody>${cols.map((c) => `<tr><td>${esc(c.NAME)}<span class="sub">${esc(c.DESCRIPTION || "")}</span></td><td class="when">${esc(c.VERSION || "")}${c.UPDATE === "yes" ? " " + pill("warn", "warn", "Update") : ""}</td></tr>`).join("")}</tbody></table></div></div>`
 						: `<p class="empty"><b>None on.</b>CrowdSec spots nothing without a collection.</p>`)}
 				</div>`;
-			$("#users-access").onchange = async (ev) => {
-				ev.target.disabled = true;
-				if (!(await act({ action: "users-access", to: ev.target.checked ? "yes" : "no" }))) ev.target.checked = !ev.target.checked;
-				ev.target.disabled = false;
-			};
 		},
 
 		async traps() {
@@ -1399,6 +3330,52 @@
 		},
 	};
 
+	/* ---- blocks from a user's own websites (v-add-web-domains-block) ---- */
+	function attackersBlock(list, blocked, banned) {
+		list = Array.isArray(list) ? list : [];
+		const cell = (r) => (blocked && blocked.has(r.IP) ? pill("bad", "ban", "Blocked from your websites")
+			: (banned && banned[r.IP] !== undefined ? pill("warn", "ban", "Banned by the server") + " " : "") + (can("bans_own") ? `<button class="btn" data-block="${esc(r.IP)}">Block</button>` : ""));
+		return `<div class="grid">${block(`<h2>Who attacked your websites</h2><p>${period()}, most alerts first</p>`,
+			`<div class="body flush">${rows([["Address"], ["Alerts", 1], ["Attacks"], ["Websites"], ["Last"], [""]], list.map((r) => `<td>${who(r)}</td><td class="num">${num(r.ALERTS)}</td><td>${esc(attacks(r.ATTACKS))}</td><td>${esc((r.SITES || []).join(", "))}</td><td class="when">${esc(day(r.LAST))}</td><td>${cell(r)}</td>`), 10)}</div>`)}</div>`;
+	}
+	function siteBlocks(s) {
+		const blocked = new Set(s.BLOCKS.map((b) => b.IP));
+		const ends = (b) => (b.UNTIL ? stamp(b.UNTIL) : "never (for good)");
+		return `<p class="lede">Keep an address away from <b>your websites</b>${s.SITES.length ? ` (${esc(s.SITES.join(", "))})` : ""}. Each of them turns it away, and so will websites you add later. Mail, the rest of the server and other accounts' websites aren't affected.</p>
+			<div class="grid">${block(`<h2>Block an address</h2><p>an address, or a range up to /24</p>`, `<div class="body"><form class="field" id="sb-add"><label class="sr" for="sb-ip">Address</label><input id="sb-ip" placeholder="203.0.113.9" autocomplete="off" spellcheck="false" required><label class="sr" for="sb-for">How long</label><select id="sb-for"><option value="7d">7 days</option><option value="30d" selected>30 days</option><option value="90d">90 days</option><option value="for good">For good</option></select><label class="sr" for="sb-note">Note</label><input id="sb-note" class="text" placeholder="Note (optional)" maxlength="60" autocomplete="off"><button class="btn danger">Block</button></form><p class="note" style="margin-top:10px">Addresses you or other accounts sign in from, and addresses on the allowlist, can't be blocked.</p></div>`)}</div>
+			<div class="grid">${block(`<h2>Blocked from your websites</h2><p>${plural(s.BLOCKS.length, "address", "addresses")}</p>`, s.BLOCKS.length
+				? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Note</th><th>Since</th><th>Ends</th><th></th></tr></thead><tbody>${s.BLOCKS.map((b) => `<tr><td class="mono">${esc(b.IP)}</td><td>${esc(b.NOTE)}</td><td class="when">${esc(stamp(b.ADDED))}</td><td class="when">${esc(ends(b))}</td><td><button class="btn" data-unblock="${esc(b.IP)}">Lift</button></td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>None.</b>Block an address above, or pick one from the attackers below.</p>`)}</div>
+			${attackersBlock(s.ATTACKERS, blocked, s.BANNED)}`;
+	}
+	function siteActions() {
+		const form = $("#sb-add");
+		if (form) form.onsubmit = async (e) => {
+			e.preventDefault();
+			const b = form.querySelector("button");
+			b.disabled = true;
+			const ok = await act({ action: "site-block", ip: $("#sb-ip").value.trim(), for: $("#sb-for").value, note: $("#sb-note").value.trim() });
+			b.disabled = false;
+			if (ok) { refocus = "#sb-ip"; route(); }
+		};
+		main.onclick = async (e) => {
+			const b = e.target.closest("[data-block],[data-unblock]");
+			if (!b) return;
+			const lift = b.dataset.unblock !== undefined;
+			const how = ($("#sb-for") || {}).value || "30d";
+			if (!b.classList.contains("sure")) {
+				const was = b.textContent;
+				b.classList.add("sure", "danger");
+				b.textContent = lift ? "Yes, lift it" : how === "for good" ? "Yes, block for good" : `Yes, block for ${how.replace("d", " days")}`;
+				setTimeout(() => { if (b.isConnected) { b.classList.remove("sure", "danger"); b.textContent = was; } }, 5000);
+				return;
+			}
+			b.disabled = true;
+			const ok = await act(lift ? { action: "site-unblock", ip: b.dataset.unblock } : { action: "site-block", ip: b.dataset.block, for: how, note: b.dataset.note || "attacked my website" });
+			if (ok) route(); else b.disabled = false;
+		};
+	}
+
 	/* ---- frame ---- */
 	/* the Devices view's computers: those registered with the computer check (v-add-user-device) */
 	function computers(pcs, when) {
@@ -1408,27 +3385,28 @@
 			<td>${c.SERIAL ? `<span class="mono">${esc(c.SERIAL)}</span>` : `<span class="sub">not read</span>`}</td>
 			<td>${(c.ADAPTERS || []).map(adapter).join("") || `<span class="sub">none</span>`}</td>
 			<td>${(c.VISITORS || []).map((x) => `<span class="sub"><a class="mono" href="#visitors/${encodeURIComponent(x.VISITOR)}">${esc(x.VISITOR.slice(0, 8))}</a> ${esc(x.HOW)}</span>`).join("") || `<span class="sub">none yet: run the check from a computer this account signs in on</span>`}</td>
-			<td class="when">${when(c.LAST_CHECK)}${c.LAST_IP ? `<span class="sub">${ipLink(c.LAST_IP)}</span>` : ""}<span class="sub">${plural(c.CHECKS || 0, "check", "checks")}, since ${when(c.CREATED)}</span>${(c.CHANGES || []).slice(-3).map((x) => `<span class="sub vi-change">${esc(stamp(x.TS))}: ${esc(x.WHAT)}</span>`).join("")}</td>
+			<td class="when">${when(c.LAST_CHECK)}<span class="sub">${c.SCHEDULED === "yes" ? "checks itself daily" : "checked by hand"}</span>${c.LAST_IP ? `<span class="sub">${ipLink(c.LAST_IP)}</span>` : ""}<span class="sub">${plural(c.CHECKS || 0, "check", "checks")}, since ${when(c.CREATED)}</span>${(c.CHANGES || []).slice(-3).map((x) => `<span class="sub vi-change">${esc(stamp(x.TS))}: ${esc(x.WHAT)}</span>`).join("")}</td>
 			<td><button class="btn" data-pc-drop="${esc(c.ID)}" data-user="${esc(u.USER)}">Remove</button></td></tr>`;
 		const has = pcs.USERS.filter((u) => u.DEVICES.length);
 		return `<div class="grid">${block(`<h2>Register a computer</h2><p>its hardware addresses and serial number, with the owner's consent</p>`,
-			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read, asks before sending, and keeps nothing running.</p>
+			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read and asks before sending. It keeps nothing running unless its owner lets it check in by itself once a day.</p>
 			<form class="field" id="pc-code"><label class="sr" for="pc-user">Account</label><select id="pc-user">${users.map((u) => `<option${u === pcs.ME ? " selected" : ""}>${esc(u)}</option>`).join("")}</select><button class="btn primary">Make a code</button></form><div id="pc-howto" class="howto"></div></div>`)}</div>
 			${has.length ? has.map((u) => `<div class="grid">${block(`<h2>${u.USER === pcs.ME ? esc(u.USER) : uLink(u.USER)}</h2><p>${plural(u.DEVICES.length, "registered computer", "registered computers")}</p>`,
 				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>Serial number</th><th>Network adapters</th><th>Browsers on it</th><th>Last check</th><th></th></tr></thead><tbody>${u.DEVICES.map((c) => row(u, c)).join("")}</tbody></table></div></div>`)}</div>`).join("")
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "blocklists", "cloudflare", "status"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
 	async function route(e) {
-		const [name, ...rest] = (location.hash.slice(1) || (USER_MODE ? "visitors" : "overview")).split("/");
-		const home = USER_MODE ? "visitors" : "overview";
-		const view = views[name] && (!USER_MODE || USER_VIEWS.includes(name)) ? name : home, arg = decodeURIComponent(rest.join("/") || "");
+		let [name, ...rest] = (location.hash.slice(1) || HOME).split("/");
+		/* the devices are in the profile now */
+		if (name === "devices") name = "profile";
+		const view = views[name] && ALLOWED.includes(name) ? name : HOME, arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
 		redraw = null;
 		main.onclick = main.onchange = null;
@@ -1443,7 +3421,7 @@
 			strip.scrollLeft += c.left - s.left - (s.width - c.width) / 2;
 		}
 		document.querySelector(".range").style.visibility = NOW.includes(view) ? "hidden" : "";
-		$("#lookup").hidden = view === "address" || USER_MODE;
+		$("#lookup").hidden = view === "address" || !can("history");
 		const back = refocus;
 		refocus = "";
 		main.setAttribute("aria-busy", "true");
@@ -1489,6 +3467,18 @@
 	});
 	let resizing;
 	addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => redraw && redraw(), 120); });
+	main.addEventListener("click", (e) => {
+		const b = e.target.closest(".itab-bar > [role=tab]");
+		if (b) showItemTab(b, false);
+	});
+	main.addEventListener("keydown", (e) => {
+		const b = e.target.closest(".itab-bar > [role=tab]");
+		if (!b || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+		const all = [...b.parentElement.children], i = all.indexOf(b);
+		const to = e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : (i + (e.key === "ArrowRight" ? 1 : -1) + all.length) % all.length;
+		e.preventDefault();
+		showItemTab(all[to], true);
+	});
 	addEventListener("hashchange", route);
 	ranges();
 	route();

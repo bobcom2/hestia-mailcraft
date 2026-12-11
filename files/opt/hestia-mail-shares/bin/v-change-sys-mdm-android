@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+# info: set up and run the management of Android phones and tablets
+# options: status | signup CALLBACK_URL | finish TOKEN | token USER OWNERSHIP KIND [MODE] [ACTOR] | sync | policy | enterprises | use NAME | off
+#
+# example: v-change-sys-mdm-android status
+#
+# This function manages Android devices through Google's Android Management API, so that a phone
+# reports what it is and how it is protected by itself. It needs a Google Cloud project with that
+# API on and the key file of a service account with the role "Android Management User", put at
+# /usr/local/hestia/conf/mdm-android.json (chmod 600, root).
+#   status       what is set up
+#   signup       gives the Google page where the administrator signs up; Google sends them back
+#                to CALLBACK_URL (the enroll page of the security dashboard, /mdm/?android=back)
+#   finish       makes the enterprise with the token Google sent back (the enroll page does this)
+#   token        a token a phone or tablet enrolls with. MODE profile (a work profile on a device
+#                that is in use, the default) or full (the whole device, which must be new or reset)
+#   sync         fetches what the devices reported (also done every 10 minutes)
+#   policy       sends the reporting policy again
+#   enterprises  the enterprises the project already has; use NAME takes one up again
+#   off          forgets the enterprise on this server (the devices stay enrolled at Google)
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_android as android
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    quiet = 'quiet' in a
+    a = [x for x in a if x not in ('json', 'quiet')] + [''] * 6
+    what = a[0] or 'status'
+    if what == 'status':
+        d = android.status()
+        if not as_json:
+            print('Key file:    %s' % ('there (project %s)' % d['PROJECT'] if d['KEY'] == 'yes' else d.get('KEY_ERROR') or 'not there yet: %s' % d['KEY_FILE']))
+            print('Enterprise:  %s' % (d['ENTERPRISE'] or ('sign-up started, not finished' if d['SIGNUP'] else 'not set up')))
+            print('Devices:     %d under management, %d tokens waiting' % (d['MANAGED'], d['WAITING']))
+            if d['LAST_SYNC']:
+                print('Last fetch:  %d minutes ago' % ((mdm.time.time() - d['LAST_SYNC']) // 60))
+            if d['LAST_ERROR']:
+                print('Last error:  %s' % d['LAST_ERROR'])
+    elif what == 'signup':
+        d = android.signup(a[1])
+        if not as_json:
+            print('Open this page and sign up with a Google account:\n%s' % d['URL'])
+    elif what == 'finish':
+        d = android.finish(a[1])
+        if not as_json:
+            print('Android management is set up: %s.' % d['ENTERPRISE'])
+    elif what == 'token':
+        d = android.new_token(a[1], a[2], a[3], a[4] or 'profile', a[5])
+        if not as_json:
+            print(d['LINK'] or d['QR'])
+    elif what == 'sync':
+        d = android.sync()
+        if not as_json and not quiet:
+            print('%d devices under management; %d new, %d gone.' % (d['DEVICES'], d['NEW'], d['GONE']))
+    elif what == 'policy':
+        d = android.push_policy()
+        if not as_json:
+            print('Sent.')
+    elif what == 'enterprises':
+        d = android.enterprises()
+        if not as_json:
+            print('\n'.join('%s  %s' % (e['NAME'], e['TITLE']) for e in d) or 'None.')
+    elif what == 'use':
+        d = android.use(a[1])
+        if not as_json:
+            print('Android management is set up: %s.' % d['ENTERPRISE'])
+    elif what == 'off':
+        d = android.off()
+        if not as_json:
+            print('Forgotten here. The devices stay enrolled at Google.')
+    else:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'status, signup, finish, token, sync, policy, enterprises, use or off')
+    if as_json:
+        print(json.dumps(d))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

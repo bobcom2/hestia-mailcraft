@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: list who may open the security dashboard and what they may see
+# options: [json]
+#
+# example: v-list-security-dashboard-users json
+#
+# This function prints whether users are let in to the security dashboard, the default role, the
+# roles and permissions there are, and every account with its role and what it may see.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_secroles as roles
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    data = roles.listing()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(data, indent=1))
+    else:
+        print('users let in: %s   default role: %s' % (data['USERS_ON'], data['DEFAULT']))
+        for a in data['ACCOUNTS']:
+            print('%-20s %-9s %-10s %s' % (a['USER'], a['PANEL_ROLE'], a['ROLE'], ','.join(a['CAPS']) or '-'))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

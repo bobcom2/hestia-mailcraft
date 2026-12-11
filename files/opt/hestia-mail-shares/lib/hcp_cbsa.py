@@ -441,3 +441,41 @@ def project_point(lat, lon, state=''):
     """A latitude and longitude in the map's box (lower 48 unless STATE is AK, HI or PR)."""
     x, y = PROJECT[_which(state)](lon, lat)
     return round(x, 1), round(y, 1)
+
+
+# ------------------------------------------------------------------ the same areas for Google Maps
+
+CBSA_GEO = os.path.join(sec.STATE, 'cbsa-geo.json')
+GEO_VERSION = 2
+GEO_TOLERANCE = 0.008      # degrees (about 800 m): corners closer than this to the line are dropped
+
+
+def build_geo(force=False):
+    """The metro and micro areas in latitude and longitude (rings simplified), for a map that does
+    its own projection (Google Maps). Built once per Census vintage; None before the boundaries
+    are fetched."""
+    year = int(_state().get('year') or -1)
+    if not force:
+        try:
+            with open(CBSA_GEO, encoding='utf-8') as f:
+                g = json.load(f)
+            if g.get('YEAR') == year and g.get('VERSION') == GEO_VERSION:
+                return g
+        except (OSError, ValueError):
+            pass
+    areas = _areas()
+    if not areas:
+        return None
+    out = []
+    for a in areas:
+        rings = []
+        for ring in a.get('RINGS') or []:
+            r = _simplify(ring, GEO_TOLERANCE)
+            if len(r) >= 4:
+                rings.append([[round(x, 3), round(y, 3)] for x, y in r])
+        if rings:
+            b = a.get('BOX') or [0, 0, 0, 0]
+            out.append({'CODE': a['CODE'], 'NAME': a['NAME'], 'KIND': a['KIND'], 'BOX': [round(v, 3) for v in b], 'RINGS': rings})
+    g = {'YEAR': year, 'VERSION': GEO_VERSION, 'AREAS': out}
+    _save(CBSA_GEO, g)
+    return g

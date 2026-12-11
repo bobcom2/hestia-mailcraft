@@ -6,7 +6,7 @@
 # example: v-change-user-alerts admin SERVER_UPDATES=no IGNORE_UNITS='unbound.service'
 #
 # This function changes what v-check-alerts emails a user about (to the user's contact
-# address). Keys: CERTS, BACKUPS, QUOTA, WEBSITES (yes|no) for every user; SERVER_DISK,
+# address). Keys: CERTS, BACKUPS, QUOTA, WEBSITES, DEVICES (yes|no) for every user; SERVER_DISK,
 # SERVER_MEMORY, SERVER_SERVICES, SERVER_FIREWALL, SERVER_UPDATES, SERVER_IP, SERVER_MAILQ,
 # ALL_USERS (yes|no) and IGNORE_UNITS (failed systemd units to leave out, separated by spaces)
 # for administrators; INTERVAL, the hours before a problem that is still there is sent again:
@@ -40,7 +40,7 @@ is_object_valid 'user' 'USER' "$user"
 check_hestia_demo_mode
 
 role=$(get_user_value '$ROLE')
-USER_KEYS="CERTS BACKUPS QUOTA WEBSITES"
+USER_KEYS="CERTS BACKUPS QUOTA WEBSITES DEVICES"
 ADMIN_KEYS="SERVER_DISK SERVER_MEMORY SERVER_SERVICES SERVER_FIREWALL SERVER_UPDATES SERVER_IP SERVER_MAILQ ALL_USERS"
 allowed="$USER_KEYS"
 [ "$role" = 'admin' ] && allowed="$USER_KEYS $ADMIN_KEYS"

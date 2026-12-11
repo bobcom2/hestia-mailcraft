@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The release signing key stays with its owner: keystore.properties (next to this folder's
+// settings.gradle) names it, and is never put in the repository.
+def keys = new Properties()
+def keysFile = rootProject.file('keystore.properties')
+if (keysFile.exists()) {
+    keysFile.withInputStream { keys.load(it) }
+}
+
+android {
+    namespace = 'app.hestiakit.devicecheck'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'app.hestiakit.devicecheck'
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 13
+        versionName = '1.12'
+    }
+
+    signingConfigs {
+        if (keysFile.exists()) {
+            release {
+                storeFile = rootProject.file(keys['storeFile'])
+                storePassword = keys['storePassword']
+                keyAlias = keys['keyAlias']
+                keyPassword = keys['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            if (keysFile.exists()) {
+                signingConfig = signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.work:work-runtime:2.12.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}

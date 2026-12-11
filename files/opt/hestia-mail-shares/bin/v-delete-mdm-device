@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: delete the record of a retired device
+# options: USER ID [ACTOR]
+#
+# example: v-delete-mdm-device alice 0123456789abcdef
+#
+# This function deletes the record of a device that was retired. The list of what happened to it
+# stays.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    if not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-delete-mdm-device USER ID [ACTOR]')
+    mdm.delete(a[0], a[1], a[2])
+    print('Deleted.')
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

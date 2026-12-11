@@ -556,6 +556,28 @@ to this server, areas hit in the last hour pulse, and the page asks again every 
 is open. Scroll or pinch to zoom, drag to move; hovering an area shows its numbers, clicking it lists
 its addresses (each a link to the lookup).
 
+### Devices and assets
+
+The dashboard's **Devices** section lists the phones, tablets and computers enrolled with a one-time
+code, whether each keeps to the device policy, and how each fact is known (reported, proven by a
+passkey or the phone's security chip, worked out, or said by its owner). Windows, Apple (iPhone,
+iPad, Mac) and Android management each stay off until the administrator turns them on in the
+dashboard; Apple needs your own push certificate and Android your own Google Cloud project. The
+Hestia app for Android is in `android-app/` as source: build and sign it with your own key (its
+`keystore.properties` is never in this repository).
+
+**Assets** keeps what the business knows about the devices it owns:
+- status, who has it, where it is kept, cost, vendor and warranty
+- check-out and check-in, with an acceptance the person signs on a one-time link (`/mdm/accept.php`)
+- straight-line depreciation, and audits on an interval with warnings before they are due
+- repair and maintenance records
+- printable labels (Avery 5160 and 5163 sheets, or a label printer) with a QR code that opens the
+  device in the dashboard and a Code 128 barcode of its asset tag
+
+These follow [Snipe-IT](https://github.com/grokability/snipe-it) (AGPL-3.0), kept as the fork
+[bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops). They are written anew for
+this kit: no Snipe-IT code is copied.
+
 ### Visitor footprints (optional)
 
 `v-change-sys-footprint on [alert|off] [honor|ignore] [KEEP_DAYS]` keeps a layered record of who
@@ -664,9 +686,11 @@ The source user is never deleted. The rules, stages and commands are in
 | `files/opt/mailcraft-web` | [MailCraft](https://github.com/UCSLabs/mailcraft) 0.16.0 (commit `acc15a9`, plus its later SEC-1 display fix) for the browser, with a phone layout under 700 points wide, built with `patches/mailcraft-hestia.patch`; `mailcraft-account.js` is this kit's | MIT or Apache-2.0 (the licences beside it) |
 | `files/opt/jmap-proxy` | A JMAP-to-IMAP proxy in Python (copyright 2020 Ringier Axel Springer SK), with this kit's changes | MIT (`LICENCE` beside it) |
 | `files/opt/hestia-mail-shares/web/templates/includes/crowdsec_world.php` | The threat map's land outline: [Natural Earth](https://www.naturalearthdata.com/) 1:110m land via [world-atlas](https://github.com/topojson/world-atlas) 2.0.2, redrawn in the Equal Earth projection | Public domain (Natural Earth); world-atlas ISC |
+| `android-app` | The Hestia app for Android, for the dashboard's Devices section (source; not installed on the server) | GPL-3.0, as this kit |
+| `files/opt/hestia-mail-shares` (Assets) | Check-out, acceptance, depreciation, audits, repairs and labels, after [Snipe-IT](https://github.com/grokability/snipe-it): its behaviour, written anew, no code copied | GPL-3.0, as this kit; Snipe-IT itself is AGPL-3.0 |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 
-The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing) (HestiaCP, branch `mailcraft-sharing`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia) (MailCraft, branch `hestia`).
+The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing) (HestiaCP, branch `mailcraft-sharing`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia) (MailCraft, branch `hestia`). The asset management follows [bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops) (Snipe-IT, branch `bezearops`), kept as the reference.
 
 To build MailCraft yourself: apply `patches/mailcraft-hestia.patch` to MailCraft at that commit,
 run `trunk build --release` in `apps/mailcraft-web`, and put `mailcraft-account.js` before the

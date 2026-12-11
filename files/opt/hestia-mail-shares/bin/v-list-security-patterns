@@ -1,15 +1,16 @@
 #!/usr/bin/python3
 # info: list what the attacks on this server show together
-# options: [DAYS] [FORMAT]
+# options: [DAYS] [FORMAT] [--sites=DOMAIN,...]
 #
 # example: v-list-security-patterns 30 json
+# example: v-list-security-patterns 7 json --sites=example.com,www.example.com
 #
 # This function reads the security history (v-update-security-history) of the last DAYS days
 # (7 when not given) and lists the patterns in it: REPEAT (addresses caught 3 times or more),
 # RANGES and PROVIDERS (4 or more attacking addresses in one), CAMPAIGNS (3 or more addresses
 # with the same tool or the same list of usernames), what they go after (USERNAMES, PATHS,
 # SITES), CROSS (addresses attacking more than one service), and the counts per day and hour.
-# It only reports.
+# With --sites, only the attacks on those websites, without the traps. It only reports.
 import json
 import os
 import sys
@@ -27,11 +28,14 @@ try:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
     args = sys.argv[1:]
     fmt = 'json' if 'json' in args else 'shell'
-    args = [a for a in args if a != 'json']
+    sites = None
+    for a in [a for a in args if a.startswith('--sites=')]:
+        sites = [d for d in a[8:].lower().split(',') if d]
+    args = [a for a in args if a != 'json' and not a.startswith('--sites=')]
     days = args[0] if args else '7'
     if not days.isdigit() or not 1 <= int(days) <= sec.KEEP_DAYS:
         raise sec.Fail(sec.E_INVALID, 'DAYS is a number from 1 to %d' % sec.KEEP_DAYS)
-    p = sec.patterns(int(days))
+    p = sec.patterns(int(days), sites)
     if fmt == 'json':
         print(json.dumps(p, indent=4))
         sys.exit(0)
@@ -56,6 +60,8 @@ try:
     print('\nMore than one service: %d' % len(p['CROSS']))
     for r in p['CROSS'][:8]:
         print('  %-16s %s  %d alerts  %-2s %.30s' % (r['IP'], '+'.join(r['SERVICES']), r['ALERTS'], r['COUNTRY'], r['NETWORK']))
+    if 'DECOY' not in p:
+        sys.exit(0)
     d = p['DECOY']
     if d['ON'] == 'yes' or d['ATTEMPTS']:
         print('\nDecoy SSH (port %s): %d passwords tried from %d addresses' % (d['PORT'] or '-', d['ATTEMPTS'], d['ADDRESSES']))

@@ -13,7 +13,8 @@ points at the visitor id here. Layers, each adding to what is known:
               (phone, tablet or computer, OS, model: client hints, an iPhone's screen, the chip)
   3. gps      coordinates the visitor agreed to share (navigator.geolocation), on pages that ask,
               with the address there (county address points, the US National Address Database or
-              OpenStreetMap; a house only when the browser was sure; cached; GEOCODE=off stops it)
+              OpenStreetMap, Google Maps first when it has a key; a house only when the browser was sure;
+              cached; GEOCODE=off stops it)
 A visitor who comes back without the cookie is linked back to the same visitor id when the
 browser's fingerprint, network (or city) and time zone match one seen in the last 90 days.
 Risk notes on the visitor: time zone that doesn't fit the address's place, impossible travel,
@@ -43,6 +44,7 @@ import sqlite3
 import struct
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -1369,7 +1371,7 @@ def _row(db, vid, created, last, site, role, user, gpc, risk, f=None):
     return {'VISITOR': vid, 'CREATED': created, 'LAST_SEEN': last, 'SITE': site or '', 'ROLE': role or 'guest',
             'USER': user or '', 'GPC': 'yes' if gpc else 'no', 'FLAGS': r.get('flags') or [],
             'IP': net.get('ip', ''), 'COUNTRY': net.get('country', ''), 'REGION': net.get('region', ''),
-            'CITY': net.get('city', ''), 'METRO': metro.get('NAME', ''),
+            'CITY': net.get('city', ''), 'METRO': metro.get('NAME', ''), 'METRO_CODE': metro.get('CODE', ''),
             'METRO_KIND': metro.get('KIND', ''), 'METRO_HOW': metro.get('HOW', ''), 'ASN': net.get('asn', ''),
             'NETWORK': net.get('as_org', ''), 'HOSTING': 'yes' if net.get('hosting') else 'no',
             'TZ': browser.get('tz', ''), 'LANGUAGE': browser.get('language', ''), 'GPS': 'yes' if gps else 'no',
@@ -1461,6 +1463,56 @@ def dashboard_for(user, days=7):
                         'SITES': [d for d in sorted(sites()) if d in sc.domains],
                         'CONF': {k: c[k] for k in ('ON', 'GPC', 'PANEL_GPS', 'KEEP_DAYS') if k in c}},
             'VISITORS': rows, 'PROFILES': mine + [p for p in _site_profiles(db, sc) if p['USER'] != user]}
+
+
+def us_visitors(user=None, days=7, blocked=()):
+    """The visitors of the last DAYS days by US metro/micro area, in the shape of the security
+    dashboard's US map: of USER's websites (Scope), or everybody's. BLOCKED: addresses shown as
+    turned away."""
+    rows = dashboard_for(user, days)['VISITORS'] if user else recent(days)
+    now = int(time.time())
+    blocked = set(blocked)
+    areas, us, placed = {}, 0, 0
+    for r in rows:
+        if r['COUNTRY'] == 'US':
+            us += 1
+        if not r.get('METRO_CODE'):
+            continue
+        placed += 1
+        g = areas.setdefault(r['METRO_CODE'], {'CODE': r['METRO_CODE'], 'NAME': r['METRO'], 'KIND': r['METRO_KIND'],
+                                               'EVENTS': 0, 'VISITORS': 0, 'LAST': 0, 'RECENT': 0, 'ips': {}, 'nets': {},
+                                               'GUESTS': 0, 'SIGNED_IN': 0, 'FLAGGED': 0})
+        g['EVENTS'] += r['REQUESTS']
+        g['VISITORS'] += 1
+        g['GUESTS' if r['ROLE'] == 'guest' else 'SIGNED_IN'] += 1
+        g['FLAGGED'] += 1 if r['FLAGS'] else 0
+        g['LAST'] = max(g['LAST'], r['LAST_SEEN'])
+        g['RECENT'] += 1 if r['LAST_SEEN'] >= now - 900 else 0
+        if r['IP']:
+            i = g['ips'].setdefault(r['IP'], {'IP': r['IP'], 'EVENTS': 0, 'NETWORK': r['NETWORK'], 'VISITORS': 0,
+                                              'BANNED': 'yes' if r['IP'] in blocked else 'no', 'CITY': r['CITY'],
+                                              'HOW': r['METRO_HOW'], 'FLAGS': []})
+            i['EVENTS'] += r['REQUESTS']
+            i['VISITORS'] += 1
+            i['FLAGS'] = sorted(set(i['FLAGS']) | set(r['FLAGS']))
+        if r['NETWORK']:
+            g['nets'][r['NETWORK']] = g['nets'].get(r['NETWORK'], 0) + 1
+    out = []
+    for g in areas.values():
+        ips, nets = g.pop('ips'), g.pop('nets')
+        g.update({'ADDRESSES': len(ips), 'BANNED': sum(1 for i in ips.values() if i['BANNED'] == 'yes'),
+                  'CROWDSEC': 0, 'CLOUDFLARE': 0, 'DECOYS': 0, 'AGO': now - g['LAST'],
+                  'NETWORKS': [n for n, _ in sorted(nets.items(), key=lambda kv: -kv[1])[:3]],
+                  'IPS': sorted(ips.values(), key=lambda i: -i['EVENTS'])[:15]})
+        out.append(g)
+    out.sort(key=lambda g: (-g['VISITORS'], g['NAME']))
+    feed = [{'TS': r['LAST_SEEN'], 'IP': r['IP'], 'AREA': r['METRO'], 'CODE': r['METRO_CODE'], 'SITE': r['SITE'],
+             'ROLE': r['ROLE'], 'USER': r['USER'], 'CITY': r['CITY'], 'FLAGS': r['FLAGS'],
+             'BANNED': 'yes' if r['IP'] in blocked else 'no'}
+            for r in sorted(rows, key=lambda r: -r['LAST_SEEN']) if r.get('METRO_CODE')][:40]
+    return {'DAYS': int(days), 'NOW': now, 'EVENTS': sum(g['EVENTS'] for g in out), 'VISITORS': sum(g['VISITORS'] for g in out),
+            'AREAS': out, 'DOTS': [], 'SERVER': {}, 'FEED': feed, 'US_ADDRESSES': us, 'US_PLACED': placed,
+            'ALL': len(rows), 'RECENT': sum(g['RECENT'] for g in out)}
 
 
 def find_for(user, key):
@@ -1601,6 +1653,84 @@ GEO_RETRY = 3600             # a lookup that failed is tried again after an hour
 GEO_KEEP = 180 * 86400       # addresses are looked up again after half a year
 PRECISE_M = 30               # a browser this sure (and an address point this close): the house
 NEAR_M = 60                  # address points looked for this far around the position (at least)
+# Google's Geocoding API, first when there is a key (v-change-sys-footprint-geocoder). Google lets
+# its answers be kept 30 days, so they are asked again after that.
+GOOGLE_KEY_FILE = os.path.join(HESTIA, 'conf', 'footprint-google.key')
+GOOGLE_URL = 'https://maps.googleapis.com/maps/api/geocode/json'
+GOOGLE_SOURCE = 'Google Maps'
+GOOGLE_KEEP = 30 * 86400
+
+
+def _google_key():
+    try:
+        with open(GOOGLE_KEY_FILE, encoding='utf-8') as f:
+            k = f.read().strip()
+        return k if re.fullmatch(r'[A-Za-z0-9_-]{20,100}', k) else ''
+    except OSError:
+        return ''
+
+
+GOOGLE_LAST_FILE = GOOGLE_KEY_FILE + '.last'
+
+
+def google_last():
+    """Google's last answer: {time, status, message}, or {} when not asked since the key was set."""
+    try:
+        with open(GOOGLE_LAST_FILE, encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _google_note(status, message=''):
+    try:
+        with open(GOOGLE_LAST_FILE + '.new', 'w', encoding='utf-8') as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump({'time': int(time.time()), 'status': status, 'message': str(message)[:300]}, f)
+        os.replace(GOOGLE_LAST_FILE + '.new', GOOGLE_LAST_FILE)
+    except OSError:
+        pass
+
+
+def _google(lat, lng, key):
+    """Google's addresses at a position, nearest first (street addresses and buildings only)."""
+    q = urllib.parse.urlencode({'latlng': '%.6f,%.6f' % (lat, lng), 'key': key, 'language': 'en',
+                                'result_type': 'street_address|premise|subpremise'})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(GOOGLE_URL + '?' + q, headers={'User-Agent': GEO_UA}), timeout=10) as r:
+            d = json.loads(r.read(1 << 20).decode('utf-8', 'replace'))
+    except urllib.error.HTTPError as ex:
+        _google_note('HTTP %s' % ex.code, ex.reason)
+        raise
+    except Exception as ex:
+        _google_note('unreachable', type(ex).__name__)
+        raise
+    status = str(d.get('status') or 'no status')
+    _google_note(status, d.get('error_message') or '')
+    if status == 'ZERO_RESULTS':
+        return []
+    if status != 'OK':
+        # the key refused, over the quota: the other sources answer, and the reason is kept
+        raise ValueError('%s %s' % (status, str(d.get('error_message') or '')[:100]))
+    out = []
+    for res in d.get('results') or []:
+        parts = {}
+        for c in res.get('address_components') or []:
+            for t in c.get('types') or []:
+                parts.setdefault(t, c)
+        get = lambda t, short=False: str((parts.get(t) or {}).get('short_name' if short else 'long_name') or '')
+        loc = (res.get('geometry') or {}).get('location') or {}
+        if not get('route') or not isinstance(loc.get('lat'), (int, float)):
+            continue
+        out.append({'number': get('street_number'), 'street': get('route'), 'unit': get('subpremise'),
+                    'city': get('locality') or get('postal_town') or get('sublocality') or get('administrative_area_level_2'),
+                    'region': get('administrative_area_level_1', True), 'postcode': get('postal_code'),
+                    'country': get('country', True), 'lat': round(loc['lat'], 6), 'lng': round(loc['lng'], 6),
+                    'distance_m': round(_m(lat, lng, loc['lat'], loc['lng']), 1),
+                    'kind': (res.get('geometry') or {}).get('location_type', '')})
+    out.sort(key=lambda c: c['distance_m'])
+    return out[:8]
 
 
 def _sources():
@@ -1696,6 +1826,14 @@ def _lookup(lat, lng, accuracy):
     """The addresses near a position from the first source that has any: {source, candidates}."""
     radius = max(NEAR_M, min(float(accuracy or 0), 250))
     errors = []
+    key = _google_key()
+    if key:
+        try:
+            c = _google(lat, lng, key)
+            if c:
+                return {'source': GOOGLE_SOURCE, 'candidates': c}
+        except Exception as ex:
+            errors.append('Google: %s' % (str(ex)[:120] if isinstance(ex, ValueError) else type(ex).__name__))
     for src in _sources():
         s, n, w, e = src.get('box') or (-90, 90, -180, 180)
         if not (s <= lat <= n and w <= lng <= e):
@@ -1732,7 +1870,8 @@ def street(db, lat, lng, accuracy=None, fetch=True):
     row = db.execute('SELECT ts, data FROM addresses WHERE key = ?', (key,)).fetchone()
     d = json.loads(row[1] or '{}') if row else None
     fresh = False
-    stale = d is None or (d.get('candidates') and now - row[0] > GEO_KEEP) or (d.get('error') and now - row[0] > GEO_RETRY) \
+    keep = GOOGLE_KEEP if d and d.get('source') == GOOGLE_SOURCE else GEO_KEEP
+    stale = d is None or (d.get('candidates') and now - row[0] > keep) or (d.get('error') and now - row[0] > GEO_RETRY) \
         or (not d.get('candidates') and not d.get('error'))
     if stale and fetch and conf().get('GEOCODE', 'on') != 'off':
         d = _lookup(float(lat), float(lng), accuracy)
@@ -1788,6 +1927,7 @@ def geocode_pending(limit=20, days=30):
         return 0
     db = connect()
     done, seen = 0, set()
+    google = bool(_google_key())
     for (d,) in db.execute("SELECT data FROM locations WHERE tier = 'gps' AND ts >= ? ORDER BY ts DESC",
                            (int(time.time()) - days * 86400,)).fetchall():
         try:
@@ -1798,7 +1938,24 @@ def geocode_pending(limit=20, days=30):
         if key in seen:
             continue
         seen.add(key)
-        if db.execute('SELECT 1 FROM addresses WHERE key = ?', (key,)).fetchone():
+        row = db.execute('SELECT ts, data FROM addresses WHERE key = ?', (key,)).fetchone()
+        if row:
+            # with a Google key: an address another source gave is asked of Google once (a failed
+            # Google lookup waits the usual hour before it is tried again)
+            try:
+                had = json.loads(row[1] or '{}')
+            except ValueError:
+                had = {}
+            if not google or had.get('source') == GOOGLE_SOURCE or (had.get('google_tried') or 0) > time.time() - GEO_RETRY:
+                continue
+            new = _lookup(float(g['lat']), float(g['lng']), g.get('accuracy_meters'))
+            if new.get('source') == GOOGLE_SOURCE:
+                db.execute('UPDATE addresses SET ts = ?, data = ? WHERE key = ?', (int(time.time()), json.dumps(new), key))
+            else:
+                db.execute('UPDATE addresses SET data = ? WHERE key = ?', (json.dumps(dict(had, google_tried=int(time.time()))), key))
+            done += 1
+            if done >= limit:
+                break
             continue
         street(db, g['lat'], g['lng'], g.get('accuracy_meters'))
         done += 1

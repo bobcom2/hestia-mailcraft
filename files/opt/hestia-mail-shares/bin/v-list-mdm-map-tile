@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: one square of the street map under the devices
+# options: Z X Y [USER|all]
+#
+# example: v-list-mdm-map-tile 16 18107 26420 all
+#
+# This function prints one square of the map the dashboard draws devices on, as base64 of a PNG
+# picture. The squares come from OpenStreetMap; the server fetches each once and keeps it for 30
+# days, so the browser asks nothing of any other site. Only squares around a device that has a
+# place are given (USER: around that account's devices).
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_map as mdm_map
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 4
+    if a[0] == 'state':
+        # whether the map is drawn from the offline copy right now: {OFFLINE, MAP_MADE}
+        print(json.dumps(mdm_map.state()))
+        sys.exit(0)
+    print(base64.b64encode(mdm_map.tile(a[0], a[1], a[2], None if a[3] in ('', 'all') else a[3])).decode())
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

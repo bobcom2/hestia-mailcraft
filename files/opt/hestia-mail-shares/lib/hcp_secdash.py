@@ -22,6 +22,7 @@ REASONS = {sec.DECOY_BAN_REASON: 'Decoy SSH', sec.WEB_REASON: 'Decoy web path', 
            sec.BAIT_REASON: 'Bait login used', sec.TRIP_REASON: 'Tripwire port', sec.PANEL_REASON: 'Decoy panel login',
            sec.MAIL_REASON: 'Mail trap'}
 FEED = 60
+DEVICE_FEED = 25
 
 
 def _db():
@@ -143,8 +144,34 @@ def switches():
     ]
 
 
-def overview(days=7):
-    """The first screen: how much, compared with the stretch before, what stands, what just happened."""
+DEVICE_WORDS = {'enrolled': 'Device enrolled', 'compliance': 'Device and the policy', 'blocked': 'Device refused',
+                'lost': 'Device lost', 'found': 'Device found', 'retired': 'Device retired', 'deleted': 'Device deleted',
+                'erased': 'Device erased', 'policy': 'Device policy changed', 'rooted': 'Device rooted',
+                'asset': 'Device asset record'}
+
+
+def device_events(days, user=None):
+    """What happened to enrolled devices, shaped like the history's events (KIND 'device').
+    USER: that account's only. Who looked at a personal device is left to the Devices section."""
+    try:
+        import hcp_mdm as mdm
+        rows = mdm.events(days, user or None)
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        if r['KIND'] == 'viewed':
+            continue
+        name = r['NAME'] or ('Every device' if r['KIND'] == 'policy' else 'A device')
+        out.append({'TS': r['TS'], 'KIND': 'device', 'IP': '', 'SITE': '', 'WHAT': DEVICE_WORDS.get(r['KIND'], 'Device'),
+                    'DETAIL': r['TEXT'][:300], 'BANNED': 'no', 'DEVICE': r['DEVICE'] or '',
+                    'NAME': name, 'USER': r['USER'] or '', 'ACTOR': r['ACTOR'] or '', 'COUNTRY': '', 'NETWORK': ''})
+    return out
+
+
+def overview(days=7, devices=None):
+    """The first screen: how much, compared with the stretch before, what stands, what just happened.
+    DEVICES: 'all' or an account, to put what happened to enrolled devices in the list as well."""
     days = max(1, int(days))
     now = int(time.time())
     since, before = now - days * 86400, now - 2 * days * 86400
@@ -168,6 +195,10 @@ def overview(days=7):
         e = _stamp(e)
         e['COUNTRY'], e['NETWORK'] = place[e['IP']]
         feed.append(e)
+    if devices:
+        mine = [_stamp(e) for e in device_events(days, None if devices == 'all' else devices) if e['TS'] >= since]
+        # on top of the attacks, not in place of them: a busy day of attacks would push them all out
+        feed = sorted(feed + mine[:DEVICE_FEED], key=lambda e: -e['TS'])
     return {'DAYS': days, 'SINCE': since, 'HISTORY_FROM': first, 'COMPARABLE': 'yes' if first <= before + 3600 else 'no',
             'NOW': count(cur), 'BEFORE': count(old), 'BANS': len(standing), 'BAN_REASONS': dict(reasons.most_common()),
             'SWITCHES': switches(), 'FEED': feed, 'KINDS': dict(KINDS)}
@@ -528,6 +559,15 @@ def usmap():
     return m
 
 
+def usgeo():
+    """The metro and micro areas in latitude and longitude, for the Google map (hcp_cbsa)."""
+    import hcp_cbsa
+    g = hcp_cbsa.build_geo()
+    if not g:
+        raise sec.Fail(sec.E_NOTEXIST, 'The Census metro area boundaries are not fetched yet: run v-update-security-history --cbsa')
+    return g
+
+
 def us(days=7):
     """The live US map: for every metro/micro area attacks came from, how many, from how many
     addresses, the newest, what caught them; the addresses as dots; the newest events."""
@@ -586,13 +626,13 @@ def us(days=7):
     out_dots = []
     for (lat, lon), d in dots.items():
         x, y = hcp_cbsa.project_point(lat, lon, d['name'])
-        out_dots.append({'X': x, 'Y': y, 'N': len(d['ips']), 'CODE': d['code']})
+        out_dots.append({'X': x, 'Y': y, 'LAT': lat, 'LON': lon, 'N': len(d['ips']), 'CODE': d['code']})
     server = _server_spot()
     srv = {}
     if server and server[3] == 'US':
         a = hcp_cbsa.area_at(server[0], server[1]) or {}
         x, y = hcp_cbsa.project_point(server[0], server[1], a.get('NAME', ''))
-        srv = {'X': x, 'Y': y, 'CITY': server[2], 'AREA': a.get('NAME', '')}
+        srv = {'X': x, 'Y': y, 'LAT': round(server[0], 3), 'LON': round(server[1], 3), 'CITY': server[2], 'AREA': a.get('NAME', '')}
     return {'DAYS': days, 'NOW': now, 'EVENTS': sum(g['EVENTS'] for g in out_areas), 'AREAS': out_areas,
             'DOTS': out_dots[:1500], 'FEED': feed, 'SERVER': srv, 'US_ADDRESSES': len(us_ips), 'US_PLACED': len(metro),
             'US_EVENTS': len([e for e in es if e['IP'] in us_ips]), 'RECENT': sum(g['RECENT'] for g in out_areas)}
@@ -624,9 +664,21 @@ add_header X-Robots-Tag "noindex, nofollow" always;
 if ($host != "%(domain)s") { return 404; }
 
 location = / { return 302 /list/security/; }
+# remote access to phones (v-change-sys-mdm-remote): a websocket, straight to its relay
+location ^~ /mdm/remote/ {
+	access_log off;
+	proxy_pass http://127.0.0.1:8796;
+	proxy_set_header Host $host;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Upgrade $http_upgrade;
+	proxy_set_header Connection "Upgrade";
+	proxy_read_timeout 600s;
+	proxy_send_timeout 600s;
+	proxy_buffering off;
+}
 # not in the web domain's log, which its owner can read: the session's token, the addresses looked up
 location ~ ^/(logout/|list/security/data[.]php) { access_log off; proxy_pass https://127.0.0.1:%(port)s; }
-location ~ ^/(login|list/security|footprint|device-check)/ { proxy_pass https://127.0.0.1:%(port)s; }
+location ~ ^/(login|list/security|footprint|device-check|mdm)/ { proxy_pass https://127.0.0.1:%(port)s; }
 location ~ ^/(css|js|images|fonts|webfonts)/ { proxy_pass https://127.0.0.1:%(port)s; }
 # where the panel sends somebody after the login
 location ~ ^/list/(user|web|crowdsec)/ { return 302 /list/security/; }

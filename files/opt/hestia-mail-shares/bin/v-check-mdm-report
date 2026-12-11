@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+# info: mail the device report to the main administrator when it is due
+# options: [weekly|monthly|off|now|status] [ACTOR] [--dry-run]
+#
+# example: v-check-mdm-report weekly admin
+# example: v-check-mdm-report now
+#
+# This function mails the device report (v-list-mdm-report) to the main administrator's contact
+# address once a week or once a month, as set with weekly, monthly or off. Without a word it
+# sends the report only when it is due (reapply.py asks every hour); "now" sends it at once,
+# whatever the setting. --dry-run prints it instead.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_report as rep
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    dry = '--dry-run' in sys.argv
+    a = [x for x in sys.argv[1:] if x != '--dry-run'] + ['', '']
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + ['', '']
+    if a[0] in rep.EVERY:
+        out = rep.set_schedule(a[0], a[1])
+    elif a[0] == 'status':
+        out = rep.schedule()
+    elif a[0] in ('', 'now'):
+        sent = rep.send(now=a[0] == 'now', dry=dry)
+        if a[0] == 'now' and not sent:
+            raise mdm.Fail(mdm.sec.E_CONNECT, 'the report went to nobody: the main administrator has no contact address, or the mail could not be sent')
+        out = {'SENT': sent}
+    else:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-check-mdm-report [weekly|monthly|off|now|status] [ACTOR] [--dry-run]')
+    if as_json:
+        print(json.dumps(out))
+    elif out.get('SENT'):
+        print('sent to ' + ', '.join(out['SENT']))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

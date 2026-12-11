@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: change how assets are audited and accepted
+# options: FIELDS_JSON [ACTOR] [json]
+#
+# example: v-change-mdm-asset-settings '{"audit_months":"12","audit_warn_days":"30"}'
+#
+# This function changes the asset settings: audit_months (audit every 1 to 120 months),
+# audit_warn_days (warn 0 to 365 days before an audit is due), accept_terms (what a person agrees to
+# when accepting a device; empty: a plain receipt).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 6
+    if not all(a[:1]):
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-change-mdm-asset-settings FIELDS_JSON [ACTOR] [json]')
+    try:
+        fields = json.loads(a[0])
+    except ValueError:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'FIELDS_JSON is not JSON')
+    d = mdm.set_asset_settings(fields, a[1])
+    print(json.dumps(d) if 'json' in sys.argv[1:] else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

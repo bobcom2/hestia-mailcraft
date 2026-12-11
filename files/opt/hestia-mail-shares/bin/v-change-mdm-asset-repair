@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: change a repair or maintenance record of a device
+# options: USER ID REPAIR_ID FIELDS_JSON [ACTOR] [json]
+#
+# example: v-change-mdm-asset-repair alice 0123456789abcdef 3 '{"kind":"repair","title":"New screen","finished":"2026-12-12"}'
+#
+# This function replaces a repair or maintenance record with FIELDS (the same as
+# v-add-mdm-asset-repair: give every field to keep).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 6
+    if not all(a[:4]):
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-change-mdm-asset-repair USER ID REPAIR_ID FIELDS_JSON [ACTOR] [json]')
+    try:
+        fields = json.loads(a[3])
+    except ValueError:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'FIELDS_JSON is not JSON')
+    d = mdm.asset_repair(a[0], a[1], fields, a[4], rid=a[2])
+    print(json.dumps(d) if 'json' in sys.argv[1:] else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

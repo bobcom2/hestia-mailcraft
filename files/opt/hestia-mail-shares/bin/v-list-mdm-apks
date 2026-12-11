@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+# info: list the Android apps kept to put on managed phones
+# options: [json]
+#
+# example: v-list-mdm-apks json
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_app as app
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    d = app.list_apks()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(d))
+    else:
+        for x in d:
+            print('%-30s %-12s %-40s %s  on %d' % (x['LABEL'][:30], x['VERSION'][:12], x['PACKAGE'][:40], x['SHA'][:12], len(x['ON'])))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

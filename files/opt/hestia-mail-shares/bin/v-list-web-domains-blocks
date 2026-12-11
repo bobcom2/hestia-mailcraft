@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: list the addresses kept away from the websites of a user
+# options: USER [FORMAT]
+#
+# example: v-list-web-domains-blocks alice json
+#
+# This function lists the blocks of v-add-web-domains-block, with when each ends (UNTIL 0: never),
+# and the websites they cover.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_siteblock as sb
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [a for a in sys.argv[1:] if a != 'json']
+    if len(args) != 1:
+        raise sec.Fail(sec.E_ARGS, 'Usage: v-list-web-domains-blocks USER [FORMAT]')
+    out = sb.listing(args[0])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(out, indent=4))
+        sys.exit(0)
+    print('Websites: ' + (', '.join(out['SITES']) or 'none'))
+    for b in out['BLOCKS']:
+        until = time.strftime('%Y-%m-%d %H:%M', time.localtime(b['UNTIL'])) if b['UNTIL'] else 'for good'
+        print('%-40s until %-16s %s' % (b['IP'], until, b['NOTE']))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

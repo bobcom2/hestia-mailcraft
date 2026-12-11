@@ -23,6 +23,7 @@ import contextlib
 import filecmp
 import glob
 import hashlib
+import json
 import os
 import re
 import runpy
@@ -119,6 +120,24 @@ STEPS = [
     ('27-device-check.py', 'web/inc/prevent_csrf.php', '"/device-check/index.php"',
      ['web/inc/prevent_csrf.php'],
      'the computer check as one of the panel\'s ways in (its script is fetched with no referrer)', '22-csrf-dashboard.py'),
+    ('28-mdm.py', 'web/inc/main.php', 'hcp_mdm.php',
+     ['web/inc/main.php', 'web/inc/prevent_csrf.php'],
+     'the device gate: a lost, retired or failing device is refused at the panel', '27-device-check.py'),
+    ('29-mdm-windows.py', 'web/inc/prevent_csrf.php', '"/mdm/windows.php"',
+     ['web/inc/prevent_csrf.php'],
+     "the page Windows' management client calls as one of the panel's ways in", '28-mdm.py'),
+    ('30-mdm-app.py', 'web/inc/prevent_csrf.php', '"/mdm/app.php"',
+     ['web/inc/prevent_csrf.php'],
+     "the page the Hestia app for Android calls as one of the panel's ways in", '29-mdm-windows.py'),
+    ('32-mdm-apple.py', 'web/inc/prevent_csrf.php', '"/mdm/apple.php"',
+     ['web/inc/prevent_csrf.php'],
+     "the page iPhones, iPads and Macs call for device management as one of the panel's ways in", '30-mdm-app.py'),
+    ('33-mdm-accept.py', 'web/inc/prevent_csrf.php', '"/mdm/accept.php"',
+     ['web/inc/prevent_csrf.php'],
+     "the page where a person accepts a device checked out to them, as one of the panel's ways in", '32-mdm-apple.py'),
+    ('31-device-alerts.py', 'web/templates/pages/edit_user.php', '"DEVICES" => _(',
+     ['web/templates/pages/edit_user.php'],
+     'the Devices tick box of the Email alerts on the Edit User page', '10-user-alerts.py'),
     ('25-mail-from.py', 'web/inc/mail-wrapper.php', 'data["config"]["FROM_EMAIL"]',
      ['web/inc/mail-wrapper.php'],
      "the server's FROM_EMAIL as the sender of mail sent from the command line", None),
@@ -762,6 +781,131 @@ def crowdsec_bouncer():
     say("put the drop-in of CrowdSec's firewall bouncer in place")
 
 
+def mdm():
+    """Device management (v-list-mdm-devices): every device judged against the device policy once
+    an hour, and the panel told whether there is anything for its gate to ask."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-check-mdm-compliance')
+    if not os.path.exists(cmd):
+        return
+    stamp = os.path.join(STATE, 'mdm-checked')
+    if STATUS or (os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 3600):
+        return
+    done = subprocess.run([cmd, 'quiet'], capture_output=True, text=True)
+    if done.returncode != 0:
+        once('mdm' + done.stdout[:100], 'the devices could not be checked against the device policy: ' + (done.stdout + done.stderr).strip()[:200])
+    open(stamp, 'w').close()
+
+
+def mdm_android():
+    """Android phones under management (v-change-sys-mdm-android): what they reported is fetched
+    from Google every ten minutes, once that is set up."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-mdm-android')
+    if STATUS or not os.path.exists(cmd) or not os.path.exists(os.path.join(HESTIA, 'conf', 'mdm-android.json')):
+        return
+    try:
+        with open('/var/lib/hestia-mdm/android.json') as f:
+            if not json.load(f).get('enterprise'):
+                return
+    except (OSError, ValueError):
+        return
+    stamp = os.path.join(STATE, 'mdm-android-fetched')
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 600:
+        return
+    open(stamp, 'w').close()
+    try:
+        done = subprocess.run([cmd, 'sync', 'quiet'], capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return
+    if done.returncode != 0:
+        once('mdm-android' + done.stdout[:100], 'the managed Android devices could not be fetched: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+def mdm_apple():
+    """iPhones, iPads and Macs under management (v-change-sys-mdm-apple): asked to report again
+    every few hours, once the push certificate is in."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-mdm-apple')
+    if STATUS or not os.path.exists(cmd):
+        return
+    try:
+        with open('/var/lib/hestia-mdm/apple/conf.json') as f:
+            if json.load(f).get('ON') != 'yes':
+                return
+    except (OSError, ValueError):
+        return
+    stamp = os.path.join(STATE, 'mdm-apple-synced')
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 1800:
+        return
+    open(stamp, 'w').close()
+    try:
+        done = subprocess.run([cmd, 'sync', 'quiet'], capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return
+    if done.returncode != 0:
+        once('mdm-apple' + done.stdout[:100], 'the managed Apple devices could not be asked to report: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+def mdm_report():
+    """The device report by email (v-check-mdm-report): asked every hour whether one is due, once
+    an administrator switched it on."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-check-mdm-report')
+    conf = '/var/lib/hestia-mdm/report.json'
+    if STATUS or not os.path.exists(cmd) or not os.path.exists(conf):
+        return
+    try:
+        with open(conf) as f:
+            if json.load(f).get('EVERY') not in ('weekly', 'monthly'):
+                return
+    except (OSError, ValueError):
+        return
+    stamp = os.path.join(STATE, 'mdm-report-checked')
+    if os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < 3600:
+        return
+    open(stamp, 'w').close()
+    try:
+        done = subprocess.run([cmd], capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return
+    if done.returncode != 0:
+        once('mdm-report' + done.stdout[:100], 'the device report could not be mailed: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+def mdm_remote():
+    """Remote access to phones (v-change-sys-mdm-remote): when it is on, its relay running and its
+    place in the panel's nginx there (an update of HestiaCP writes that file anew)."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-mdm-remote')
+    conf = os.path.join(HESTIA, 'conf', 'mdm-remote.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    running = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-mdm-remote.service']).returncode == 0
+    routed = '# hestia kit: remote access to phones' in read(os.path.join(HESTIA, 'nginx', 'conf', 'nginx.conf'))
+    if running and routed:
+        return
+    if STATUS:
+        say('MISSING  remote access to phones: ' + ('the relay (hestia-mdm-remote.service) is not running' if not running
+                                                     else "its place in the panel's nginx"))
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('remote access to phones: relay and panel route put back')
+    else:
+        once('mdm-remote' + done.stdout[:100], 'remote access to phones could not be put back: ' + (done.stdout + done.stderr).strip()[:200])
+
+
+def security_roles():
+    """The security dashboard's role permissions written again when a role gained one (the panel
+    reads only what is written)."""
+    sys.path.insert(0, os.path.join(HERE, 'lib'))
+    import hcp_secroles
+    if STATUS:
+        conf = hcp_secroles.read()
+        if conf and conf.get('DEFAULT_CAPS') != ','.join(hcp_secroles.caps_of_role(
+                conf.get('DEFAULT') if conf.get('DEFAULT') in hcp_secroles.ROLE_KEYS else hcp_secroles.DEFAULT_ROLE)):
+            say('MISSING  the security dashboard roles: their permissions are written again on the next run')
+        return
+    if hcp_secroles.refresh():
+        once('secroles-refresh', "the security dashboard's role permissions are written again")
+
+
 def mail_dns_auth():
     """SPF, DKIM and DMARC published for every mail domain whose DNS is here (v-update-mail-dns-auth)."""
     cmd = os.path.join(HESTIA, 'bin', 'v-update-mail-dns-auth')
@@ -1020,7 +1164,10 @@ def security_dashboard():
     want = 'proxy_pass https://127.0.0.1:%s;' % (port.group(1) if port else '8083')
     panel = os.path.join(HESTIA, 'data', 'security-dashboard.panel')
     # (the panel's copy also names the address, for its links to the dashboard)
-    if os.path.exists(nginx) and want in read(nginx) and os.path.exists(panel) and "DOMAIN='" in read(panel):
+    # (and it lets through every page the dashboard has now: the enroll page of the devices came later)
+    # (and remote access to phones, a websocket, came later still)
+    if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
+            and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         return
     if STATUS:
         say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx missing or on another panel port, data/security-dashboard.panel)")
@@ -1161,7 +1308,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, footprint, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, delete_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, app_autoscale, crowdsec_cache, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: show the device policy
+# options: [json]
+#
+# example: v-list-mdm-policy
+#
+# This function shows what the device policy asks of each kind of ownership (own, cope, byod):
+# screen lock, encrypted storage, firewall and antivirus on computers, a passkey, the oldest
+# system version, how long a device may stay unseen, the days of grace, and whether a device that
+# fails is only told about (notify) or refused at the panel (block).
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    d = mdm.policy()
+    if as_json:
+        print(json.dumps(d))
+    else:
+        for g in mdm.GROUPS:
+            print('%s' % mdm.GROUP_WORDS[g])
+            for o in mdm.OWNERSHIPS:
+                print('  %s: %s' % (o, ', '.join('%s=%s' % (k, d[g][o][k]) for k in mdm.KEYS_OF[g])))
+                print('    oldest system: %s' % (', '.join('%s %s' % (k, v) for k, v in d[g][o]['MIN_OS'].items() if v) or 'any'))
+        print('only enrolled devices may sign in: %s' % d['REQUIRE_ENROLLED'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

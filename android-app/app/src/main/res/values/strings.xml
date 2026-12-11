@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hestia device check</string>
+    <string name="remote_name">Hestia remote access</string>
+    <string name="remote_description">Lets your organization\'s administrators see and control this phone\'s screen from the security dashboard, for support. While they do, the phone shows a red frame and a notification, and every session is written to the phone\'s history. It is only offered on phones that belong to the organization.</string>
+</resources>

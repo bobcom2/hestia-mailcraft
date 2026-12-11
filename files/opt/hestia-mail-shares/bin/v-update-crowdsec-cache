@@ -5,9 +5,9 @@
 # example: v-update-crowdsec-cache
 #
 # This function asks CrowdSec for the lists the SECURITY page shows (alerts of the last 7 days,
-# decisions, bouncers, collections, console enrolment) and saves them in
+# decisions, bouncers, collections, console enrollment) and saves them in
 # /var/cache/hestia-crowdsec, so that the page reads them at once instead of waiting seconds
-# for cscli on every click. It runs every minute (cron); enrolment, which asks CrowdSec's
+# for cscli on every click. It runs every minute (cron); enrollment, which asks CrowdSec's
 # central API, every 30 minutes, and collections every 10. The v-list-crowdsec-* commands use a
 # saved list only while it is recent, and ask cscli directly otherwise; a ban, unban or
 # allowlist change drops the saved lists. --force saves everything now.

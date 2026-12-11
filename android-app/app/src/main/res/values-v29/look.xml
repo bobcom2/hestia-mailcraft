@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- light or dark, as the phone is set -->
+    <style name="Look" parent="@android:style/Theme.DeviceDefault.DayNight" />
+</resources>

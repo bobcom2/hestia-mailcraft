@@ -2,7 +2,7 @@
 // The security dashboard's data (GET: one view as json, from v-list-security-dashboard or the
 // CrowdSec and Cloudflare lists) and its actions (POST, with the session's token: ban, lift,
 // allow, unallow, switch a trap, upload, replace or delete a blocklist). Administrators; and when
-// v-change-sys-security-dashboard-users is on, users, for their own websites, visitors and devices.
+// v-change-sys-security-dashboard-users is on, users, as far as their role allows (inc/hcp_secroles.php).
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
 ob_start();
@@ -19,12 +19,11 @@ function sd_out($data, $code = 200) {
 	exit();
 }
 
-$sd_admin = ($_SESSION["userContext"] ?? "") === "admin" && empty($_SESSION["look"]);
-// a user (users allowed): what is theirs only
-$sd_user = !$sd_admin && empty($_SESSION["look"]) && !empty($_SESSION["user"]) &&
-	str_contains((string) @file_get_contents("/usr/local/hestia/data/security-dashboard.users"), "USERS='yes'")
-	? (string) $_SESSION["user"]
-	: "";
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+[$sd_admin, $sd_caps] = sd_access();
+// a user (users let in, with a role that lets them see something): as far as the role allows
+$sd_user = !$sd_admin && $sd_caps ? (string) $_SESSION["user"] : "";
+$sd_can = fn($cap) => $sd_admin || in_array($cap, $sd_caps, true);
 if (!$sd_admin && $sd_user === "") {
 	sd_out(["error" => "Sign in as an administrator."], 403);
 }
@@ -71,6 +70,59 @@ function sd_domains($user) {
 	return $list;
 }
 
+// the user's own DNS domains
+function sd_dns_domains($user) {
+	static $list = null;
+	if ($list === null) {
+		$text = sd_run("v-list-dns-domains " . quoteshellarg($user) . " json", $code);
+		$data = $code === 0 ? json_decode($text, true) : null;
+		$list = is_array($data) ? array_map("strtolower", array_keys($data)) : [];
+	}
+	return $list;
+}
+
+// whether domain D is ZONE or under it
+function sd_under($d, $zone) {
+	return $d === $zone || str_ends_with($d, "." . $zone);
+}
+
+// the Cloudflare zones that hold a user's websites or DNS domains, whoever linked them; only what
+// concerns that user (their own domains in it, not other accounts')
+function sd_user_zones($user) {
+	$web = sd_domains($user);
+	$dns = sd_dns_domains($user);
+	$out = [];
+	foreach (sd_json("v-list-cloudflare-zones '' json") as $zone => $z) {
+		$zone = strtolower((string) $zone);
+		$users = array_filter(explode(",", (string) ($z["USER"] ?? "")));
+		$mine = array_values(array_filter((array) ($z["DOMAINS"] ?? []), fn($d) => in_array(strtolower($d), $dns, true)));
+		$sites = array_values(array_filter($web, fn($d) => sd_under($d, $zone)));
+		$owner = (string) ($z["OWNER"] ?? "");
+		if (!$mine && !$sites && $owner !== $user) {
+			continue;
+		}
+		$out[] = [
+			"ZONE" => $zone, "LINKED" => $z["LINKED"] ?? "no", "STATUS" => $z["STATUS"] ?? "",
+			"BY" => $owner === $user ? "you" : ($owner === "" ? "" : (in_array($owner, ["server", "admin"], true) ? "the administrator" : "another account")),
+			"DNS" => $mine, "SITES" => $sites, "SHARED" => count($users) > 1 || ($users && !in_array($user, $users, true)) ? "yes" : "no",
+			"RECORDS" => (int) ($z["RECORDS"] ?? 0), "PROXIED" => (int) ($z["PROXIED"] ?? 0), "SYNCED" => (int) ($z["SYNCED"] ?? 0),
+			"NS" => $z["NS"] ?? [], "NOW_NS" => $z["NOW_NS"] ?? [], "POINTS" => $z["POINTS"] ?? "",
+			"PROBLEM" => ($z["ERROR"] ?? "") !== "" ? "The last sync did not work. An administrator can see why." : "",
+		];
+	}
+	return $out;
+}
+
+// the user whose site blocks an action or view is about: the user themself, or for an
+// administrator the account they name
+function sd_block_owner($sd_user, $named) {
+	$who = $sd_user !== "" ? $sd_user : (string) $named;
+	if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who)) {
+		sd_out(["error" => "Pick the account whose websites this is for."], 400);
+	}
+	return $who;
+}
+
 // An uploaded blocklist, moved to a folder of its own under the name it was uploaded with (the
 // name the lists show); "" if that fails. hcp_bl_done() removes it again.
 function hcp_bl_take($upload) {
@@ -100,11 +152,35 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	}
 	$action = (string) ($_POST["action"] ?? "");
 	if ($sd_user !== "") {
-		$who_asked = $action === "passkey-add" ? $sd_user : (string) ($_POST["user"] ?? "");
-		if (!in_array($action, ["passkey-add", "passkey-delete", "passkey-require", "passkey-name", "device-code", "device-delete"], true)) {
-			sd_out(["error" => "Only an administrator can do that."], 422);
+		$need = [
+			"ban" => "ban", "lift" => "ban", "allow" => "allow", "unallow" => "allow",
+			"passkey-add" => "devices", "passkey-delete" => "devices", "passkey-require" => "devices", "passkey-name" => "devices",
+			"device-code" => "devices", "device-delete" => "devices",
+			"site-block" => "bans_own", "site-unblock" => "bans_own",
+			"mdm-code" => "mdm", "mdm-name" => "mdm", "mdm-lost" => "mdm", "mdm-imei" => "mdm", "mdm-maker" => "mdm", "mdm-model" => "mdm",
+			"mdm-note" => "mdm_manage", "mdm-ownership" => "mdm_manage", "mdm-rooted" => "mdm_manage", "mdm-allow-root" => "mdm_manage",
+			"mdm-found" => "mdm_manage", "mdm-retire" => "mdm_manage", "mdm-delete" => "mdm_manage", "mdm-asset" => "mdm_manage", "mdm-policy" => "mdm_manage",
+			"mdm-checkout" => "mdm_manage", "mdm-checkin" => "mdm_manage", "mdm-audit" => "mdm_manage", "mdm-repair-add" => "mdm_manage",
+			"mdm-repair-change" => "mdm_manage", "mdm-repair-delete" => "mdm_manage", "mdm-asset-settings" => "mdm_manage",
+			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
+			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
+			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-apps" => "mdm", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
+			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-live" => "mdm_manage",
+			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
+			"mdm-windows-on" => "mdm_manage", "mdm-windows-off" => "mdm_manage", "mdm-windows-rules" => "mdm_manage",
+			"mdm-apple-request" => "mdm_manage", "mdm-apple-send" => "mdm_manage", "mdm-apple-decrypt" => "mdm_manage",
+			"mdm-apple-file" => "mdm_manage", "mdm-apple-cert" => "mdm_manage", "mdm-apple-on" => "mdm_manage",
+			"mdm-apple-off" => "mdm_manage", "mdm-apple-rules" => "mdm_manage", "mdm-apple-sync" => "mdm_manage",
+			"mdm-policy-preview" => "mdm_manage", "mdm-report-schedule" => "mdm_manage", "mdm-report-send" => "mdm_manage",
+		][$action] ?? "";
+		if ($need === "" || !$sd_can($need)) {
+			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
 		}
-		if ($who_asked !== $sd_user) {
+		$who_asked = $action === "passkey-add" ? $sd_user : (string) ($_POST["user"] ?? "");
+		if ($need === "devices" && $who_asked !== $sd_user) {
+			sd_out(["error" => "You can change only your own devices."], 422);
+		}
+		if ($need === "mdm" && (string) ($_POST["user"] ?? "") !== $sd_user && !$sd_can("mdm_manage")) {
 			sd_out(["error" => "You can change only your own devices."], 422);
 		}
 	}
@@ -128,6 +204,25 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			sd_run("v-change-security-ban-lifted " . quoteshellarg($ip), $ignored);
 		}
 		$done = "The ban of " . $ip . " is lifted.";
+	} elseif ($action === "site-block" || $action === "site-unblock") {
+		// an address kept away from one account's websites only (v-add-web-domains-block)
+		$who = sd_block_owner($sd_user, $_POST["user"] ?? "");
+		$net = sd_range($_POST["ip"] ?? "");
+		if ($net === "") {
+			sd_out(["error" => "That is not an address, such as 203.0.113.9 (or a range up to /24)."], 400);
+		}
+		if ($action === "site-block") {
+			$for = ["7d" => "7", "30d" => "30", "90d" => "90", "for good" => "0"][(string) ($_POST["for"] ?? "")] ?? null;
+			if ($for === null) {
+				sd_out(["error" => "Pick how long the block should last."], 400);
+			}
+			$note = trim(preg_replace("/[^\pL\pN .,:()@_-]+/u", " ", (string) ($_POST["note"] ?? "")));
+			$text = sd_run("v-add-web-domains-block " . quoteshellarg($who) . " " . quoteshellarg($net) . " " . $for . " " . quoteshellarg(mb_substr($note, 0, 60) ?: "from the dashboard"), $code);
+			$done = $net . " is turned away from " . ($sd_user !== "" ? "your websites" : "the websites of " . $who) . ($for === "0" ? "." : " for " . $for . " days.");
+		} else {
+			$text = sd_run("v-delete-web-domains-block " . quoteshellarg($who) . " " . quoteshellarg($net), $code);
+			$done = $net . " may visit " . ($sd_user !== "" ? "your websites" : "the websites of " . $who) . " again.";
+		}
 	} elseif ($action === "allow") {
 		$note = trim(preg_replace("/[^\pL\pN .,:()@_-]+/u", " ", (string) ($_POST["note"] ?? "")));
 		$text = sd_run("v-add-crowdsec-allowlist " . quoteshellarg($ip) . " " . quoteshellarg(mb_substr($note, 0, 60) ?: "from the dashboard"), $code);
@@ -237,13 +332,421 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-delete-user-device " . quoteshellarg($who) . " " . quoteshellarg($id), $code);
 		$done = "The computer is removed: it can no longer check in.";
+	} elseif (str_starts_with($action, "mdm-")) {
+		// devices (v-change-mdm-device and the others): enrollment codes, names, lost and retired,
+		// and the device policy
+		$actor = (string) $_SESSION["user"];
+		$manage = $sd_user === "" || $sd_can("mdm_manage");
+		$who = (string) ($_POST["user"] ?? "");
+		$id = (string) ($_POST["id"] ?? "");
+		$value = trim(preg_replace("/[\\x00-\\x1f<>]+/", " ", (string) ($_POST["value"] ?? "")));
+		$no_account = ["mdm-policy", "mdm-policy-preview", "mdm-android-signup", "mdm-android-sync", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-report-schedule", "mdm-report-send",
+			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-file", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules", "mdm-apple-sync",
+			"mdm-apk-add", "mdm-apk-delete", "mdm-asset-settings"];
+		if (!in_array($action, $no_account, true) && !preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who)) {
+			sd_out(["error" => "Unknown account."], 400);
+		}
+		if (!in_array($action, ["mdm-code", "mdm-android-token", ...$no_account], true) && !preg_match('/^[0-9a-f]{16}$/', $id)) {
+			sd_out(["error" => "Unknown device."], 400);
+		}
+		// the password again for what opens access or changes the rules: a session left open can't
+		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
+			"mdm-watch", "mdm-install", "mdm-remove",
+			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
+			$fp = tmpfile();
+			fwrite($fp, (string) ($_POST["password"] ?? "") . "\n");
+			$ip = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : "";
+			sd_run("v-check-user-password " . quoteshellarg($actor) . " " . quoteshellarg(stream_get_meta_data($fp)["uri"]) . " " . quoteshellarg($ip), $ok);
+			fclose($fp);
+			if ($ok !== 0) {
+				sleep(2);
+				sd_out(["error" => "That is not the password of " . $actor . "."], 403);
+			}
+		}
+		// the device report by email (v-check-mdm-report): how often, or one now
+		if ($action === "mdm-report-schedule" || $action === "mdm-report-send") {
+			if (!is_file("/usr/local/hestia/bin/v-check-mdm-report")) {
+				sd_out(["error" => "The device report is not installed."], 404);
+			}
+			if ($action === "mdm-report-schedule" && !in_array($value, ["off", "weekly", "monthly"], true)) {
+				sd_out(["error" => "How often is off, weekly or monthly."], 400);
+			}
+			$text = sd_run("v-check-mdm-report " . ($action === "mdm-report-send" ? "now" : quoteshellarg($value) . " " . quoteshellarg($actor)), $code);
+			if ($code !== 0) {
+				sd_out(["error" => trim(preg_replace('/^Error:\s*/', "", $text)) ?: "That did not work."], 422);
+			}
+			sd_out(["ok" => $action === "mdm-report-send" ? "The report was " . trim($text) . "." : ($value === "off" ? "The report is no longer mailed." : "The report will be mailed " . $value . ".")]);
+		}
+		// watching a phone live: the places since the last look, and the watch kept going
+		if ($action === "mdm-live") {
+			session_write_close();
+			$text = sd_run("v-list-mdm-device-places " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . max(0, (int) ($_POST["since"] ?? 0)) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($data)) {
+				sd_out(["ok" => "", "LIVE" => $data]);
+			}
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		// an app kept to put on managed phones (v-add-mdm-apk), and taking one away
+		if ($action === "mdm-apk-add" || $action === "mdm-apk-delete") {
+			if (!is_file("/usr/local/hestia/bin/v-add-mdm-apk")) {
+				sd_out(["error" => "Putting apps on phones is not installed."], 404);
+			}
+			if ($action === "mdm-apk-delete") {
+				if (!preg_match('/^[0-9a-f]{64}$/', $value)) {
+					sd_out(["error" => "Unknown app."], 400);
+				}
+				$text = sd_run("v-delete-mdm-apk " . quoteshellarg($value), $code);
+				if ($code !== 0) {
+					sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+				}
+				sd_out(["ok" => "The app is no longer kept here. Phones that have it keep it."]);
+			}
+			$file = $_FILES["file"] ?? null;
+			$error = is_array($file) ? (int) ($file["error"] ?? UPLOAD_ERR_NO_FILE) : UPLOAD_ERR_NO_FILE;
+			if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+				sd_out(["error" => "The file is larger than the panel takes (" . ini_get("upload_max_filesize") . "). Copy it to the server and add it there: v-add-mdm-apk /path/to/the/app.apk"], 413);
+			}
+			if ($error === UPLOAD_ERR_NO_FILE) {
+				sd_out(["error" => "Pick the app's .apk file."], 400);
+			}
+			if ($error !== UPLOAD_ERR_OK || !is_uploaded_file((string) $file["tmp_name"])) {
+				sd_out(["error" => "The file did not arrive. Try again."], 400);
+			}
+			$path = hcp_bl_take($file);
+			if ($path === "") {
+				sd_out(["error" => "The file did not arrive. Try again."], 400);
+			}
+			$text = sd_run("v-add-mdm-apk " . quoteshellarg($path) . " " . quoteshellarg($actor) . " " . quoteshellarg(mb_substr($value, 0, 80)) . " json", $code);
+			hcp_bl_done($path);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			sd_out(["ok" => $data["LABEL"] . " " . $data["VERSION"] . " is kept. Install it on a phone from its Apps tab.", "APK" => $data]);
+		}
+		// what a managed phone logged: its security log and the servers its apps reached (v-list-mdm-device-logs)
+		if ($action === "mdm-logs") {
+			if (!is_file("/usr/local/hestia/bin/v-list-mdm-device-logs")) {
+				sd_out(["error" => "The logs are not installed."], 404);
+			}
+			$text = sd_run("v-list-mdm-device-logs " . quoteshellarg($who) . " " . quoteshellarg($id) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($data)) {
+				sd_out(["ok" => "", "LOGS" => $data]);
+			}
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		// the apps on a phone the Hestia app manages (v-list-mdm-device-apps)
+		if ($action === "mdm-apps") {
+			if (!is_file("/usr/local/hestia/bin/v-list-mdm-device-apps")) {
+				sd_out(["error" => "The list of apps is not installed."], 404);
+			}
+			$text = sd_run("v-list-mdm-device-apps " . quoteshellarg($who) . " " . quoteshellarg($id) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($data)) {
+				sd_out(["ok" => "", "APPS" => $data]);
+			}
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		// remote control of a phone (v-add-mdm-remote-session): a one-time token for this browser
+		if ($action === "mdm-remote") {
+			if (!is_file("/usr/local/hestia/bin/v-add-mdm-remote-session")) {
+				sd_out(["error" => "Remote access is not installed."], 404);
+			}
+			$text = sd_run("v-add-mdm-remote-session " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($data)) {
+				sd_out(["ok" => "Connecting to the phone.", "REMOTE" => $data]);
+			}
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		if ($action === "mdm-code") {
+			$own = (string) ($_POST["ownership"] ?? "byod");
+			$kind = (string) ($_POST["kind"] ?? "");
+			if (!in_array($own, ["own", "cope", "byod"], true) || !in_array($kind, ["phone", "tablet", "computer"], true)) {
+				sd_out(["error" => "Pick what the device is and whose it is."], 400);
+			}
+			if (!$manage && ($own !== "byod" || $who !== $actor)) {
+				sd_out(["error" => "You can enroll your own personal devices. An administrator enrolls the others."], 422);
+			}
+			// the browser asking, when the device is for its own account: a computer gets linked to it
+			$cookie = $who === $actor && function_exists("hcp_fp_cookie") ? (string) hcp_fp_cookie() : "";
+			$data = sd_json("v-add-mdm-device-code " . quoteshellarg($who) . " " . quoteshellarg($own) . " " . quoteshellarg($kind) . " " . quoteshellarg($actor) . " " . quoteshellarg($cookie) . " json");
+			sd_out(["ok" => "A code for " . $who . " is ready.", "CODE" => $data]);
+		}
+		// Windows PCs under management (v-change-sys-mdm-windows): letting PCs enroll, or not
+		if (str_starts_with($action, "mdm-windows-")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-sys-mdm-windows")) {
+				sd_out(["error" => "Windows management is not installed."], 404);
+			}
+			if ($action === "mdm-windows-rules") {
+				// which PCs are held to the policy: none, one picked PC, or all
+				$to = (string) ($_POST["to"] ?? "");
+				if (!in_array($to, ["off", "all"], true) && !preg_match('/^[0-9a-f]{16}$/', $to)) {
+					sd_out(["error" => "Pick who gets the rules."], 400);
+				}
+				$text = sd_run("v-change-sys-mdm-windows rules " . quoteshellarg($to) . " json", $code);
+				$said = $to === "off" ? "No PC is given rules now. Each takes back what it can at its next call." : ($to === "all" ? "Every managed PC gets the rules at its next call." : "That PC gets the rules at its next call.");
+			} else {
+				$to = $action === "mdm-windows-on" ? "on" : "off";
+				$text = sd_run("v-change-sys-mdm-windows " . $to . " json", $code);
+				$said = $to === "on" ? "Windows PCs can enroll now." : "Windows management is off.";
+			}
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($data)) {
+				sd_out(["ok" => $said, "WINDOWS" => $data]);
+			}
+			sd_out(["error" => trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work."], 422);
+		}
+		// iPhones, iPads and Macs under management (v-change-sys-mdm-apple): getting the push
+		// certificate step by step, letting devices enroll, and the passcode rule
+		if (str_starts_with($action, "mdm-apple-")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-sys-mdm-apple")) {
+				sd_out(["error" => "Apple management is not installed."], 404);
+			}
+			$step = substr($action, 10);
+			$file = null;
+			if ($step === "request") {
+				$email = trim((string) ($_POST["email"] ?? ""));
+				$country = strtoupper(trim((string) ($_POST["country"] ?? "US")));
+				if (!filter_var($email, FILTER_VALIDATE_EMAIL) || !preg_match('/^[A-Z]{2}$/', $country)) {
+					sd_out(["error" => "An email address and a two-letter country code, please."], 400);
+				}
+				$cmd = "request " . quoteshellarg($email) . " " . quoteshellarg($country) . (($_POST["renew"] ?? "") === "yes" ? " renew" : "");
+				$said = "The request is made. Next: send it to mdmcert.download.";
+			} elseif ($step === "decrypt" || $step === "cert") {
+				$text = (string) ($_POST["file"] ?? "");
+				if ($text === "" || strlen($text) > 4194304) {
+					sd_out(["error" => "Choose the file first."], 400);
+				}
+				$file = tmpfile();
+				fwrite($file, $step === "cert" && !str_contains($text, "BEGIN") ? (string) base64_decode($text) : $text);
+				$cmd = $step . " " . quoteshellarg(stream_get_meta_data($file)["uri"]) . ($step === "cert" && ($_POST["force"] ?? "") === "yes" ? " force" : "");
+				$said = $step === "cert" ? "The push certificate is in. iPhones, iPads and Macs can enroll now." : "The file is open. Next: upload the request at Apple.";
+			} elseif ($step === "file") {
+				$text = sd_run("v-change-sys-mdm-apple upload-file", $code);
+				if ($code !== 0) {
+					sd_out(["error" => trim((string) preg_replace('/^Error:\s*/', "", $text)) ?: "There is no request yet."], 422);
+				}
+				sd_out(["FILE" => base64_encode($text)]);
+			} elseif ($step === "rules") {
+				$to = (string) ($_POST["to"] ?? "");
+				if (!in_array($to, ["off", "all"], true)) {
+					sd_out(["error" => "Off or all."], 400);
+				}
+				$cmd = "rules " . $to;
+				$said = $to === "all" ? "The organization's own and handed-out Apple devices are asked for a passcode now." : "The passcode rule is taken back.";
+			} elseif (in_array($step, ["send", "on", "off", "sync"], true)) {
+				$cmd = $step;
+				$said = ["send" => "Sent. mdmcert.download emails the signed request to that address, usually within minutes.",
+					"on" => "iPhones, iPads and Macs can enroll now.", "off" => "Apple management is off.",
+					"sync" => "Every enrolled Apple device was asked to report again."][$step];
+			} else {
+				sd_out(["error" => "Unknown step."], 400);
+			}
+			$text = sd_run("v-change-sys-mdm-apple " . $cmd . " json", $code);
+			if ($file) {
+				fclose($file);
+			}
+			if ($code === 0) {
+				$data = sd_run("v-change-sys-mdm-apple status json", $c2);
+				sd_out(["ok" => $said, "APPLE" => json_decode($data, true) ?: []]);
+			}
+			sd_out(["error" => trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work."], 422);
+		}
+		// Android phones under management (v-change-sys-mdm-android): setting it up, fetching what
+		// the phones reported, and the token a phone enrolls with
+		if (str_starts_with($action, "mdm-android-")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-sys-mdm-android")) {
+				sd_out(["error" => "Android management is not installed."], 404);
+			}
+			if ($action === "mdm-android-signup") {
+				$host = strtolower((string) ($_SERVER["HTTP_HOST"] ?? ""));
+				if (!preg_match('/^[a-z0-9.-]+(:\d{1,5})?$/', $host)) {
+					sd_out(["error" => "This address can't be used to come back to."], 400);
+				}
+				$line = "v-change-sys-mdm-android signup " . quoteshellarg("https://" . $host . "/mdm/?android=back") . " json";
+				$said = "The sign-up page is ready.";
+			} elseif ($action === "mdm-android-sync") {
+				$line = "v-change-sys-mdm-android sync json";
+				$said = "Fetched what the devices reported.";
+			} else {
+				$own = (string) ($_POST["ownership"] ?? "byod");
+				$kind = (string) ($_POST["kind"] ?? "");
+				$mode = (string) ($_POST["mode"] ?? "profile");
+				if (!in_array($own, ["own", "cope", "byod"], true) || !in_array($kind, ["phone", "tablet"], true) || !in_array($mode, ["profile", "full"], true)) {
+					sd_out(["error" => "Pick what the device is and whose it is."], 400);
+				}
+				if (!$manage && ($own !== "byod" || $who !== $actor || $mode !== "profile")) {
+					sd_out(["error" => "You can enroll your own personal devices. An administrator enrolls the others."], 422);
+				}
+				$line = "v-change-sys-mdm-android token " . quoteshellarg($who) . " " . quoteshellarg($own) . " " . quoteshellarg($kind) . " " . quoteshellarg($mode) . " " . quoteshellarg($actor) . " json";
+				$said = "A token for " . $who . " is ready.";
+			}
+			$text = sd_run($line, $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($data)) {
+				sd_out(["ok" => $said, "ANDROID" => $data]);
+			}
+			sd_out(["error" => trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work."], 422);
+		}
+		if ($action === "mdm-policy" || $action === "mdm-policy-preview") {
+			$changes = json_decode((string) ($_POST["changes"] ?? ""), true);
+			if (!is_array($changes) || !$changes || count($changes) > 60) {
+				sd_out(["error" => "Nothing to change."], 400);
+			}
+			foreach ($changes as $c) {
+				if (
+					!is_array($c) || count($c) !== 3 ||
+					!is_string($c[0]) || !preg_match('/^((apple|mac|android|windows|other|all):)?(own|cope|byod|all)$/', $c[0]) ||
+					!is_string($c[1]) || !preg_match('/^[A-Z_]{3,20}(\.[a-z]{3,8})?$/', $c[1]) ||
+					!is_string($c[2]) || !preg_match('/^[A-Za-z0-9.]{0,24}$/', $c[2])
+				) {
+					sd_out(["error" => "That setting can't be read."], 400);
+				}
+			}
+			if ($action === "mdm-policy-preview") {
+				// who would be refused with these changes; nothing is saved
+				$text = sd_run("v-change-mdm-policy preview " . quoteshellarg((string) json_encode($changes)) . " json", $code);
+				$data = $code === 0 ? json_decode($text, true) : null;
+				if (!is_array($data)) {
+					sd_out(["error" => trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work."], 422);
+				}
+				// a role that sees only its own devices is not shown other people's
+				if ($sd_user !== "" && !$sd_can("mdm_all")) {
+					foreach (["NOW", "LATER"] as $k) {
+						$data[$k] = array_values(array_filter($data[$k] ?? [], fn($r) => ($r["USER"] ?? "") === $sd_user));
+					}
+				}
+				sd_out(["ok" => "", "PREVIEW" => $data]);
+			}
+			// every change is tried first, so that a bad one does not leave half a policy saved
+			$text = sd_run("v-change-mdm-policy preview " . quoteshellarg((string) json_encode($changes)) . " json", $code);
+			if ($code !== 0) {
+				sd_out(["error" => trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work."], 422);
+			}
+			foreach ($changes as $c) {
+				$text = sd_run("v-change-mdm-policy " . quoteshellarg($c[0]) . " " . quoteshellarg($c[1]) . " " . quoteshellarg($c[2]) . " " . quoteshellarg($actor), $code);
+				if ($code !== 0) {
+					break;
+				}
+			}
+			if ($code === 0) {
+				// the management services hold the devices to the same rules; a fault there is noted, not fatal
+				sd_run("v-change-mdm-policy push " . quoteshellarg($actor), $pushed);
+			}
+			$done = $code === 0 && ($pushed ?? 0) !== 0
+				? "The device policy is saved, but it could not be given to Android management: see Activity."
+				: "The device policy is saved.";
+		} elseif ($action === "mdm-asset") {
+			// the asset record: a JSON object of fields, checked again by the command
+			$fields = json_decode((string) ($_POST["fields"] ?? ""), true);
+			if (!is_array($fields) || !$fields || count($fields) > 20) {
+				sd_out(["error" => "Nothing to save."], 400);
+			}
+			foreach ($fields as $k => $v) {
+				if (!is_string($k) || !preg_match('/^[a-z_]{2,20}$/', $k) || !(is_string($v) || is_numeric($v) || $v === null)) {
+					sd_out(["error" => "That is not an asset field."], 400);
+				}
+				$fields[$k] = mb_substr(preg_replace("/[\\x00-\\x09\\x0b-\\x1f<>]+/", " ", (string) $v), 0, 1000);
+			}
+			$text = sd_run("v-change-mdm-asset " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg(json_encode($fields)) . " " . quoteshellarg($actor), $code);
+			$done = "The asset record is saved.";
+		} elseif (in_array($action, ["mdm-checkout", "mdm-checkin", "mdm-audit", "mdm-repair-add", "mdm-repair-change", "mdm-repair-delete", "mdm-asset-settings"], true)) {
+			// check-out, check-in, audits, repairs and the asset settings: a JSON object of fields,
+			// checked again by the command
+			$fields = $action === "mdm-repair-delete" ? [] : json_decode((string) ($_POST["fields"] ?? "{}"), true);
+			if (!is_array($fields) || count($fields) > 20) {
+				sd_out(["error" => "Nothing to save."], 400);
+			}
+			foreach ($fields as $k => $v) {
+				if (!is_string($k) || !preg_match('/^[a-z_]{2,20}$/', $k) || !(is_string($v) || is_numeric($v) || is_bool($v) || $v === null)) {
+					sd_out(["error" => "That is not a field it has."], 400);
+				}
+				$long = $k === "notes" || $k === "accept_terms";
+				$fields[$k] = mb_substr(preg_replace($long ? "/[\\x00-\\x09\\x0b-\\x1f<>]+/" : "/[\\x00-\\x1f<>]+/", " ", is_bool($v) ? ($v ? "yes" : "") : (string) $v), 0, $k === "accept_terms" ? 4000 : 1000);
+			}
+			$rid = (string) ($_POST["repair"] ?? "");
+			if (str_starts_with($action, "mdm-repair-") && $action !== "mdm-repair-add" && !preg_match('/^\d{1,9}$/', $rid)) {
+				sd_out(["error" => "Unknown repair record."], 400);
+			}
+			$json = quoteshellarg(json_encode($fields ?: new stdClass()));
+			$cmd = [
+				"mdm-checkout" => "v-add-mdm-asset-checkout " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . $json,
+				"mdm-checkin" => "v-add-mdm-asset-checkin " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . $json,
+				"mdm-audit" => "v-add-mdm-asset-audit " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . $json,
+				"mdm-repair-add" => "v-add-mdm-asset-repair " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . $json,
+				"mdm-repair-change" => "v-change-mdm-asset-repair " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($rid) . " " . $json,
+				"mdm-repair-delete" => "v-delete-mdm-asset-repair " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($rid),
+				"mdm-asset-settings" => "v-change-mdm-asset-settings " . $json,
+			][$action];
+			$text = sd_run($cmd . " " . quoteshellarg($actor) . " json", $code);
+			$r = $code === 0 ? json_decode($text, true) : null;
+			if ($code === 0 && is_array($r)) {
+				$said = [
+					"mdm-checkout" => "Checked out.", "mdm-checkin" => "Checked in.", "mdm-audit" => "The audit is recorded.",
+					"mdm-repair-add" => "The record is added.", "mdm-repair-change" => "The record is saved.", "mdm-repair-delete" => "The record is deleted.",
+					"mdm-asset-settings" => "The asset settings are saved.",
+				][$action];
+				// the acceptance link is shown once: only its fingerprint is kept
+				$out = ["ok" => $said];
+				if (!empty($r["LINK"]) && preg_match('/^[A-Za-z0-9_-]{40,60}$/', (string) $r["LINK"])) {
+					$out["LINK"] = (string) $r["LINK"];
+					$out["DAYS"] = (int) ($r["DAYS"] ?? 30);
+				}
+				sd_out($out);
+			}
+			$done = "";
+		} elseif ($action === "mdm-delete") {
+			$text = sd_run("v-delete-mdm-device " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor), $code);
+			$done = "The record is deleted.";
+		} else {
+			$what = [
+				"mdm-name" => "name", "mdm-maker" => "maker", "mdm-model" => "model", "mdm-note" => "note", "mdm-imei" => "imei", "mdm-ownership" => "ownership", "mdm-rooted" => "rooted",
+				"mdm-allow-root" => "allow-root", "mdm-lost" => "lost", "mdm-found" => "found", "mdm-retire" => "retire",
+				"mdm-lock" => "lock", "mdm-wipe" => "wipe", "mdm-restart" => "restart", "mdm-unmanage" => "unmanage", "mdm-locate" => "locate", "mdm-track" => "track",
+				"mdm-watch" => "watch", "mdm-watch-stop" => "watch", "mdm-install" => "install", "mdm-remove" => "remove",
+			][$action] ?? "";
+			if ($action === "mdm-watch-stop") {
+				$value = "0";
+			}
+			if ($what === "") {
+				sd_out(["error" => "Unknown action."], 400);
+			}
+			$text = sd_run("v-change-mdm-device " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($what) . " " . quoteshellarg(mb_substr($value, 0, 300)) . " " . quoteshellarg($actor), $code);
+			$done = [
+				"name" => "Renamed.", "note" => "The note is saved.", "imei" => $value === "" ? "The IMEI is removed." : "The IMEI is saved.", "ownership" => "Changed.", "rooted" => "Set.",
+				"allow-root" => $value === "yes" ? "This device is allowed although rooted." : "This device is no longer allowed if rooted.",
+				"lost" => "Marked lost: its access is taken away.", "found" => "Marked found. Its passkeys have to be added again.",
+				"retire" => "Retired: its access is taken away and its record kept.",
+				"maker" => "Saved.", "model" => "Saved.", "lock" => "Its screen is locked.",
+				"locate" => "Asked where it is. The answer shows on this page within a minute when the phone is online; reload it.",
+				"track" => $value === "0" ? "Live location is off." : "Live location is on. The first place shows here within a minute when the phone is online.",
+				"wipe" => "Erased: the device is told the next time it is online. It is retired here.",
+				"restart" => "It restarts at its next call.", "unmanage" => "It leaves management at its next call.",
+				"watch" => $value === "0" ? "Stopped watching it live." : "Watching it live for as long as this page is open: the first place shows within a few seconds when the phone is online.",
+				"install" => "The phone is told to install it. It shows under Apps once the phone reports, within a minute when it is online.",
+				"remove" => "The phone is told to remove it.",
+			][$what];
+		}
 	} elseif ($action === "users-access") {
 		$to = (string) ($_POST["to"] ?? "");
-		if (!in_array($to, ["yes", "no"], true)) {
+		$default = (string) ($_POST["default"] ?? "");
+		if (!in_array($to, ["yes", "no"], true) || !preg_match('/^[a-z]{0,20}$/', $default)) {
 			sd_out(["error" => "Unknown setting."], 400);
 		}
-		$text = sd_run("v-change-sys-security-dashboard-users " . $to, $code);
-		$done = $to === "yes" ? "Users can open the dashboard for their own websites." : "Only administrators can open the dashboard.";
+		$text = sd_run("v-change-sys-security-dashboard-users " . $to . ($default !== "" ? " " . quoteshellarg($default) : ""), $code);
+		$done = $to === "yes" ? "Users can open the dashboard, as their role allows." : "Only administrators can open the dashboard.";
+	} elseif ($action === "role-set") {
+		$who = (string) ($_POST["user"] ?? "");
+		$role = (string) ($_POST["role"] ?? "");
+		$caps = (string) ($_POST["caps"] ?? "");
+		if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who) || !preg_match('/^[a-z]{1,20}$/', $role) || !preg_match('/^[a-z_,]{0,200}$/', $caps)) {
+			sd_out(["error" => "Unknown role."], 400);
+		}
+		$text = sd_run("v-change-user-security-role " . quoteshellarg($who) . " " . quoteshellarg($role) . ($role === "custom" ? " " . quoteshellarg($caps) : ""), $code);
+		$done = "The role of " . $who . " is changed.";
 	} elseif ($action === "switch") {
 		$commands = [
 			"repeat" => "v-change-sys-repeat-bans",
@@ -274,8 +777,29 @@ $view = (string) ($_GET["view"] ?? "");
 $arg = trim((string) ($_GET["arg"] ?? ""));
 $days = (int) ($_GET["days"] ?? 7);
 $days = max(1, min(400, $days));
-if ($sd_user !== "" && !in_array($view, ["land", "me", "passkeys", "computers", "visitors", "visitor", "sites", "site"], true)) {
-	sd_out(["error" => "This part is for administrators."], 422);
+// what each view needs; a view not here is for administrators
+$sd_view_needs = [
+	"land" => [], "me" => [], "profile" => [], "passkeys" => ["devices"], "computers" => ["devices"],
+	"mydomains" => ["cloudflare_own", "sites", "sites_all"], "siteblocks" => ["bans_own"],
+	"visitormap" => ["visitors", "visitors_all"],
+	"visitors" => ["visitors", "visitors_all"], "visitor" => ["visitors", "visitors_all"],
+	"sites" => ["sites", "sites_all"], "site" => ["sites", "sites_all"],
+	"overview" => ["history"], "timeline" => ["history"], "geo" => ["history"], "world" => ["history"], "us" => ["history"],
+	"usmap" => ["history", "visitors", "visitors_all"], "usgeo" => ["history", "visitors", "visitors_all"], "address" => ["history"], "patterns" => ["history", "patterns_own"],
+	"bans" => ["bans_view"], "allowlist" => ["bans_view"], "blocklists" => ["bans_view"], "status" => ["bans_view"],
+	"cloudflare" => ["cloudflare"],
+	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"],
+];
+if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
+	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
+}
+// the visitors a user sees: their own websites', unless their role says every visitor
+$sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
+if ($view === "roles") {
+	if (!$sd_admin) {
+		sd_out(["error" => "This part is for administrators."], 422);
+	}
+	sd_out(sd_json("v-list-security-dashboard-users json"));
 }
 if ($view === "land") {
 	// the outline of the world the threat map is drawn on (the panel's own map uses the same)
@@ -303,6 +827,87 @@ if ($view === "passkeys") {
 		"user" => $me, "ids" => $mine["IDS"],
 	]]);
 }
+// the device report (v-list-mdm-report): everybody's devices, or the viewer's own
+if ($view === "mdmreport") {
+	if (!is_file("/usr/local/hestia/bin/v-list-mdm-report")) {
+		sd_out(["error" => "The device report is not installed."], 404);
+	}
+	$span = in_array((int) $arg, [7, 30, 90, 365], true) ? (int) $arg : 30;
+	$whose = $sd_user === "" || $sd_can("mdm_all") ? "all" : quoteshellarg((string) $_SESSION["user"]);
+	sd_out(sd_json("v-list-mdm-report " . $span . " " . $whose . " json"));
+}
+// whether the device map is drawn from the offline copy right now (v-list-mdm-map-tile state)
+if ($view === "mdmmapstate") {
+	session_write_close();
+	sd_out(sd_json("v-list-mdm-map-tile state"));
+}
+// the approximate street address where a device was last placed (v-list-mdm-device-address)
+if ($view === "mdmaddress") {
+	if (!is_file("/usr/local/hestia/bin/v-list-mdm-device-address")) {
+		sd_out(["error" => "Addresses are not installed."], 404);
+	}
+	[$who, $id] = array_pad(explode(":", $arg, 2), 2, "");
+	if (!preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who) || !preg_match('/^[0-9a-f]{16}$/', $id)) {
+		sd_out(["error" => "Unknown device."], 400);
+	}
+	if ($sd_user !== "" && !$sd_can("mdm_all") && $who !== (string) $_SESSION["user"]) {
+		sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
+	}
+	session_write_close();
+	sd_out(sd_json("v-list-mdm-device-address " . quoteshellarg($who) . " " . quoteshellarg($id) . " json"));
+}
+// one square of the street map under the devices (v-list-mdm-map-tile): a picture, not json
+if ($view === "mdmtile") {
+	if (!is_file("/usr/local/hestia/bin/v-list-mdm-map-tile")) {
+		sd_out(["error" => "The map is not installed."], 404);
+	}
+	$whose = $sd_user === "" || $sd_can("mdm_all") ? "all" : quoteshellarg((string) $_SESSION["user"]);
+	// nothing is written to the session here: let it go, so the squares of a map load side by side
+	session_write_close();
+	$text = sd_run("v-list-mdm-map-tile " . max(0, (int) ($_GET["z"] ?? 0)) . " " . max(0, (int) ($_GET["x"] ?? 0)) . " " . max(0, (int) ($_GET["y"] ?? 0)) . " " . $whose, $code);
+	$png = $code === 0 ? base64_decode(trim($text), true) : false;
+	if ($png === false || $png === "") {
+		sd_out(["error" => "That square of the map could not be read."], 404);
+	}
+	header("Content-Type: image/png");
+	header("Cache-Control: private, max-age=2592000, immutable");
+	header_remove("Pragma");
+	header_remove("Expires");
+	echo $png;
+	exit();
+}
+// devices (v-list-mdm-devices): the inventory with the device policy, and what happened to devices
+if ($view === "mdm" || $view === "mdmevents") {
+	if (!is_file("/usr/local/hestia/bin/v-list-mdm-devices")) {
+		sd_out(["error" => "Device management is not installed."], 404);
+	}
+	$me = (string) $_SESSION["user"];
+	$every = $sd_user === "" || $sd_can("mdm_all");
+	if ($view === "mdmevents") {
+		sd_out(["EVENTS" => sd_json("v-list-mdm-events 90 " . ($every ? "all" : quoteshellarg($me)) . " json")]);
+	}
+	$manage = $sd_user === "" || $sd_can("mdm_manage");
+	$accounts = [$me];
+	if ($manage && is_file("/usr/local/hestia/bin/v-list-user-devices")) {
+		$accounts = array_values(array_filter(array_map(fn($u) => (string) ($u["USER"] ?? ""), sd_json("v-list-user-devices all json"))));
+	}
+	$android = is_file("/usr/local/hestia/bin/v-change-sys-mdm-android") ? sd_json("v-change-sys-mdm-android status json") : [];
+	$android = is_array($android) ? $android : [];
+	$windows = is_file("/usr/local/hestia/bin/v-change-sys-mdm-windows") ? sd_json("v-change-sys-mdm-windows status json") : [];
+	$windows = is_array($windows) ? $windows : [];
+	$apple = is_file("/usr/local/hestia/bin/v-change-sys-mdm-apple") ? sd_json("v-change-sys-mdm-apple status json") : [];
+	$apple = is_array($apple) ? $apple : [];
+	sd_out([
+		"APPLE" => $manage ? $apple : ["ON" => (string) ($apple["ON"] ?? "no")],
+		"ANDROID" => $manage ? $android : ["ENTERPRISE" => empty($android["ENTERPRISE"]) ? "" : "yes"],
+		"WINDOWS" => $manage ? $windows : ["ON" => (string) ($windows["ON"] ?? "no")],
+		"DEVICES" => sd_json("v-list-mdm-devices " . ($every ? "all" : quoteshellarg($me)) . " json " . quoteshellarg("for:" . $me)),
+		"APKS" => $manage && is_file("/usr/local/hestia/bin/v-list-mdm-apks") ? sd_json("v-list-mdm-apks json") : [],
+		"POLICY" => sd_json("v-list-mdm-policy json"),
+		"CAN" => ["all" => $every, "manage" => $manage],
+		"ME" => $me, "ADMIN" => $sd_user === "", "ACCOUNTS" => $accounts,
+	]);
+}
 // computers registered with the computer check (v-list-user-devices), every account's
 if ($view === "computers") {
 	if (!is_file("/usr/local/hestia/bin/v-list-user-devices")) {
@@ -319,16 +924,75 @@ if ($view === "me") {
 	$me = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : (string) ($_SERVER["REMOTE_ADDR"] ?? "");
 	sd_out(["IP" => sd_address($me)]);
 }
-// what the panel's Security tab shows, as json
+// what the panel's Security tab shows, as json; a user without the server's history: the attacks
+// on their own websites
 if ($view === "patterns") {
-	sd_out(sd_json("v-list-security-patterns " . $days . " json"));
+	$only = $sd_user !== "" && !$sd_can("history") ? " " . quoteshellarg("--sites=" . implode(",", sd_domains($sd_user))) : "";
+	sd_out(sd_json("v-list-security-patterns " . $days . " json" . $only));
+}
+// the account itself: who, the role and what it allows, its websites and their Cloudflare zones
+if ($view === "profile") {
+	$me = (string) $_SESSION["user"];
+	$roles = sd_json("v-list-security-dashboard-users json");
+	$account = array_values(array_filter($roles["ACCOUNTS"] ?? [], fn($a) => ($a["USER"] ?? "") === $me))[0] ?? [];
+	$role = $sd_admin ? "admin" : (($account["ROLE"] ?? "default") === "default" ? (string) ($roles["DEFAULT"] ?? "") : (string) $account["ROLE"]);
+	$names = array_column($roles["ROLES"] ?? [], "NAME", "KEY");
+	$labels = array_column($roles["CAPS"] ?? [], "LABEL", "KEY");
+	$web = sd_domains($me);
+	$blocks = $sd_can("bans_own") ? sd_json("v-list-web-domains-blocks " . quoteshellarg($me) . " json") : null;
+	sd_out([
+		"USER" => $me, "ADMIN" => $sd_admin ? "yes" : "no",
+		"ROLE" => $sd_admin ? "Administrator" : ($names[$role] ?? $role), "DEFAULT" => !$sd_admin && ($account["ROLE"] ?? "default") === "default" ? "yes" : "no",
+		"CAN" => array_values(array_map(fn($c) => $labels[$c] ?? $c, $sd_caps)),
+		"SITES" => $web, "DNS" => sd_dns_domains($me),
+		"ZONES" => $sd_can("cloudflare_own") || $sd_admin ? sd_user_zones($me) : null,
+		"BLOCKS" => $blocks === null ? null : count($blocks["BLOCKS"] ?? []),
+	]);
+}
+// the user's domains: their websites, DNS domains and the Cloudflare zones that hold them
+if ($view === "mydomains") {
+	$me = $sd_user !== "" ? $sd_user : (string) $_SESSION["user"];
+	$sites = sd_domains($me);
+	$attacks = [];
+	if ($sd_can("sites") || $sd_can("sites_all")) {
+		$text = sd_run("v-list-security-dashboard sites", $code);
+		$known = $code === 0 ? json_decode($text, true) : null;
+		$attacks = is_array($known) ? array_values(array_intersect($sites, array_map("strtolower", $known))) : [];
+	}
+	sd_out(["USER" => $me, "SITES" => $sites, "DNS" => sd_dns_domains($me), "WATCHED" => $attacks,
+		"ZONES" => $sd_can("cloudflare_own") || $sd_can("cloudflare") ? sd_user_zones($me) : null]);
+}
+// addresses kept away from a user's websites, and who has been attacking those websites
+if ($view === "siteblocks") {
+	$who = sd_block_owner($sd_user, $arg !== "" ? $arg : (string) $_SESSION["user"]);
+	$list = sd_json("v-list-web-domains-blocks " . quoteshellarg($who) . " json");
+	$domains = $sd_user !== "" ? sd_domains($who) : $list["SITES"];
+	$seen = $domains ? sd_json("v-list-security-patterns " . $days . " json " . quoteshellarg("--sites=" . implode(",", $domains))) : [];
+	// the server's own bans on those attackers, to look at
+	$attackers = $seen["ATTACKERS"] ?? [];
+	$ips = array_flip(array_column($attackers, "IP"));
+	$bans = [];
+	foreach (sd_json("v-list-crowdsec-decisions '' json") as $d) {
+		$v = (string) ($d["VALUE"] ?? ($d["IP"] ?? ""));
+		if ($v !== "" && isset($ips[$v])) {
+			$bans[$v] = (string) ($d["EXPIRATION"] ?? ($d["DURATION"] ?? ""));
+		}
+	}
+	sd_out(["USER" => $who, "SITES" => $list["SITES"], "BLOCKS" => $list["BLOCKS"], "ATTACKERS" => $attackers, "BANNED" => $bans]);
+}
+// the visitors of the user's websites (or everybody's) on the US metro map
+if ($view === "visitormap") {
+	if (!is_file("/usr/local/hestia/bin/v-list-footprint")) {
+		sd_out(["error" => "Visitor footprints are not installed."], 404);
+	}
+	sd_out(sd_json("v-list-footprint usmap " . $days . " json" . $sd_scope));
 }
 // visitor footprints (v-change-sys-footprint): the Visitors view, and one visitor or account
 if ($view === "visitors") {
 	if (!is_file("/usr/local/hestia/bin/v-list-footprint")) {
 		sd_out(["ON" => "missing"]);
 	}
-	sd_out(sd_json("v-list-footprint dashboard " . $days . " json" . ($sd_user !== "" ? " " . quoteshellarg("for:" . $sd_user) : "")));
+	sd_out(sd_json("v-list-footprint dashboard " . $days . " json" . $sd_scope));
 }
 if ($view === "visitor") {
 	$key = $arg;
@@ -338,12 +1002,12 @@ if ($view === "visitor") {
 	if (!$is_id && !$is_user && sd_address($key) === "") {
 		sd_out(["error" => "Look up a visitor id, an address or an account name."], 400);
 	}
-	$found = sd_json("v-list-footprint " . quoteshellarg($key) . " json" . ($sd_user !== "" ? " " . quoteshellarg("for:" . $sd_user) : ""));
+	$found = sd_json("v-list-footprint " . quoteshellarg($key) . " json" . $sd_scope);
 	sd_out([
 		"KEY" => $key,
 		"KIND" => $is_id ? "visitor" : ($is_user ? "user" : "address"),
 		"VISITORS" => $found,
-		"PROFILE" => $is_user && ($sd_user === "" || $key === $sd_user) ? sd_json("v-list-user-security-profile " . quoteshellarg($key) . " json") : null,
+		"PROFILE" => $is_user && ($sd_scope === "" || $key === $sd_user) ? sd_json("v-list-user-security-profile " . quoteshellarg($key) . " json") : null,
 	]);
 }
 if ($view === "bans") {
@@ -377,6 +1041,11 @@ if ($view === "cloudflare") {
 	unset($cf["ACCOUNT_ID"]);
 	sd_out(["SETTINGS" => $cf, "ZONES" => sd_json("v-list-cloudflare-zones '' json")]);
 }
+if ($view === "usgeo") {
+	// the same areas in latitude and longitude, for Google Maps
+	header("Cache-Control: private, max-age=86400");
+	sd_out(sd_json("v-list-security-dashboard usgeo"));
+}
 if ($view === "usmap") {
 	// the shapes of the US metro area map: the same until the Census boundaries change
 	header("Cache-Control: private, max-age=86400");
@@ -384,13 +1053,17 @@ if ($view === "usmap") {
 }
 if (in_array($view, ["overview", "timeline", "geo", "world", "us"], true)) {
 	$cmd = $view . " " . $days;
+	// what happened to enrolled devices joins the overview's list: everybody's, or the viewer's own
+	if ($view === "overview" && ($sd_user === "" || $sd_can("mdm") || $sd_can("mdm_all"))) {
+		$cmd .= " " . quoteshellarg("devices:" . ($sd_user === "" || $sd_can("mdm_all") ? "all" : $sd_user));
+	}
 } elseif ($view === "address") {
 	if (sd_address($arg) === "") {
 		sd_out(["error" => "That is not an address. An address looks like 203.0.113.9."], 400);
 	}
 	$cmd = "address " . quoteshellarg(sd_address($arg));
 } elseif ($view === "sites") {
-	if ($sd_user !== "") {
+	if ($sd_user !== "" && !$sd_can("sites_all")) {
 		$mine = sd_domains($sd_user);
 		sd_out(array_values(array_filter(sd_json("v-list-security-dashboard sites"), fn($d) => in_array(strtolower((string) $d), $mine, true))));
 	}
@@ -399,7 +1072,7 @@ if (in_array($view, ["overview", "timeline", "geo", "world", "us"], true)) {
 	if (!preg_match('/^[a-z0-9.-]{1,253}$/', strtolower($arg))) {
 		sd_out(["error" => "That is not a website of this server."], 400);
 	}
-	if ($sd_user !== "" && !in_array(strtolower($arg), sd_domains($sd_user), true)) {
+	if ($sd_user !== "" && !$sd_can("sites_all") && !in_array(strtolower($arg), sd_domains($sd_user), true)) {
 		sd_out(["error" => "That is not one of your websites."], 422);
 	}
 	$cmd = "site " . quoteshellarg(strtolower($arg)) . " " . $days;

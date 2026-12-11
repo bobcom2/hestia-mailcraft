@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: change the asset record of a device the organization owns
+# options: USER ID FIELDS_JSON [ACTOR] [json]
+#
+# example: v-change-mdm-asset alice 0123456789abcdef '{"status":"in_repair","location":"Front office"}'
+#
+# This function changes what the business keeps about a device it owns: status (in_use, in_stock,
+# in_repair, loaned, lost, retired, disposed), asset tag, assigned to, department, location,
+# vendor, order number, purchased, cost, warranty until, disposed of on, how it was disposed of,
+# and notes. Dates are YYYY-MM-DD. Only the fields given change; "" empties one. A personal
+# device has no asset record.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    if not a[2]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-change-mdm-asset USER ID FIELDS_JSON [ACTOR] [json]')
+    try:
+        fields = json.loads(a[2])
+    except ValueError:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'FIELDS_JSON is not JSON')
+    d = mdm.set_asset(a[0], a[1], fields, a[3])
+    print(json.dumps(d) if 'json' in sys.argv[1:] else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

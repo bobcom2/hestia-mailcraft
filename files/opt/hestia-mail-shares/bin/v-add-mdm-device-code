@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: make a one-time code to enroll a device
+# options: USER OWNERSHIP KIND [ACTOR] [COOKIE] [json]
+#
+# example: v-add-mdm-device-code alice byod phone
+#
+# This function makes a code, good for 10 minutes, that enrolls one device for USER. OWNERSHIP is
+# own (the administrator's own device), cope (the administrator's, carried by somebody else) or
+# byod (a personal device). KIND is phone, tablet or computer: a phone or tablet opens the enroll
+# page with the code, a computer runs the computer check with it.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    if not a[2]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-device-code USER OWNERSHIP KIND [ACTOR] [COOKIE] [json]')
+    d = mdm.new_code(a[0], a[1], a[2], a[3], a[4])
+    print(json.dumps(d) if as_json else 'Code %s for %s, good for %d minutes.' % (d['CODE'], d['USER'], d['MINUTES']))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

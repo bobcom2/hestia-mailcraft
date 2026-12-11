@@ -222,15 +222,72 @@ def check_websites(user, data):
             for (domain, _, _), why in zip(sites, results) if why]
 
 
-def user_issues(user):
+_devices = None
+
+
+def check_devices(user, u):
+    """The account's enrolled devices (v-list-mdm-devices) that do not keep to the device policy;
+    for an administrator also a management service that can't be reached."""
+    global _devices
+    lister = os.path.join(HESTIA, 'bin', 'v-list-mdm-devices')
+    if not os.path.exists(lister):
+        return []
+    if _devices is None:
+        code, out = run([lister, 'all', 'json'], 120)
+        if code != 0:
+            raise RuntimeError(out.strip()[:150] or 'the devices could not be listed')
+        _devices = {x['USER']: x['DEVICES'] for x in json.loads(out).get('USERS', [])}
+    found = []
+    for d in _devices.get(user, []):
+        if d.get('STATE') != 'active' or d.get('COMPLIANCE') not in ('grace', 'failing'):
+            continue
+        why = ' '.join(f.get('WHAT', '') for f in d.get('FAILS', [])).strip()
+        name = d.get('NAME') or 'A device'
+        if d['COMPLIANCE'] == 'grace':
+            ends = d.get('GRACE_ENDS') or 0
+            then = f' It has until {time.strftime("%Y-%m-%d", time.localtime(ends))} to be put right.' if ends else ''
+            found.append((f'device:{d["ID"]}', f'The device {name} does not keep to the device policy: {why}{then}'))
+        else:
+            refused = ' It is refused at the panel until this is put right.' if d.get('BLOCKED') == 'yes' else ''
+            found.append((f'device:{d["ID"]}', f'The device {name} still does not keep to the device policy: {why}{refused}'))
+    android = os.path.join(HESTIA, 'bin', 'v-change-sys-mdm-android')
+    if u.get('ROLE') == 'admin' and os.path.exists(android):
+        code, out = run([android, 'status', 'json'], 60)
+        try:
+            st = json.loads(out) if code == 0 else {}
+        except ValueError:
+            st = {}
+        if st.get('ENTERPRISE') and st.get('LAST_ERROR') and NOW - int(st.get('LAST_ERROR_AT') or 0) < 2 * 86400:
+            found.append(('device:android-link', 'Android management could not reach Google: %s' % str(st['LAST_ERROR'])[:200]))
+    apple = os.path.join(HESTIA, 'bin', 'v-change-sys-mdm-apple')
+    if u.get('ROLE') == 'admin' and os.path.exists(apple):
+        code, out = run([apple, 'status', 'json'], 60)
+        try:
+            st = json.loads(out) if code == 0 else {}
+        except ValueError:
+            st = {}
+        if st.get('TOPIC') and int(st.get('DAYS_LEFT') or 0) <= 30:
+            left = int(st.get('DAYS_LEFT') or 0)
+            found.append(('device:apple-cert', 'The Apple push certificate %s. Renew it at identity.apple.com with the same '
+                          'Apple ID (Devices, Apple management on the security dashboard walks you through it); without it, '
+                          'no iPhone, iPad or Mac can be reached.' % ('ran out' if left < 0 else 'runs out in %d days' % left)))
+        if st.get('ON') == 'yes' and st.get('LAST_PUSH_ERROR') and NOW - int(st.get('LAST_PUSH_ERROR_AT') or 0) < 2 * 86400:
+            found.append(('device:apple-push', "Apple's push service refused to wake a device: %s" % str(st['LAST_PUSH_ERROR'])[:200]))
+    return found
+
+
+def user_issues(user, keys=None):
+    """The account's problems by setting. KEYS: only these settings are checked (None: all)."""
     data = os.path.join(HESTIA, 'data', 'users', user)
     u = conf(os.path.join(data, 'user.conf'))
-    return {
-        'CERTS': safe('certificates', check_certs, user, data),
-        'BACKUPS': safe('backups', check_backups, user, data, u),
-        'QUOTA': safe('disk quota', check_quota, user, u),
-        'WEBSITES': safe('websites', check_websites, user, data),
+    checks = {
+        'CERTS': lambda: safe('certificates', check_certs, user, data),
+        'BACKUPS': lambda: safe('backups', check_backups, user, data, u),
+        'QUOTA': lambda: safe('disk quota', check_quota, user, u),
+        'WEBSITES': lambda: safe('websites', check_websites, user, data),
+        'DEVICES': lambda: safe('devices', check_devices, user, u),
     }
+    return {k: check() for k, check in checks.items() if keys is None or k in keys}
 
 
 # ------------------------------------------------------------ the server's checks
@@ -465,7 +522,8 @@ def main():
     for u in sorted(wanted_users):
         if conf(os.path.join(HESTIA, 'data', 'users', u, 'user.conf')).get('SUSPENDED') == 'yes':
             continue
-        found[u] = user_issues(u)
+        # a copy of everybody's problems needs every check; otherwise only what the account asked for
+        found[u] = user_issues(u, None if copy_all else {k for k, v in prefs[u].items() if v == 'yes'})
     server = {}
     admins = [u for u in recipients if prefs[u].get('ROLE') == 'admin']
     for key, check in SERVER_CHECKS.items():
@@ -495,6 +553,7 @@ KINDS = [
     ('swap', 'Memory', 'amber'), ('service:', 'Service', 'red'), ('failed:', 'Service', 'red'),
     ('firewall', 'Firewall', 'red'), ('crowdsec', 'Firewall', 'red'), ('reboot', 'Updates', 'amber'),
     ('security-updates', 'Updates', 'amber'), ('public-ip', 'Network', 'amber'), ('mailq', 'Mail queue', 'amber'),
+    ('device:', 'Device', 'amber'),
 ]
 COLORS = {'red': ('#dc2626', '#fef2f2'), 'amber': ('#d97706', '#fffbeb'), 'green': ('#16a34a', '#f0fdf4')}
 

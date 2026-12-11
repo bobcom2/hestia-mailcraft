@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: check a device the organization owns out to a person
+# options: USER ID FIELDS_JSON [ACTOR] [json]
+#
+# example: v-add-mdm-asset-checkout alice 0123456789abcdef '{"person":"Sam Lee","due":"2027-01-31","accept":"yes"}'
+#
+# This function hands a device to a person: FIELDS person (needed), location, due (a date:
+# it is then on loan, else in use), note, accept (yes: the person is asked to accept it on a
+# one-time link, good for 30 days, given once in the answer as LINK). A device already checked out,
+# in repair, lost, retired or disposed of cannot be checked out.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 6
+    if not all(a[:3]):
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-asset-checkout USER ID FIELDS_JSON [ACTOR] [json]')
+    try:
+        fields = json.loads(a[2])
+    except ValueError:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'FIELDS_JSON is not JSON')
+    d = mdm.asset_checkout(a[0], a[1], fields, a[3])
+    print(json.dumps(d) if 'json' in sys.argv[1:] else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

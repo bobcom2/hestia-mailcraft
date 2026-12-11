@@ -123,4 +123,9 @@ if (!is_array($r)) {
 	sleep(2);
 	dc_out(["error" => dc_error($text)], 422);
 }
+// a code made under Devices, Enroll a device: the computer's device record gets the ownership
+// the code was made for (v-add-mdm-device-computer); never in the way of the registration
+if ($action === "register" && is_file("/usr/local/hestia/bin/v-add-mdm-device-computer") && preg_match('/^[0-9a-f]{16}$/', (string) ($r["ID"] ?? ""))) {
+	dc_run("v-add-mdm-device-computer " . quoteshellarg(substr($code, 0, 20)) . " " . quoteshellarg((string) $r["ID"]));
+}
 dc_out(["ok" => $action === "register" ? "registered" : "checked"] + $r);

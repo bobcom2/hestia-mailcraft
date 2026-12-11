@@ -183,6 +183,25 @@ def clean(info):
     out = {'HOST': _text(info.get('host'), 80), 'MAKER': _text(info.get('maker'), 80), 'MODEL': _text(info.get('model'), 120),
            'SERIAL': _text(info.get('serial'), 80), 'OS': _text(info.get('os'), 120), 'PLATFORM': _text(info.get('platform'), 20),
            'ADAPTERS': adapters, 'AGENT': _text(info.get('agent'), 40)}
+    # whether the computer checks in by itself every day (left as it was when the check does not say)
+    if info.get('scheduled') in ('yes', 'no'):
+        out['SCHEDULED'] = info['scheduled']
+    # how the computer is protected, as its check read it (the device policy looks at this)
+    words = {'encryption': ('yes', 'no', 'partial'), 'screen_lock': ('yes', 'no'), 'firewall': ('yes', 'no'),
+             'antivirus': ('yes', 'no'), 'updates': ('auto', 'manual', 'off'), 'secure_boot': ('yes', 'no')}
+    told = info.get('posture') if isinstance(info.get('posture'), dict) else {}
+    posture = {k: told[k] for k, ok in words.items() if told.get(k) in ok}
+    if str(told.get('idle_lock', '')).isdigit() and int(told['idle_lock']) <= 1440:
+        posture['idle_lock'] = int(told['idle_lock'])
+    if re.fullmatch(r'[0-9.]{1,30}', str(told.get('os_version') or '')):
+        posture['os_version'] = str(told['os_version'])
+    if told.get('antivirus_name'):
+        posture['antivirus_name'] = _text(told['antivirus_name'], 60)
+    out['POSTURE'] = posture
+    # what the computer is made of, as its check read it
+    told = info.get('hardware') if isinstance(info.get('hardware'), dict) else {}
+    out['HARDWARE'] = {k: _text(told[k], 200) for k in ('form', 'sku', 'cpu', 'cores', 'arch', 'memory', 'storage', 'screen',
+                                                         'gpu', 'board', 'firmware', 'tpm') if _text(told.get(k), 200)}
     if out['SERIAL'].lower() in ('to be filled by o.e.m.', 'default string', 'system serial number', 'none', '0', '00000000'):
         out['SERIAL'] = ''
     if not out['ADAPTERS'] and not out['SERIAL']:
@@ -239,6 +258,9 @@ def check(user, did, secret, info, ip=''):
     if not dev or not hmac.compare_digest(dev['SECRET'], hashlib.sha256(str(secret or '').encode()).hexdigest()):
         raise Fail(sec.E_FORBIDEN, 'this computer is not registered (or was removed): register it again')
     now = int(time.time())
+    # a check that could not read the serial number (Linux without root) keeps the one on record
+    if not data['SERIAL'] and dev.get('SERIAL') and data['ADAPTERS']:
+        data['SERIAL'] = dev['SERIAL']
     changes = _changes(dev, data)
     dev.update(data, LAST_CHECK=now, LAST_IP=_text(ip, 64), CHECKS=int(dev.get('CHECKS') or 0) + 1)
     dev['CHANGES'] = ((dev.get('CHANGES') or []) + [{'TS': now, 'WHAT': w} for w in changes])[-40:]

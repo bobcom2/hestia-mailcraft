@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: whether a browser of an account may use the panel
+# options: USER VISITOR [INFO_B64] [TRUSTED]
+#
+# example: v-check-mdm-gate alice 0d9c2a4e-1111-4222-8333-444455556666
+#
+# This function answers, as JSON {ALLOW, WHY, DEVICE, WARN}, whether the browser VISITOR of USER
+# may use the panel: no for a device marked lost or retired, or one that fails the policy where
+# the policy says block. Administrators are always allowed, and so is everybody when something in
+# here goes wrong. It also notes that the device was seen.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    info = {}
+    try:
+        info = json.loads(base64.b64decode(a[2] or 'e30=', validate=True)[:4000].decode('utf-8', 'replace'))
+    except ValueError:
+        info = {}
+    print(json.dumps(mdm.gate(a[0], a[1], info if isinstance(info, dict) else {}, a[3])))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

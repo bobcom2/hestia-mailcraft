@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+# info: answer the Hestia app on a phone
+# options: [IP]
+#
+# example: v-check-mdm-app 203.0.113.5 < request.json
+#
+# This function answers one request of the Hestia app for Android (the page /mdm/app.php hands
+# it over): the request is JSON on standard input, {action: enroll, code, info} or {action:
+# check, id, secret, info}, and the answer is printed as JSON.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_app as app
+
+
+def _keep(text):
+    """A refusal or fault, kept for the administrator (the phone is told only a short reason)."""
+    import time
+    path = os.path.join(mdm.STATE, 'app-errors.log')
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > 256 * 1024:
+            os.replace(path, path + '.1')
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'a') as f:
+            f.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), text))
+    except OSError:
+        pass
+
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['']
+    body = sys.stdin.buffer.read(app.MAX_BODY + 1)
+    print(json.dumps(app.serve(body, a[0])))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    _keep('refused (%s): %s' % (e.code, e))
+    sys.exit(e.code)
+except Exception:
+    # a fault here is kept (the page shows the phone only "it did not work")
+    import traceback
+    _keep(traceback.format_exc())
+    print('Error: the server could not answer the app')
+    sys.exit(1)

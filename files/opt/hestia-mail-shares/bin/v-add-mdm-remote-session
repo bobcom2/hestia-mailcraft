@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: open a remote control session with a phone
+# options: USER ID [ACTOR] [json]
+#
+# example: v-add-mdm-remote-session alice 0123456789abcdef admin json
+#
+# This function makes a one-time token, good for two minutes, with which ACTOR's browser opens a
+# session with the phone through the remote access relay (v-change-sys-mdm-remote). The phone
+# must be the organization's own, report through the Hestia app with remote access turned on in
+# it, and be connected now.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_remote as remote
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 3
+    if not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-remote-session USER ID [ACTOR] [json]')
+    d = remote.new_session(a[0], a[1], a[2])
+    print(json.dumps(d) if as_json else 'Token: %s (good for two minutes)' % d['TOKEN'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

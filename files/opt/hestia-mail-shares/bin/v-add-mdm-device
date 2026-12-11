@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: enroll a phone or tablet with a one-time code
+# options: CODE INFO_B64 [IP] [COOKIE] | lookup CODE
+#
+# example: v-add-mdm-device lookup ABCDEFGH23
+#
+# This function enrolls the phone or tablet that opened the enroll page with CODE. INFO_B64 is what
+# its browser said about it (JSON, base64). "lookup CODE" says who and what a code that is still
+# good is for. The answer is JSON.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 6
+    if a[0] == 'lookup':
+        print(json.dumps(mdm.code_info(a[1])))
+    else:
+        if not a[1]:
+            raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-device CODE INFO_B64 [IP] [COOKIE]')
+        try:
+            info = json.loads(base64.b64decode(a[1], validate=True)[:20000].decode('utf-8', 'replace'))
+        except ValueError:
+            raise mdm.Fail(mdm.sec.E_INVALID, 'what the device sent could not be read')
+        print(json.dumps(mdm.enrol(a[0], info, a[2], a[3])))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

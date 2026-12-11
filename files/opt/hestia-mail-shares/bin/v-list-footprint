@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: list visitor footprints
-# options: [KEY|summary|recent|profiles|dashboard] [DAYS] [json] [for:USER]
+# options: [KEY|summary|recent|profiles|dashboard|usmap] [DAYS] [json] [for:USER]
 #
 # example: v-list-footprint 203.0.113.9
 # example: v-list-footprint alice json
@@ -14,7 +14,7 @@
 # last DAYS days with their latest layers; profiles: every account's security profile in short;
 # dashboard: all three, for the security dashboard's Visitors view. for:USER: only what panel user
 # USER may see (the visitors of their own websites, as seen there, and their own sign-ins), for
-# KEY or dashboard.
+# KEY, dashboard or usmap. usmap: the visitors by US metro area, for the dashboard's visitor map.
 import datetime
 import json
 import os
@@ -34,7 +34,13 @@ try:
     as_json = 'json' in sys.argv[1:]
     key = args[0] if args else 'summary'
     days = max(1, min(400, int(args[1]) if len(args) > 1 and args[1].isdigit() else 7))
-    if scope and key not in ('dashboard',):
+    if key == 'usmap':
+        import hcp_siteblock as sb
+        users = [scope] if scope else [u for u, _ in sb.sec_users()]
+        blocked = {ip for u in users for ip in sb.read(u)}
+        data = fp.us_visitors(scope or None, days, blocked)
+        as_json = True
+    elif scope and key not in ('dashboard',):
         data = fp.find_for(scope, key)
         as_json = True
     elif scope:

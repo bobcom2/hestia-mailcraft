@@ -107,6 +107,11 @@ function hcp_fp_middleware() {
 	if (PHP_SAPI === "cli" || !hcp_fp_on() || !empty($_SESSION["user"])) {
 		return;
 	}
+	// managed devices talking to the server are not visitors: their check-ins stay in Devices
+	$fp_path = (string) parse_url((string) ($_SERVER["REQUEST_URI"] ?? ""), PHP_URL_PATH);
+	if (preg_match('#^/mdm/(app|apple|windows)\.php$|^/mdm/remote/#', $fp_path)) {
+		return;
+	}
 	$_SESSION["hcp_role"] = "guest";
 	$cookie = hcp_fp_cookie();
 	if (

@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: show what a person is asked to accept, by the link given at check-out
+# options: TOKEN [json]
+#
+# example: v-list-mdm-asset-acceptance Xy...
+#
+# This function shows the device and the terms behind an acceptance link (the page /mdm/accept.php
+# uses it; no sign-in, the link is the proof).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 6
+    if not all(a[:1]):
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-asset-acceptance TOKEN [json]')
+    d = mdm.asset_acceptance(a[0])
+    d['DONE'] = d['STATE']
+    print(json.dumps(d) if 'json' in sys.argv[1:] else 'Done: %s.' % d['DONE'])
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

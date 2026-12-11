@@ -155,12 +155,23 @@ def _short(scenario):
     return scenario.split('/', 1)[-1]
 
 
-def patterns(days=7):
-    """What the alerts of the last DAYS days show together."""
+def _on_sites(row, sites):
+    try:
+        return bool(set(json.loads(row['sites'] or '{}')) & sites)
+    except ValueError:
+        return False
+
+
+def patterns(days=7, sites=None):
+    """What the alerts of the last DAYS days show together. With SITES (web domains), only the
+    alerts against those websites, and none of the traps (they are the server's)."""
     db = connect()
     db.row_factory = sqlite3.Row
     since = int(time.time()) - int(days) * 86400
     rows = db.execute('SELECT * FROM alerts WHERE ts >= ? ORDER BY ts', (since,)).fetchall()
+    scope = None if sites is None else {s.lower() for s in sites}
+    if scope is not None:
+        rows = [r for r in rows if _on_sites(r, scope)]
     first = db.execute('SELECT MIN(ts) FROM alerts').fetchone()[0] or 0
     by_ip = collections.defaultdict(list)
     for r in rows:
@@ -230,7 +241,7 @@ def patterns(days=7):
     for r in rows:
         users.update(json.loads(r['users'] or '[]'))
         paths.update(json.loads(r['paths'] or '[]'))
-        sites.update(json.loads(r['sites'] or '[]'))
+        sites.update(x for x in json.loads(r['sites'] or '[]') if scope is None or x in scope)
 
     # more than one service
     cross = []
@@ -264,7 +275,13 @@ def patterns(days=7):
         'COUNTRIES': dict(collections.Counter(r['cn'] or '?' for r in rows).most_common(12)),
         'REPEAT': repeat[:50], 'RANGES': ranges[:30], 'PROVIDERS': providers[:30], 'CAMPAIGNS': campaigns[:30],
         'USERNAMES': dict(users.most_common(20)), 'PATHS': dict(paths.most_common(20)), 'SITES': dict(sites.most_common(20)),
-        'DECOY': decoy_patterns(days), 'WEBDECOY': web_patterns(days), 'BAIT': bait_patterns(days), 'TRIPWIRE': trip_patterns(days), 'PANELDECOY': panel_patterns(days), 'MAILTRAP': mail_patterns(days), 'AUTO': repeat_patterns(), 'CLOUDFLARE': cloudflare_patterns(days),
+        **({'ATTACKERS': sorted((dict(who(ip), ALERTS=len(rs), LAST=rs[-1]['ts'], BANNED='yes' if any(r['banned'] for r in rs) else 'no',
+                                     SITES=sorted({x for r in rs for x in json.loads(r['sites'] or '[]')} & scope),
+                                     ATTACKS=[k for k, _ in collections.Counter(_short(r['scenario']) for r in rs).most_common(3)])
+                                for ip, rs in by_ip.items()), key=lambda x: (-x['ALERTS'], -x['LAST']))[:100]} if scope is not None else {}),
+        **({} if scope is not None else {
+            'DECOY': decoy_patterns(days), 'WEBDECOY': web_patterns(days), 'BAIT': bait_patterns(days), 'TRIPWIRE': trip_patterns(days),
+            'PANELDECOY': panel_patterns(days), 'MAILTRAP': mail_patterns(days), 'AUTO': repeat_patterns(), 'CLOUDFLARE': cloudflare_patterns(days)}),
         'METROS': metro_rows[:30], 'METRO_COUNT': len(metro_rows), 'US_ADDRESSES': len(us),
         'US_PLACED': len(us & set(metro)),
         'CROSS': cross[:30], 'PER_DAY': dict(sorted(per_day.items())), 'PER_HOUR': {str(h): per_hour.get(h, 0) for h in range(24)},

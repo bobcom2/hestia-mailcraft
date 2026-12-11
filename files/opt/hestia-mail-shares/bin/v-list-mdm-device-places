@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: list where a managed phone has been since a time, and keep watching it live
+# options: USER ID [SINCE] [json]
+#
+# example: v-list-mdm-device-places alice 0123456789abcdef 1796875000 json
+#
+# This function lists the places a phone the Hestia app manages reported since SINCE (a Unix
+# time, at most an hour back), newest last. While the phone is being watched live, asking keeps
+# the watch going; when nobody asks for a little while, the phone goes back to its usual pace.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_app as app
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 3
+    if not a[1]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-device-places USER ID [SINCE] [json]')
+    d = app.live(a[0], a[1], a[2] or 0)
+    if as_json:
+        print(json.dumps(d))
+    else:
+        for p in d['PLACES']:
+            print('%s  %.6f,%.6f  %4d m  %s' % (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(p['AT'])), p['LAT'], p['LON'],
+                                             p['ACCURACY'], '%.1f m/s' % p['SPEED'] if 'SPEED' in p else ''))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

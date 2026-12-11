@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+# info: set up the management of iPhones, iPads and Macs
+# options: status | request EMAIL [COUNTRY] [renew] | send | decrypt FILE | upload-file | cert FILE [force] | on | off | rules off|all | sync
+#
+# example: v-change-sys-mdm-apple request admin@example.com US
+#
+# This function lets Apple devices enroll in device management on this server, through the
+# management client Apple puts in them. Apple wakes the devices through its push service, which
+# needs a push certificate for device management from Apple's Push Certificates Portal
+# (identity.apple.com, with any Apple ID). Getting one:
+#   request EMAIL   makes the push key and its request (renew: the same key, for a renewal)
+#   send            asks mdmcert.download to sign the request; they email the result to EMAIL
+#   decrypt FILE    opens that emailed file (mdm_signed_request...plist.b64.p7) into the request
+#   upload-file     prints the request to upload at Apple's portal
+#   cert FILE       takes the certificate Apple gives back (.pem) and turns management on
+#   on | off        lets devices enroll and be woken, or not (enrolled devices keep their profile)
+#   rules off|all   asks the organization's own and handed-out devices for a passcode, or not
+#   sync            asks every enrolled device to report again (run by itself every few hours)
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_apple as apple
+
+
+def read(path):
+    if not path:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'a file, please')
+    with open(path, 'rb') as f:
+        return f.read(4 * 1024 * 1024)
+
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:]
+    as_json = 'json' in args
+    a = [x for x in args if x not in ('json', 'quiet')] + ['', '', '']
+    what = a[0] or 'status'
+    if what == 'status':
+        d = apple.status()
+    elif what == 'request':
+        d = apple.make_request(a[1], a[2] if a[2] and a[2] != 'renew' else 'US', 'renew' in args)
+    elif what == 'send':
+        d = apple.send_request()
+    elif what == 'decrypt':
+        d = apple.decrypt(read(a[1]))
+    elif what == 'upload-file':
+        sys.stdout.buffer.write(apple.request_file())
+        sys.exit(0)
+    elif what == 'cert':
+        d = apple.install_cert(read(a[1]), 'force' in args)
+    elif what == 'on':
+        d = apple.on()
+    elif what == 'off':
+        d = apple.off()
+    elif what == 'rules':
+        d = apple.set_rules(a[1])
+    elif what == 'sync':
+        d = apple.sync()
+    else:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'status, request, send, decrypt, upload-file, cert, on, off, rules or sync')
+    if as_json:
+        print(json.dumps(d))
+    elif 'quiet' in args:
+        pass
+    elif what == 'status' or 'STEP' in d:
+        print('Apple management:  %s' % ('on' if d['ON'] == 'yes' else 'off'))
+        print('Next step:         %s' % {'request': 'make the request (request EMAIL)', 'send': 'send it to mdmcert.download (send)',
+                                         'decrypt': 'open the file mdmcert.download emailed (decrypt FILE)',
+                                         'apple': 'upload the request at %s, then cert FILE' % d['PORTAL'],
+                                         'off': 'turn it on (on)', 'done': 'none'}[d['STEP']])
+        if d['TOPIC']:
+            print('Push certificate:  %s, valid until %s (%d days)' % (d['TOPIC'], time.strftime('%Y-%m-%d', time.gmtime(d['CERT_UNTIL'])), d['DAYS_LEFT']))
+        print('Devices enrolled:  %d (%d orders waiting)' % (d['DEVICES'], d['WAITING']))
+        if d['LAST_PUSH_ERROR']:
+            print('Last push error:   %s' % d['LAST_PUSH_ERROR'])
+    else:
+        print(json.dumps(d))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
+except OSError as e:
+    print('Error: %s' % e)
+    sys.exit(3)

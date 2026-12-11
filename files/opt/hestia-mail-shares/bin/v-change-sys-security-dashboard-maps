@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+# info: draw the security dashboard's US maps on Google Maps
+# options: KEY|none [MAP_ID]
+#
+# example: v-change-sys-security-dashboard-maps AIzaSyExampleExampleExampleExample123
+# example: v-change-sys-security-dashboard-maps none
+#
+# This function keeps a Google Maps JavaScript API key for the security dashboard: its US metro
+# map and visitor map are then drawn on Google Maps, with the Census metro areas on top. none
+# takes the key away and the dashboard draws its own map again. The key is sent to the browsers
+# that open the dashboard (Google's map needs it there), so restrict it in the Google Cloud
+# console to this dashboard's address (HTTP referrers) and to the Maps JavaScript API. MAP_ID: a
+# map style made in the Google Cloud console (optional; without one a dark style is used).
+import grp
+import os
+import re
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+
+FILE = os.path.join(sec.HESTIA, 'data', 'security-dashboard.maps')
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = sys.argv[1:]
+    if not args or len(args) > 2:
+        raise sec.Fail(sec.E_ARGS, 'Usage: v-change-sys-security-dashboard-maps KEY|none [MAP_ID]')
+    if args[0] == 'none':
+        if os.path.exists(FILE):
+            os.remove(FILE)
+        print('The dashboard draws its own US maps again.')
+        sys.exit(0)
+    if not re.fullmatch(r'[A-Za-z0-9_-]{20,100}', args[0]):
+        raise sec.Fail(sec.E_INVALID, 'that does not look like a Google API key')
+    map_id = args[1] if len(args) > 1 else ''
+    if map_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', map_id):
+        raise sec.Fail(sec.E_INVALID, 'that does not look like a map ID')
+    with open(FILE + '.new', 'w', encoding='utf-8') as f:
+        os.fchmod(f.fileno(), 0o640)
+        try:
+            os.fchown(f.fileno(), 0, grp.getgrnam('hestiaweb').gr_gid)
+        except (KeyError, OSError):
+            pass
+        f.write("KEY='%s'\nMAP_ID='%s'\n" % (args[0], map_id))
+    os.replace(FILE + '.new', FILE)
+    print('The US maps are drawn on Google Maps. Restrict the key to this dashboard in the Google Cloud console.')
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

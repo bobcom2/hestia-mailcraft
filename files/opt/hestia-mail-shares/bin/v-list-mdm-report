@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: the device report
+# options: [DAYS] [USER|all] [json]
+#
+# example: v-list-mdm-report 30 all json
+#
+# This function reports on the enrolled devices over the last DAYS days (30): how many and of what
+# kind, which keep to the device policy and which fail it and why, what is not known about them,
+# what happened to them, which have not been seen, and which computers are only checked by hand.
+# USER: that account's devices only. Also how often the report is mailed (SCHEDULE).
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_report as rep
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 3
+    days = int(a[0]) if a[0].isdigit() else 30
+    who = None if a[1] in ('', 'all') else a[1]
+    r = rep.build(days, who)
+    if not who:
+        r['SCHEDULE'] = rep.schedule()
+    if as_json:
+        print(json.dumps(r))
+    else:
+        print(rep.text_of(r))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

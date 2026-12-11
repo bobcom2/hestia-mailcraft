@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: keep an Android app to put on managed phones
+# options: FILE [ACTOR] [LABEL] [json]
+#
+# example: v-add-mdm-apk /tmp/app.apk admin
+#
+# This function keeps an app (an .apk file) on the server, so that it can be installed on phones
+# the Hestia app is the device owner of (v-change-mdm-device USER ID install SHA). Its package
+# name and version are read from the file.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_mdm_app as app
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + [''] * 3
+    if not a[0]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-apk FILE [ACTOR] [LABEL] [json]')
+    d = app.add_apk(a[0], a[1], a[2])
+    print(json.dumps(d) if as_json else 'Kept: %s %s (%s), %s' % (d['LABEL'], d['VERSION'], d['PACKAGE'], d['SHA']))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
