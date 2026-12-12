@@ -1277,6 +1277,18 @@ def web_decoy():
     conf = os.path.join(HESTIA, 'conf', 'web-decoy.conf')
     if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
         return
+    try:
+        import hcp_security as sec
+        stale = [n for n, text in sec.WEB_UNITS.items()
+                 if not os.path.exists('/etc/systemd/system/' + n) or read('/etc/systemd/system/' + n) != text]
+    except Exception:  # noqa: BLE001 - the check below still runs
+        sec, stale = None, []
+    if stale and STATUS:
+        say('MISSING  the newest units of the decoy web paths (' + ', '.join(stale) + ')')
+    elif stale:
+        sec.web_units(True)
+        subprocess.run(['systemctl', 'reset-failed', 'hestia-web-decoy.service'])
+        say('put the newest units of the decoy web paths in place (' + ', '.join(stale) + ')')
     if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-web-decoy.path']).returncode == 0:
         return
     if STATUS:

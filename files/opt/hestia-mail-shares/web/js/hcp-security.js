@@ -152,7 +152,7 @@
 						img.alt = ""; img.draggable = false; img.decoding = "async";
 						img.onerror = () => { img.style.visibility = "hidden"; };
 						img.onload = checkOffline;
-						img.src = `/list/security/data.php?view=mdmtile&z=${z}&x=${x}&y=${y}`;
+						img.src = `/list/security/tile.php?z=${z}&x=${x}&y=${y}`;
 						have.set(key, img);
 						tiles.appendChild(img);
 					}

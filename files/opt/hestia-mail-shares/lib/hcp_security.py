@@ -1173,9 +1173,13 @@ WantedBy=multi-user.target
     WEB_SERVICE: '''# HestiaCP kit (v-change-sys-web-decoy)
 [Unit]
 Description=HestiaCP decoy web paths: record the hits and ban who made them
+# a scan hits many decoy paths in a row: never refuse a start for coming too often
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# wait a moment so the hits of one burst are handled in one run
+ExecStartPre=/bin/sleep 2
 ExecStart=%s/bin/v-update-web-decoy
 ''' % HESTIA,
 }

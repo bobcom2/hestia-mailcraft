@@ -27,6 +27,14 @@ $sd_can = fn($cap) => $sd_admin || in_array($cap, $sd_caps, true);
 if (!$sd_admin && $sd_user === "") {
 	sd_out(["error" => "Sign in as an administrator."], 403);
 }
+// a short pass for the map's squares (tile.php), so each square skips the panel's full start
+if ($sd_can("mdm") || $sd_can("mdm_all")) {
+	$whose_map = $sd_user === "" || $sd_can("mdm_all") ? "all" : (string) $_SESSION["user"];
+	$map_pass = $_SESSION["HCP_MAP"] ?? null;
+	if (!is_array($map_pass) || ($map_pass["whose"] ?? "") !== $whose_map || ($map_pass["until"] ?? 0) < time() + 300) {
+		$_SESSION["HCP_MAP"] = ["whose" => $whose_map, "until" => time() + 900];
+	}
+}
 
 function sd_run($cmd, &$code = null) {
 	$output = [];
