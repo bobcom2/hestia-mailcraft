@@ -32,6 +32,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -108,15 +109,109 @@ def _save(path, data):
     os.replace(path + '.new', path)
 
 
+HTTP_CACHE = os.path.join(STATE, 'kit-http.json')
+TOKEN = os.path.join(sec.HESTIA, 'conf', 'kit-update.token')
+
+
+def _token():
+    """A GitHub token of the administrator's (read-only), when one was given: 5000 lookups an
+    hour instead of 60. Kept for root only."""
+    try:
+        with open(TOKEN, encoding='utf-8') as f:
+            t = f.read().strip()
+        return t if re.fullmatch(r'[A-Za-z0-9_]{20,255}', t) else ''
+    except OSError:
+        return ''
+
+
+def _headers():
+    h = {'User-Agent': AGENT, 'Accept': 'application/vnd.github+json'}
+    t = _token()
+    if t:
+        h['Authorization'] = 'Bearer ' + t
+    return h
+
+
+def set_token(path):
+    """The token read from the file PATH (then deleted), or "none" to stop using one."""
+    if path == 'none':
+        try:
+            os.unlink(TOKEN)
+        except OSError:
+            pass
+        _save(HTTP_CACHE, {})
+        return 'no token: 60 lookups an hour'
+    try:
+        with open(path, encoding='utf-8') as f:
+            t = f.read().strip()
+    except OSError:
+        raise Fail(sec.E_NOTEXIST, 'no file %s' % path)
+    if not re.fullmatch(r'[A-Za-z0-9_]{20,255}', t):
+        raise Fail(sec.E_INVALID, 'that is not a GitHub token')
+    req = urllib.request.Request('https://api.github.com/rate_limit', headers={'User-Agent': AGENT, 'Authorization': 'Bearer ' + t})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            limit = json.loads(r.read().decode())['rate']['limit']
+    except urllib.error.HTTPError as e:
+        raise Fail(sec.E_INVALID, 'GitHub refused the token (%s)' % e.code)
+    fd = os.open(TOKEN + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(t + '\n')
+    os.replace(TOKEN + '.new', TOKEN)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    _save(HTTP_CACHE, {})
+    return 'token saved: %d lookups an hour' % limit
+
+
+class Limited(Exception):
+    """GitHub's hourly limit for this address is used up."""
+
+
 def _get(url, raw=False, timeout=30):
-    req = urllib.request.Request(url, headers={'User-Agent': AGENT, 'Accept': 'application/vnd.github+json'})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = r.read(64 * 1024 * 1024)
+    req = urllib.request.Request(url, headers=_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read(64 * 1024 * 1024)
+    except urllib.error.HTTPError as e:
+        _limited(e)
+        raise
     return data if raw else json.loads(data.decode('utf-8'))
 
 
+def _limited(e):
+    if e.code in (403, 429) and (e.headers.get('X-RateLimit-Remaining') == '0' or 'rate limit' in str(e.reason).lower()):
+        reset = e.headers.get('X-RateLimit-Reset') or ''
+        raise Limited(time.strftime('%H:%M', time.localtime(int(reset))) if reset.isdigit() else '')
+
+
 def _api(path):
-    return _get('https://api.github.com/' + path)
+    """A GitHub API answer. An answer unchanged since last time (ETag) doesn't count against
+    GitHub's hourly limit of 60 for a server that isn't signed in."""
+    url = 'https://api.github.com/' + path
+    cache = _load(HTTP_CACHE)
+    hit = cache.get(url)
+    headers = _headers()
+    if hit:
+        headers['If-None-Match'] = hit['ETAG']
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+            body = r.read(16 * 1024 * 1024).decode('utf-8')
+            etag = r.headers.get('ETag')
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and hit:
+            return json.loads(hit['BODY'])
+        _limited(e)
+        raise
+    if etag and len(body) < 2 * 1024 * 1024:
+        cache[url] = {'ETAG': etag, 'BODY': body, 'AT': int(time.time())}
+        # the 200 most recent are enough
+        for k in sorted(cache, key=lambda k: cache[k].get('AT', 0))[:-200]:
+            del cache[k]
+        _save(HTTP_CACHE, cache)
+    return json.loads(body)
 
 
 # ------------------------------------------------------------------ the files
@@ -367,6 +462,9 @@ def check(force=False):
         r = _api('repos/%s/releases/latest' % UPSTREAM)
         out['HESTIA'].update(LATEST=str(r.get('tag_name') or '').lstrip('v'), DATE=r.get('published_at') or '',
                              URL=r.get('html_url') or '')
+    except Limited as e:
+        out['LIMITED'] = str(e) or '?'
+        out['HESTIA'] = dict(old.get('HESTIA') or {}, INSTALLED=out['HESTIA']['INSTALLED'])
     except Exception as e:
         out['ERRORS'].append('HestiaCP releases: %s' % str(e)[:120])
     # the HestiaCP fork against the main HestiaCP
@@ -377,6 +475,10 @@ def check(force=False):
             out['FORK'] = {'BEHIND': r.get('behind_by', 0), 'AHEAD': r.get('ahead_by', 0),
                            'NEW_UPSTREAM': [{'SHA': x['sha'][:12], 'TEXT': x['commit']['message'].splitlines()[0][:140]}
                                             for x in _api('repos/%s/commits?sha=main&per_page=8' % UPSTREAM)][:8] if r.get('behind_by') else []}
+        except Limited as e:
+            out['LIMITED'] = str(e) or '?'
+            if old.get('FORK'):
+                out['FORK'] = old['FORK']
         except Exception as e:
             out['ERRORS'].append('the fork of HestiaCP: %s' % str(e)[:120])
     # the kit, and the fork's own HestiaCP files
@@ -416,8 +518,15 @@ def check(force=False):
             out['KIT'] = kit
         except Fail as e:
             out['ERRORS'].append(str(e))
+        except Limited as e:
+            out['LIMITED'] = str(e) or '?'
+            if old.get('KIT'):
+                out['KIT'] = old['KIT']
+                out['KIT_AT'] = old.get('KIT_AT') or old.get('AT', 0)
         except Exception as e:
             out['ERRORS'].append('the kit: %s' % str(e)[:160])
+    if 'LIMITED' not in out:
+        out['KIT_AT'] = out['AT']
     _save(CACHE, out)
     _announce(old, out)
     return out
@@ -453,6 +562,8 @@ def precheck(sha, replace_local=False):
     # only a commit on the branch: GitHub serves any commit of any fork under every repository's name
     try:
         cmp = _api('repos/%s/compare/%s...%s' % (c['REPO'], sha, c['BRANCH']))
+    except Limited as e:
+        raise Fail(sec.E_INVALID, "GitHub's hourly limit for this server is used up; try again after %s" % (str(e) or 'an hour'))
     except Exception:
         cmp = {}
     if cmp.get('status') not in ('ahead', 'identical'):
@@ -646,5 +757,6 @@ def overview():
         k['CORE_FILES'] = sorted(k.get('CORE_FILES') or {})[:200]
         s['KIT'] = k
     s['CONFIGURED'] = 'yes' if conf().get('REPO') else 'no'
+    s['SIGNED_IN'] = 'yes' if _token() else 'no'
     s['RUNNING'] = 'yes' if running() else 'no'
     return s

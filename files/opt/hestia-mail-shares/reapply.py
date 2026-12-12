@@ -924,6 +924,31 @@ def crowdsec_bouncer():
     say("put the drop-in of CrowdSec's firewall bouncer in place")
 
 
+FIREWALL_DROPIN = '/etc/systemd/system/hestia-iptables.service.d/hestia-mail-shares.conf'
+FIREWALL_DROPIN_TEXT = '''# hestia-mail-shares: the decoy's list of trusted addresses made (empty) before the saved firewall
+# is loaded at boot; its rules name that list, and without it no rule at all is loaded. The decoy
+# fills it again within minutes.
+[Service]
+ExecStartPre=-/sbin/ipset create -exist hcp-decoy-trusted hash:net
+'''
+
+
+def firewall_boot():
+    """The drop-in that lets the saved firewall load at boot when it names the decoy's list."""
+    if not any(os.path.exists(d + '/hestia-iptables.service') for d in ('/lib/systemd/system', '/etc/systemd/system')):
+        return
+    if os.path.exists(FIREWALL_DROPIN) and read(FIREWALL_DROPIN) == FIREWALL_DROPIN_TEXT:
+        return
+    if STATUS:
+        say('MISSING  the drop-in that lets the firewall load at boot (' + FIREWALL_DROPIN + ')')
+        return
+    os.makedirs(os.path.dirname(FIREWALL_DROPIN), exist_ok=True)
+    with open(FIREWALL_DROPIN, 'w', encoding='utf-8') as f:
+        f.write(FIREWALL_DROPIN_TEXT)
+    subprocess.run(['systemctl', 'daemon-reload'])
+    say('put the drop-in that lets the firewall load at boot in place')
+
+
 def mdm():
     """Device management (v-list-mdm-devices): every device judged against the device policy once
     an hour, and the panel told whether there is anything for its gate to ask."""
@@ -1475,7 +1500,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

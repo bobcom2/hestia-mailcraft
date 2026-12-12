@@ -3,7 +3,8 @@
 # options: setting KEY VALUE [ACTOR] | ring DEVICE test|everyone [ACTOR] | hold DAYS [ACTOR] |
 #          release [ACTOR] | server-now security|all|PKG[,PKG] [ACTOR] | server-hold PKG [ACTOR] |
 #          server-unhold PKG [ACTOR] | server-scan | server-run | kit-check |
-#          kit-source REPO BRANCH PATH [FORK FORK_BRANCH] | kit-install COMMIT keep|replace [ACTOR]
+#          kit-source REPO BRANCH PATH [FORK FORK_BRANCH] | kit-install COMMIT keep|replace [ACTOR] |
+#          kit-token FILE|none
 #
 # example: v-change-sys-patches hold 14 admin
 #
@@ -19,7 +20,8 @@
 # kit-check looks now for a new HestiaCP release and a new kit in the fork (lib/hcp_kitupdate.py);
 # kit-source sets that fork (REPO owner/name, BRANCH, PATH of the kit in it; FORK: the HestiaCP
 # fork, compared with the main HestiaCP). kit-install puts in the kit of COMMIT (in the
-# background, with a way back); "replace" also replaces files that were changed here.
+# background, with a way back); "replace" also replaces files that were changed here. kit-token
+# takes a read-only GitHub token from FILE (and deletes FILE): 5000 lookups an hour, not 60.
 import json
 import os
 import sys
@@ -43,6 +45,10 @@ try:
                 raise patch.Fail(patch.sec.E_ARGS, 'kit-source REPO BRANCH PATH [FORK FORK_BRANCH]')
             kit.set_source(a[1], a[2], a[3], a[4] if len(a) > 4 else '', a[5] if len(a) > 5 else 'main')
             said = 'saved'
+        elif what == 'kit-token':
+            if len(a) < 2:
+                raise patch.Fail(patch.sec.E_ARGS, 'kit-token FILE|none')
+            said = kit.set_token(a[1])
         elif what in ('kit-install', 'kit-install-run'):
             if len(a) < 3 or a[2] not in ('keep', 'replace'):
                 raise patch.Fail(patch.sec.E_ARGS, 'kit-install COMMIT keep|replace [ACTOR]')

@@ -2517,6 +2517,7 @@
 						${f ? `<p>Your HestiaCP fork is ${plural(f.BEHIND, "commit", "commits")} behind the main HestiaCP and ${plural(f.AHEAD, "commit", "commits")} ahead.</p>${(f.NEW_UPSTREAM || []).length ? `<ul class="u-list-bulleted">${f.NEW_UPSTREAM.slice(0, 5).map((c) => `<li><span class="mono">${esc(c.SHA)}</span> ${esc(c.TEXT)}</li>`).join("")}</ul>` : ""}` : ""}
 						<h3>The kit</h3>${kitHtml}
 						${(k.ERRORS || []).length ? `<p>${pill("bad", "ban", "Could not look")} ${esc(k.ERRORS.join("; "))}</p>` : ""}
+						${k.LIMITED ? `<p>${pill("warn", "warn", "GitHub asked to wait")} GitHub lets this server look ${k.SIGNED_IN === "yes" ? "5000" : "60"} times an hour, and that is used up${k.LIMITED !== "?" ? `; it can look again after ${esc(k.LIMITED)}` : ""}. What is shown is from ${esc(stamp(k.KIT_AT || k.AT))}.</p>` : ""}
 						<p class="actions"><button class="btn" data-up="kit-check">Look again</button></p>
 						${runs.length ? `<p><b>Kit updates:</b> ${runs.map((r) => `${esc(stamp(r.AT))} ${short(r.COMMIT)} ${r.RESULT === "done" ? pill("good", "ok", "In") : pill("bad", "ban", "Rolled back")} ${esc(r.BY)}`).join(" · ")}</p>` : ""}
 					</div>`)}</div>`;
