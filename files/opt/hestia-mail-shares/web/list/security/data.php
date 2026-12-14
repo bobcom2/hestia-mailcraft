@@ -25,7 +25,7 @@ include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
 $sd_user = !$sd_admin && $sd_caps ? (string) $_SESSION["user"] : "";
 $sd_can = fn($cap) => $sd_admin || in_array($cap, $sd_caps, true);
 if (!$sd_admin && $sd_user === "") {
-	sd_out(["error" => "Sign in as an administrator."], 403);
+	sd_out(["error" => "Your role doesn't include the security dashboard."], 403);
 }
 // a short pass for the map's squares (tile.php), so each square skips the panel's full start
 if ($sd_can("mdm") || $sd_can("mdm_all")) {
@@ -182,6 +182,9 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-policy-preview" => "mdm_manage", "mdm-report-schedule" => "mdm_manage", "mdm-report-send" => "mdm_manage",
 			"patch-setting" => "mdm_manage", "patch-ring" => "mdm_manage", "patch-hold" => "mdm_manage", "patch-release" => "mdm_manage",
 			"patch-scan" => "mdm_manage", "patch-server-now" => "mdm_manage", "patch-server-hold" => "mdm_manage", "patch-server-unhold" => "mdm_manage", "patch-kit-check" => "mdm_manage", "patch-kit-install" => "mdm_manage",
+			// once administrators only; now as their role allows
+			"switch" => "traps", "response-set" => "response", "response-rooted" => "response", "response-release" => "response",
+			"restore-set" => "restore", "restore-run" => "restore", "role-set" => "access", "users-access" => "access",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -835,7 +838,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who) || !preg_match('/^[a-z]{1,20}$/', $role) || !preg_match('/^[a-z_,]{0,200}$/', $caps)) {
 			sd_out(["error" => "Unknown role."], 400);
 		}
-		$text = sd_run("v-change-user-security-role " . quoteshellarg($who) . " " . quoteshellarg($role) . ($role === "custom" ? " " . quoteshellarg($caps) : ""), $code);
+		$text = sd_run("v-change-user-security-role " . quoteshellarg($who) . " " . quoteshellarg($role) . ($role === "custom" ? " " . quoteshellarg($caps) : "") . " --by " . quoteshellarg((string) $_SESSION["user"]), $code);
 		$done = "The role of " . $who . " is changed.";
 	} elseif ($action === "switch") {
 		$commands = [
@@ -902,6 +905,14 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	if ($code !== 0) {
 		sd_out(["error" => trim(preg_replace('/^Error:\s*/', "", $text)) ?: "That did not work (code " . $code . ")."], 422);
 	}
+	// who did what, in the system log (the role permission it needed, or "admin")
+	$said = [];
+	foreach (["user", "ip", "key", "to", "role", "id", "where", "what", "value"] as $k_) {
+		if (isset($_POST[$k_]) && is_string($_POST[$k_]) && $_POST[$k_] !== "") {
+			$said[] = $k_ . "=" . mb_substr($_POST[$k_], 0, 60);
+		}
+	}
+	hcp_audit($need ?? ($sd_admin ? "admin" : "?"), "BezearOps " . $action . ($said ? " (" . implode(", ", $said) . ")" : ""));
 	sd_out(["ok" => $done]);
 }
 
@@ -922,6 +933,7 @@ $sd_view_needs = [
 	"cloudflare" => ["cloudflare"],
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"],
 	"patches" => ["mdm_manage"],
+	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
@@ -929,22 +941,27 @@ if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] 
 // the visitors a user sees: their own websites', unless their role says every visitor
 $sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
 if ($view === "restore") {
-	if (!$sd_admin) {
+	if (!$sd_can("restore")) {
 		sd_out(["error" => "This part is for administrators."], 422);
 	}
 	sd_out(sd_json("v-list-restore-tests json"));
 }
 if ($view === "response") {
-	if (!$sd_admin) {
+	if (!$sd_can("response")) {
 		sd_out(["error" => "This part is for administrators."], 422);
 	}
 	sd_out(sd_json("v-list-sys-response json"));
 }
 if ($view === "roles") {
-	if (!$sd_admin) {
-		sd_out(["error" => "This part is for administrators."], 422);
+	if (!$sd_can("access")) {
+		sd_out(["error" => "Your role doesn't include giving roles."], 422);
 	}
-	sd_out(sd_json("v-list-security-dashboard-users json"));
+	$roles = sd_json("v-list-security-dashboard-users json");
+	if (is_array($roles)) {
+		$roles["ME"] = (string) $_SESSION["user"];
+		$roles["MY_CAPS"] = $sd_caps;
+	}
+	sd_out($roles);
 }
 if ($view === "land") {
 	// the outline of the world the threat map is drawn on (the panel's own map uses the same)
@@ -1102,14 +1119,14 @@ if ($view === "profile") {
 	$me = (string) $_SESSION["user"];
 	$roles = sd_json("v-list-security-dashboard-users json");
 	$account = array_values(array_filter($roles["ACCOUNTS"] ?? [], fn($a) => ($a["USER"] ?? "") === $me))[0] ?? [];
-	$role = $sd_admin ? "admin" : (($account["ROLE"] ?? "default") === "default" ? (string) ($roles["DEFAULT"] ?? "") : (string) $account["ROLE"]);
+	$role = ($account["ROLE"] ?? "default") === "default" ? (string) ($roles["DEFAULT"] ?? "") : (string) $account["ROLE"];
 	$names = array_column($roles["ROLES"] ?? [], "NAME", "KEY");
 	$labels = array_column($roles["CAPS"] ?? [], "LABEL", "KEY");
 	$web = sd_domains($me);
 	$blocks = $sd_can("bans_own") ? sd_json("v-list-web-domains-blocks " . quoteshellarg($me) . " json") : null;
 	sd_out([
 		"USER" => $me, "ADMIN" => $sd_admin ? "yes" : "no",
-		"ROLE" => $sd_admin ? "Administrator" : ($names[$role] ?? $role), "DEFAULT" => !$sd_admin && ($account["ROLE"] ?? "default") === "default" ? "yes" : "no",
+		"ROLE" => $role === "main" ? "Main administrator" : ($names[$role] ?? $role), "DEFAULT" => ($account["ROLE"] ?? "default") === "default" ? "yes" : "no",
 		"CAN" => array_values(array_map(fn($c) => $labels[$c] ?? $c, $sd_caps)),
 		"SITES" => $web, "DNS" => sd_dns_domains($me),
 		"ZONES" => $sd_can("cloudflare_own") || $sd_admin ? sd_user_zones($me) : null,

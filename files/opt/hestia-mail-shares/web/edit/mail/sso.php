@@ -9,7 +9,9 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Admin mailbox SSO: an administrator opens a mailbox in MailCraft for troubleshooting
 // (v-add-mail-account-sso), read-only, or with full access for a reason given. The command
 // emails the owner and logs it; this page sends the admin on to the one-time link.
-if ($_SESSION["userContext"] !== "admin") {
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+// who may: the role's "open any mailbox" (and "full access" for full); the main administrator always
+if (!hcp_can("mail_open")) {
 	header("Location: /list/user/");
 	exit();
 }
@@ -29,6 +31,11 @@ if (
 ) {
 	$_SESSION["error_msg"] = _("Invalid request.");
 	header("Location: /list/mail/");
+	exit();
+}
+if ($v_mode === "full" && !hcp_can("mail_open_full")) {
+	$_SESSION["error_msg"] = _("Your role lets you open mailboxes read-only only.");
+	header("Location: " . $back);
 	exit();
 }
 if ($v_mode === "full" && $v_reason === "") {

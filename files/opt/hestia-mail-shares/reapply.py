@@ -143,7 +143,7 @@ STEPS = [
     ('31-device-alerts.py', 'web/templates/pages/edit_user.php', '"DEVICES" => _(',
      ['web/templates/pages/edit_user.php'],
      'the Devices tick box of the Email alerts on the Edit User page', '10-user-alerts.py'),
-    ('35-admin-sso.py', 'web/templates/pages/edit_mail_acc.php', '/edit/mail/sso.php', MAIL_ACC,
+    ('35-admin-sso.py', 'web/templates/pages/edit_mail_acc.php', 'hcp_can("mail_open")', MAIL_ACC,
      'the Open mailbox buttons for administrators on the mail account page (admin mailbox SSO)', '06-personal-accounts.py'),
     ('25-mail-from.py', 'web/inc/mail-wrapper.php', 'data["config"]["FROM_EMAIL"]',
      ['web/inc/mail-wrapper.php'],

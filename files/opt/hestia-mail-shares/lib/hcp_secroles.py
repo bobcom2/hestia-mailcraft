@@ -38,8 +38,23 @@ CAPS = [
     ('mdm', 'Their own devices: the list, and whether they keep to the device policy'),
     ('mdm_all', "Every account's devices, to look at"),
     ('mdm_manage', 'The device policy, and to mark devices lost, retire and allow them'),
+    # what only administrators had before the roles reached the whole platform
+    ('traps', 'Traps and decoys: turn them on and off'),
+    ('response', 'Automatic response: its settings, and releasing held mail'),
+    ('restore', 'Restore tests: their settings, and running one'),
+    ('mail_open', "Open any mailbox to look at it (read-only; the owner is told)"),
+    ('mail_open_full', 'Open any mailbox with full access (asks for a reason; the owner is told)'),
+    ('maintenance', 'Maintenance notices for every account'),
+    ('mail_relay', 'The server\'s outgoing mail relay (Amazon SES)'),
+    ('server_security', "The panel's Security tab for the whole server: bans, allowlist, blocklists, collections"),
+    ('apps', 'Web apps for every account'),
+    ('migrate', 'Move accounts to another server'),
+    ('access', 'Who can see what: give roles (never more than they have themselves)'),
 ]
 CAP_KEYS = [k for k, _ in CAPS]
+# what needs a Hestia administrator account besides the permission: a regular account given one
+# of these still can't use it (the panel pages behind them are for administrators)
+ADMIN_ONLY = ('maintenance', 'mail_relay', 'server_security', 'apps', 'migrate')
 
 ROLES = [
     ('none', 'No access', []),
@@ -47,11 +62,30 @@ ROLES = [
     ('manager', 'Site manager', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'mdm']),
     ('analyst', 'Security analyst', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'sites_all', 'history', 'bans_view', 'cloudflare', 'mdm', 'mdm_all']),
     ('responder', 'Responder', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'sites_all', 'history', 'bans_view', 'cloudflare', 'ban', 'mdm', 'mdm_all']),
+    ('helpdesk', 'Help desk', ['devices', 'mdm', 'mdm_all', 'sites_all', 'history', 'bans_view', 'mail_open']),
+    ('administrator', 'Administrator', list(CAP_KEYS)),
     ('custom', 'Custom', None),
 ]
 ROLE_KEYS = [k for k, _, _ in ROLES]
 DEFAULT_ROLE = 'manager'
 USER_RE = r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}'
+
+
+def root_user():
+    try:
+        with open(os.path.join(sec.HESTIA, 'conf', 'hestia.conf'), encoding='utf-8') as f:
+            m = re.search(r"^ROOT_USER='([^']+)'", f.read(), re.M)
+        return m.group(1) if m else 'admin'
+    except OSError:
+        return 'admin'
+
+
+def is_admin(user):
+    try:
+        with open(os.path.join(sec.HESTIA, 'data', 'users', user, 'user.conf'), encoding='utf-8') as f:
+            return re.search(r"^ROLE='admin'", f.read(), re.M) is not None
+    except OSError:
+        return False
 
 
 def read():
@@ -77,10 +111,11 @@ def caps_of_role(role, custom=''):
 def write(conf):
     """CONF (as read()), with every CAPS_ line made again from the roles."""
     default = conf.get('DEFAULT') if conf.get('DEFAULT') in ROLE_KEYS and conf.get('DEFAULT') != 'custom' else DEFAULT_ROLE
+    root = root_user()
     out = {'USERS': 'yes' if conf.get('USERS') == 'yes' else 'no', 'DEFAULT': default,
-           'DEFAULT_CAPS': ','.join(caps_of_role(default))}
+           'DEFAULT_CAPS': ','.join(caps_of_role(default)), 'ROOT_USER': root}
     for k in sorted(conf):
-        if k.startswith('ROLE_') and re.fullmatch(USER_RE, k[5:]) and conf[k] in ROLE_KEYS:
+        if k.startswith('ROLE_') and re.fullmatch(USER_RE, k[5:]) and conf[k] in ROLE_KEYS and k[5:] != root:
             user = k[5:]
             out[k] = conf[k]
             if conf[k] == 'custom':
@@ -103,14 +138,15 @@ def refresh():
     if not os.path.exists(FILE):
         return False
     conf = read()
-    keep = {k: v for k, v in conf.items() if not k.startswith('CAPS_') and k != 'DEFAULT_CAPS'}
+    keep = {k: v for k, v in conf.items() if not k.startswith('CAPS_') and k not in ('DEFAULT_CAPS', 'ROOT_USER')}
     want = dict(conf)
     default = keep.get('DEFAULT') if keep.get('DEFAULT') in ROLE_KEYS and keep.get('DEFAULT') != 'custom' else DEFAULT_ROLE
     want['DEFAULT_CAPS'] = ','.join(caps_of_role(default))
     for k in keep:
         if k.startswith('ROLE_') and keep[k] in ROLE_KEYS:
             want['CAPS_' + k[5:]] = ','.join(caps_of_role(keep[k], keep.get('CUSTOM_' + k[5:], '')))
-    if all(conf.get(k) == v for k, v in want.items() if k.startswith('CAPS_') or k == 'DEFAULT_CAPS'):
+    want['ROOT_USER'] = root_user()
+    if all(conf.get(k) == v for k, v in want.items() if k.startswith('CAPS_') or k in ('DEFAULT_CAPS', 'ROOT_USER')):
         return False
     write(keep)
     return True
@@ -129,19 +165,41 @@ def panel_users():
     return out
 
 
+def caps_of(user, conf=None, let_in=None):
+    """What USER may do: everything for the main administrator; for another administrator their
+    role (Administrator, everything, until given another); for a user their role while users
+    are let in (or LET_IN: as if they were), else nothing."""
+    conf = read() if conf is None else conf
+    if user == root_user():
+        return list(CAP_KEYS)
+    own = conf.get('ROLE_' + user, '')
+    if is_admin(user):
+        return caps_of_role(own, conf.get('CUSTOM_' + user, '')) if own else list(CAP_KEYS)
+    if conf.get('USERS') != 'yes' and not let_in:
+        return []
+    caps = caps_of_role(own or conf.get('DEFAULT') or DEFAULT_ROLE, conf.get('CUSTOM_' + user, ''))
+    return [c for c in caps if c not in ADMIN_ONLY]
+
+
 def listing():
     conf = read()
     default = conf.get('DEFAULT') or DEFAULT_ROLE
+    root = root_user()
     users = []
     for u, panel_role in panel_users():
         own = conf.get('ROLE_' + u, '')
-        role = own or default
-        users.append({'USER': u, 'PANEL_ROLE': panel_role, 'ROLE': own or 'default',
-                      'CAPS': CAP_KEYS if panel_role == 'admin' else caps_of_role(role, conf.get('CUSTOM_' + u, '')),
-                      'CUSTOM': _caps(conf.get('CUSTOM_' + u, ''))})
+        if u == root:
+            role = 'main'
+        elif panel_role == 'admin':
+            role = own or 'administrator'
+        else:
+            role = own or 'default'
+        users.append({'USER': u, 'PANEL_ROLE': panel_role, 'ROLE': role, 'MAIN': 'yes' if u == root else 'no',
+                      'CAPS': caps_of(u, conf, True), 'CUSTOM': _caps(conf.get('CUSTOM_' + u, ''))})
     return {'USERS_ON': 'yes' if conf.get('USERS') == 'yes' else 'no', 'DEFAULT': default,
             'CAPS': [{'KEY': k, 'LABEL': l} for k, l in CAPS],
             'ROLES': [{'KEY': k, 'NAME': n, 'CAPS': c if c is not None else []} for k, n, c in ROLES],
+            'ADMIN_ONLY': list(ADMIN_ONLY), 'ROOT_USER': root,
             'ACCOUNTS': users}
 
 
@@ -155,10 +213,33 @@ def set_users(state, default=''):
     return write(conf)
 
 
-def set_role(user, role, custom=''):
+def set_role(user, role, custom='', actor=''):
+    """USER's role. ACTOR (who asks, from the dashboard) may not change their own role, may change
+    an administrator's only as the main administrator, and may give only what they have
+    themselves; without ACTOR (root's own shell) anything goes but the main administrator."""
     if not re.fullmatch(USER_RE, user or '') or not os.path.isdir(os.path.join(sec.HESTIA, 'data', 'users', user)):
         raise sec.Fail(sec.E_NOTEXIST, 'no such user: %s' % (user or '')[:64])
+    root = root_user()
+    if user == root:
+        raise sec.Fail(sec.E_FORBIDEN, 'the main administrator (%s) always has every permission' % root)
     conf = read()
+    if actor:
+        if actor == user:
+            raise sec.Fail(sec.E_FORBIDEN, "nobody can change their own role")
+        if is_admin(user) and actor != root:
+            raise sec.Fail(sec.E_FORBIDEN, "only the main administrator can change another administrator's role")
+        mine = set(caps_of(actor, conf))
+        if 'access' not in mine:
+            raise sec.Fail(sec.E_FORBIDEN, 'your role does not let you give roles')
+        if role == 'default':
+            wanted = caps_of_role(conf.get('DEFAULT') or DEFAULT_ROLE)
+        elif role == 'custom':
+            wanted = _caps(custom)
+        else:
+            wanted = caps_of_role(role)
+        more = [c for c in wanted if c not in mine]
+        if more:
+            raise sec.Fail(sec.E_FORBIDEN, 'you can only give what you have yourself (not: %s)' % ', '.join(more))
     if role == 'default':
         conf.pop('ROLE_' + user, None)
         conf.pop('CUSTOM_' + user, None)

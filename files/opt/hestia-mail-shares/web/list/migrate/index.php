@@ -8,7 +8,8 @@ $TAB = "USER";
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 // Moving users to another HestiaCP server (v-migrate-user): administrators only
-if ($_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"])) {
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+if ($_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"]) || !hcp_can("migrate")) {
 	header("Location: /list/user/");
 	exit();
 }

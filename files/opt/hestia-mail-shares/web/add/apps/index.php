@@ -13,7 +13,8 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST") {
 }
 verify_csrf($_POST);
 
-$ap_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$ap_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]) && hcp_can("apps");
 $ap_user = quoteshellarg((string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]));
 $action = (string) ($_POST["action"] ?? "");
 $v_domain = strtolower(trim((string) ($_POST["v_domain"] ?? "")));

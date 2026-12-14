@@ -16,7 +16,8 @@ if (in_array($mt_tz, timezone_identifiers_list(), true)) {
 }
 
 // Maintenance notices (HestiaCP kit, v-add-sys-maintenance): administrators only
-if ($_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"])) {
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+if ($_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"]) || !hcp_can("maintenance")) {
 	header("Location: /list/user/");
 	exit();
 }

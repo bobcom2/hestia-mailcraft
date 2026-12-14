@@ -278,7 +278,8 @@ function cs_gather_summary($admin_view, $installed, $user) {
 }
 
 // View: server-wide (administrator, not impersonating) or the user's own domains
-$cs_admin_view = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$cs_admin_view = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]) && hcp_can("server_security");
 $cs_installed = file_exists("/usr/bin/cscli");
 $cs_view_user = !empty($_SESSION["look"]) ? (string) $_SESSION["look"] : (string) $_SESSION["user"];
 

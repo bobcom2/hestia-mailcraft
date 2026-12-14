@@ -1,16 +1,19 @@
 #!/usr/bin/python3
 # info: change what a user may see and do in the security dashboard
-# options: USER ROLE [PERMISSIONS]
+# options: USER ROLE [PERMISSIONS] [--by ACTOR]
 #
 # example: v-change-user-security-role alice analyst
 # example: v-change-user-security-role alice custom sites,visitors,devices,history
 # example: v-change-user-security-role alice default
 #
-# This function gives USER a role in the security dashboard: default (the default role of
-# v-change-sys-security-dashboard-users), none, owner, manager, analyst, responder, or custom with
-# PERMISSIONS, a comma-separated list of: sites, visitors, devices, sites_all, history, bans_view,
-# cloudflare, ban, allow, visitors_all. It matters only while users are let in. Administrators
-# always see and do everything.
+# This function gives USER a role: default (for a user, the default role of
+# v-change-sys-security-dashboard-users; for an administrator, Administrator), none, owner,
+# manager, analyst, responder, helpdesk, administrator, or custom with PERMISSIONS, a
+# comma-separated list (v-list-security-dashboard-users shows them). A user's role matters only
+# while users are let in; an administrator's always (for the kit's parts of the panel: the core
+# panel stays theirs). The main administrator always has everything. With --by ACTOR (the
+# dashboard), ACTOR can't change their own role, only the main administrator changes another
+# administrator's, and nobody gives more than they have.
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
@@ -22,9 +25,15 @@ try:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
     if len(sys.argv) < 3:
         raise sec.Fail(sec.E_ARGS, 'usage: v-change-user-security-role USER ROLE [PERMISSIONS]')
-    user, role = sys.argv[1], sys.argv[2].lower()
-    out = roles.set_role(user, role, sys.argv[3] if len(sys.argv) > 3 else '')
-    caps = out.get('CAPS_' + user, out['DEFAULT_CAPS'])
+    a = sys.argv[1:]
+    actor = ''
+    if '--by' in a[:-1]:
+        i = a.index('--by')
+        actor = a[i + 1]
+        del a[i:i + 2]
+    user, role = a[0], a[1].lower()
+    roles.set_role(user, role, a[2] if len(a) > 2 else '', actor)
+    caps = ','.join(roles.caps_of(user))
     print('%s: %s (%s)' % (user, role, caps or 'no access'))
 except sec.Fail as e:
     print('Error: %s' % e, file=sys.stderr)

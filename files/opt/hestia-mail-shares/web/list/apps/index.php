@@ -8,7 +8,8 @@ $TAB = "WEB";
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 // Web apps (Node.js, Python, other) of the user's web domains: v-*-web-app commands
-$ap_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$ap_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]) && hcp_can("apps");
 $ap_user = (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]);
 
 function ap_json($cmd) {

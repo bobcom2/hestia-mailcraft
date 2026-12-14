@@ -13,8 +13,9 @@ if (!file_exists("/usr/local/hestia/bin/v-list-ses-domains")) {
 	header("Location: /list/mail/");
 	exit();
 }
-$ses_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
-$ses_can_server = $_SESSION["userContext"] === "admin";
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$ses_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]) && hcp_can("mail_relay");
+$ses_can_server = $_SESSION["userContext"] === "admin" && hcp_can("mail_relay");
 $ses_user = (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]);
 
 function ses_json($cmd) {

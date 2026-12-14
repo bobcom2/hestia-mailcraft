@@ -7,7 +7,8 @@ ob_start();
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 // The Migrate page's forms (administrators only). Long stages run in the background.
-if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST" || $_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"])) {
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST" || $_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"]) || !hcp_can("migrate")) {
 	header("Location: /list/migrate/");
 	exit();
 }

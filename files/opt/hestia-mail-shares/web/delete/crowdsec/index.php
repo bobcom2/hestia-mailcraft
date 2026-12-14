@@ -12,7 +12,8 @@ $request = ($_SERVER["REQUEST_METHOD"] ?? "") === "POST" ? $_POST : $_GET;
 // Check token
 verify_csrf($request);
 
-$is_admin = $_SESSION["userContext"] === "admin";
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$is_admin = $_SESSION["userContext"] === "admin" && hcp_can("server_security");
 $section = "";
 
 if (!empty($request["self"])) {

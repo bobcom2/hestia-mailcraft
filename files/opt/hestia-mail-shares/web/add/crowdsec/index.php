@@ -8,10 +8,11 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 // Administrators (not acting as a user) for everything here, but Cloudflare: every user has their
 // own settings and zones (their own Cloudflare account), and only those
-$cf_server = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$cf_server = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]) && hcp_can("server_security");
 $cf_user = (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]);
 $cf_actions = ["cloudflare_settings", "cloudflare_link", "cloudflare_unlink", "cloudflare_sync", "cloudflare_check"];
-if ($_SESSION["userContext"] !== "admin" && !in_array($_POST["action"] ?? "", $cf_actions, true)) {
+if (($_SESSION["userContext"] !== "admin" || !hcp_can("server_security")) && !in_array($_POST["action"] ?? "", $cf_actions, true)) {
 	header("Location: /list/crowdsec/");
 	exit();
 }

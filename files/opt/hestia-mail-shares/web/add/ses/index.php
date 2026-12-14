@@ -14,8 +14,9 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST" || !file_exists("/usr/local/he
 }
 verify_csrf($_POST);
 
-$ses_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]);
-$ses_can_server = $_SESSION["userContext"] === "admin";
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+$ses_admin = $_SESSION["userContext"] === "admin" && empty($_SESSION["look"]) && hcp_can("mail_relay");
+$ses_can_server = $_SESSION["userContext"] === "admin" && hcp_can("mail_relay");
 $ses_user = (string) (!empty($_SESSION["look"]) ? $_SESSION["look"] : $_SESSION["user"]);
 
 function ses_run($cmd, $ok) {

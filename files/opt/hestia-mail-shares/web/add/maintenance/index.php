@@ -17,7 +17,8 @@ if (in_array($mt_tz, timezone_identifiers_list(), true)) {
 }
 
 // The Maintenance page's forms (administrators only)
-if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST" || $_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"])) {
+include_once $_SERVER["DOCUMENT_ROOT"] . "/inc/hcp_secroles.php";
+if (($_SERVER["REQUEST_METHOD"] ?? "") !== "POST" || $_SESSION["userContext"] !== "admin" || !empty($_SESSION["look"]) || !hcp_can("maintenance")) {
 	header("Location: /list/maintenance/");
 	exit();
 }

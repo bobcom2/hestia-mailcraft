@@ -32,7 +32,7 @@ $sd_needs = [
 	"sites" => ["sites", "sites_all"], "mydomains" => ["cloudflare_own"], "address" => ["history"],
 	"visitors" => ["visitors", "visitors_all"], "visitormap" => ["visitors", "visitors_all"],
 	"patterns" => ["history", "patterns_own"], "bans" => ["bans_view", "bans_own"], "allowlist" => ["bans_view"],
-	"blocklists" => ["bans_view"], "cloudflare" => ["cloudflare"], "status" => ["bans_view"], "mdm" => ["mdm", "mdm_all"], "traps" => [], "response" => [], "restore" => [], "access" => [],
+	"blocklists" => ["bans_view"], "cloudflare" => ["cloudflare"], "status" => ["bans_view"], "mdm" => ["mdm", "mdm_all"], "traps" => ["traps"], "response" => ["response"], "restore" => ["restore"], "access" => ["access"],
 	"profile" => ["*"],
 ];
 // the profile is everybody's; "Your domains" is a user's (administrators have Cloudflare and Websites)
