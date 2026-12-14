@@ -726,6 +726,47 @@ address that had just signed in to MailCraft can still open a session there (it 
 others); after a release MailCraft can refuse for 20 seconds more at an address that tried while
 held.
 
+### A lost or rooted device
+
+A device marked lost or compromised, a retired one, and a phone or tablet found rooted where the
+device policy does not allow it lose everything that trusted them, in one place
+(`hcp_mdm_watch.untrust`): the passkeys, the computer registration, the trusted browsers (the ones
+that skip the second factor) and the sign-in certificate. The account's panel sessions are closed.
+A trusted browser that another active device of the account also uses is kept, like a shared
+passkey.
+
+- **Rooted for sure and not allowed:** untrusted once, not at every check. The device stays
+  enrolled and is not watched by itself.
+- **"Suspected":** told once, nothing is removed.
+- **Allowed** by the policy or for that one device: left alone. Computers are not judged for this.
+
+**The watch list.** Marking a device lost puts it on the watch list, unless the box beside "Mark
+lost" is unticked (`v-change-mdm-device USER ID lost nowatch`). Any device can be put on or taken
+off on its page in the dashboard, with the administrator's password, or with
+`v-change-mdm-device USER ID signout yes|no`. Marking it found takes it off; what was removed comes
+back only by adding it again. A watched device is noticed when it is used again:
+
+- its enrolled browser comes to the panel
+- a trusted-device cookie that was taken away is shown at sign-in
+- its sign-in certificate is presented, revoked or not
+- the computer check runs, also with a registration that was removed
+- the Hestia app for Android, Windows management or Apple management checks in
+
+Each time, the account's panel sessions from that address are closed (all of them when the address
+is not known), a line goes to the device's history, the account's log and the event log, and the
+account and the main administrator are told, once an hour per device at most. The notice names the
+account's mailboxes with a mail app connected from that address, or signed in to from it in the
+last day, each with a link to its panel in the dashboard; nothing is done to them. The enrolled
+browser gets a page, "This device was signed out", with the reason. It is answered with 401: the
+panel's web server replaces a 403 with its own error page. An administrator's own watched device is
+signed out too. A personal device's address is used to close the sessions and is not kept.
+
+Limits: a panel session records the address it was opened from, not the browser, so whoever shares
+an address with a watched device is signed out of that account's panel with it; other accounts are
+not touched. At the sign-in page itself a sighting alerts and closes the sessions already open, but
+does not refuse the sign-in: the second factor is asked, as for any untrusted browser, and the
+enrolled browser is signed out on its first page.
+
 ### Visitor footprints (optional)
 
 `v-change-sys-footprint on [alert|off] [honor|ignore] [KEEP_DAYS]` keeps a layered record of who
