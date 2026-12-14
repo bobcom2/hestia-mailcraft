@@ -507,6 +507,7 @@ SES_CRON = '3-59/10 * * * * sudo /usr/local/hestia/bin/v-update-ses-domains'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
 MAINTENANCE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-check-sys-maintenance'
 SECURITY_HISTORY_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-security-history'
+RESTORE_TEST_CRON = '30 07 * * * sudo /usr/local/hestia/bin/v-check-restore-test'
 PUBLIC_IP_CRON = '1-59/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-public-ip quiet'
 
 
@@ -949,6 +950,36 @@ def firewall_boot():
     say('put the drop-in that lets the firewall load at boot in place')
 
 
+NETWAIT_TEXT = '''# hestia-mail-shares: start once the network has the server's address (the websites listen on
+# it, and at boot it can come a moment after this would start), and try again if it still fails
+[Unit]
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Restart=on-failure
+RestartSec=5
+'''
+
+
+def web_netwait():
+    """Apache and nginx wait for the server's address at boot, and are started again if they fail."""
+    for name in ('apache2', 'nginx'):
+        if not any(os.path.exists(d + '/%s.service' % name) for d in ('/lib/systemd/system', '/etc/systemd/system')):
+            continue
+        dropin = '/etc/systemd/system/%s.service.d/hestia-mail-shares-network.conf' % name
+        if os.path.exists(dropin) and read(dropin) == NETWAIT_TEXT:
+            continue
+        if STATUS:
+            say('MISSING  the drop-in that makes %s wait for the network (%s)' % (name, dropin))
+            continue
+        os.makedirs(os.path.dirname(dropin), exist_ok=True)
+        with open(dropin, 'w', encoding='utf-8') as f:
+            f.write(NETWAIT_TEXT)
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say('made %s wait for the network at boot' % name)
+
+
 def mdm():
     """Device management (v-list-mdm-devices): every device judged against the device policy once
     an hour, and the panel told whether there is anything for its gate to ask."""
@@ -1159,6 +1190,25 @@ def security_history():
         say('put the security history (v-update-security-history) back into the crontab of hestiaweb')
     else:
         once('sechistory' + done.stderr, 'the security history could not be scheduled: ' + done.stderr.strip()[:200])
+
+
+def restore_test():
+    """The daily look at whether a restore test is due (v-check-restore-test), after the night's
+    local (05:10) and offsite (05:40) backups, in Hestia's system crontab."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-check-restore-test')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-check-restore-test' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the restore tests (v-check-restore-test) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + RESTORE_TEST_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the restore tests (v-check-restore-test) into the crontab of hestiaweb')
+    else:
+        once('restoretest' + done.stderr, 'the restore tests could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 NGINX_CONNECTIONS = 16384    # per nginx worker (Hestia's own file says 1024)
@@ -1512,7 +1562,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

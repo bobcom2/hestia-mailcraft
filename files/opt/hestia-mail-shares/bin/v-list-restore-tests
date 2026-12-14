@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: list the restore tests: the settings, each account's last good test, and the results
+# options: [json]
+#
+# example: v-list-restore-tests json
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_restoretest as rt
+
+try:
+    if os.geteuid() != 0:
+        raise rt.Fail(rt.sec.E_FORBIDEN, 'run as root')
+    d = rt.listing()
+    day = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'never'
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(d))
+    else:
+        c = d['CONF']
+        print('Restore tests: %s, every %s days; offsite %s, databases %s' % ('on' if c['ON'] == 'yes' else 'off', c['EVERY'], c['OFFSITE'], c['DATABASES']))
+        print('Last passed: %s; next: %s (%s)' % (day(d['LAST_PASS']), day(d['NEXT']) if d['NEXT'] else 'at the next daily run', d['NEXT_USER'] or '-'))
+        for a in d['ACCOUNTS']:
+            print('  %-18s last good %-16s offsite %-3s %s' % (a['USER'], day(a['LAST_GOOD']), a['OFFSITE'], a['LOCAL'] or 'no local backup'))
+        for r in d['RUNS'][:20]:
+            print('  %d %s %-14s %-7s %-7s %s' % (r['ID'], day(r['TS']), r['USER'], r['KIND'], r['RESULT'], '; '.join(r['PROBLEMS'] or r['WARNINGS'])[:100]))
+except rt.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

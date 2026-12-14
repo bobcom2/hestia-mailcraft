@@ -180,6 +180,24 @@ def check_backups(user, data, u):
             when = time.strftime('%Y-%m-%d', time.localtime(latest)) if latest else 'never'
             issues.append(('backup:offsite', f'The last offsite (incremental) backup of {user} is from {when} '
                            f'(over {BACKUP_HOURS} hours ago). Check /usr/local/hestia/log/backup.log.'))
+    # the restore tests (v-check-restore-test): this account's last test failed, or, for the main
+    # administrator, no test has passed for two rounds
+    try:
+        with open('/var/lib/hestia-restoretest/status.json') as f:
+            rt = json.load(f)
+    except (OSError, ValueError):
+        rt = None
+    if rt and rt.get('ON') == 'yes':
+        for kind, r in sorted((rt.get('USERS') or {}).get(user, {}).items()):
+            if r.get('RESULT') == 'failed':
+                issues.append(('backup:restore-' + kind, f'The {kind} backup of {user} failed its restore test on '
+                               f'{time.strftime("%Y-%m-%d", time.localtime(r.get("TS", 0)))}: '
+                               + '; '.join(r.get('PROBLEMS') or ['see BezearOps, Restore tests']) + '.'))
+        every = int(rt.get('EVERY') or 7)
+        if user == (SYS.get('ROOT_USER') or 'admin') and rt.get('LAST_RUN') and NOW - (rt.get('LAST_PASS') or 0) > (2 * every + 1) * 86400:
+            when = time.strftime('%Y-%m-%d', time.localtime(rt['LAST_PASS'])) if rt.get('LAST_PASS') else 'never'
+            issues.append(('backup:restore', f'No backup has passed a restore test since {when}. '
+                           'Run one: v-check-restore-test now, or see BezearOps, Restore tests.'))
     return issues
 
 

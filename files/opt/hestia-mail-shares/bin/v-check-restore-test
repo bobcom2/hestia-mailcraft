@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+# info: test that backups restore
+# options: [now|start] [USER] [ACTOR] [json]
+#
+# example: v-check-restore-test now alice
+#
+# This function restores the newest backups of one account into a scratch folder (never over the
+# live account) and checks them: the local archive unpacks, every website, mail domain and home
+# folder archive unpacks, every database dump loads into a throwaway database, and the offsite
+# (restic) snapshot restores, in full or a sample; counts are compared with the live account.
+# Run daily from cron, it does something only when a test is due (every EVERY days, the account
+# tested longest ago next). "now" runs one at once; USER picks the account. "start" runs one in
+# the background and returns at once (the dashboard's button).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_restoretest as rt
+
+try:
+    if os.geteuid() != 0:
+        raise rt.Fail(rt.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json']
+    if a and a[0] == 'start':
+        import subprocess
+        if rt.running():
+            raise rt.Fail(rt.E_INVALID, 'a restore test is running already')
+        b = (a[1:] + ['', ''])[:2]
+        if b[0] and b[0] not in rt.users():
+            raise rt.Fail(rt.E_NOTEXIST, "user %s doesn't exist" % b[0][:40])
+        subprocess.Popen([os.path.abspath(sys.argv[0]), 'now', b[0], b[1] or 'by hand'], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print('Started.')
+        sys.exit(0)
+    now = bool(a) and a[0] == 'now'
+    a = (a[1:] if now else a) + ['', '']
+    rows = rt.run(user=a[0], force=now, actor=a[1] or ('by hand' if now else ''))
+    if as_json:
+        print(json.dumps(rows))
+    elif not rows:
+        print('No restore test is due.' if not now else 'Nothing to test: no account has a backup.')
+    else:
+        for r in rows:
+            print('%s backup of %s (%s): %s in %d s' % (r['KIND'], r['USER'], r['SOURCE'], r['RESULT'].upper(), r['SECONDS']))
+            for x in r['CHECKS']:
+                print('  ok    ' + x)
+            for x in r['WARNINGS']:
+                print('  WARN  ' + x)
+            for x in r['PROBLEMS']:
+                print('  FAIL  ' + x)
+    sys.exit(4 if any(r['RESULT'] == 'failed' for r in rows) else 0)
+except rt.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

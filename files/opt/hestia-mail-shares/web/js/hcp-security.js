@@ -3561,6 +3561,65 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				route();
 			};
 		},
+		async restore() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Restore tests</h2>", wait());
+			const r = await get("restore");
+			if (mine !== state.token) return;
+			const c = r.CONF, on = c.ON === "yes";
+			const res = (x) => x === "passed" ? pill("good", "ok", "Passed") : x === "warning" ? pill("warn", "ok", "Passed, with warnings")
+				: x === "failed" ? pill("bad", "ban", "Failed") : pill("off", "off", "Not tested");
+			const ago = (ts) => ts ? Math.max(0, Math.round((Date.now() / 1000 - ts) / 86400)) : null;
+			const days = ago(r.LAST_PASS);
+			const head = r.LAST_PASS
+				? `${days > 2 * Number(c.EVERY) ? pill("bad", "ban", "Overdue") : pill("good", "ok", "Good")} The last backup that restored passed ${esc(stamp(r.LAST_PASS))} (${days === 0 ? "today" : plural(days, "day", "days") + " ago"}).`
+				: `${pill("warn", "off", "Never")} No backup has been restored yet.`;
+			const runBtn = r.RUNNING === "yes" ? `<button class="btn" disabled>A test is running…</button>` : `<button class="btn" data-run="">Test the next account now</button>`;
+			const sel = (key, opts) => `<select data-key="${key}" id="rt-${key}">${opts.map(([v, t]) => `<option value="${v}"${String(c[key]) === String(v) ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+			const settings = `<ul class="traps" id="rt-set">
+				<li><span class="name">Test every</span><span class="what">One account at a time, the one tested longest ago next, after the night's backups. ${r.NEXT ? "Next: " + esc(stamp(r.NEXT)) + (r.NEXT_USER ? " (" + esc(r.NEXT_USER) + ")" : "") + "." : ""}</span><span class="state"></span><span class="do">${sel("EVERY", [[1, "Every day"], [3, "Every 3 days"], [7, "Every week"], [14, "Every 2 weeks"], [30, "Every 30 days"]])}</span></li>
+				<li><span class="name">Offsite copy</span><span class="what">Also restore the account's newest restic snapshot: in full up to the size below, otherwise a sample of 200 files. Downloads from the backup host.</span><span class="state"></span><span class="do">${sel("OFFSITE", [["yes", "Test it"], ["no", "Leave it"]])}</span></li>
+				<li><span class="name">Restore the whole snapshot up to</span><span class="what">A larger snapshot is tested with a sample of files.</span><span class="state"></span><span class="do">${sel("OFFSITE_MAX_GB", [[0, "Always a sample"], [1, "1 GB"], [2, "2 GB"], [5, "5 GB"], [10, "10 GB"]])}</span></li>
+				<li><span class="name">Databases</span><span class="what">Load every database dump into a throwaway database and count its tables, then drop it.</span><span class="state"></span><span class="do">${sel("DATABASES", [["yes", "Load them"], ["no", "Skip"]])}</span></li>
+				</ul>`;
+			const accounts = `<div class="body flush"><div class="scroll"><table id="rt-acc"><thead><tr><th>Account</th><th>Newest local backup</th><th>Offsite</th><th>Last good restore</th><th></th></tr></thead><tbody>${r.ACCOUNTS.map((a) => `<tr><td>${esc(a.USER)}</td><td class="mono">${esc(a.LOCAL || "none")}</td><td>${a.OFFSITE === "yes" ? "yes" : "no"}</td><td class="when">${a.LAST_GOOD ? esc(stamp(a.LAST_GOOD)) : "never"}</td><td>${r.RUNNING === "yes" || (!a.LOCAL && a.OFFSITE !== "yes") ? "" : `<button class="btn" data-run="${esc(a.USER)}">Test now</button>`}</td></tr>`).join("")}</tbody></table></div></div>`;
+			const lines = (x, cls, word) => x.map((t) => `<li class="${cls}"><b>${word}</b> ${esc(t)}</li>`).join("");
+			const runs = r.RUNS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Account</th><th>Backup</th><th>Result</th><th>What was checked</th></tr></thead><tbody>${r.RUNS.map((x) => `<tr><td class="when">${esc(stamp(x.TS))}<br><span class="note">${plural(x.SECONDS, "second", "seconds")}${x.ACTOR ? " · " + esc(x.ACTOR) : ""}</span></td><td>${esc(x.USER)}</td><td>${esc(x.KIND === "local" ? "Local" : "Offsite")}<br><span class="mono note">${esc(x.SOURCE)}</span></td><td>${res(x.RESULT)}</td><td><details><summary>${esc(x.PROBLEMS[0] || x.WARNINGS[0] || x.CHECKS.length + " checks passed")}</summary><ul class="rt-lines">${lines(x.PROBLEMS, "bad", "Failed:")}${lines(x.WARNINGS, "warn", "Warning:")}${lines(x.CHECKS, "", "OK:")}</ul></details></td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>No test yet.</b>The first runs at the next daily check, or press "Test the next account now".</p>`;
+			main.innerHTML = `<p class="lede">A backup is only known to be good once it was restored. Each test restores one account's newest backups into a scratch folder on this server, never over the live account, checks every website, mail domain and database, and deletes the copy again.</p>
+				<div class="grid">${block(`<h2>Last good restore</h2><p>${on ? "tests on" : "tests off"}</p>`, `<div class="body"><p style="margin:0 0 12px">${head}</p><p style="margin:0">${runBtn} <button class="btn${on ? " danger" : ""}" id="rt-on" data-to="${on ? "no" : "yes"}">${on ? "Turn tests off" : "Turn tests on"}</button></p></div>`)}</div>
+				<div class="grid">${block(`<h2>Settings</h2>`, `<div class="body">${settings}</div>`)}</div>
+				<div class="grid">${block(`<h2>Accounts</h2><p>${plural(r.ACCOUNTS.length, "account", "accounts")}</p>`, accounts)}</div>
+				<div class="grid">${block(`<h2>Results</h2><p>newest first</p>`, runs)}</div>`;
+			$("#rt-set").onchange = async (e) => {
+				const s = e.target.closest("[data-key]");
+				if (!s) return;
+				s.disabled = true;
+				await act({ action: "restore-set", key: s.dataset.key, to: s.value });
+				refocus = `#rt-${s.dataset.key}`;
+				route();
+			};
+			$("#rt-on").onclick = async (e) => {
+				const b = e.currentTarget;
+				if (b.dataset.to === "no" && !b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Yes, turn tests off"; return; }
+				b.disabled = true;
+				if (await act({ action: "restore-set", key: "ON", to: b.dataset.to })) route(); else b.disabled = false;
+			};
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-run]");
+				if (!b) return;
+				b.disabled = true;
+				if (await act({ action: "restore-run", user: b.dataset.run })) {
+					route();
+					// look again while it runs
+					const tick = setInterval(async () => {
+						if (mine !== state.token || location.hash !== "#restore") return clearInterval(tick);
+						const again = await get("restore");
+						if (again.RUNNING !== "yes") { clearInterval(tick); if (location.hash === "#restore") route(); }
+					}, 15000);
+				} else b.disabled = false;
+			};
+		},
 		async response() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Automatic response</h2>", wait());
@@ -3712,9 +3771,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

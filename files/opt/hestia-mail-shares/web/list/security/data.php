@@ -872,6 +872,23 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-change-sys-response rooted " . quoteshellarg($where) . " " . $to . " " . quoteshellarg((string) $_SESSION["user"]), $code);
 		$done = $to === "yes" ? "Rooted or jailbroken devices are allowed there." : "Rooted or jailbroken devices are refused there (as the device policy's action says).";
+	} elseif ($action === "restore-set") {
+		// the restore tests (v-change-sys-restore-test)
+		$key = (string) ($_POST["key"] ?? "");
+		$to = (string) ($_POST["to"] ?? "");
+		if (!in_array($key, ["ON", "EVERY", "OFFSITE", "DATABASES", "MAX_GB", "OFFSITE_MAX_GB"], true) || !preg_match('/^(yes|no|\d{1,3})$/', $to)) {
+			sd_out(["error" => "Unknown setting."], 400);
+		}
+		$text = sd_run("v-change-sys-restore-test " . $key . " " . $to . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = "Saved.";
+	} elseif ($action === "restore-run") {
+		// one restore test now, in the background
+		$who = (string) ($_POST["user"] ?? "");
+		if ($who !== "" && !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who)) {
+			sd_out(["error" => "Unknown account."], 400);
+		}
+		$text = sd_run("v-check-restore-test start " . quoteshellarg($who) . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = "The restore test started. It takes a few minutes; this page shows the result when it is done.";
 	} elseif ($action === "response-release") {
 		$id = (string) ($_POST["id"] ?? "");
 		if (!preg_match('/^\d{1,9}$/', $id)) {
@@ -911,6 +928,12 @@ if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] 
 }
 // the visitors a user sees: their own websites', unless their role says every visitor
 $sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
+if ($view === "restore") {
+	if (!$sd_admin) {
+		sd_out(["error" => "This part is for administrators."], 422);
+	}
+	sd_out(sd_json("v-list-restore-tests json"));
+}
 if ($view === "response") {
 	if (!$sd_admin) {
 		sd_out(["error" => "This part is for administrators."], 422);

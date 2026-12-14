@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: change the restore tests
+# options: KEY VALUE [ACTOR]
+#
+# example: v-change-sys-restore-test EVERY 7
+#
+# This function sets the restore tests (v-check-restore-test): ON (yes or no), EVERY (days
+# between tests, 1-90), OFFSITE (also test the restic snapshot: yes or no), DATABASES (load the
+# dumps into a throwaway database: yes or no), MAX_GB (a local backup larger than this is not
+# restored) and OFFSITE_MAX_GB (a snapshot up to this size is restored whole, a larger one only
+# as a sample of files; 0: always a sample).
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_restoretest as rt
+
+try:
+    if os.geteuid() != 0:
+        raise rt.Fail(rt.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['', '', '']
+    if not a[0] or not a[1]:
+        raise rt.Fail(rt.E_ARGS, 'usage: v-change-sys-restore-test KEY VALUE')
+    rt.change(a[0], a[1], a[2])
+    print('Changed.')
+except rt.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

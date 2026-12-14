@@ -700,3 +700,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* the update manager's package list */
 #up-pkgs .up-pkg b, #up-pkgs td:nth-last-child(-n+2) { white-space: nowrap; }
 #up-pkgs .up-ver { overflow-wrap: anywhere; min-width: 14ch; }
+
+/* restore tests: the lines of one result */
+.rt-lines { margin: 8px 0 0; padding-left: 18px; }
+.rt-lines li { margin: 2px 0; }
+.rt-lines li.bad b { color: var(--bad, #e5484d); }
+.rt-lines li.warn b { color: var(--warn, #f5a524); }
