@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+# info: do a waiting authenticator reset now, after checking who is asking
+# options: ID CHECK REASON [actor=USER] [code=CODE] [stdin]
+#
+# example: v-lift-mailbox-mfa-wait 12 callback "Called back the number on file, owner travels tomorrow"
+# example: v-lift-mailbox-mfa-wait 12 email "Owner on the line" code=123456
+#
+# CHECK is how the owner's identity was checked: callback (the phone number on file was called
+# back), email (CODE: the one v-send-mailbox-identity-code sent to their personal email, read
+# back by them), or questions+callback / questions+email (the security questions too; never
+# alone). STDIN: one JSON line {"answers": ["...", ...]} with the answers, so they are never on a
+# command line. Where the organization keeps the two-person rule (v-change-org-mfa-setting),
+# not by who asked for the reset; the main administrator is the exception. ACTOR needs the "Lift
+# reset wait" permission. The owner is told, and who lifted it, how and why are recorded.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_mfa as mfa
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    opts = ('actor=', 'code=')
+    args = [x for x in sys.argv[1:] if not x.startswith(opts) and x != 'stdin']
+    if len(args) != 3 or not args[0].isdigit():
+        raise sec.Fail(sec.E_ARGS, 'usage: v-lift-mailbox-mfa-wait ID CHECK REASON [actor=USER] [code=CODE] [stdin]')
+    actor = next((x[6:] for x in sys.argv[1:] if x.startswith('actor=')), '')
+    code = next((x[5:] for x in sys.argv[1:] if x.startswith('code=')), '')
+    answers = None
+    if 'stdin' in sys.argv[4:]:
+        try:
+            answers = json.loads(sys.stdin.readline(16384)).get('answers')
+        except (ValueError, AttributeError):
+            raise sec.Fail(sec.E_INVALID, 'the answers could not be read')
+    try:
+        box = mfa.lift(int(args[0]), actor, args[1], args[2], code, answers)
+    except mfa.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+    sec._run([os.path.join(sec.HESTIA, 'bin', 'v-log-action'), 'system', 'Warning', 'Security',
+              'Wait on authenticator reset %s of %s lifted by %s (check: %s)' % (args[0], box[:80], actor or 'root', args[1])])
+    print('Reset %s of %s done: the owner was told' % (args[0], box))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

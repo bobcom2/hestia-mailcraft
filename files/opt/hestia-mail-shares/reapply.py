@@ -1234,6 +1234,133 @@ def event_log():
         say("turned on Roundcube's sign-in log (%s)" % conf)
 
 
+MFA_SOCKET = '/etc/systemd/system/hestia-mfa.socket'
+MFA_SOCKET_TEXT = '''# hestia-mail-shares: webmail (the JMAP proxy) asks about mailbox authenticators here; the answer
+# comes from v-ask-mailbox-security, as root. Only the proxy's group may write to the socket.
+[Unit]
+Description=Mailbox authenticator for webmail (socket)
+
+[Socket]
+ListenStream=/run/hestia-mfa.sock
+SocketUser=root
+SocketGroup=jmapproxy
+SocketMode=0660
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target
+'''
+MFA_SERVICE = '/etc/systemd/system/hestia-mfa@.service'
+MFA_SERVICE_TEXT = '''# hestia-mail-shares: one question about a mailbox's authenticator (see hestia-mfa.socket)
+[Unit]
+Description=Mailbox authenticator for webmail (one question)
+
+[Service]
+ExecStart=/usr/local/hestia/bin/v-ask-mailbox-security
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutSec=40
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HESTIA=/usr/local/hestia
+'''
+
+
+def mfa_helper():
+    """The socket webmail asks about mailbox authenticators at (hcp_mfa), where the JMAP proxy is."""
+    try:
+        import grp
+        grp.getgrnam('jmapproxy')
+    except (ImportError, KeyError):
+        return
+    changed = False
+    for path, text in ((MFA_SOCKET, MFA_SOCKET_TEXT), (MFA_SERVICE, MFA_SERVICE_TEXT)):
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path, 0o644)
+        changed = True
+    if STATUS:
+        if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-mfa.socket']).returncode != 0:
+            say('MISSING  the mailbox authenticator socket (hestia-mfa.socket is not listening)')
+        return
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say('put the mailbox authenticator socket in place')
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-mfa.socket']).returncode != 0:
+        done = subprocess.run(['systemctl', 'enable', '--now', 'hestia-mfa.socket'], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started the mailbox authenticator socket')
+        else:
+            once('mfa-socket' + done.stderr, 'the mailbox authenticator socket could not be started: ' + done.stderr.strip()[:200])
+
+
+ROUNDCUBE_PLUGIN_DIRS = ('/var/lib/roundcube/plugins', '/usr/share/roundcube/plugins')
+ROUNDCUBE_SECURITY = ('$config["plugins"][] = "hestia_security"; '
+                      '// hestia-mail-shares: the mailbox authenticator (a code at a sign-in from a new address)\n')
+ROUNDCUBE_SECURITY_PAGE = '$config["hestia_security_page"] = "%s"; // hestia-mail-shares: the Security page, next to MailCraft\n'
+PROXY_UNITS = ('/etc/systemd/system/jmap-proxy.service.d/*.conf', '/etc/systemd/system/jmap-proxy.service')
+
+
+def security_page():
+    """Where the mailbox Security page is: on the host the mail proxy answers at (its BASEURL)."""
+    for name in [f for pattern in PROXY_UNITS for f in sorted(glob.glob(pattern))]:
+        try:
+            m = re.search(r'BASEURL=https://([A-Za-z0-9.-]+)', read(name))
+        except OSError:
+            continue
+        if m:
+            return 'https://%s/security.html' % m.group(1)
+    return ''
+
+
+def roundcube_security():
+    """Roundcube's part of the mailbox authenticator: the plugin (roundcube/hestia_security here)
+    in Roundcube's plugins, and turned on in its config. Put back when either is made again."""
+    source = os.path.join(HERE, 'roundcube', 'hestia_security')
+    if not os.path.isdir(source) or not os.path.exists(MFA_SOCKET):
+        return
+    placed = False
+    for plugins in sorted({os.path.realpath(d) for d in ROUNDCUBE_PLUGIN_DIRS if os.path.isdir(d)}):
+        for folder, dirs, files in os.walk(source):
+            dirs.sort()
+            for name in sorted(files):
+                src = os.path.join(folder, name)
+                target = os.path.join(plugins, 'hestia_security', os.path.relpath(src, source))
+                if os.path.exists(target) and filecmp.cmp(src, target, shallow=False):
+                    continue
+                if STATUS:
+                    say(f'MISSING  {target}')
+                    continue
+                os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+                shutil.copyfile(src, target + '.new')
+                os.chmod(target + '.new', 0o644)
+                os.replace(target + '.new', target)
+                say(f'restored {target}')
+        placed = placed or os.path.exists(os.path.join(plugins, 'hestia_security', 'hestia_security.php'))
+    if not placed:
+        return
+    for conf in sorted({os.path.realpath(c) for c in ROUNDCUBE_CONFS if os.path.exists(c)}):
+        try:
+            text = read(conf)
+        except OSError:
+            continue
+        if 'hestia_security' in text or text.rstrip().endswith('?>'):
+            continue
+        if STATUS:
+            say("MISSING  Roundcube's authenticator plugin (hestia_security in %s)" % conf)
+            continue
+        page = security_page()
+        with open(conf, 'a', encoding='utf-8') as f:
+            f.write(('' if text.endswith('\n') else '\n') + ROUNDCUBE_SECURITY + (ROUNDCUBE_SECURITY_PAGE % page if page else ''))
+        say("turned on Roundcube's authenticator plugin (%s)" % conf)
+
+
 NGINX_CONNECTIONS = 16384    # per nginx worker (Hestia's own file says 1024)
 NGINX_FILES = 65536          # open files per nginx worker: two per proxied connection
 NGINX_CONF = '/etc/nginx/nginx.conf'
@@ -1585,7 +1712,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, mfa_helper, roundcube_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

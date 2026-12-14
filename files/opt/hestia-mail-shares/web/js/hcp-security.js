@@ -3453,7 +3453,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const d = await get("roles");
 			if (mine !== state.token) return;
 			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices",
-				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
+				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
 			const ME = d.ME, MAIN = d.ME === d.ROOT_USER, MINE = d.MY_CAPS || [], ADMIN_ONLY = d.ADMIN_ONLY || [];
 			// who this account may change: not itself, not the main administrator; another administrator only as the main one
 			const mayChange = (a) => a.USER !== ME && a.MAIN !== "yes" && (a.PANEL_ROLE !== "admin" || MAIN);
@@ -3572,7 +3572,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -3597,7 +3597,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			try { d = await get("events", q.toString()); } catch (e) { if (mine === state.token) main.querySelector(".grid").innerHTML = block("<h2>Events</h2>", `<p class="empty">${esc(e.message)}</p>`); return; }
 			if (mine !== state.token) return;
 			const tone = (e) => e.KIND === "signin_failed" ? pill("bad", "ban", KIND[e.KIND]) : e.KIND === "signin" ? pill("good", "ok", KIND[e.KIND])
-				: e.KIND === "mailbox_open" || e.KIND === "response" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
+				: e.KIND === "mailbox_open" || e.KIND === "response" || e.KIND === "verify" || e.KIND === "mfa" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
 			// what was unusual about a mailbox sign-in (hcp_places), most serious first
 			const FLAG = [["travel", "bad", "Impossible travel"], ["new_country", "bad", "New country"], ["attacked", "bad", "Address in the security history"],
 				["hosting", "warn", "Hosting or VPN network"], ["new_region", "warn", "New region"], ["new_network", "warn", "New network"], ["new_client", "warn", "New kind of client"]];
@@ -3642,6 +3642,133 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			}
 		},
 
+		async mfa() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Authenticators</h2>", wait());
+			const d = await get("mfa");
+			if (mine !== state.token) return;
+			const reset = d.CAN_RESET === "yes", lift = d.CAN_LIFT === "yes", root = d.ROOT === "yes";
+			const waiting = d.RESETS.filter((r) => r.STATE === "waiting"), past = d.RESETS.filter((r) => r.STATE !== "waiting");
+			const CHECK = { callback: "Called back the phone number on file", email: "Code sent to their personal email", "questions+callback": "Security questions, and called back", "questions+email": "Security questions, and the emailed code" };
+			const left = (ts) => { const h = Math.max(0, (ts - Date.now() / 1000) / 3600); return h >= 1 ? plural(Math.round(h), "hour", "hours") : plural(Math.max(1, Math.round(h * 60)), "minute", "minutes"); };
+			// lifting a wait: only the checks this mailbox has the contacts for; questions never alone
+			const liftForm = (r) => {
+				if (!lift) return "";
+				if (r.TWO_PERSON === "on" && r.BY === d.ME && !root) return `<p class="note" style="margin:8px 0 0">You asked for this reset, and ${esc(r.ACCOUNT)} keeps the two-person rule: someone else with “Lift reset wait” lifts it.</p>`;
+				const ways = Object.keys(CHECK).filter((k) => (!k.includes("callback") || r.HAS_PHONE === "yes") && (!k.includes("email") || r.HAS_EMAIL === "yes") && (!k.includes("questions") || r.QUESTIONS.length >= 2));
+				if (!ways.length) return `<p class="note" style="margin:8px 0 0">The owner has no phone number or personal email on file, so there is nothing to check them against: the reset takes effect when the wait is over.</p>`;
+				return `<details class="numbers" style="margin-top:8px"><summary>Lift the wait…</summary><form class="mfa-lift" data-id="${r.ID}" data-box="${esc(r.MAILBOX)}" style="display:grid;gap:10px;max-width:560px">
+					<p class="note" style="margin:0">Only after you checked that it is the owner asking. They are told, and your name, the check and the reason are recorded.</p>
+					<label>How did you check?<br><select name="check" class="btn">${ways.map((k) => `<option value="${k}">${esc(CHECK[k])}</option>`).join("")}</select></label>
+					<div data-part="email" hidden><button type="button" class="btn" data-send-code>Send the owner a code</button> <label class="sr" for="mfa-code-${r.ID}">The code they read back</label><input id="mfa-code-${r.ID}" name="code" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="The code they read back" style="padding:8px 11px;border:1px solid var(--field);border-radius:7px;background:var(--surface);width:210px"></div>
+					<div data-part="questions" hidden style="display:grid;gap:8px">${r.QUESTIONS.map((q, i) => `<label>${esc(q)}<br><input name="answer" data-i="${i}" autocomplete="off" maxlength="200" style="padding:8px 11px;border:1px solid var(--field);border-radius:7px;background:var(--surface);width:min(360px,100%)"></label>`).join("")}</div>
+					<label>Why is the wait lifted?<br><input name="reason" required minlength="5" maxlength="300" placeholder="Owner on the phone, leaves on a trip tomorrow" style="padding:8px 11px;border:1px solid var(--field);border-radius:7px;background:var(--surface);width:100%"></label>
+					<p style="margin:0"><button class="btn danger">Lift the wait and reset now</button></p></form></details>`;
+			};
+			const waitBox = waiting.length ? `<div class="body"><ul class="plain-list" style="list-style:none;padding:0">${waiting.map((r) => `<li style="max-width:none;padding:10px 0;border-top:1px solid var(--line, var(--sunk))">
+				<b>${esc(r.MAILBOX)}</b> <span class="note">${esc(r.ACCOUNT)}</span> ${pill("warn", "off", "takes effect in " + left(r.DUE))}
+				<br><span class="note">Asked by <b>${esc(r.BY)}</b> on ${esc(stamp(r.REQUESTED))}: ${esc(r.REASON)}</span>
+				${reset ? `<br><button class="btn" data-stop="${r.ID}" style="margin-top:8px">Stop this reset</button>` : ""}${liftForm(r)}</li>`).join("")}</ul></div>`
+				: `<p class="empty"><b>No reset is waiting.</b>A reset asked for below waits ${plural(d.RESET_DELAY_HOURS, "hour", "hours")} before it takes effect, so an owner who did not ask for it can stop it.</p>`;
+			const hasWait = new Set(waiting.map((r) => r.MAILBOX));
+			const boxRow = (m) => `<tr><td>${esc(m.MAILBOX)}<br><span class="note">${esc(m.ACCOUNT)}</span></td>
+				<td>${m.AUTHENTICATOR === "on" ? pill("good", "ok", "On") : pill("off", "off", "Not set up")}${m.SINCE ? `<br><span class="note">since ${esc(stamp(m.SINCE))}</span>` : ""}${m.PAUSED_UNTIL ? `<br><span class="note">codes paused until ${esc(stamp(m.PAUSED_UNTIL))}</span>` : ""}</td>
+				<td>${m.EMAIL ? `<span class="mono">${esc(m.EMAIL)}</span>` : `<span class="note">none</span>`}${m.PHONE ? `<br><span class="mono">phone ${esc(m.PHONE)}</span>` : ""}${m.QUESTIONS.length ? `<br><span class="note">${plural(m.QUESTIONS.length, "question", "questions")}</span>` : ""}</td>
+				<td>${m.TRUSTED ? `${plural(m.TRUSTED, "device", "devices")}${reset ? ` <button class="btn" data-forget-trust="${esc(m.MAILBOX)}" title="The next sign-in from a new address asks for a code again">Forget</button>` : ""}` : `<span class="note">none</span>`}</td>
+				<td>${hasWait.has(m.MAILBOX) ? pill("warn", "off", "Reset waiting") : reset && m.AUTHENTICATOR === "on" ? `<details class="numbers"><summary>Reset…</summary><form class="mfa-reset field" data-box="${esc(m.MAILBOX)}"><label class="sr" for="mfa-why-${esc(m.MAILBOX)}">Why</label><input id="mfa-why-${esc(m.MAILBOX)}" class="text" name="reason" required minlength="5" maxlength="300" placeholder="Owner called: new phone" style="width:min(300px,100%)"><button class="btn danger">Ask for the reset</button></form></details>` : ""}</td></tr>`;
+			const on = d.MAILBOXES.filter((m) => m.AUTHENTICATOR === "on").length;
+			// the list: a few at a time, narrowed by name, organization and state
+			const PAGE = 10;
+			const KINDS = [["all", "All mailboxes", () => true], ["on", "App on", (m) => m.AUTHENTICATOR === "on"], ["off", "Not set up", (m) => m.AUTHENTICATOR !== "on"],
+				["waiting", "Reset waiting", (m) => hasWait.has(m.MAILBOX)], ["unreachable", "App on, no contact on file", (m) => m.AUTHENTICATOR === "on" && !m.EMAIL && !m.PHONE]];
+			const orgs = [...new Set(d.MAILBOXES.map((m) => m.ACCOUNT))].sort();
+			const boxTable = d.MAILBOXES.length ? `<div class="body"><div class="field" id="mfa-filters"><label class="sr" for="mfa-find">Find a mailbox</label><input id="mfa-find" class="text" type="search" placeholder="Find a mailbox" autocomplete="off">
+				<label class="sr" for="mfa-kind">Show</label><select id="mfa-kind">${KINDS.map(([k, name, f]) => `<option value="${k}">${esc(name)} (${num(d.MAILBOXES.filter(f).length)})</option>`).join("")}</select>
+				${orgs.length > 1 ? `<label class="sr" for="mfa-org">Organization</label><select id="mfa-org"><option value="">Every organization</option>${orgs.map((o) => `<option value="${esc(o)}">${esc(o)} (${num(d.MAILBOXES.filter((m) => m.ACCOUNT === o).length)})</option>`).join("")}</select>` : ""}</div></div>
+				<div class="body flush"><div class="scroll"><table id="mfa-boxes"><thead><tr><th>Mailbox</th><th>Authenticator app</th><th>Contacts on file</th><th>Trusted devices</th><th></th></tr></thead><tbody></tbody></table></div><p class="more" id="mfa-count" aria-live="polite"></p></div>`
+				: `<p class="empty"><b>No mailboxes.</b></p>`;
+			const END = { done: ["good", "ok", "Reset"], cancelled: ["off", "off", "Stopped"] };
+			const pastBox = past.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Asked</th><th>Mailbox</th><th>Asked by, and why</th><th>How it ended</th></tr></thead><tbody>${past.map((r) => `<tr><td class="when">${esc(stamp(r.REQUESTED))}</td><td>${esc(r.MAILBOX)}<br><span class="note">${esc(r.ACCOUNT)}</span></td><td><b>${esc(r.BY)}</b>: ${esc(r.REASON)}</td>
+				<td>${pill(...(END[r.STATE] || ["off", "off", r.STATE]))} <span class="note">${esc(stamp(r.DONE))}${r.STATE === "cancelled" ? `, by ${esc(r.ENDED_BY === "owner" ? "the owner" : r.ENDED_BY)}` : ""}</span>${r.LIFTED_BY ? `<br><span class="note">wait lifted by <b>${esc(r.LIFTED_BY)}</b> (${esc(CHECK[r.LIFTED_CHECK] || r.LIFTED_CHECK)}): ${esc(r.LIFTED_REASON)}</span>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>No resets yet.</b></p>`;
+			// the two-person rule: each organization's own; the main administrator can keep it on for all
+			const locked = d.LOCKED === "yes";
+			const mayRule = (o) => !locked && (o.ACCOUNT === d.ME || d.CAN_RULES === "yes");
+			const rules = `<div class="body"><p class="note" style="margin:0 0 10px">With the rule on, whoever asked for a reset cannot lift its wait themselves: a second person with “Lift reset wait” does. The main administrator is the exception.</p>
+				<ul class="traps" id="mfa-rules">${d.ORGS.map((o) => `<li><span class="name">${esc(o.ACCOUNT)}</span><span class="what"></span><span class="state">${o.TWO_PERSON === "on" ? pill("good", "ok", "Two people") : pill("warn", "off", "One person")}</span><span class="do">${mayRule(o) ? `<button class="btn" data-rule="${esc(o.ACCOUNT)}" data-to="${o.TWO_PERSON === "on" ? "off" : "on"}">${o.TWO_PERSON === "on" ? "Allow one person" : "Need two people"}</button>` : ""}</span></li>`).join("")}</ul>
+				${locked ? `<p class="note" style="margin:10px 0 0">The main administrator keeps the rule on for every organization.</p>` : ""}
+				${root ? `<p style="margin:12px 0 0"><button class="btn" id="mfa-lock" data-to="${locked ? "off" : "on"}">${locked ? "Let each organization choose" : "Keep it on for every organization"}</button></p>` : ""}</div>`;
+			main.innerHTML = `<p class="lede">An authenticator app proves a mailbox's owner at a sign-in from a new address. ${plural(on, "mailbox has", "mailboxes have")} one, of ${num(d.MAILBOXES.length)}. Owners set theirs up on their own Security page in webmail; here you help one who lost their phone.</p>
+				<div class="grid">${block(`<h2>Resets waiting</h2><p>${waiting.length ? plural(waiting.length, "reset", "resets") : "none"}</p>`, waitBox)}</div>
+				<div class="grid">${block(`<h2>Mailboxes</h2><p>${d.EVERY === "yes" ? "every organization's" : "your organization's"}</p>`, boxTable)}</div>
+				<div class="grid">${block(`<h2>Two-person rule</h2><p>for lifting a reset's wait</p>`, rules)}</div>
+				<div class="grid">${block(`<h2>Earlier resets</h2><p>newest first</p>`, pastBox)}</div>`;
+			const find = $("#mfa-find"), kind = $("#mfa-kind"), org = $("#mfa-org");
+			let most = PAGE;
+			const draw = () => {
+				const q = find.value.trim().toLowerCase(), test = KINDS.find((k) => k[0] === kind.value)[2], o = org ? org.value : "";
+				const hit = d.MAILBOXES.filter((m) => test(m) && (!o || m.ACCOUNT === o) && (!q || (m.MAILBOX + " " + m.ACCOUNT).toLowerCase().includes(q)));
+				const narrowed = q || o || kind.value !== "all";
+				$("#mfa-boxes tbody").innerHTML = hit.slice(0, most).map(boxRow).join("") || `<tr><td colspan="5"><span class="note">No mailbox matches.</span></td></tr>`;
+				const rest = hit.length - most;
+				$("#mfa-count").innerHTML = `<span class="note">${hit.length ? `Showing ${num(Math.min(most, hit.length))} of ${plural(hit.length, "mailbox", "mailboxes")}${narrowed && hit.length < d.MAILBOXES.length ? ` (${num(d.MAILBOXES.length)} in all)` : ""}` : `None of ${plural(d.MAILBOXES.length, "mailbox", "mailboxes")}`}</span>
+					${rest > 0 ? ` <button type="button" class="btn" data-mfa-more="${PAGE}">Show ${num(Math.min(PAGE, rest))} more</button>${rest > PAGE ? ` <button type="button" class="btn" data-mfa-more="all">Show all ${num(hit.length)}</button>` : ""}` : ""}
+					${narrowed ? ` <button type="button" class="btn" data-mfa-clear>Clear filters</button>` : ""}`;
+			};
+			if (find) {
+				find.oninput = kind.onchange = () => { most = PAGE; draw(); };
+				if (org) org.onchange = find.oninput;
+				draw();
+			}
+			// which parts of a lift form its chosen check needs
+			const parts = (f) => {
+				const k = f.elements.check.value;
+				f.querySelector('[data-part="email"]').hidden = !k.includes("email");
+				const qs = f.querySelector('[data-part="questions"]');
+				qs.hidden = !k.includes("questions");
+				qs.style.display = qs.hidden ? "none" : "grid";
+			};
+			document.querySelectorAll("form.mfa-lift").forEach(parts);
+			main.onchange = (e) => { const f = e.target.closest("form.mfa-lift"); if (f && e.target.name === "check") parts(f); };
+			main.onsubmit = async (e) => {
+				const f = e.target.closest("form.mfa-reset, form.mfa-lift");
+				if (!f) return;
+				e.preventDefault();
+				const b = f.querySelector("button:not([type=button])");
+				if (f.classList.contains("mfa-lift") && !b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Yes, lift the wait and reset now"; return; }
+				b.disabled = true;
+				const ok = f.classList.contains("mfa-reset")
+					? await act({ action: "mfa-reset", mailbox: f.dataset.box, reason: f.elements.reason.value })
+					: await act({ action: "mfa-lift", id: f.dataset.id, check: f.elements.check.value, reason: f.elements.reason.value,
+						code: f.elements.check.value.includes("email") ? f.elements.code.value : "",
+						answers: JSON.stringify(f.elements.check.value.includes("questions") ? [...f.querySelectorAll('[name="answer"]')].map((i) => i.value) : []) });
+				if (ok) route(); else { b.disabled = false; b.classList.remove("sure"); }
+			};
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-stop], [data-forget-trust], [data-send-code], [data-rule], #mfa-lock, [data-mfa-more], [data-mfa-clear]");
+				if (!b) return;
+				if (b.dataset.mfaMore) { most = b.dataset.mfaMore === "all" ? Infinity : most + PAGE; draw(); return; }
+				if (b.dataset.mfaClear !== undefined) { find.value = ""; kind.value = "all"; if (org) org.value = ""; most = PAGE; draw(); find.focus(); return; }
+				if (b.dataset.sendCode !== undefined) {
+					b.disabled = true;
+					await act({ action: "mfa-identity-code", mailbox: b.closest("form").dataset.box });
+					setTimeout(() => { b.disabled = false; }, 30000);
+					return;
+				}
+				if ((b.dataset.stop || b.dataset.forgetTrust || b.id === "mfa-lock" || b.dataset.to === "off") && !b.classList.contains("sure")) {
+					b.classList.add("sure", "danger");
+					b.dataset.was = b.textContent;
+					b.textContent = "Yes, " + b.textContent.charAt(0).toLowerCase() + b.textContent.slice(1);
+					return;
+				}
+				b.disabled = true;
+				const ok = b.dataset.stop ? await act({ action: "mfa-reset-stop", id: b.dataset.stop })
+					: b.dataset.forgetTrust ? await act({ action: "mfa-trust-forget", mailbox: b.dataset.forgetTrust })
+					: b.id === "mfa-lock" ? await act({ action: "mfa-lock", to: b.dataset.to })
+					: await act({ action: "mfa-rule", user: b.dataset.rule, to: b.dataset.to });
+				if (ok) route(); else b.disabled = false;
+			};
+		},
 		async restore() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Restore tests</h2>", wait());
@@ -3852,9 +3979,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
@@ -3865,7 +3992,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		const view = views[name] && ALLOWED.includes(name) ? name : HOME, arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
 		redraw = null;
-		main.onclick = main.onchange = null;
+		main.onclick = main.onchange = main.onsubmit = null;
 		hideTip();
 		title.textContent = TITLES[view];
 		document.title = `${TITLES[view]} · ${document.body.dataset.name || "Security"} · ${document.body.dataset.host}`;

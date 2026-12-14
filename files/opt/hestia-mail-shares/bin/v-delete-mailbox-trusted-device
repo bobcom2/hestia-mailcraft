@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: forget a mailbox's trusted devices (browsers that skip the code on a new address)
+# options: MAILBOX [ID] [actor=USER]
+#
+# example: v-delete-mailbox-trusted-device info@example.com
+#
+# Without ID every trusted device of the mailbox is forgotten: the next sign-in from a new
+# address asks for a code again. ACTOR needs the "Reset authenticators" permission.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_mfa as mfa
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if not x.startswith('actor=')]
+    if len(args) not in (1, 2):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-delete-mailbox-trusted-device MAILBOX [ID] [actor=USER]')
+    actor = next((x[6:] for x in sys.argv[1:] if x.startswith('actor=')), '')
+    try:
+        mfa._may(actor, 'mfa_reset', mfa._box(args[0]))
+        n = mfa.trust_delete(args[0], args[1] if len(args) == 2 else '', actor=actor or 'root')
+    except mfa.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+    print('%d trusted device(s) forgotten' % n)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

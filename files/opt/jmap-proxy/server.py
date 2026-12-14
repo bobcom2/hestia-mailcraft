@@ -18,6 +18,7 @@ import binascii
 
 from user import BasicAuthBackend, tokens, auth_log
 import sso
+import mfa
 import relay
 import pictures
 import calendar_store
@@ -377,6 +378,9 @@ async def login(request):
     # visitor's own address (Dovecot only ever sees 127.0.0.1 from here)
     ip = request.client.host if request.client else '-'
     agent = request.headers.get('User-Agent', '')[:200]
+    # (the mailbox authenticator: no token while the sign-in still owes a code)
+    if not request.scope.get('by_token') and await mfa.needs(request.user.username.lower(), ip, agent):
+        return mfa.owed()
     auth_log.info(f'JMAP login ok: rip={ip} user={request.user.username[:200]!r} ua={agent!r}')
     return JSONResponse({'token': tokens.issue(request.user.username, request.user.secret)},
                         headers={'Cache-Control': 'no-store'})
@@ -423,6 +427,7 @@ routes = [
     Route('/relay', relay_accounts, methods=["GET", "POST"]),
     Route('/logout', logout, methods=["POST"]),
     Route('/sso', sso_open, methods=["POST"]),
+    Route('/security', mfa.endpoint, methods=["POST"]),
     Route('/directory', directory),
     Route('/calendar', calendar, methods=["POST"]),
     Route('/dav', dav.dav, methods=dav.METHODS),

@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: ask for a mailbox's authenticator app to be reset (it waits a day; the owner is told)
+# options: MAILBOX REASON [actor=USER] [now]
+#
+# example: v-reset-mailbox-mfa info@example.com "Owner called: new phone"
+#
+# The reset takes effect after the wait (24 hours unless changed), so the owner, who is told at
+# the mailbox and at their personal email, can stop one they did not ask for. NOW: no wait (the
+# main administrator, or root's own shell). ACTOR: the panel account asking (BezearOps): it needs
+# the "Reset authenticators" permission, and unless an administrator the mailbox must be its own.
+# See v-lift-mailbox-mfa-wait and v-delete-mailbox-mfa-reset.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_mfa as mfa
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if not x.startswith('actor=') and x != 'now']
+    if len(args) != 2:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-reset-mailbox-mfa MAILBOX REASON [actor=USER] [now]')
+    actor = next((x[6:] for x in sys.argv[1:] if x.startswith('actor=')), '')
+    try:
+        rid = mfa.reset_request(args[0], actor, args[1], 'now' in sys.argv[3:])
+    except mfa.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+    sec._run([os.path.join(sec.HESTIA, 'bin', 'v-log-action'), 'system', 'Warning', 'Security',
+              'Authenticator reset of %s asked for by %s (reset %d)%s' % (args[0].lower()[:80], actor or 'root', rid, ', no wait' if 'now' in sys.argv[3:] else '')])
+    print('Reset %d: %s' % (rid, 'done' if 'now' in sys.argv[3:] else 'waiting, the owner was told'))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

@@ -7,7 +7,8 @@
 # example: v-list-security-events summary
 # example: v-list-security-events unusual days=30
 #
-# Kinds: signin, signin_failed, mailbox_open, action, response, device, restore. Sources: panel,
+# Kinds: signin, signin_failed, mailbox_open, action, response, device, restore, verify (a
+# sign-in asked for a code), mfa (a change to a mailbox's authenticator). Sources: panel,
 # mailcraft, roundcube, imap, pop3, smtp, kit. ONLY: just these accounts' events (BezearOps, for
 # a user who sees only their own). UNUSUAL: only mailbox sign-ins with something unusual about them
 # (a new country, network or client, impossible travel, a VPN: hcp_places). The log is filled every

@@ -616,6 +616,29 @@ These follow [Snipe-IT](https://github.com/grokability/snipe-it) (AGPL-3.0), kep
 [bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops). They are written anew for
 this kit: no Snipe-IT code is copied.
 
+### Mailbox authenticator
+
+A mailbox's owner sets up an authenticator app (TOTP), a personal email, a phone number and
+security questions on the Security page next to MailCraft (`https://webmail.<domain>/security.html`),
+linked from MailCraft's sign-in and from Roundcube's settings. Once an app or a personal email is
+there, a webmail sign-in (MailCraft, Roundcube) from an address the mailbox has not used, a new
+country, a VPN or hosting network, or after travel that is not possible asks for a code besides the
+password. A browser can be trusted for 30 days: it then skips the code when only the address is new.
+Wrong codes count for fail2ban like wrong passwords. A mailbox with neither is let in as before, and
+mail apps (IMAP, POP3, SMTP, CalDAV) are not asked.
+
+Lost phone: staff whose role has "Reset authenticators" ask for a reset in the dashboard
+(**Authenticators**). It waits 24 hours; the owner is told and can stop it. Staff with "Lift reset
+wait" end the wait after checking the owner (a call back to the number on file, a code to the
+personal email, security questions only on top of one of these), with a reason that is recorded.
+With the two-person rule (per organization, on by default) the person who asked cannot lift it.
+
+Secrets are kept sealed in `/var/lib/hestia-mfa/mfa.db` under the key
+`/usr/local/hestia/conf/mfa.key`: keep that key in the server's backups, without it no secret can be
+read. Commands: `v-list-mailbox-mfa`, `v-reset-mailbox-mfa`, `v-delete-mailbox-mfa-reset`,
+`v-lift-mailbox-mfa-wait`, `v-send-mailbox-identity-code`, `v-change-org-mfa-setting`,
+`v-change-mailbox-recovery` and `v-delete-mailbox-trusted-device`.
+
 ### Visitor footprints (optional)
 
 `v-change-sys-footprint on [alert|off] [honor|ignore] [KEEP_DAYS]` keeps a layered record of who

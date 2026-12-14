@@ -42,6 +42,20 @@ function sd_run($cmd, &$code = null) {
 	return implode("\n", $output);
 }
 
+function sd_run_in($cmd, $input, &$code = null) {
+	$p = proc_open(HESTIA_CMD . $cmd . " 2>&1", [0 => ["pipe", "r"], 1 => ["pipe", "w"]], $pipes);
+	if (!is_resource($p)) {
+		$code = 1;
+		return "";
+	}
+	fwrite($pipes[0], $input . "\n");
+	fclose($pipes[0]);
+	$text = stream_get_contents($pipes[1]);
+	fclose($pipes[1]);
+	$code = proc_close($p);
+	return trim((string) $text);
+}
+
 function sd_address($value) {
 	$value = trim((string) $value);
 	return filter_var($value, FILTER_VALIDATE_IP) ? $value : "";
@@ -185,6 +199,8 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			// once administrators only; now as their role allows
 			"switch" => "traps", "response-set" => "response", "response-rooted" => "response", "response-release" => "response",
 			"restore-set" => "restore", "restore-run" => "restore", "role-set" => "access", "users-access" => "access", "place-set" => "response",
+			"mfa-reset" => "mfa_reset", "mfa-reset-stop" => "mfa_reset", "mfa-trust-forget" => "mfa_reset",
+			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -836,6 +852,70 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-change-mailbox-place " . quoteshellarg($box) . " " . $what . " " . quoteshellarg($kind) . " " . quoteshellarg($value) . " " . quoteshellarg((string) $_SESSION["user"]) . ($what === "allow" && $days !== "" ? " days=" . (int) $days : ""), $code);
 		$done = $what === "allow" ? strtoupper($value) . " is a usual place of " . $box . ($days !== "" ? " for " . (int) $days . " days." : " now.") : "Forgotten: a sign-in from there is news again.";
+	} elseif (str_starts_with($action, "mfa-")) {
+		// mailbox authenticators (hcp_mfa): the commands check the permission and whose mailbox it is again
+		$me = quoteshellarg("actor=" . (string) $_SESSION["user"]);
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		$id = (string) ($_POST["id"] ?? "");
+		$reason = trim(preg_replace('/\s+/', " ", (string) ($_POST["reason"] ?? "")));
+		$box_ok = (bool) preg_match('/^[a-z0-9._%+-]+@[a-z0-9.-]+$/', $box);
+		$id_ok = (bool) preg_match('/^\d{1,9}$/', $id);
+		if ($action === "mfa-reset") {
+			if (!$box_ok || mb_strlen($reason) < 5 || mb_strlen($reason) > 300) {
+				sd_out(["error" => "Say why: what the owner asked, and how they asked (at least a few words)."], 400);
+			}
+			$text = sd_run("v-reset-mailbox-mfa " . quoteshellarg($box) . " " . quoteshellarg($reason) . " " . $me, $code);
+			$done = "The reset of " . $box . " waits now. The owner was told, and can stop it.";
+		} elseif ($action === "mfa-reset-stop") {
+			if (!$id_ok) {
+				sd_out(["error" => "Unknown reset."], 400);
+			}
+			$text = sd_run("v-delete-mailbox-mfa-reset " . $id . " " . $me, $code);
+			$done = "The reset was stopped.";
+		} elseif ($action === "mfa-trust-forget") {
+			if (!$box_ok) {
+				sd_out(["error" => "Unknown mailbox."], 400);
+			}
+			$text = sd_run("v-delete-mailbox-trusted-device " . quoteshellarg($box) . " " . $me, $code);
+			$done = "Its trusted devices are forgotten: the next sign-in from a new address asks for a code.";
+		} elseif ($action === "mfa-identity-code") {
+			if (!$box_ok) {
+				sd_out(["error" => "Unknown mailbox."], 400);
+			}
+			$text = sd_run("v-send-mailbox-identity-code " . quoteshellarg($box) . " " . $me, $code);
+			$done = trim($text) . ". Ask the owner to read the code back to you; it works for 10 minutes.";
+		} elseif ($action === "mfa-lift") {
+			$check = (string) ($_POST["check"] ?? "");
+			$owner_code = preg_replace('/[\s-]/', "", (string) ($_POST["code"] ?? ""));
+			$answers = json_decode((string) ($_POST["answers"] ?? "[]"), true);
+			$answers = is_array($answers) ? array_values(array_map(fn($a) => is_scalar($a) ? mb_substr((string) $a, 0, 200) : "", $answers)) : [];
+			if (!$id_ok || !in_array($check, ["callback", "email", "questions+callback", "questions+email"], true) || !preg_match('/^(\d{6})?$/', $owner_code) || count($answers) > 5) {
+				sd_out(["error" => "Pick how you checked who is asking, and type the code as 6 digits."], 400);
+			}
+			if (mb_strlen($reason) < 5 || mb_strlen($reason) > 300) {
+				sd_out(["error" => "Say why the wait is lifted (at least a few words)."], 400);
+			}
+			$text = sd_run_in("v-lift-mailbox-mfa-wait " . $id . " " . quoteshellarg($check) . " " . quoteshellarg($reason) . " " . $me
+				. ($owner_code !== "" ? " code=" . $owner_code : "") . " stdin", json_encode(["answers" => $answers]), $code);
+			$done = "The wait was lifted and the authenticator is reset. The owner was told.";
+		} elseif ($action === "mfa-rule") {
+			$who = (string) ($_POST["user"] ?? "");
+			$to = (string) ($_POST["to"] ?? "");
+			if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who) || $who === "system" || !in_array($to, ["on", "off"], true)) {
+				sd_out(["error" => "Unknown setting."], 400);
+			}
+			$text = sd_run("v-change-org-mfa-setting " . quoteshellarg($who) . " two_person " . $to . " " . $me, $code);
+			$done = $to === "on" ? "A second person lifts reset waits for " . $who . " now." : "Whoever asked for a reset can lift its wait for " . $who . " now.";
+		} elseif ($action === "mfa-lock") {
+			$to = (string) ($_POST["to"] ?? "");
+			if (!in_array($to, ["on", "off"], true)) {
+				sd_out(["error" => "Unknown setting."], 400);
+			}
+			$text = sd_run("v-change-org-mfa-setting system two_person_lock " . $to . " " . $me, $code);
+			$done = $to === "on" ? "The two-person rule is on for every organization, and none can turn it off." : "Each organization chooses again.";
+		} else {
+			sd_out(["error" => "Unknown action."], 400);
+		}
 	} elseif ($action === "users-access") {
 		$to = (string) ($_POST["to"] ?? "");
 		$default = (string) ($_POST["default"] ?? "");
@@ -920,7 +1000,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	}
 	// who did what, in the system log (the role permission it needed, or "admin")
 	$said = [];
-	foreach (["user", "mailbox", "ip", "key", "to", "role", "id", "where", "what", "kind", "value", "days"] as $k_) {
+	foreach (["user", "mailbox", "ip", "key", "to", "role", "id", "where", "what", "kind", "value", "days", "check", "reason"] as $k_) {
 		if (isset($_POST[$k_]) && is_string($_POST[$k_]) && $_POST[$k_] !== "") {
 			$said[] = $k_ . "=" . mb_substr($_POST[$k_], 0, 60);
 		}
@@ -947,6 +1027,7 @@ $sd_view_needs = [
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"],
 	"patches" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
+	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
@@ -964,6 +1045,20 @@ if ($view === "response") {
 		sd_out(["error" => "This part is for administrators."], 422);
 	}
 	sd_out(sd_json("v-list-sys-response json"));
+}
+if ($view === "mfa") {
+	// mailbox authenticators (v-list-mailbox-mfa): an administrator account every organization's,
+	// any other only its own. Secrets and answers are never in it; contacts only in part.
+	if (!$sd_can("mfa_reset") && !$sd_can("mfa_lift")) {
+		sd_out(["error" => "Your role doesn't include authenticators."], 422);
+	}
+	$me = (string) $_SESSION["user"];
+	$every = ($_SESSION["userContext"] ?? "") === "admin";
+	$d = sd_json("v-list-mailbox-mfa " . ($every ? "" : quoteshellarg("only=" . $me) . " ") . "json");
+	$root = preg_match("/^ROOT_USER='([^'\n]+)'$/m", sd_roles_file(), $r_) ? $r_[1] : (string) ($_SESSION["ROOT_USER"] ?? "admin");
+	sd_out($d + ["ME" => $me, "ROOT" => $me === $root ? "yes" : "no", "EVERY" => $every ? "yes" : "no",
+		"CAN_RESET" => $sd_can("mfa_reset") ? "yes" : "no", "CAN_LIFT" => $sd_can("mfa_lift") ? "yes" : "no",
+		"CAN_RULES" => $every && $sd_can("access") ? "yes" : "no"]);
 }
 if ($view === "events") {
 	// the security event log (v-list-security-events): everything with "history"; a user (or an

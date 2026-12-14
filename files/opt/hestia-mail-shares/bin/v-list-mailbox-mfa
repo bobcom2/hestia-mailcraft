@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+# info: list mailboxes' authenticators, their recovery contacts (masked) and the resets asked for
+# options: [mailbox=ADDRESS] [only=USER,...] [json]
+#
+# example: v-list-mailbox-mfa
+# example: v-list-mailbox-mfa mailbox=info@example.com
+# example: v-list-mailbox-mfa only=acme json
+#
+# ONLY: just these accounts' mailboxes (BezearOps, for who sees only their own). The secrets and
+# the answers to security questions are never shown; a personal email and phone number only in part.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_mfa as mfa
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = dict(x.split('=', 1) for x in sys.argv[1:] if '=' in x)
+    bad = [k for k in a if k not in ('mailbox', 'only')] + [x for x in sys.argv[1:] if '=' not in x and x != 'json']
+    if bad:
+        raise sec.Fail(sec.E_ARGS, 'unknown option: %s' % bad[0][:40])
+    when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else '-'
+    try:
+        if a.get('mailbox'):
+            out = mfa.status(a['mailbox'])
+            out['DEVICES'] = mfa.trust_list(a['mailbox'])
+        else:
+            out = mfa.listing([u for u in a['only'].split(',') if u] if 'only' in a else None)
+    except mfa.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(out))
+    elif a.get('mailbox'):
+        print('Mailbox:        %s' % out['MAILBOX'])
+        print('Authenticator:  %s%s' % (out['AUTHENTICATOR'], ' (since %s)' % when(out['SINCE']) if out['SINCE'] else ''))
+        if out['PAUSED_UNTIL']:
+            print('Codes paused:   until %s' % when(out['PAUSED_UNTIL']))
+        print('Personal email: %s%s' % (out['EMAIL'] or '-', ' (waiting to be confirmed: %s)' % out['EMAIL_PENDING'] if out['EMAIL_PENDING'] else ''))
+        print('Phone on file:  %s' % (out['PHONE'] or '-'))
+        print('Questions:      %d' % len(out['QUESTIONS']))
+        for d in out['DEVICES']:
+            print('Trusted device: %s  %s, last used %s from %s, until %s' % (d['ID'], d['LABEL'], when(d['LAST']), d['IP'] or '?', when(d['EXPIRES'])))
+        for r in out['RESETS']:
+            print('Reset waiting:  #%d by %s, due %s: %s' % (r['ID'], r['BY'], when(r['DUE']), r['REASON']))
+    else:
+        print('%-40s %-12s %-5s %-24s %-8s %s' % ('MAILBOX', 'ACCOUNT', 'APP', 'PERSONAL EMAIL', 'PHONE', 'TRUSTED'))
+        for m in out['MAILBOXES']:
+            print('%-40s %-12s %-5s %-24s %-8s %d' % (m['MAILBOX'][:40], m['ACCOUNT'][:12], m['AUTHENTICATOR'], m['EMAIL'][:24] or '-', m['PHONE'] or '-', m['TRUSTED']))
+        for r in out['RESETS']:
+            print('reset #%d %-9s %s by %s, asked %s, due %s%s: %s' % (
+                r['ID'], r['STATE'], r['MAILBOX'], r['BY'], when(r['REQUESTED']), when(r['DUE']),
+                ', wait lifted by %s (%s)' % (r['LIFTED_BY'], r['LIFTED_CHECK']) if r['LIFTED_BY'] else '', r['REASON']))
+        print('Reset wait: %d hours. Two-person rule %s' % (out['RESET_DELAY_HOURS'], 'locked on for every organization' if out['LOCKED'] == 'yes'
+              else 'off for: %s' % (', '.join(o['ACCOUNT'] for o in out['ORGS'] if o['TWO_PERSON'] == 'off') or 'nobody')))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

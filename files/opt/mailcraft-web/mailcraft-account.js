@@ -207,18 +207,31 @@
 		return "Basic " + btoa(bin);
 	}
 
-	function check(email, password) {
+	// The session of a sign-in. A password that is right may still owe a code (the mailbox
+	// authenticator: a new address, a new country, a VPN): mfa.js asks for it, then this is
+	// asked once more. A token never owes one.
+	function session(email, password, again) {
 		return fetch(SESSION, {
 			headers: { Authorization: basic(email, password) },
 			credentials: "omit", cache: "no-store", redirect: "error",
 		}).then(function (r) {
+			if (r.status === 403 && !again && window.hcpMfa) {
+				return r.text().then(function (text) {
+					if (text.indexOf('"mfa"') < 0) throw new Error("Wrong email address or password.");
+					return window.hcpMfa.pass(email, basic(email, password)).then(function () { return session(email, password, true); });
+				});
+			}
 			if (r.status === 401 || r.status === 403) throw new Error("Wrong email address or password.");
 			if (r.status === 429) throw new Error("Too many attempts. Wait a minute and try again.");
 			if (!r.ok) throw new Error("The mail server didn't answer (" + r.status + "). Try again shortly.");
 			return r.json();
 		}, function () {
 			throw new Error("Couldn't reach the mail server. Check your connection.");
-		}).then(function (s) {
+		});
+	}
+
+	function check(email, password) {
+		return session(email, password).then(function (s) {
 			if (!s || !s.primaryAccounts || !s.primaryAccounts["urn:ietf:params:jmap:mail"])
 				throw new Error("This account has no mailbox on this server.");
 			return shared(email, password);
@@ -1304,7 +1317,40 @@
 			relayCall({ remove: address }).then(function () { leave(); }, function (e) { note(e.message, true); });
 		};
 		signOutButton(email);
+		protectNudge(email, password);
 		start();
+	}
+
+	// A mailbox with neither an authenticator app nor a personal email is told where to set them
+	// up (the Security page): a bar that goes away by itself, and stays away for two weeks once
+	// closed. Not for a mailbox an administrator opened.
+	var NUDGE_KEY = "mailcraft_security_nudge";
+	function protectNudge(email, secret) {
+		if (ssoOf(email) || !window.hcpMfa) return;
+		var seen = {};
+		try { seen = JSON.parse(localStorage.getItem(NUDGE_KEY) || "{}") || {}; } catch (e) {}
+		if (Date.now() - (Number(seen[email.toLowerCase()]) || 0) < 14 * 86400000) return;
+		window.hcpMfa.ask(basic(email, secret), { op: "gate" }).then(function (a) {
+			if (a.status !== 200 || a.data.UNPROTECTED !== "yes" || document.getElementById("mc_nudge")) return;
+			var bar = document.createElement("div");
+			bar.id = "mc_nudge";
+			bar.setAttribute("role", "status");
+			bar.style.cssText = "position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:14;display:flex;align-items:center;gap:12px;" +
+				"max-width:min(92vw,560px);padding:10px 12px 10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Segoe UI',sans-serif;" +
+				"color:#fff;background:#2b2b2e;box-shadow:0 2px 12px rgba(0,0,0,.25)";
+			bar.innerHTML = '<span>Only a password protects this mailbox. Add an authenticator app.</span>' +
+				'<a href="./security.html" target="_blank" rel="opener" style="color:#9cc2ff;white-space:nowrap">Set it up</a>' +
+				'<button type="button" aria-label="Close" style="border:0;background:none;color:#bbb;font:18px/1 system-ui;cursor:pointer;padding:4px 6px">\u00d7</button>';
+			function close() {
+				seen[email.toLowerCase()] = Date.now();
+				try { localStorage.setItem(NUDGE_KEY, JSON.stringify(seen)); } catch (e) {}
+				bar.remove();
+			}
+			bar.querySelector("button").addEventListener("click", close);
+			bar.querySelector("a").addEventListener("click", function () { setTimeout(close, 0); });
+			document.body.appendChild(bar);
+			setTimeout(function () { bar.remove(); }, 20000);
+		});
 	}
 
 	var css =
@@ -1322,6 +1368,8 @@
 		"background:#2f6fdf;border:0;border-radius:8px;cursor:pointer}" +
 		"#mc_login button:disabled{opacity:.6;cursor:default}" +
 		"#mc_login .err{min-height:1.3em;margin:12px 0 0;color:#c4302b;font-size:13px}" +
+		"#mc_login p.more{margin:16px 0 0;padding-top:12px;border-top:1px solid rgba(128,128,128,.25);color:#777;font-size:13px}" +
+		"#mc_login p.more a{color:#2f6fdf}" +
 		"#mc_login button .spin{display:inline-block;width:13px;height:13px;margin:0 8px -2px 0;" +
 		"border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:mc-spin .7s linear infinite}" +
 		"#mc_login label.opt{display:flex;align-items:center;gap:8px;margin:10px 0 0;cursor:pointer;width:max-content}" +
@@ -1361,7 +1409,8 @@
 			'<label class="opt" title="Also in MailCraft: File › Options › General › Animations">' +
 			'<input type="checkbox" name="animations"> Animations</label>' +
 			'<label class="opt" title="Untick on a computer that isn\u2019t yours: your mail is then removed from this browser when you sign out">' +
-			'<input type="checkbox" name="keep"> Keep my mail on this device</label></form>';
+			'<input type="checkbox" name="keep"> Keep my mail on this device</label>' +
+			'<p class="more"><a href="./security.html">Security settings</a>: authenticator app, recovery contacts</p></form>';
 		document.body.appendChild(box);
 		var loading = document.getElementById("mailcraft_loading");
 		if (loading) loading.style.visibility = "hidden";

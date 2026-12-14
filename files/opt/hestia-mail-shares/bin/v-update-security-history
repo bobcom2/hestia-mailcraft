@@ -121,6 +121,15 @@ try:
             print('automatic response %s: %s (%s)' % (r.get('ID', ''), r['WHAT'][:200], '; '.join(r['DONE']) or r['ACTION']))
     except Exception as e:
         print('automatic response: %s' % str(e)[:200])
+    # the mailbox authenticator (hcp_mfa): resets whose wait is over are done
+    try:
+        import hcp_mfa
+        if os.path.exists(hcp_mfa.DB):
+            done = hcp_mfa.run_due()
+            if done:
+                print('authenticator: %d reset(s) done' % done)
+    except Exception as e:
+        print('authenticator: %s' % str(e)[:200])
     if sys.stdout.isatty() or '--full' in sys.argv[1:]:
         print('%d new alerts kept' % new)
         if sec.decoy_conf().get('PORT'):

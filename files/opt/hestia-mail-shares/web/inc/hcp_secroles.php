@@ -6,7 +6,7 @@
 // permissions that need an administrator account (SD_ADMIN_ONLY).
 
 const SD_CAPS = ["sites", "visitors", "devices", "patterns_own", "bans_own", "cloudflare_own", "sites_all", "history", "bans_view", "cloudflare", "ban", "allow", "visitors_all", "mdm", "mdm_all", "mdm_manage",
-	"traps", "response", "restore", "mail_open", "mail_open_full", "maintenance", "mail_relay", "server_security", "apps", "migrate", "access"];
+	"traps", "response", "restore", "mail_open", "mail_open_full", "mfa_reset", "mfa_lift", "maintenance", "mail_relay", "server_security", "apps", "migrate", "access"];
 const SD_ADMIN_ONLY = ["maintenance", "mail_relay", "server_security", "apps", "migrate"];
 
 function sd_roles_file() {

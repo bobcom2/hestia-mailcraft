@@ -11,6 +11,7 @@ from starlette.authentication import AuthenticationBackend, AuthenticationError,
 from jmap import errors
 from jmap.account import UserAccount
 from jmap.account.imap.account import LoginFailed
+import mfa
 import relay
 import sso
 from sso import sso_tokens
@@ -104,6 +105,11 @@ class Tokens:
     def revoke(self, address, token):
         held = self.held.get(token)
         if held and held[0] == address.lower():
+            del self.held[token]
+
+    def revoke_all(self, address):
+        """Every token of `address`: all its webmail sessions end (the owner said "not me")."""
+        for token in [t for t, held in self.held.items() if held[0] == address.lower()]:
             del self.held[token]
 
 
@@ -216,7 +222,25 @@ class BasicAuthBackend(AuthenticationBackend):
     def __init__(self):
         self.users = {}
     
+    # where a sign-in that still owes a code is let through: the pages that take the code, signing
+    # out, and calendars and contacts in an app (which can't show a page)
+    MFA_OPEN = ('/login', '/security', '/logout', '/dav')
+
     async def authenticate(self, request):
+        """The sign-in (signin), then the mailbox authenticator (mfa.py): a password that is
+        right may still owe a code. A token doesn't: it was given after the code."""
+        out = await self.signin(request)
+        if out and not request.scope.get('by_token'):
+            user, path = out[1], request.scope.get('path', '')
+            if not (path in self.MFA_OPEN or path.startswith('/dav/')):
+                ip = request.client.host if request.client else '-'
+                # (the own address: what comes after "*" in a shared mailbox's or personal account's sign-in)
+                own = user.username.rpartition('*')[2].lower()
+                if await mfa.needs(own, ip, request.headers.get('User-Agent', '')[:200]):
+                    raise NotNow('{"mfa": "required"}', 403)
+        return out
+
+    async def signin(self, request):
         if "Authorization" not in request.headers:
             return
         auth = request.headers["Authorization"]
@@ -243,6 +267,7 @@ class BasicAuthBackend(AuthenticationBackend):
         name, _, secret = decoded.partition(":")
         if secret.startswith(sso.SsoTokens.PREFIX):
             # An admin mailbox SSO session: the token is all there is, no password behind it
+            request.scope['by_token'] = True
             if shared_by or relay_by or '*' in name:
                 raise AuthenticationError('Invalid credentials')
             held = sso_tokens.get(name, secret)
@@ -269,6 +294,7 @@ class BasicAuthBackend(AuthenticationBackend):
             self.users[key] = (user, time.monotonic())
             return AuthCredentials(["authenticated"]), user
         if secret.startswith(Tokens.PREFIX):
+            request.scope['by_token'] = True
             secret = tokens.password(name.rpartition('*')[2], secret)
             if secret is None:
                 raise AuthenticationError('Sign in again')

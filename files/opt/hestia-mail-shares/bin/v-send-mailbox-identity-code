@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: send a mailbox's owner a code at their personal email, to read back to the help desk
+# options: MAILBOX [actor=USER]
+#
+# example: v-send-mailbox-identity-code info@example.com
+#
+# For the identity check before v-lift-mailbox-mfa-wait (CHECK email). The code is never shown
+# here: only the owner, reading their personal email, has it. It works for 10 minutes. ACTOR
+# needs the "Lift reset wait" permission.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_mfa as mfa
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if not x.startswith('actor=')]
+    if len(args) != 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-send-mailbox-identity-code MAILBOX [actor=USER]')
+    actor = next((x[6:] for x in sys.argv[1:] if x.startswith('actor=')), '')
+    try:
+        print('Sent to %s' % mfa.identity_code(args[0], actor))
+    except mfa.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

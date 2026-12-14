@@ -1,0 +1,76 @@
+#!/usr/bin/python3
+# info: answer one question from webmail about a mailbox's authenticator (one JSON line in, one out)
+# options: (none: the question is read from standard input)
+#
+# example: echo '{"op":"gate","mailbox":"info@example.com","ip":"203.0.113.5"}' | v-ask-mailbox-security
+#
+# Webmail (the MailCraft proxy) can't read the authenticator's data: it asks here, over a socket
+# only it may write to (hestia-mfa.socket), after it has checked the mailbox's password itself.
+# Questions: gate, prove, send_code, status, begin, confirm, remove, unlock, set_email,
+# confirm_email, set_phone, set_questions, trust_delete, reset_cancel, not_me. The answer is
+# {"ok": true, "data": ...} or {"ok": false, "error": "..."}.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mfa as mfa
+
+
+def answer(q):
+    op = str(q.get('op') or '')
+    box = str(q.get('mailbox') or '')
+    ip, agent = str(q.get('ip') or '')[:64], str(q.get('agent') or '')[:300]
+    source = 'roundcube' if q.get('source') == 'roundcube' else 'mailcraft'
+    if op == 'gate':
+        return mfa.gate(box, ip, agent, source)
+    if op == 'prove':
+        return mfa.prove(box, ip, agent, source, str(q.get('code') or ''), 'email' if q.get('method') == 'email' else 'totp',
+                         q.get('trust') if isinstance(q.get('trust'), dict) else None, str(q.get('remember') or ''))
+    if op == 'send_code':
+        return {'SENT': mfa.send_code(box, 'unlock' if q.get('purpose') == 'unlock' else 'signin', ip, agent)}
+    if op == 'status':
+        out = mfa.status(box, full=True)
+        out['DEVICES'] = mfa.trust_list(box)
+        return out
+    if op == 'begin':
+        return mfa.begin(box, box.rpartition('@')[2], ip, agent)
+    if op == 'confirm':
+        return {'DONE': mfa.confirm(box, q.get('code'), ip, agent)}
+    if op == 'remove':
+        return {'DONE': mfa.remove(box, ip, agent) is None}
+    if op == 'unlock':
+        return {'SECONDS': mfa.unlock(box, q.get('code'), ip, agent, 'email' if q.get('method') == 'email' else 'totp')}
+    if op == 'set_email':
+        return {'STATE': mfa.set_email(box, str(q.get('email') or ''), ip, agent)}
+    if op == 'confirm_email':
+        return {'DONE': mfa.confirm_email(box, q.get('code'), ip, agent)}
+    if op == 'set_phone':
+        return {'DONE': mfa.set_phone(box, str(q.get('phone') or ''), ip, agent) is None}
+    if op == 'set_questions':
+        items = q.get('items') if isinstance(q.get('items'), list) else []
+        pairs = [(str(i.get('q') or ''), str(i.get('a') or '')) for i in items if isinstance(i, dict)]
+        return {'DONE': mfa.set_questions(box, pairs, ip, agent) is None}
+    if op == 'trust_delete':
+        return {'REMOVED': mfa.trust_delete(box, str(q.get('id') or ''), ip=ip, agent=agent)}
+    if op == 'reset_cancel':
+        return {'MAILBOX': mfa.reset_cancel(int(q.get('id') or 0), owner=box)}
+    if op == 'not_me':
+        return {'DONE': mfa.not_me(box, ip, agent) is None}
+    raise mfa.Refused('no such question')
+
+
+try:
+    if os.geteuid() != 0:
+        raise mfa.Refused('run as root')
+    line = sys.stdin.readline(65536)
+    q = json.loads(line)
+    if not isinstance(q, dict):
+        raise ValueError
+    out = {'ok': True, 'data': answer(q)}
+except mfa.Refused as e:
+    out = {'ok': False, 'error': str(e)}
+except ValueError:
+    out = {'ok': False, 'error': 'the question could not be read'}
+except Exception as e:  # (never a traceback to webmail)
+    out = {'ok': False, 'error': 'that could not be done (%s)' % type(e).__name__}
+print(json.dumps(out), flush=True)

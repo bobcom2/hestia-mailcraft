@@ -40,7 +40,7 @@ LOGS = {
     'dovecot': '/var/log/dovecot.log',
     'exim': '/var/log/exim4/mainlog',
 }
-KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore')
+KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore', 'verify', 'mfa')
 LOOPBACK = ('127.0.0.1', '::1', '-', '')
 
 
