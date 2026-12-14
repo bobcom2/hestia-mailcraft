@@ -854,6 +854,31 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run($commands[$key] . " " . $to, $code);
 		$done = "Turned " . $to . ".";
+	} elseif ($action === "response-set") {
+		// the automatic response (v-change-sys-response): on/off, or what a trigger does
+		$key = (string) ($_POST["key"] ?? "");
+		$to = (string) ($_POST["to"] ?? "");
+		if (!($key === "on" && in_array($to, ["yes", "no"], true)) && !(in_array($key, ["device", "signin", "attacker"], true) && in_array($to, ["off", "note", "end", "hold"], true))) {
+			sd_out(["error" => "Unknown setting."], 400);
+		}
+		$text = sd_run("v-change-sys-response " . quoteshellarg($key) . " " . quoteshellarg($to) . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = $key === "on" ? ($to === "yes" ? "The automatic response is on." : "The automatic response is off.") : "Saved.";
+	} elseif ($action === "response-rooted") {
+		// rooted or jailbroken devices allowed, in the device policy
+		$where = (string) ($_POST["where"] ?? "");
+		$to = (string) ($_POST["to"] ?? "");
+		if (!preg_match('/^(all|apple|android|other)(:(own|cope|byod|all))?$/', $where) || !in_array($to, ["yes", "no"], true)) {
+			sd_out(["error" => "Unknown setting."], 400);
+		}
+		$text = sd_run("v-change-sys-response rooted " . quoteshellarg($where) . " " . $to . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = $to === "yes" ? "Rooted or jailbroken devices are allowed there." : "Rooted or jailbroken devices are refused there (as the device policy's action says).";
+	} elseif ($action === "response-release") {
+		$id = (string) ($_POST["id"] ?? "");
+		if (!preg_match('/^\d{1,9}$/', $id)) {
+			sd_out(["error" => "Unknown incident."], 400);
+		}
+		$text = sd_run("v-change-sys-response release " . $id . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = trim($text) ?: "Released.";
 	} else {
 		sd_out(["error" => "Unknown action."], 400);
 	}
@@ -886,6 +911,12 @@ if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] 
 }
 // the visitors a user sees: their own websites', unless their role says every visitor
 $sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
+if ($view === "response") {
+	if (!$sd_admin) {
+		sd_out(["error" => "This part is for administrators."], 422);
+	}
+	sd_out(sd_json("v-list-sys-response json"));
+}
 if ($view === "roles") {
 	if (!$sd_admin) {
 		sd_out(["error" => "This part is for administrators."], 422);

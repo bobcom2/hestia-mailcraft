@@ -3561,6 +3561,72 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				route();
 			};
 		},
+		async response() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Automatic response</h2>", wait());
+			const r = await get("response");
+			if (mine !== state.token) return;
+			const on = r.ON === "yes";
+			const help = {
+				device: "Set off when an enrolled device fails a rule where the device policy says block (after its grace days), or is marked lost. A rooted phone counts only where rooted devices are not allowed below.",
+				signin: "Set off by a panel sign-in that worked from an address that attacked this server before, or after impossible travel from the sign-in before it.",
+				attacker: "Set off when an address that was just caught attacking (CrowdSec, a decoy, a trap) holds an open panel session or mail connection. Only that address's sessions are ended.",
+			};
+			const actions = r.ACTIONS.map((a) => a.ACTION);
+			const word = Object.fromEntries(r.ACTIONS.map((a) => [a.ACTION, a.NAME]));
+			const rules = `<ul class="traps" id="rs-rules">${r.RULES.map((x) => `<li><span class="name">${esc(x.NAME)}</span>
+				<span class="what">${help[x.TRIGGER]}</span>
+				<span class="state">${x.ACTION === "off" ? pill("off", "off", "Off") : x.ACTION === "note" ? pill("warn", "ok", "Tell only") : pill("good", "ok", word[x.ACTION])}</span>
+				<span class="do"><label class="sr" for="rs-${x.TRIGGER}">What to do</label><select id="rs-${x.TRIGGER}" data-trigger="${x.TRIGGER}">${actions.map((a) => `<option value="${a}"${a === x.ACTION ? " selected" : ""}>${esc(word[a])}</option>`).join("")}</select></span></li>`).join("")}</ul>
+				<p class="note" style="margin-top:10px"><b>End sessions</b> signs the account out of the panel and drops its mail connections; a mail app that has the password connects again. <b>Hold mail</b> also suspends the account's mail accounts until you release the incident below. Administrator accounts are never held or locked out: for them a device or sign-in is told only.</p>`;
+			const ro = r.ROOTED;
+			const cell = (g, o, v) => `<td><button class="btn${v === "yes" ? "" : " danger"}" data-where="${g}:${o}" data-to="${v === "yes" ? "no" : "yes"}" title="${v === "yes" ? "Allowed: click to refuse" : "Refused: click to allow"}">${v === "yes" ? "Allowed" : "Not allowed"}</button></td>`;
+			const rooted = !ro ? `<p class="empty"><b>Devices aren't set up.</b>The Devices section isn't on this server.</p>`
+				: `<div class="body flush"><div class="scroll"><table id="rs-root"><thead><tr><th>Kind of device</th><th>Your own</th><th>Handed out</th><th>Personal</th></tr></thead><tbody>${Object.entries(ro.GROUPS).map(([g, v]) => `<tr><td>${esc(v.NAME)}</td>${cell(g, "own", v.own)}${cell(g, "cope", v.cope)}${cell(g, "byod", v.byod)}</tr>`).join("")}</tbody></table></div>
+				<p class="note" style="margin:10px 16px">An allowed rooted or jailbroken device never sets the response off and is not refused at the panel. ${ro.EXCEPTIONS.length ? "Allowed one by one: " + ro.EXCEPTIONS.map((e) => esc(e.NAME) + " (" + esc(e.USER) + ")").join(", ") + "." : "To allow just one device, open it under Devices and allow it there."}</p>
+				<p style="margin:0 16px 14px"><button class="btn" data-where="all:all" data-to="yes">Allow everywhere</button> <button class="btn danger" data-where="all:all" data-to="no">Refuse everywhere</button></p></div>`;
+			const inc = r.INCIDENTS;
+			const state_ = (i) => i.STATE === "released" ? pill("off", "ok", "Released") : i.HELD.length ? pill("bad", "ban", "Mail held") : pill("warn", "ok", "Open");
+			const list = inc.length ? `<div class="body flush"><div class="scroll"><table id="rs-inc"><thead><tr><th>When</th><th>What</th><th>Account</th><th>Done</th><th>State</th><th></th></tr></thead><tbody>${inc.map((i) => `<tr><td class="when">${esc(stamp(i.TS))}</td><td>${esc(i.WHAT)}</td><td>${esc(i.USER || "-")}</td><td>${esc(i.DONE.join("; ") || word[i.ACTION] || i.ACTION)}</td><td>${state_(i)}</td><td>${i.STATE === "open" ? `<button class="btn" data-release="${i.ID}">${i.HELD.length ? "Release mail" : "Close"}</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>Nothing yet.</b>What the response does shows here.</p>`;
+			main.innerHTML = `<p class="lede">When a device, a sign-in or an attacker looks risky, access is taken away by itself instead of only being reported. It looks every 5 minutes${r.LAST ? ", last at " + esc(stamp(r.LAST)) : ""}.</p>
+				<div class="grid">${block(`<h2>Automatic response</h2><p>${on ? "on" : "off"}</p>`, `<div class="body"><p style="margin:0 0 12px">${on ? pill("good", "ok", "On") : pill("off", "off", "Off")} <button class="btn${on ? " danger" : ""}" id="rs-on" data-to="${on ? "no" : "yes"}">${on ? "Turn off" : "Turn on"}</button></p>${rules}</div>`)}</div>
+				<div class="grid">${block(`<h2>Rooted or jailbroken devices</h2><p>kept in the device policy</p>`, rooted)}</div>
+				<div class="grid">${block(`<h2>Incidents</h2><p>${plural(inc.length, "incident", "incidents")}, newest first</p>`, list)}</div>`;
+			$("#rs-on").onclick = async (e) => {
+				const b = e.currentTarget;
+				if (b.dataset.to === "no" && !b.classList.contains("sure")) {
+					b.classList.add("sure");
+					b.textContent = "Yes, turn it off";
+					return;
+				}
+				b.disabled = true;
+				if (await act({ action: "response-set", key: "on", to: b.dataset.to })) route();
+				else b.disabled = false;
+			};
+			$("#rs-rules").onchange = async (e) => {
+				const sel = e.target.closest("[data-trigger]");
+				if (!sel) return;
+				sel.disabled = true;
+				await act({ action: "response-set", key: sel.dataset.trigger, to: sel.value });
+				refocus = `#rs-${sel.dataset.trigger}`;
+				route();
+			};
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-where],[data-release]");
+				if (!b) return;
+				if (!b.classList.contains("sure") && (b.dataset.release !== undefined || b.dataset.where === "all:all")) {
+					b.classList.add("sure");
+					b.textContent = b.dataset.release !== undefined ? "Yes, release" : "Yes, change all";
+					return;
+				}
+				b.disabled = true;
+				const ok = b.dataset.release !== undefined ? await act({ action: "response-release", id: b.dataset.release })
+					: await act({ action: "response-rooted", where: b.dataset.where, to: b.dataset.to });
+				if (ok) route();
+				else b.disabled = false;
+			};
+		},
 	};
 
 	/* ---- blocks from a user's own websites (v-add-web-domains-block) ---- */
@@ -3646,9 +3712,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

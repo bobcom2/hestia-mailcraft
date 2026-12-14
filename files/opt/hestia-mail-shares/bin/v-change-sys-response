@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# info: change the automatic response
+# options: on|off | TRIGGER ACTION | rooted WHERE yes|no | release ID [ACTOR]
+#
+# example: v-change-sys-response device hold
+# example: v-change-sys-response rooted android:own yes
+#
+# This function sets what happens by itself when something looks risky. TRIGGER is device (a
+# device refused by the device policy, or marked lost), signin (a sign-in from an address that
+# attacked this server, or after impossible travel) or attacker (an address caught attacking
+# while it holds a panel session or mail connection). ACTION is off, note (tell only), end (end
+# the panel sessions and drop the mail connections) or hold (also suspend the account's mail
+# accounts until released). Administrators are never held or locked out.
+# "rooted" allows rooted or jailbroken devices (yes) or not (no) in the device policy, for all,
+# a kind of device (apple, android, other) or kind:ownership (android:byod); an allowed rooted
+# device never sets the response off. A single device's exception is set on the device itself
+# (v-change-mdm-device USER ID allow-root yes).
+# "release" closes an incident and lets the mail accounts it held back in.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_respond as rs
+
+try:
+    if os.geteuid() != 0:
+        raise rs.Fail(rs.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 4
+    if a[0] == 'release':
+        if not a[1].isdigit():
+            raise rs.Fail(rs.E_ARGS, 'usage: v-change-sys-response release ID [ACTOR]')
+        back = rs.release(int(a[1]), a[2])
+        print('Released.' + (' Mail back for ' + ', '.join(back) + '.' if back else ''))
+    elif a[0] == 'rooted':
+        rs.set_rooted(a[1], a[2], a[3])
+        print('Changed.')
+    elif a[0]:
+        rs.change(a[0], a[1], a[2])
+        print('Changed.')
+    else:
+        raise rs.Fail(rs.E_ARGS, 'usage: v-change-sys-response on|off | TRIGGER ACTION | rooted WHERE yes|no | release ID')
+except rs.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

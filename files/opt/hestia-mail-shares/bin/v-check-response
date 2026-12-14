@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: run the automatic response once
+# options: [dry]
+#
+# example: v-check-response dry
+#
+# This function looks at what happened since its last run (the 5-minute v-update-security-history
+# runs it too) and carries out the automatic response set with v-change-sys-response: a device
+# refused by the device policy or marked lost, a sign-in from an attacking address or after
+# impossible travel, an address caught attacking while it holds a session. "dry" says what would
+# be done and does nothing.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_respond as rs
+
+try:
+    if os.geteuid() != 0:
+        raise rs.Fail(rs.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    rows = rs.run(dry='dry' in a)
+    if 'json' in a:
+        print(json.dumps(rows))
+    else:
+        for r in rows:
+            print('%s %s: %s -> %s' % (r['TRIGGER'], r.get('ID', '(dry)'), r['WHAT'], '; '.join(r['DONE']) or r['ACTION']))
+        if not rows:
+            print('Nothing to do.')
+except rs.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

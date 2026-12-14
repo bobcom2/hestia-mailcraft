@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: list the automatic response: its rules, where rooted devices are allowed, and incidents
+# options: [json]
+#
+# example: v-list-sys-response json
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_respond as rs
+
+try:
+    if os.geteuid() != 0:
+        raise rs.Fail(rs.sec.E_FORBIDEN, 'run as root')
+    d = rs.listing()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(d))
+    else:
+        print('Automatic response: %s' % ('on' if d['ON'] == 'yes' else 'off'))
+        for r in d['RULES']:
+            print('  %-9s %-6s %s' % (r['TRIGGER'], r['ACTION'], r['NAME']))
+        if d['ROOTED']:
+            print('Rooted or jailbroken devices allowed:')
+            for g, v in d['ROOTED']['GROUPS'].items():
+                print('  %-22s own %-3s cope %-3s byod %s' % (v['NAME'], v['own'], v['cope'], v['byod']))
+            for e in d['ROOTED']['EXCEPTIONS']:
+                print('  exception: %s of %s' % (e['NAME'], e['USER']))
+        print('Incidents:')
+        for i in d['INCIDENTS']:
+            print('  %d %s %-8s %-6s %-8s %s' % (i['ID'], rs.time.strftime('%Y-%m-%d %H:%M', rs.time.localtime(i['TS'])),
+                                               i['TRIGGER'], i['ACTION'], i['STATE'], i['WHAT'][:100]))
+except rs.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

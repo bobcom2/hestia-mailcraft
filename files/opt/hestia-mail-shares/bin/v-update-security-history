@@ -24,6 +24,8 @@
 # with it (v-update-cloudflare-zones); their token needs Zone > Analytics > Read for that.
 # When CrowdSec's firewall bouncer runs but its rules are gone (its bans unenforced), it starts
 # the bouncer again, at most once an hour.
+# With the automatic response on (v-change-sys-response) it takes access away from risky
+# devices, sign-ins and attackers holding a session (v-check-response).
 # It also ends the blocks from users' own websites (v-add-web-domains-block) whose time is up, and
 # gives the standing ones to websites added since.
 import os
@@ -101,6 +103,14 @@ try:
         metro = 'CBSA: %s' % str(e)[:200]
     if metro and (sys.stdout.isatty() or '--full' in sys.argv[1:] or '--cbsa' in sys.argv[1:]):
         print(metro)
+    # automatic response (v-change-sys-response): risky devices, sign-ins and attackers holding
+    # a session have their access taken away; never in the way of the rest
+    try:
+        import hcp_respond
+        for r in hcp_respond.run():
+            print('automatic response %s: %s (%s)' % (r.get('ID', ''), r['WHAT'][:200], '; '.join(r['DONE']) or r['ACTION']))
+    except Exception as e:
+        print('automatic response: %s' % str(e)[:200])
     if sys.stdout.isatty() or '--full' in sys.argv[1:]:
         print('%d new alerts kept' % new)
         if sec.decoy_conf().get('PORT'):
