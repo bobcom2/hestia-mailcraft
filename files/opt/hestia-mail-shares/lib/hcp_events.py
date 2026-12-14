@@ -63,6 +63,9 @@ def connect():
         CREATE TABLE IF NOT EXISTS files (name TEXT PRIMARY KEY, inode INTEGER, offset INTEGER);
         CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value INTEGER);
     ''')
+    # (what was unusual about a mailbox sign-in, as JSON: hcp_places; NULL until it was judged)
+    if 'flags' not in {r[1] for r in db.execute('PRAGMA table_info(events)')}:
+        db.execute('ALTER TABLE events ADD COLUMN flags TEXT')
     return db
 
 
@@ -386,6 +389,13 @@ def collect():
             except Exception as e:  # one source that can't be read stops none of the others
                 db.rollback()
                 failed[reader.__name__[5:]] = '%s: %s' % (type(e).__name__, str(e)[:200])
+        # each mailbox's usual places: the new sign-ins judged against them, then learned
+        try:
+            import hcp_places
+            hcp_places.process(db)
+        except Exception as e:
+            db.rollback()
+            failed['places'] = '%s: %s' % (type(e).__name__, str(e)[:200])
         if _mark(db, 'trimmed') < time.time() - 86400:
             db.execute('DELETE FROM events WHERE last < ?', (int(time.time()) - KEEP_DAYS * 86400,))
             _mark(db, 'trimmed', int(time.time()))
@@ -398,7 +408,7 @@ def collect():
 
 # --- reading the log --------------------------------------------------------------------------
 
-def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500, before_id=0, accounts=None):
+def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500, before_id=0, accounts=None, unusual=False):
     """Events, the newest first (by when they happened). ACCOUNTS: only these accounts' events (a user's own view)."""
     if not os.path.exists(DB):
         return []
@@ -421,13 +431,23 @@ def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500
             if row:
                 where.append('(ts < ? OR (ts = ? AND id < ?))')
                 args += [row[0], row[0], int(before_id)]
-        rows = db.execute('SELECT id, ts, last, count, source, kind, account, mailbox, actor, ip, country, agent, detail '
+        if unusual:  # (sign-ins with something unusual about them, beyond still being learned)
+            where.append("flags LIKE '{%' AND EXISTS (SELECT 1 FROM json_each(events.flags) WHERE key != 'learning')")
+        rows = db.execute('SELECT id, ts, last, count, source, kind, account, mailbox, actor, ip, country, agent, detail, flags '
                           'FROM events WHERE ' + ' AND '.join(where) + ' ORDER BY ts DESC, id DESC LIMIT ?',
                           args + [max(1, min(int(limit), 5000))]).fetchall()
     finally:
         db.close()
-    keys = ('ID', 'TS', 'LAST', 'COUNT', 'SOURCE', 'KIND', 'ACCOUNT', 'MAILBOX', 'ACTOR', 'IP', 'COUNTRY', 'AGENT', 'DETAIL')
-    return [dict(zip(keys, r)) for r in rows]
+    keys = ('ID', 'TS', 'LAST', 'COUNT', 'SOURCE', 'KIND', 'ACCOUNT', 'MAILBOX', 'ACTOR', 'IP', 'COUNTRY', 'AGENT', 'DETAIL', 'FLAGS')
+    out = []
+    for r in rows:
+        e = dict(zip(keys, r))
+        try:
+            e['FLAGS'] = json.loads(e['FLAGS']) if e['FLAGS'] else {}
+        except ValueError:
+            e['FLAGS'] = {}
+        out.append(e)
+    return out
 
 
 def summary(days=1):

@@ -3581,11 +3581,13 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				<label class="sr" for="ev-kind">What</label><select id="ev-kind" class="btn">${opt(KIND, q.get("kind") || "", "Everything")}</select>
 				<label class="sr" for="ev-source">Where</label><select id="ev-source" class="btn">${opt(SRC, q.get("source") || "", "Everywhere")}</select>
 				<label class="sr" for="ev-days">Period</label><select id="ev-days" class="btn">${[[1, "Last day"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [400, "Everything kept"]].map(([v, t]) => `<option value="${v}"${String(v) === (q.get("days") || "7") ? " selected" : ""}>${t}</option>`).join("")}</select>
+				<label class="check" style="align-self:center"><input type="checkbox" id="ev-unusual"${q.get("unusual") === "1" ? " checked" : ""}> Only unusual sign-ins</label>
 				<button class="btn primary">Show</button></form>`;
 			main.innerHTML = `<p class="lede">Every sign-in and wrong password, wherever it happened (the panel, MailCraft, Roundcube, mail apps, sending mail), with the visitor's own address, and what was done about it. Kept 400 days.</p><div style="margin-top:12px">${form}</div><div class="grid">${block("<h2>Events</h2>", wait())}</div>`;
 			const go = (extra) => {
 				const n = new URLSearchParams();
 				for (const k of ["mailbox", "ip", "kind", "source", "days"]) { const v = $("#ev-" + k).value.trim(); if (v) n.set(k, v); }
+				if ($("#ev-unusual").checked) n.set("unusual", "1");
 				if (extra) for (const [k, v] of Object.entries(extra)) n.set(k, v);
 				return n.toString();
 			};
@@ -3596,16 +3598,48 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			if (mine !== state.token) return;
 			const tone = (e) => e.KIND === "signin_failed" ? pill("bad", "ban", KIND[e.KIND]) : e.KIND === "signin" ? pill("good", "ok", KIND[e.KIND])
 				: e.KIND === "mailbox_open" || e.KIND === "response" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
+			// what was unusual about a mailbox sign-in (hcp_places), most serious first
+			const FLAG = [["travel", "bad", "Impossible travel"], ["new_country", "bad", "New country"], ["attacked", "bad", "Address in the security history"],
+				["hosting", "warn", "Hosting or VPN network"], ["new_region", "warn", "New region"], ["new_network", "warn", "New network"], ["new_client", "warn", "New kind of client"]];
+			const flags = (f) => {
+				if (!f || !Object.keys(f).length) return "";
+				// (while the mailbox is still learned, nothing counts against it: grey, not red)
+				const got = FLAG.filter(([k]) => k in f).map(([k, cls, t]) => `<span title="${esc(String(f[k]))}">${pill(f.learning ? "off" : cls, f.learning ? "off" : cls === "bad" ? "ban" : "off", t + (k === "attacked" ? "" : ": " + String(f[k]).slice(0, 40)))}</span>`);
+				if (f.learning) got.push(`<span class="note" title="Nothing is held against a mailbox until it has signed in a few times over a few days">still learning this mailbox (${esc(f.learning)})</span>`);
+				return got.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${got.join("")}</div>` : "";
+			};
 			const link = (k, v, text) => v ? `<a href="#events/${esc(encodeURIComponent(go({ [k]: v })))}">${esc(text || v)}</a>` : "";
 			const rows = d.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}${e.COUNT > 1 ? `<br><span class="note">${plural(e.COUNT, "time", "times")}, until ${esc(stamp(e.LAST))}</span>` : ""}</td>
 				<td>${tone(e)}<br><span class="note">${esc(SRC[e.SOURCE] || e.SOURCE)}</span></td>
 				<td>${e.MAILBOX ? link("mailbox", e.MAILBOX) : esc(e.ACCOUNT)}${e.MAILBOX && e.ACCOUNT ? `<br><span class="note">${esc(e.ACCOUNT)}</span>` : ""}</td>
 				<td class="mono">${e.IP ? `${link("ip", e.IP)}${d.ALL === "yes" ? ` <a class="note" href="#address/${encodeURIComponent(e.IP)}" title="Everything known about this address">look up</a>` : ""}` : ""}${e.COUNTRY ? `<br><span class="note">${esc(e.COUNTRY)}</span>` : ""}</td>
-				<td>${e.ACTOR ? `<b>${esc(e.ACTOR)}</b>: ` : ""}${esc(e.DETAIL)}${e.AGENT ? `<br><span class="note">${esc(e.AGENT.slice(0, 120))}</span>` : ""}</td></tr>`).join("");
+				<td>${e.ACTOR ? `<b>${esc(e.ACTOR)}</b>: ` : ""}${esc(e.DETAIL)}${e.AGENT ? `<br><span class="note">${esc(e.AGENT.slice(0, 120))}</span>` : ""}${flags(e.FLAGS)}</td></tr>`).join("");
+			// one mailbox: where it usually signs in from, and (with the permission) allowing a place ahead of a trip
+			const P = d.PLACES, PK = { country: "Countries", region: "Regions", network: "Networks", client: "Clients" };
+			const placeBox = !P ? "" : block(`<h2>Usual places of ${esc(P.MAILBOX)}</h2><p>${P.LEARNING === "yes" ? `still learning: ${plural(P.SIGNINS, "sign-in", "sign-ins")} so far (needs ${P.LEARN_SIGNINS} over ${P.LEARN_DAYS} days)` : `${plural(P.SIGNINS, "sign-in", "sign-ins")} since ${esc(stamp(P.FIRST))}`}</p>`,
+				`<div class="body">${Object.keys(PK).map((k) => P.PLACES[k].length ? `<h3 class="sub-h">${PK[k]}</h3><ul class="plain-list">${P.PLACES[k].map((r) => `<li><b>${esc(r.LABEL || r.VALUE)}</b> <span class="note">${r.HOW === "allowed" ? `allowed${r.ACTOR ? " by " + esc(r.ACTOR) : ""}${r.COUNT ? ", " + plural(r.COUNT, "sign-in", "sign-ins") : ""}` : `${plural(r.COUNT, "sign-in", "sign-ins")}, last ${esc(stamp(r.LAST))}`}${r.UNTIL ? (r.ENDED === "yes" ? ` · <b>ended</b> ${esc(stamp(r.UNTIL))}, news again` : ` · until ${esc(stamp(r.UNTIL))}`) : ""}</span>${d.CAN_CHANGE === "yes" ? ` <button class="btn" data-forget="${esc(k)}" data-value="${esc(r.VALUE)}" title="A sign-in from here is news again">Forget</button>` : ""}</li>`).join("")}</ul>` : "").join("") || `<p class="note">No sign-in from a real address yet.</p>`}
+				${d.CAN_CHANGE === "yes" ? `<form class="field" id="ev-allow" style="margin-top:12px"><label class="sr" for="ev-allow-country">Country to allow</label><input id="ev-allow-country" maxlength="2" placeholder="PT" style="max-width:70px;text-transform:uppercase" autocomplete="off"><label class="sr" for="ev-allow-days">For how long</label><select id="ev-allow-days" class="btn"><option value="7">for 7 days</option><option value="14" selected>for 14 days</option><option value="30">for 30 days</option><option value="90">for 90 days</option><option value="">for good</option></select><button class="btn">Allow a country</button><span class="note">for an owner about to travel: a sign-in from there isn't news until then, and is again afterwards</span></form>` : ""}</div>`);
 			const more = d.EVENTS.length >= 300 ? `<p style="margin:12px"><a class="btn" href="#events/${esc(encodeURIComponent(go({ before: d.EVENTS[d.EVENTS.length - 1].ID })))}">Older</a></p>` : "";
-			main.querySelector(".grid").innerHTML = block(`<h2>Events</h2><p>${d.EVENTS.length >= 300 ? "the newest 300" : plural(d.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`,
+			main.querySelector(".grid").outerHTML = (placeBox ? `<div class="grid">${placeBox}</div>` : "") + `<div class="grid" id="ev-list"></div>`;
+			$("#ev-list").innerHTML = block(`<h2>Events</h2><p>${d.EVENTS.length >= 300 ? "the newest 300" : plural(d.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`,
 				d.EVENTS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Mailbox or account</th><th>Address</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table></div></div>${more}`
 					: `<p class="empty"><b>Nothing found.</b>Try a longer period or fewer filters. The log is filled every 5 minutes.</p>`);
+			if (P && d.CAN_CHANGE === "yes") {
+				main.onclick = async (e) => {
+					const b = e.target.closest("[data-forget]");
+					if (!b) return;
+					b.disabled = true;
+					if (await act({ action: "place-set", mailbox: P.MAILBOX, what: "forget", kind: b.dataset.forget, value: b.dataset.value })) route(); else b.disabled = false;
+				};
+				const f = $("#ev-allow");
+				if (f) f.onsubmit = async (e) => {
+					e.preventDefault();
+					const v = $("#ev-allow-country").value.trim().toUpperCase();
+					if (!/^[A-Z]{2}$/.test(v)) { say("Type the country's two-letter code, like PT or US.", true); return; }
+					refocus = "#ev-allow-country";
+					if (await act({ action: "place-set", mailbox: P.MAILBOX, what: "allow", kind: "country", value: v, days: $("#ev-allow-days").value })) route();
+				};
+			}
 		},
 
 		async restore() {

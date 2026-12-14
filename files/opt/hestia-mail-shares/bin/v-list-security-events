@@ -1,14 +1,17 @@
 #!/usr/bin/python3
 # info: list the security event log: sign-ins and failed sign-ins everywhere, and what was done
-# options: [mailbox=ADDRESS|@DOMAIN] [account=USER] [ip=IP] [kind=KIND] [source=SOURCE] [days=N] [limit=N] [before=ID] [only=USER,...] [summary] [json]
+# options: [mailbox=ADDRESS|@DOMAIN] [account=USER] [ip=IP] [kind=KIND] [source=SOURCE] [days=N] [limit=N] [before=ID] [only=USER,...] [unusual] [summary] [json]
 #
 # example: v-list-security-events mailbox=info@example.com days=7
 # example: v-list-security-events kind=signin_failed days=1 json
 # example: v-list-security-events summary
+# example: v-list-security-events unusual days=30
 #
 # Kinds: signin, signin_failed, mailbox_open, action, response, device, restore. Sources: panel,
 # mailcraft, roundcube, imap, pop3, smtp, kit. ONLY: just these accounts' events (BezearOps, for
-# a user who sees only their own). The log is filled every 5 minutes by v-update-security-history.
+# a user who sees only their own). UNUSUAL: only mailbox sign-ins with something unusual about them
+# (a new country, network or client, impossible travel, a VPN: hcp_places). The log is filled every
+# 5 minutes by v-update-security-history.
 import json
 import os
 import re
@@ -37,7 +40,8 @@ try:
     else:
         only = [u for u in a['only'].split(',') if u] if 'only' in a else None
         out = ev.search(a.get('mailbox', ''), a.get('account', ''), a.get('ip', ''), a.get('kind', ''), a.get('source', ''),
-                        int(a.get('days', 30)), int(a.get('limit', 500)), int(a.get('before', 0)), only)
+                        int(a.get('days', 30)), int(a.get('limit', 500)), int(a.get('before', 0)), only,
+                        'unusual' in sys.argv[1:])
     if 'json' in sys.argv[1:]:
         print(json.dumps(out))
     elif 'summary' in sys.argv[1:]:
@@ -52,6 +56,8 @@ try:
                 time.strftime('%Y-%m-%d %H:%M', time.localtime(e['TS'])), e['SOURCE'], e['KIND'],
                 (e['MAILBOX'] or e['ACCOUNT'])[:30], e['IP'][:15], e['COUNTRY'],
                 ('x%d ' % e['COUNT']) if e['COUNT'] > 1 else '', ('by %s: ' % e['ACTOR']) if e['ACTOR'] else '', e['DETAIL'][:100]))
+            if e['FLAGS']:
+                print('%16s %s' % ('', '; '.join('%s: %s' % kv for kv in e['FLAGS'].items())[:200]))
 except sec.Fail as e:
     print('Error: %s' % e, file=sys.stderr)
     sys.exit(e.code)

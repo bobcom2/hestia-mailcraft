@@ -184,7 +184,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"patch-scan" => "mdm_manage", "patch-server-now" => "mdm_manage", "patch-server-hold" => "mdm_manage", "patch-server-unhold" => "mdm_manage", "patch-kit-check" => "mdm_manage", "patch-kit-install" => "mdm_manage",
 			// once administrators only; now as their role allows
 			"switch" => "traps", "response-set" => "response", "response-rooted" => "response", "response-release" => "response",
-			"restore-set" => "restore", "restore-run" => "restore", "role-set" => "access", "users-access" => "access",
+			"restore-set" => "restore", "restore-run" => "restore", "role-set" => "access", "users-access" => "access", "place-set" => "response",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -823,6 +823,19 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				"remove" => "The phone is told to remove it.",
 			][$what];
 		}
+	} elseif ($action === "place-set") {
+		// a mailbox's usual place, allowed or forgotten (v-change-mailbox-place)
+		$box = strtolower((string) ($_POST["mailbox"] ?? ""));
+		$what = (string) ($_POST["what"] ?? "");
+		$kind = (string) ($_POST["kind"] ?? "");
+		$value = trim((string) ($_POST["value"] ?? ""));
+		$days = (string) ($_POST["days"] ?? "");
+		if (!preg_match('/^(\d{1,3})?$/', $days) || !preg_match('/^[a-z0-9._%+-]+@[a-z0-9.-]+$/', $box) || !in_array($what, ["allow", "forget"], true)
+			|| !in_array($kind, ["country", "region", "network", "client"], true) || !preg_match('/^[A-Za-z0-9:() ._-]{1,60}$/', $value)) {
+			sd_out(["error" => "Unknown place."], 400);
+		}
+		$text = sd_run("v-change-mailbox-place " . quoteshellarg($box) . " " . $what . " " . quoteshellarg($kind) . " " . quoteshellarg($value) . " " . quoteshellarg((string) $_SESSION["user"]) . ($what === "allow" && $days !== "" ? " days=" . (int) $days : ""), $code);
+		$done = $what === "allow" ? strtoupper($value) . " is a usual place of " . $box . ($days !== "" ? " for " . (int) $days . " days." : " now.") : "Forgotten: a sign-in from there is news again.";
 	} elseif ($action === "users-access") {
 		$to = (string) ($_POST["to"] ?? "");
 		$default = (string) ($_POST["default"] ?? "");
@@ -907,7 +920,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	}
 	// who did what, in the system log (the role permission it needed, or "admin")
 	$said = [];
-	foreach (["user", "ip", "key", "to", "role", "id", "where", "what", "value"] as $k_) {
+	foreach (["user", "mailbox", "ip", "key", "to", "role", "id", "where", "what", "kind", "value", "days"] as $k_) {
 		if (isset($_POST[$k_]) && is_string($_POST[$k_]) && $_POST[$k_] !== "") {
 			$said[] = $k_ . "=" . mb_substr($_POST[$k_], 0, 60);
 		}
@@ -976,8 +989,25 @@ if ($view === "events") {
 	if (!$all) {
 		$args[] = quoteshellarg("only=" . $sd_user);
 	}
+	if (($q["unusual"] ?? "") === "1") {
+		$args[] = "unusual";
+	}
 	$list = sd_json("v-list-security-events " . implode(" ", $args) . " limit=300 json");
-	sd_out(["EVENTS" => is_array($list) ? $list : [], "ALL" => $all ? "yes" : "no", "ME" => (string) $_SESSION["user"]]);
+	// one mailbox: its usual places too (for a user, only a mailbox of their own mail domains)
+	$places = null;
+	$box = strtolower(trim((string) ($q["mailbox"] ?? "")));
+	if (preg_match('/^[a-z0-9._%+-]+@([a-z0-9.-]+)$/', $box, $bm)) {
+		$mine = $all;
+		if (!$mine) {
+			sd_run("v-list-mail-domain " . quoteshellarg($sd_user) . " " . quoteshellarg($bm[1]) . " json", $code);
+			$mine = $code === 0;
+		}
+		if ($mine) {
+			$places = sd_json("v-list-mailbox-places " . quoteshellarg($box) . " json");
+		}
+	}
+	sd_out(["EVENTS" => is_array($list) ? $list : [], "ALL" => $all ? "yes" : "no", "ME" => (string) $_SESSION["user"],
+		"PLACES" => is_array($places) ? $places : null, "CAN_CHANGE" => $sd_can("response") ? "yes" : "no"]);
 }
 if ($view === "roles") {
 	if (!$sd_can("access")) {

@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# info: list a mailbox's usual places: the countries, regions, networks and clients it signs in from
+# options: MAILBOX [json]
+#
+# example: v-list-mailbox-places info@example.com
+#
+# Learned from the mailbox's sign-ins in the security event log (v-list-security-events), and
+# places allowed by hand (v-change-mailbox-place). A new sign-in is judged against them.
+import json
+import os
+import re
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_places as pl
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) < 2 or not re.fullmatch(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+', sys.argv[1]):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-mailbox-places MAILBOX [json]')
+    d = pl.listing(sys.argv[1])
+    day = lambda ts: time.strftime('%Y-%m-%d', time.localtime(ts)) if ts else '-'
+    if 'json' in sys.argv[2:]:
+        print(json.dumps(d))
+    else:
+        print('%s: %d sign-ins since %s%s' % (d['MAILBOX'], d['SIGNINS'], day(d['FIRST']),
+              ' (still learning: %d sign-ins over %d days first)' % (d['LEARN_SIGNINS'], d['LEARN_DAYS']) if d['LEARNING'] == 'yes' else ''))
+        for kind, rows in d['PLACES'].items():
+            for r in rows:
+                print('  %-8s %-14s %-40s %5d  last %s%s' % (kind, r['VALUE'][:14], r['LABEL'][:40], r['COUNT'], day(r['LAST']),
+                      ('  allowed by %s' % (r['ACTOR'] or 'hand') if r['HOW'] == 'allowed' else '')
+                      + ((' (ended %s)' if r['ENDED'] == 'yes' else ' (until %s)') % day(r['UNTIL']) if r['UNTIL'] else '')))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
