@@ -685,6 +685,13 @@ def checkin(body, sig, ip=''):
     udid = mdm._text(msg.get('UDID'), 80)
     if row['udid'] and udid and udid != row['udid']:
         raise Fail(sec.E_FORBIDEN, 'this identity belongs to another device')
+    if row.get('mdm'):
+        try:
+            # a device on the watch list called in (hcp_mdm_watch)
+            import hcp_mdm_watch
+            hcp_mdm_watch.sighting(row['mdm'], 'apple', ip)
+        except Exception:
+            pass
     now = int(time.time())
     if kind == 'Authenticate':
         if msg.get('Topic') != conf().get('TOPIC'):
@@ -740,6 +747,13 @@ def server(body, sig, ip=''):
         raise Fail(sec.E_FORBIDEN, 'this device is not enrolled here')
     if msg.get('UserID') or msg.get('UserShortName'):
         return b''
+    if row.get('mdm'):
+        try:
+            # a device on the watch list called in (hcp_mdm_watch)
+            import hcp_mdm_watch
+            hcp_mdm_watch.sighting(row['mdm'], 'apple', ip)
+        except Exception:
+            pass
     now = int(time.time())
     status_word, cid = str(msg.get('Status') or ''), str(msg.get('CommandUUID') or '')
     _log('from the device', {k: (v if k not in ('InstalledApplicationList',) else '%d apps' % len(v)) for k, v in msg.items()})

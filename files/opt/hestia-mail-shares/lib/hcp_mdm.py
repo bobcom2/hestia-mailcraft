@@ -15,7 +15,8 @@ Ownership: own (the administrator's own), cope (the administrator's, carried by 
 byod (somebody's personal device: no serial number, no address and no adapters are kept).
 
 There is no remote lock or erase here: marking a device lost or retiring it takes away its
-access (its passkeys, its computer registration, the account's open sessions). A management
+access (its passkeys, its computer registration, its trusted browsers and sign-in certificate, the
+account's open sessions; hcp_mdm_watch has the watch list and what a rooted device loses). A management
 service that can lock and erase plugs in through Provider.
 
 State: /var/lib/hestia-mdm/mdm.db (root only).
@@ -914,7 +915,7 @@ def _event(db, user, dev, kind, text, actor=''):
     if kind != 'viewed':
         try:
             subprocess.run([os.path.join(HESTIA, 'bin', 'v-log-action'), user if user else 'system',
-                            'Warning' if kind in ('lost', 'blocked', 'rooted') else 'Info', 'Security',
+                            'Warning' if kind in ('lost', 'blocked', 'rooted', 'sighted') else 'Info', 'Security',
                             'Device %s: %s' % ((dev or {}).get('name') or '-', text[:200])], capture_output=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -1311,7 +1312,16 @@ def _public(db, dev, pol, bosses, now):
         'FAILS': fails, 'UNKNOWN': unknown, 'RULES': _sent_rules(dev),
         'LINKS': {'COMPUTER': dev['computer'] or '', 'PASSKEYS': [{'ID': k, 'NAME': keys[k]} for k in dev['passkeys'] if k in keys],
                   'VISITORS': dev['visitors']},
-        'IMEI': dev['imei'] or '', 'NOTE': dev['note'] or '', 'COMPROMISED': 'yes' if dev['compromised'] == 'yes' else 'no'}
+        'IMEI': dev['imei'] or '', 'NOTE': dev['note'] or '', 'COMPROMISED': 'yes' if dev['compromised'] == 'yes' else 'no',
+        'WATCH': _watch_state(db, dev)}
+
+
+def _watch_state(db, dev):
+    """The watch on a device ("Sign it out if it's used again") and the times it was seen again."""
+    watch = _mod('hcp_mdm_watch')
+    if watch:
+        return watch.state(db, dev)
+    return {'ON': 'no', 'SINCE': 0, 'ACTOR': '', 'WHY': '', 'SEEN': 0, 'LAST': 0, 'LAST_HOW': '', 'SIGHTINGS': []}
 
 
 # ------------------------------------------------------------------ computers from the check script
@@ -1479,8 +1489,17 @@ def check_all(tell=True):
     pol, bosses, now = policy(db), admins(), int(time.time())
     root = _conf(os.path.join(HESTIA, 'conf', 'hestia.conf')).get('ROOT_USER') or 'admin'
     changed = []
+    watch = _mod('hcp_mdm_watch')
     for dev in _rows(db, "WHERE state = 'active'"):
-        word, fails, unknown, ends = _judge(dev, _posture(db, dev), pol, now)
+        post = _posture(db, dev)
+        if watch:
+            try:
+                if watch.rooted(db, dev, post, pol, root) == 'untrusted':
+                    dev = _rows(db, 'WHERE id = ?', (dev['id'],))[0]
+                    post = _posture(db, dev)
+            except Exception:
+                pass
+        word, fails, unknown, ends = _judge(dev, post, pol, now)
         cols = {}
         if fails and not dev['fail_since']:
             cols['fail_since'] = now
@@ -1771,6 +1790,16 @@ def gate(user, visitor, info=None, trusted=''):
         db = connect()
         pol = policy(db)
         dev = _of_visitor(db, user, re.sub(r'[^0-9a-f-]', '', str(visitor or '').lower())[:40])
+        watch = _mod('hcp_mdm_watch') if dev else None
+        watched = bool(watch and watch.on(db, dev['id']))
+        if watched:
+            # "Sign it out if it's used again": the account's sessions from this address end (this one
+            # too), and it is told. That holds for an administrator's device as well: the watch is
+            # something an administrator put on, and takes off from another browser or the command line
+            watch.sighting(dev['id'], 'browser', _text((info or {}).get('ip'), 64), db)
+            return dict(yes, ALLOW='no', SIGNED_OUT='yes', DEVICE=dev['id'],
+                        WHY='This device is on the watch list, so it is signed out whenever it is used. '
+                            'An administrator can take it off the list, or mark it found, in the security dashboard.')
         if user in admins():
             # an administrator is never refused; the device is still noted as seen
             if dev and dev['state'] == 'active':
@@ -1901,9 +1930,17 @@ def untrust(dev):
 
 
 def revoke(db, dev):
-    """Takes a device's access away: its passkeys, its computer registration, the open sessions."""
+    """Takes a device's access away: its passkeys, its computer registration, the open sessions,
+    and what else made it a trusted device (its trusted browsers, its sign-in certificate:
+    hcp_mdm_watch.untrust)."""
     done = []
     pk, dv = _mod('hcp_passkey'), _mod('hcp_device')
+    watch = _mod('hcp_mdm_watch')
+    if watch:
+        try:
+            done += watch.untrust(db, dev)
+        except Exception:
+            pass
     # a passkey that syncs between devices may be on another of the account's devices too: it stays
     shared = {k for d in _rows(db, "WHERE user = ? AND state = 'active' AND id != ?", (dev['user'], dev['id'])) for k in d['passkeys']}
     for key in dev['passkeys']:
@@ -2156,11 +2193,32 @@ def change(user, did, what, value='', actor=''):
             _put(db, did, 'rooted', value, 'declared', 'set by %s' % (_text(actor, 40) or 'the administrator'))
         said = 'rooted or jailbroken: %s' % value
     elif what == 'lost':
+        # VALUE nowatch: without "Sign it out if it's used again" (it is on unless that is said)
+        if value not in ('', 'watch', 'nowatch'):
+            raise Fail(sec.E_INVALID, 'lost takes nothing, watch or nowatch')
         if dev['state'] == 'lost':
             raise Fail(sec.E_INVALID, 'it is marked lost already')
         with db:
             _set(db, did, state='lost')
         said = 'marked lost: ' + ', '.join(revoke(db, dev))
+        watch = _mod('hcp_mdm_watch')
+        if watch and value != 'nowatch':
+            watch.watch_on(db, dev, actor, 'lost')
+            said += '; on the watch list (signed out if it is used again)'
+    elif what == 'signout':
+        # "Sign it out if it's used again": the watch list, by hand
+        watch = _mod('hcp_mdm_watch')
+        if value not in ('yes', 'no') or not watch:
+            raise Fail(sec.E_INVALID, 'yes or no')
+        if value == 'yes':
+            if watch.on(db, did):
+                raise Fail(sec.E_INVALID, 'it is on the watch list already')
+            watch.watch_on(db, dev, actor, {'lost': 'lost'}.get(dev['state'], 'compromised' if dev['compromised'] == 'yes' else 'hand'))
+            said = 'put on the watch list: it is signed out if it is used again'
+        else:
+            if not watch.watch_off(db, did):
+                raise Fail(sec.E_INVALID, 'it is not on the watch list')
+            said = 'taken off the watch list'
     elif what == 'compromised':
         # the emergency switch: somebody else has the device or got into it. Its access is taken
         # away as for a lost one, and the network it checks in from is no longer trusted: its
@@ -2183,13 +2241,16 @@ def change(user, did, what, value='', actor=''):
             raise Fail(sec.E_INVALID, 'it is not marked lost')
         with db:
             _set(db, did, state='active', last_seen=int(time.time()))
-        said = 'marked found (its passkeys and registration have to be added again)'
+        said = 'marked found (its passkeys, registration, trusted browser and sign-in certificate have to be added again)'
+        watch = _mod('hcp_mdm_watch')
+        if watch and watch.watch_off(db, did):
+            said += '; taken off the watch list'
     elif what == 'retire':
         with db:
             _set(db, did, state='retired', compliance='unknown')
         said = 'retired: ' + ', '.join(revoke(db, dev))
     else:
-        raise Fail(sec.E_INVALID, 'name, maker, model, note, imei, ownership, lost, found, retire, allow-root, rooted, '
+        raise Fail(sec.E_INVALID, 'name, maker, model, note, imei, ownership, lost, found, signout, retire, allow-root, rooted, '
                    'lock, wipe, restart or unmanage')
     with db:
         _event(db, user, dev, {'lost': 'lost', 'found': 'found', 'retire': 'retired', 'allow-root': 'rooted', 'rooted': 'rooted',
@@ -2200,6 +2261,9 @@ def change(user, did, what, value='', actor=''):
         how = {'lost': 'marked lost', 'retire': 'retired', 'compromised': 'marked compromised (emergency)'}[what]
         html = '<p>The device <b>%s</b> of <b>%s</b> was %s. It can no longer use the panel.</p>' % (
             _esc(dev['name'] or 'Device'), _esc(user), how)
+        if 'on the watch list' in said:
+            html += ('<p>It is on the watch list: if it is used again, the account\'s panel sessions from that address are closed '
+                     'and you are told.</p>')
         for who in {user, root}:
             _tell(who, 'A device was %s' % how, html)
     check_all(tell=False)
@@ -2215,6 +2279,9 @@ def delete(user, did, actor=''):
         db.execute('DELETE FROM posture WHERE device = ?', (did,))
         db.execute('DELETE FROM devices WHERE id = ?', (did,))
         _event(db, user, dev, 'deleted', 'record deleted', actor)
+    watch = _mod('hcp_mdm_watch')
+    if watch:
+        watch.forget(db, did)
 
 
 def events(days=30, user=None):

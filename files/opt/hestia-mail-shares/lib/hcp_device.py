@@ -250,13 +250,25 @@ def register(code, info, ip=''):
     return {'ID': dev['ID'], 'SECRET': secret, 'USER': user}
 
 
+def _watch(way, *args):
+    """A device on the watch list that shows up again (hcp_mdm_watch); never in this check's way."""
+    try:
+        import hcp_mdm_watch
+        getattr(hcp_mdm_watch, way)(*args)
+    except Exception:
+        pass
+
+
 def check(user, did, secret, info, ip=''):
     """A computer that is registered, checking in again: returns what changed."""
     data = clean(info)
     devices = load(user)
     dev = next((d for d in devices if d['ID'] == did), None)
     if not dev or not hmac.compare_digest(dev['SECRET'], hashlib.sha256(str(secret or '').encode()).hexdigest()):
+        if not dev:
+            _watch('by_computer', user, did, secret, ip)    # a registration taken away from a watched device
         raise Fail(sec.E_FORBIDEN, 'this computer is not registered (or was removed): register it again')
+    _watch('of_computer', user, did, ip)
     now = int(time.time())
     # a check that could not read the serial number (Linux without root) keeps the one on record
     if not data['SERIAL'] and dev.get('SERIAL') and data['ADAPTERS']:

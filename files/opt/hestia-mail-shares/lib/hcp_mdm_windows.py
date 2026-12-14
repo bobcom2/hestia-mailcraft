@@ -686,6 +686,12 @@ def manage(body, base, ip=''):
         chal = ('<Chal><Meta><Format xmlns="syncml:metinf">b64</Format><Type xmlns="syncml:metinf">syncml:auth-basic</Type></Meta></Chal>')
         return answer([_status(1, msg, '0', 'SyncHdr', 407 if cred is None else 401, refs + chal)])
     row['last_ip'] = mdm._text(ip, 64)
+    try:
+        # a PC on the watch list called in (hcp_mdm_watch)
+        import hcp_mdm_watch
+        hcp_mdm_watch.sighting(row['mdm'], 'windows', ip)
+    except Exception:
+        pass
     now = int(time.time())
     parts = [_status(1, msg, '0', 'SyncHdr', 200, refs)]
     got, left, opening = {}, False, False

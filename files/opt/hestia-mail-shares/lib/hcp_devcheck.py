@@ -179,6 +179,12 @@ def record(challenge, verify, serial, fingerprint, ip):
                                                     ' serial %s' % serial[:40] if serial else ''), file=sys.stderr, flush=True)
     if not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', challenge or '') or verify != 'SUCCESS':
         return ''
+    try:
+        # a watched device's certificate (revoked ones too): seen again
+        import hcp_mdm_watch
+        hcp_mdm_watch.by_cert(serial, fingerprint, ip)
+    except Exception:
+        pass
     found = win.signin_lookup(serial, fingerprint)
     if not found:
         print('device check: certificate not one in use', file=sys.stderr, flush=True)

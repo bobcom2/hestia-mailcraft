@@ -1041,6 +1041,15 @@ def authenticate(did, secret, db=None):
     return rows[0]
 
 
+def _sighted(did, ip):
+    """A phone on the watch list checked in (hcp_mdm_watch); never in the check-in's way."""
+    try:
+        import hcp_mdm_watch
+        hcp_mdm_watch.sighting(did, 'app', ip)
+    except Exception:
+        pass
+
+
 def check(did, secret, info, ip=''):
     """A check-in from the app: {CHECKED, COMPLIANCE, FAILS}. A phone whose record was retired or
     deleted is told so, and the app forgets the server."""
@@ -1051,6 +1060,7 @@ def check(did, secret, info, ip=''):
         if last:
             return last
     rows = [authenticate(did, secret, db)]
+    _sighted(did, ip)
     r = db.execute('SELECT user, cred, challenge, prev_challenge, boot_key FROM app_devices WHERE device_id = ?', (did,)).fetchone()
     now = int(time.time())
     chip = _chip(info, [r[2], r[3]])

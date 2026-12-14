@@ -891,6 +891,13 @@ def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=
     _trust_table(db)
     row = db.execute('SELECT id, user, uuid, secret, fp, expires, last_used, pubkey, label FROM trusted WHERE id = ?', (m.group(1),)).fetchone()
     if not row or row[1] != user or not hmac.compare_digest(row[3], hashlib.sha256(m.group(2).encode()).hexdigest()):
+        if not row:
+            # one that was taken away from a lost or rooted device: seen again, when the device is watched
+            try:
+                import hcp_mdm_watch
+                hcp_mdm_watch.by_trust(m.group(1), m.group(2), ip)
+            except Exception:
+                pass
         reasons.extend(found or ['this browser is not a trusted device of this account'])
         return out
     out['ID'] = row[0]

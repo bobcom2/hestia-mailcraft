@@ -187,7 +187,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
 			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-apps" => "mdm", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
-			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-live" => "mdm_manage",
+			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
 			"mdm-windows-on" => "mdm_manage", "mdm-windows-off" => "mdm_manage", "mdm-windows-rules" => "mdm_manage",
 			"mdm-apple-request" => "mdm_manage", "mdm-apple-send" => "mdm_manage", "mdm-apple-decrypt" => "mdm_manage",
@@ -462,7 +462,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
 		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
-			"mdm-watch", "mdm-install", "mdm-remove",
+			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout",
 			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
 			$fp = tmpfile();
 			fwrite($fp, (string) ($_POST["password"] ?? "") . "\n");
@@ -817,7 +817,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				"mdm-name" => "name", "mdm-maker" => "maker", "mdm-model" => "model", "mdm-note" => "note", "mdm-imei" => "imei", "mdm-ownership" => "ownership", "mdm-rooted" => "rooted",
 				"mdm-allow-root" => "allow-root", "mdm-lost" => "lost", "mdm-found" => "found", "mdm-retire" => "retire",
 				"mdm-lock" => "lock", "mdm-wipe" => "wipe", "mdm-compromised" => "compromised", "mdm-restart" => "restart", "mdm-unmanage" => "unmanage", "mdm-locate" => "locate", "mdm-track" => "track",
-				"mdm-watch" => "watch", "mdm-watch-stop" => "watch", "mdm-install" => "install", "mdm-remove" => "remove",
+				"mdm-watch" => "watch", "mdm-watch-stop" => "watch", "mdm-install" => "install", "mdm-remove" => "remove", "mdm-signout" => "signout",
 			][$action] ?? "";
 			if ($action === "mdm-watch-stop") {
 				$value = "0";
@@ -829,7 +829,9 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$done = [
 				"name" => "Renamed.", "note" => "The note is saved.", "imei" => $value === "" ? "The IMEI is removed." : "The IMEI is saved.", "ownership" => "Changed.", "rooted" => "Set.",
 				"allow-root" => $value === "yes" ? "This device is allowed although rooted." : "This device is no longer allowed if rooted.",
-				"lost" => "Marked lost: its access is taken away.", "found" => "Marked found. Its passkeys have to be added again.",
+				"lost" => "Marked lost: its access is taken away." . ($value === "nowatch" ? "" : " It is on the watch list: if it is used again it is signed out and you are told."),
+				"found" => "Marked found, and off the watch list. Its passkeys, trusted browser and sign-in certificate have to be added again.",
+				"signout" => $value === "yes" ? "It is on the watch list: if it is used again it is signed out and you are told." : "Stopped watching it.",
 				"retire" => "Retired: its access is taken away and its record kept.",
 				"maker" => "Saved.", "model" => "Saved.", "lock" => "Its screen is locked.",
 				"compromised" => $value === "yes" ? "Marked compromised: its access is taken away and its network is no longer trusted." : "The emergency is cleared.",
