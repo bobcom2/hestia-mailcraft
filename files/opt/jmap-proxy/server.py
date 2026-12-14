@@ -379,8 +379,9 @@ async def login(request):
     ip = request.client.host if request.client else '-'
     agent = request.headers.get('User-Agent', '')[:200]
     # (the mailbox authenticator: no token while the sign-in still owes a code)
-    if not request.scope.get('by_token') and await mfa.needs(request.user.username.lower(), ip, agent):
-        return mfa.owed()
+    why = '' if request.scope.get('by_token') else await mfa.needs(request.user.username.lower(), ip, agent)
+    if why:
+        return mfa.owed(why)
     auth_log.info(f'JMAP login ok: rip={ip} user={request.user.username[:200]!r} ua={agent!r}')
     return JSONResponse({'token': tokens.issue(request.user.username, request.user.secret)},
                         headers={'Cache-Control': 'no-store'})

@@ -222,22 +222,29 @@ class BasicAuthBackend(AuthenticationBackend):
     def __init__(self):
         self.users = {}
     
-    # where a sign-in that still owes a code is let through: the pages that take the code, signing
-    # out, and calendars and contacts in an app (which can't show a page)
-    MFA_OPEN = ('/login', '/security', '/logout', '/dav')
+    # where a sign-in that still owes a code is let through: the pages that take the code, and
+    # signing out
+    MFA_OPEN = ('/login', '/security', '/logout')
 
     async def authenticate(self, request):
         """The sign-in (signin), then the mailbox authenticator (mfa.py): a password that is
-        right may still owe a code. A token doesn't: it was given after the code."""
+        right may still owe a code ("required"), or be held ("held": the holds). A token
+        doesn't: it was given after the code. Calendars and contacts in an app can't show a
+        page: there the holds decide as they do for a mail app."""
+        await mfa.sweep()
         out = await self.signin(request)
         if out and not request.scope.get('by_token'):
             user, path = out[1], request.scope.get('path', '')
-            if not (path in self.MFA_OPEN or path.startswith('/dav/')):
-                ip = request.client.host if request.client else '-'
-                # (the own address: what comes after "*" in a shared mailbox's or personal account's sign-in)
-                own = user.username.rpartition('*')[2].lower()
-                if await mfa.needs(own, ip, request.headers.get('User-Agent', '')[:200]):
-                    raise NotNow('{"mfa": "required"}', 403)
+            ip = request.client.host if request.client else '-'
+            # (the own address: what comes after "*" in a shared mailbox's or personal account's sign-in)
+            own = user.username.rpartition('*')[2].lower()
+            if path == '/dav' or path.startswith('/dav/'):
+                if await mfa.app_needs(own, ip):
+                    raise NotNow('{"mfa": "held"}', 403)
+            elif path not in self.MFA_OPEN:
+                why = await mfa.needs(own, ip, request.headers.get('User-Agent', '')[:200])
+                if why:
+                    raise NotNow('{"mfa": "%s"}' % why, 403)
         return out
 
     async def signin(self, request):

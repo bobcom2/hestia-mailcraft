@@ -625,7 +625,8 @@ there, a webmail sign-in (MailCraft, Roundcube) from an address the mailbox has 
 country, a VPN or hosting network, or after travel that is not possible asks for a code besides the
 password. A browser can be trusted for 30 days: it then skips the code when only the address is new.
 Wrong codes count for fail2ban like wrong passwords. A mailbox with neither is let in as before, and
-mail apps (IMAP, POP3, SMTP, CalDAV) are not asked.
+mail apps (IMAP, POP3, SMTP, CalDAV) are not asked for a code (see Held sign-ins below for what
+they are checked for).
 
 Lost phone: staff whose role has "Reset authenticators" ask for a reset in the dashboard
 (**Authenticators**). It waits 24 hours; the owner is told and can stop it. Staff with "Lift reset
@@ -638,6 +639,58 @@ Secrets are kept sealed in `/var/lib/hestia-mfa/mfa.db` under the key
 read. Commands: `v-list-mailbox-mfa`, `v-reset-mailbox-mfa`, `v-delete-mailbox-mfa-reset`,
 `v-lift-mailbox-mfa-wait`, `v-send-mailbox-identity-code`, `v-change-org-mfa-setting`,
 `v-change-mailbox-recovery` and `v-delete-mailbox-trusted-device`.
+
+### Held sign-ins
+
+A sign-in with the right password from the wrong place is stopped, and the mailbox's owner is asked
+"This was me" or "Not me" somewhere other than that mailbox (`lib/hcp_hold.py`).
+
+- **A held sign-in**: a mail or calendar app (IMAP, POP3, sending, CalDAV) from a network the
+  mailbox never used, in a country it knows. Only that network is refused; everything else on the
+  mailbox keeps working. Apps are approved per network (provider and country), not per address.
+- **A mailbox hold**: a sign-in from a new country, after travel that is not possible, from a VPN or
+  hosting network, or from an address in the security history. Until the owner or an administrator
+  answers, only the mailbox's usual places sign in. Mail keeps arriving; nothing is deleted.
+- **The notice** goes to the personal email (never only to the mailbox), with both answers as links
+  to the Security page; a link does nothing by itself, the owner still presses the button there. A
+  mailbox with nothing on file is held only on the strong signals, and its organization's
+  administrator is told and answers in the security dashboard (**Held sign-ins**, permission
+  "Release held sign-ins"); a new network in the same country is let in and shown to the owner.
+- **This was me** approves the network (a new country: for a trip of some days, or for good).
+- **Not me** bans the address (for the whole server only when no mailbox here uses its network; never
+  the address the answer comes from), blocks the network for that mailbox, ends every session, and
+  lets only the usual places sign in until the password is changed. The Security page has **Change
+  your password**; it asks for the current password too.
+- **Guessing**: 10 failed sign-ins from 5 or more addresses in 24 hours on one mailbox ban those
+  addresses for 7 days. Failures from networks the mailbox itself uses are not counted: that is an
+  app with an old password, and the owner is told so.
+
+Three modes, for the server (`v-change-sys-hold-setting MODE off|watch|on`) and per organization
+(`v-change-org-hold-setting ACCOUNT MODE off|watch|on|default`): `off`, `watch` (the default:
+everything is decided and recorded, nothing is refused and nobody is told; what would have been
+held is listed in the dashboard) and `on`. Watch for a week before turning it on. The server's `off`
+turns it off for everybody at the next sign-in.
+
+How each door asks:
+
+- **Mail apps**: Dovecot's auth policy (2.2.27 to 2.3) asks `hestia-policy.service`
+  (`lib/hcp_policy.py`, 127.0.0.1:8793) after the password was right; Exim's sign-ins go through
+  Dovecot, so sending is covered. `reapply.py` writes `/etc/dovecot/conf.d/99-zz-hestia-policy.conf`
+  and, for Dovecot and root only, `/etc/dovecot/hestia-policy.conf.ext` with the secret, checks that
+  Dovecot still reads its settings and takes both files back if it does not. With no answer in
+  2 seconds a sign-in goes through as before.
+- **MailCraft and calendars**: the JMAP proxy (`mfa.py`, `jmap-proxy-mfa.patch`).
+- **Roundcube**: the plugin `hestia_security`, which also ends a session within a minute after
+  "Not me" or a new password.
+- **Tachyon**: the plugin `tachyon/hestia-security`, which `reapply.py` puts among Tachyon's plugins
+  and turns on. Tachyon has no page that takes a code: a sign-in that owes one is told to sign in
+  once at MailCraft from the same place. Its remembered sessions end when the password changes.
+
+Addresses on the server's allow list, private addresses and the server itself are never held. The
+data is kept with the authenticator's (`/var/lib/hestia-mfa/mfa.db`). Commands:
+`v-list-mailbox-holds`, `v-change-mailbox-hold`, `v-list-mailbox-networks`,
+`v-delete-mailbox-network`, `v-change-sys-hold-setting`, `v-change-org-hold-setting`,
+`v-list-guessing-bans` and `v-delete-guessing-ban`.
 
 ### Visitor footprints (optional)
 
