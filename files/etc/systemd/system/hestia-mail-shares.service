@@ -2,6 +2,8 @@
 Description=Hestia mail sharing: put back what a Hestia update replaced, apply shares after account changes
 
 [Service]
+# A note handed to the mail server as the last act is delivered, not cut off when this ends
+KillMode=process
 Type=oneshot
 ExecStart=/opt/hestia-mail-shares/reapply.py
 Nice=10

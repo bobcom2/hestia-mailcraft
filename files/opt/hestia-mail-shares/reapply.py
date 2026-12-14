@@ -1263,6 +1263,9 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 TimeoutSec=40
+# A note handed to the mail server as the last act is delivered, not cut off when this ends
+# (systemd would kill the delivery with the unit, and the note would wait for the queue run)
+KillMode=process
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HESTIA=/usr/local/hestia
 '''
@@ -1299,6 +1302,36 @@ def mfa_helper():
             say('started the mailbox authenticator socket')
         else:
             once('mfa-socket' + done.stderr, 'the mailbox authenticator socket could not be started: ' + done.stderr.strip()[:200])
+
+
+OWN_UNIT = '/etc/systemd/system/hestia-mail-shares.service'
+OWN_UNIT_LINES = ('# A note handed to the mail server as the last act is delivered, not cut off when this ends\n'
+                  'KillMode=process\n')
+
+
+def own_unit():
+    """This run's own unit lets what the run started finish. Without that, systemd kills the mail
+    server's delivery of a note sent as the run's last act, and the note waits for the next queue
+    run. A unit that says how it is ended already (any KillMode) is left as it is."""
+    try:
+        text = read(OWN_UNIT)
+    except OSError:
+        return
+    if re.search(r'^[ \t]*KillMode[ \t]*=', text, re.M):
+        return
+    section = re.search(r'^\[Service\][ \t]*\r?\n', text, re.M)
+    if not section:
+        return
+    if STATUS:
+        say('MISSING  KillMode=process in ' + OWN_UNIT)
+        return
+    tmp = OWN_UNIT + '.new'
+    with open(tmp, 'w', encoding='utf-8', newline='') as f:
+        f.write(text[:section.end()] + OWN_UNIT_LINES + text[section.end():])
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OWN_UNIT)
+    subprocess.run(['systemctl', 'daemon-reload'])
+    say("this run's unit now leaves a note's delivery to finish (KillMode=process)")
 
 
 ROUNDCUBE_PLUGIN_DIRS = ('/var/lib/roundcube/plugins', '/usr/share/roundcube/plugins')
@@ -1919,7 +1952,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, mfa_helper, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
