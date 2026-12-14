@@ -692,6 +692,40 @@ data is kept with the authenticator's (`/var/lib/hestia-mfa/mfa.db`). Commands:
 `v-delete-mailbox-network`, `v-change-sys-hold-setting`, `v-change-org-hold-setting`,
 `v-list-guessing-bans` and `v-delete-guessing-ban`.
 
+### One mailbox at a time
+
+An administrator can act on one mailbox and leave the other mailboxes of its account alone
+(`hcp_hold.staff_act`; `v-change-mailbox-state MAILBOX end|hold|password|release|unask REASON`):
+
+- **End its sessions** (`end`): every webmail session, mail app and calendar app of the mailbox is
+  signed out. The password stays, so whoever has it signs in again.
+- **Hold the mailbox** (`hold`): nobody signs in to it, from anywhere, until `release`. Mail sent to
+  it keeps arriving. Every door says why: "This mailbox is held by its administrator".
+- **Ask for a new password** (`password`): the mailbox is signed out, and until the password changes
+  only the places it usually signs in from can sign in. MailCraft shows a bar that stays, Roundcube
+  opens on **Change your password**, a mail app elsewhere is told to change it in webmail. It ends
+  by itself once the owner or an administrator sets a password, or with `unask`.
+
+It works whatever the holds' mode is (off, watching only, on). A reason of a few words is asked for
+and recorded with who did it. The owner is told at the personal email on file and by a note in the
+mailbox (a hold leaves no note there: nobody could open it), without the reason; the account and
+the main administrator are told with it. In the security dashboard a mailbox's panel has the
+buttons, how the mailbox stands and what was done to it before. They need the permission "Act on a
+mailbox" (`mailbox_act`), and somebody who is not an administrator acts only on the mailboxes of
+their own account.
+`v-list-mailbox-state [MAILBOX]` shows how one mailbox stands, or every mailbox held or asked.
+
+The automatic response uses the same: an attacker's address found signed in to a mailbox gets that
+mailbox alone signed out and asked for a new password, and
+`v-change-sys-response release-one ID MAILBOX` lets one mail account an incident held back in and
+leaves the others held.
+
+How fast: a mail app is dropped, refused or let back in at once. An open MailCraft or Roundcube
+session ends within a minute, Tachyon's at its next request. For up to a minute after a hold, an
+address that had just signed in to MailCraft can still open a session there (it ends with the
+others); after a release MailCraft can refuse for 20 seconds more at an address that tried while
+held.
+
 ### Visitor footprints (optional)
 
 `v-change-sys-footprint on [alert|off] [honor|ignore] [KEEP_DAYS]` keeps a layered record of who
