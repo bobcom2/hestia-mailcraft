@@ -9,6 +9,9 @@ scratch folder, never over the live account, and checked:
     offsite   the newest restic snapshot of the account (v-backup-user-restic): restored in full
               when it is at most OFFSITE_MAX_GB, otherwise a sample of up to SAMPLE files; every
               restored file must have the size the snapshot says
+    server    the newest server backup (hcp_serverbackup: what the account backups leave out),
+              with every test that names no account: its database dumps, SQLite files and lists
+              are restored and opened, and a sample of its other files is compared
 
 A missing archive or a part that does not unpack or load fails the test. A backup much smaller
 than the live account (under half its files, messages or tables) is a warning: something may be
@@ -41,7 +44,8 @@ STATE = '/var/lib/hestia-restoretest'
 DB = os.path.join(STATE, 'results.db')
 STATUS = os.path.join(STATE, 'status.json')
 LOCK = os.path.join(STATE, 'lock')
-DEFAULTS = {'ON': 'yes', 'EVERY': '7', 'OFFSITE': 'yes', 'DATABASES': 'yes', 'MAX_GB': '20', 'OFFSITE_MAX_GB': '2'}
+DEFAULTS = {'ON': 'yes', 'EVERY': '7', 'OFFSITE': 'yes', 'DATABASES': 'yes', 'MAX_GB': '20', 'OFFSITE_MAX_GB': '2', 'SERVER': 'yes'}
+SERVER = '_server'           # the server backup in the results: no account can have this name
 NUMBERS = {'EVERY': (1, 90), 'MAX_GB': (1, 500), 'OFFSITE_MAX_GB': (0, 100)}
 SAMPLE = 200                 # files restored from a snapshot too big to restore whole
 LOW = 0.5                    # a backup with fewer than this share of the live files is a warning
@@ -64,7 +68,7 @@ def _read(path):
 def conf():
     c = dict(DEFAULTS)
     for k, v in _read(CONF).items():
-        if k in ('ON', 'OFFSITE', 'DATABASES') and v in ('yes', 'no'):
+        if k in ('ON', 'OFFSITE', 'DATABASES', 'SERVER') and v in ('yes', 'no'):
             c[k] = v
         elif k in NUMBERS and v.isdigit() and NUMBERS[k][0] <= int(v) <= NUMBERS[k][1]:
             c[k] = v
@@ -74,7 +78,7 @@ def conf():
 def change(key, value, actor=''):
     key, value = str(key or '').strip().upper(), str(value or '').strip().lower()
     c = conf()
-    if key in ('ON', 'OFFSITE', 'DATABASES'):
+    if key in ('ON', 'OFFSITE', 'DATABASES', 'SERVER'):
         if value not in ('yes', 'no'):
             raise Fail(E_INVALID, 'yes or no')
     elif key in NUMBERS:
@@ -83,7 +87,7 @@ def change(key, value, actor=''):
             raise Fail(E_INVALID, 'a number from %d to %d' % (lo, hi))
         value = str(int(value))
     else:
-        raise Fail(E_INVALID, 'ON, EVERY, OFFSITE, DATABASES, MAX_GB or OFFSITE_MAX_GB')
+        raise Fail(E_INVALID, 'ON, EVERY, OFFSITE, DATABASES, SERVER, MAX_GB or OFFSITE_MAX_GB')
     c[key] = value
     tmp = CONF + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
@@ -403,6 +407,21 @@ def test_offsite(user, work, c):
     return {'source': repo.rsplit(':', 1)[-1], 'backup_ts': born, 'checks': checks, 'problems': problems, 'warnings': warnings}
 
 
+# ------------------------------------------------------------------ the server backup
+
+def _server_backup():
+    try:
+        import hcp_serverbackup
+        return hcp_serverbackup
+    except ImportError:
+        return None
+
+
+def test_server(user, work, c):
+    sb = _server_backup()
+    return sb.verify(work) if sb else None
+
+
 # ------------------------------------------------------------------ running
 
 def _tell(user, title, html):
@@ -431,13 +450,21 @@ def _next_user(db):
     return min(candidates, key=lambda u: (last.get(u, 0), u))
 
 
+def _server_ready(c):
+    sb = _server_backup()
+    return bool(c['SERVER'] == 'yes' and sb and sb.repo()[0] and os.path.exists(sb.KEY) and sb.conf()['ON'] == 'yes')
+
+
 def _write_status(db):
     """status.json for the hourly alerts: each account's last result, and when a test last passed."""
     rows = db.execute('SELECT user, kind, result, ts, problems FROM runs WHERE id IN (SELECT MAX(id) FROM runs GROUP BY user, kind)').fetchall()
-    out = {'USERS': {}, 'LAST_PASS': 0, 'LAST_RUN': 0, 'EVERY': int(conf()['EVERY']), 'ON': conf()['ON']}
+    out = {'USERS': {}, 'SERVER': None, 'LAST_PASS': 0, 'LAST_RUN': 0, 'EVERY': int(conf()['EVERY']), 'ON': conf()['ON']}
     for user, kind, result, ts, problems in rows:
+        if user == SERVER:
+            out['SERVER'] = {'RESULT': result, 'TS': ts, 'PROBLEMS': json.loads(problems or '[]')[:3]}
+            continue
         out['USERS'].setdefault(user, {})[kind] = {'RESULT': result, 'TS': ts, 'PROBLEMS': json.loads(problems or '[]')[:3]}
-    r = db.execute("SELECT MAX(ts) FROM runs WHERE result IN ('passed', 'warning')").fetchone()
+    r = db.execute("SELECT MAX(ts) FROM runs WHERE result IN ('passed', 'warning') AND user != ?", (SERVER,)).fetchone()
     out['LAST_PASS'] = r[0] or 0
     r = db.execute('SELECT MAX(ts) FROM runs').fetchone()
     out['LAST_RUN'] = r[0] or 0
@@ -471,7 +498,8 @@ def due(db=None):
 
 
 def run(user='', force=False, actor=''):
-    """One restore test of USER (or the next account), when one is due or FORCE. Returns the results."""
+    """One restore test of USER (or the next account, and the server backup), when one is due or FORCE.
+    USER "_server" tests the server backup alone. Returns the results."""
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     lock = open(LOCK, 'w')
     try:
@@ -482,19 +510,23 @@ def run(user='', force=False, actor=''):
     c = conf()
     if not force and not due(db):
         return []
-    if user:
-        if user not in users():
-            raise Fail(E_NOTEXIST, "user %s doesn't exist" % user[:40])
+    if user == SERVER:
+        todo = [(SERVER, 'server', test_server)]
     else:
-        user = _next_user(db)
-        if not user:
+        named = bool(user)
+        if named and user not in users():
+            raise Fail(E_NOTEXIST, "user %s doesn't exist" % user[:40])
+        user = user or _next_user(db)
+        todo = [(user, 'local', test_local)] + ([(user, 'offsite', test_offsite)] if c['OFFSITE'] == 'yes' else []) if user else []
+        if not named and _server_ready(c):
+            todo.append((SERVER, 'server', test_server))
+        if not todo:
             return []
     out = []
     work = os.path.join(STATE, 'work-' + secrets.token_hex(4))
     os.makedirs(work, mode=0o700)
     try:
-        tests = [('local', test_local)] + ([('offsite', test_offsite)] if c['OFFSITE'] == 'yes' else [])
-        for kind, test in tests:
+        for user, kind, test in todo:
             started = time.time()
             try:
                 r = test(user, work, c)
@@ -513,7 +545,7 @@ def run(user='', force=False, actor=''):
             row = {'ID': cur.lastrowid, 'USER': user, 'KIND': kind, 'SOURCE': r['source'], 'RESULT': result, 'SECONDS': secs,
                    'CHECKS': r['checks'], 'PROBLEMS': r['problems'], 'WARNINGS': r['warnings']}
             out.append(row)
-            _log(user, 'Warning' if result in ('failed', 'warning') else 'Info',
+            _log('system' if user == SERVER else user, 'Warning' if result in ('failed', 'warning') else 'Info',
                  'Restore test of the %s backup %s: %s' % (kind, result, '; '.join(r['problems'] or r['warnings'])[:180]))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -521,7 +553,8 @@ def run(user='', force=False, actor=''):
     if bad:
         root = _hconf().get('ROOT_USER') or 'admin'
         html = ''.join('<p>The restore test of the <b>%s</b> backup of <b>%s</b> failed:</p><ul>%s</ul>' % (
-            _esc(r['KIND']), _esc(user), ''.join('<li>%s</li>' % _esc(p) for p in r['PROBLEMS'])) for r in bad)
+            _esc(r['KIND']), 'the server itself' if r['USER'] == SERVER else _esc(r['USER']),
+            ''.join('<li>%s</li>' % _esc(p) for p in r['PROBLEMS'])) for r in bad)
         html += '<p>This backup may not restore when it is needed. See BezearOps → Restore tests.</p>'
         _tell(root, 'A backup failed its restore test', html)
     with db:
@@ -542,7 +575,14 @@ def listing(limit=60):
     accounts = [{'USER': u, 'LAST': last.get(u, 0), 'LAST_GOOD': good.get(u, 0), 'LOCAL': os.path.basename(newest_backup(u)),
                  'OFFSITE': 'yes' if _offsite_ready(u) else 'no'} for u in users()]
     c = conf()
-    lp = db.execute("SELECT MAX(ts) FROM runs WHERE result IN ('passed', 'warning')").fetchone()[0] or 0
+    lp = db.execute("SELECT MAX(ts) FROM runs WHERE result IN ('passed', 'warning') AND user != ?", (SERVER,)).fetchone()[0] or 0
     lr = db.execute("SELECT MAX(ts) FROM runs WHERE actor = ''").fetchone()[0] or 0
+    sb = _server_backup()
+    server = None
+    if sb:
+        server = sb.status()
+        t = db.execute("SELECT result, ts FROM runs WHERE user = ? ORDER BY id DESC LIMIT 1", (SERVER,)).fetchone()
+        g = db.execute("SELECT MAX(ts) FROM runs WHERE user = ? AND result IN ('passed', 'warning')", (SERVER,)).fetchone()[0] or 0
+        server.update(TESTED=t[1] if t else 0, TEST_RESULT=t[0] if t else '', TEST_GOOD=g)
     return {'CONF': c, 'RUNS': runs, 'ACCOUNTS': accounts, 'LAST_PASS': lp, 'RUNNING': 'yes' if running() else 'no',
-            'NEXT': (lr + int(c['EVERY']) * 86400) if lr else 0, 'NEXT_USER': _next_user(db)}
+            'NEXT': (lr + int(c['EVERY']) * 86400) if lr else 0, 'NEXT_USER': _next_user(db), 'SERVER': server}

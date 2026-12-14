@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: change the server backup
+# options: KEY VALUE [ACTOR]
+#
+# example: v-change-sys-server-backup add /data/projects
+#
+# This function sets the server backup (v-backup-sys-server):
+#   on yes|no           the nightly backup
+#   key-saved yes|no    whether the recovery sheet (v-list-sys-server-backups recovery) is kept
+#                       somewhere that is not this server; until then the backup keeps saying so
+#   add PATH            a folder or file taken as well
+#   drop PATH           ... and no longer
+#   skip PATH           a folder or file left out
+#   unskip PATH         ... and no longer
+#   mongo FILE|off      how the backup signs in to MongoDB when it asks for a sign-in: FILE holds
+#                       one mongodb:// address and is readable by root only; its content is kept
+#                       in the panel's conf folder (0600) and FILE can be deleted afterwards
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_serverbackup as sb
+
+try:
+    if os.geteuid() != 0:
+        raise sb.Fail(sb.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['', '', '']
+    if not a[0] or not a[1]:
+        raise sb.Fail(sb.E_ARGS, 'usage: v-change-sys-server-backup KEY VALUE')
+    said = sb.mongo(a[1]) if a[0].lower() == 'mongo' else sb.change(a[0], a[1], a[2])
+    print(said[0].upper() + said[1:] + '.')
+except sb.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: bring a server backup back into a folder of its own
+# options: SNAPSHOT FOLDER [PATH...]
+#
+# example: v-restore-sys-server-backup latest /var/tmp/server-restore /etc/exim4
+#
+# This function restores a server backup (v-backup-sys-server), or only the PATHs named, into
+# FOLDER: a new or empty folder, never a place the live server uses. Nothing on the server is
+# overwritten; what is wanted is then copied from FOLDER by hand. SNAPSHOT is "latest" or an id
+# from v-list-sys-server-backups snapshots. The database dumps, the SQLite files copied whole and
+# the manifest that says what the backup holds are under FOLDER/var/lib/hestia-serverbackup/stage.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_serverbackup as sb
+
+try:
+    if os.geteuid() != 0:
+        raise sb.Fail(sb.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    if len(a) < 2:
+        raise sb.Fail(sb.E_ARGS, 'usage: v-restore-sys-server-backup SNAPSHOT FOLDER [PATH...]')
+    r = sb.restore(a[0], a[1], a[2:])
+    print('Restored into %s.' % r['TARGET'])
+    print('Dumps, SQLite files and the manifest: %s' % r['COLLECTED'])
+except sb.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -509,6 +509,7 @@ SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto
 MAINTENANCE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-check-sys-maintenance'
 SECURITY_HISTORY_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-security-history'
 RESTORE_TEST_CRON = '30 07 * * * sudo /usr/local/hestia/bin/v-check-restore-test'
+SERVER_BACKUP_CRON = '20 06 * * * sudo /usr/local/hestia/bin/v-backup-sys-server'
 PUBLIC_IP_CRON = '1-59/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-public-ip quiet'
 
 
@@ -1210,6 +1211,30 @@ def restore_test():
         say('put the restore tests (v-check-restore-test) into the crontab of hestiaweb')
     else:
         once('restoretest' + done.stderr, 'the restore tests could not be scheduled: ' + done.stderr.strip()[:200])
+
+
+def server_backup():
+    """The nightly server backup (v-backup-sys-server: what the account backups leave out), once a
+    restic backup host is set: after the accounts' offsite backups (05:40), before the restore
+    tests (07:30), in Hestia's system crontab."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-backup-sys-server')):
+        return
+    if not os.path.exists(os.path.join(HESTIA, 'conf', 'restic.conf')):
+        return
+    if "BACKUP_INCREMENTAL='yes'" not in read(os.path.join(HESTIA, 'conf', 'hestia.conf')):
+        return
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0 or 'v-backup-sys-server' in now.stdout:
+        return
+    if STATUS:
+        say('MISSING  the nightly server backup (v-backup-sys-server) in the crontab of hestiaweb')
+        return
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + SERVER_BACKUP_CRON + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put the nightly server backup (v-backup-sys-server) into the crontab of hestiaweb')
+    else:
+        once('serverbackup' + done.stderr, 'the server backup could not be scheduled: ' + done.stderr.strip()[:200])
 
 
 ROUNDCUBE_CONFS = ('/etc/roundcube/config.inc.php', '/var/lib/roundcube/config/config.inc.php')
@@ -1952,7 +1977,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

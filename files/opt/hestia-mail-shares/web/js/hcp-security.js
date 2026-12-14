@@ -3974,19 +3974,42 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				? `${days > 2 * Number(c.EVERY) ? pill("bad", "ban", "Overdue") : pill("good", "ok", "Good")} The last backup that restored passed ${esc(stamp(r.LAST_PASS))} (${days === 0 ? "today" : plural(days, "day", "days") + " ago"}).`
 				: `${pill("warn", "off", "Never")} No backup has been restored yet.`;
 			const runBtn = r.RUNNING === "yes" ? `<button class="btn" disabled>A test is running…</button>` : `<button class="btn" data-run="">Test the next account now</button>`;
+			const lines = (x, cls, word) => x.map((t) => `<li class="${cls}"><b>${word}</b> ${esc(t)}</li>`).join("");
 			const sel = (key, opts) => `<select data-key="${key}" id="rt-${key}">${opts.map(([v, t]) => `<option value="${v}"${String(c[key]) === String(v) ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 			const settings = `<ul class="traps" id="rt-set">
 				<li><span class="name">Test every</span><span class="what">One account at a time, the one tested longest ago next, after the night's backups. ${r.NEXT ? "Next: " + esc(stamp(r.NEXT)) + (r.NEXT_USER ? " (" + esc(r.NEXT_USER) + ")" : "") + "." : ""}</span><span class="state"></span><span class="do">${sel("EVERY", [[1, "Every day"], [3, "Every 3 days"], [7, "Every week"], [14, "Every 2 weeks"], [30, "Every 30 days"]])}</span></li>
 				<li><span class="name">Offsite copy</span><span class="what">Also restore the account's newest restic snapshot: in full up to the size below, otherwise a sample of 200 files. Downloads from the backup host.</span><span class="state"></span><span class="do">${sel("OFFSITE", [["yes", "Test it"], ["no", "Leave it"]])}</span></li>
 				<li><span class="name">Restore the whole snapshot up to</span><span class="what">A larger snapshot is tested with a sample of files.</span><span class="state"></span><span class="do">${sel("OFFSITE_MAX_GB", [[0, "Always a sample"], [1, "1 GB"], [2, "2 GB"], [5, "5 GB"], [10, "10 GB"]])}</span></li>
 				<li><span class="name">Databases</span><span class="what">Load every database dump into a throwaway database and count its tables, then drop it.</span><span class="state"></span><span class="do">${sel("DATABASES", [["yes", "Load them"], ["no", "Skip"]])}</span></li>
+				<li><span class="name">Server backup</span><span class="what">With each scheduled test, also restore the newest server backup's database dumps, SQLite files and lists, open them, and compare a sample of its other files.</span><span class="state"></span><span class="do">${sel("SERVER", [["yes", "Test it"], ["no", "Leave it"]])}</span></li>
 				</ul>`;
+			// the server backup (v-backup-sys-server): what the account backups leave out
+			const sv = r.SERVER;
+			const mb = (n) => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + " GB" : (n / 2 ** 20).toFixed(1) + " MB";
+			let server = "";
+			if (sv) {
+				const svOn = sv.ON === "yes", last = sv.LAST, busy = sv.RUNNING === "yes";
+				const age = sv.LAST_GOOD ? (Date.now() / 1000 - sv.LAST_GOOD) / 3600 : null;
+				const state = sv.READY !== "yes" ? `${pill("off", "off", "Not set up")} ${esc(sv.WHY_NOT ? sv.WHY_NOT[0].toUpperCase() + sv.WHY_NOT.slice(1) + "." : "No offsite backup host is set.")}`
+					: !svOn ? `${pill("off", "off", "Off")} The server backup is off.`
+					: last && last.RESULT === "failed" ? `${pill("bad", "ban", "Failed")} The last server backup failed${sv.LAST_GOOD ? "; the last good one is from " + esc(stamp(sv.LAST_GOOD)) : ""}.`
+					: !sv.LAST_GOOD ? `${pill("warn", "off", "Never")} No server backup has been made yet. The first runs tonight, or press "Back up now".`
+					: `${age > 50 ? pill("bad", "ban", "Overdue") : last && last.RESULT === "warning" ? pill("warn", "ok", "Made, with warnings") : pill("good", "ok", "Good")} The last server backup was made ${esc(stamp(sv.LAST_GOOD))}${last && last.BYTES ? " (" + esc(mb(last.BYTES)) + ", " + esc(mb(last.NEW_BYTES || 0)) + " new)" : ""}.`;
+				const tested = sv.TESTED ? `Its last restore test: ${res(sv.TEST_RESULT)} ${esc(stamp(sv.TESTED))}.` : "It has not been through a restore test yet.";
+				const key = sv.STARTED !== "yes" ? ""
+					: sv.KEY_SAVED === "yes" ? `<p style="margin:12px 0 0">${pill("good", "ok", "Recovery sheet stored")} You said the recovery sheet is kept somewhere that is not this server. <button class="btn" data-sb-set="key-saved" data-to="no">It is not</button></p>`
+					: `<p style="margin:12px 0 0">${pill("bad", "ban", "Key on this server only")} If this server is lost, nobody can open its backups. On the server, run <code>v-list-sys-server-backups recovery</code> as root, keep what it prints somewhere else (a password manager, or paper), then say so here. The key is never shown on this page. <button class="btn" data-sb-set="key-saved" data-to="yes">I have stored it</button></p>`;
+				const said = last ? `<details style="margin-top:12px"><summary>${esc(last.PROBLEMS[0] || last.WARNINGS[0] || "What the last run did")}</summary><ul class="rt-lines">${lines(last.PROBLEMS, "bad", "Failed:")}${lines(last.WARNINGS, "warn", "Warning:")}${lines(last.CHECKS, "", "OK:")}</ul></details>` : "";
+				const more = (sv.EXTRA.length || sv.SKIP.length) ? `<p class="note" style="margin:12px 0 0">${sv.EXTRA.length ? "Also taken: " + esc(sv.EXTRA.join(", ")) + ". " : ""}${sv.SKIP.length ? "Left out: " + esc(sv.SKIP.join(", ")) + "." : ""}</p>` : "";
+				const buttons = sv.READY !== "yes" ? "" : `<p style="margin:12px 0 0">${busy ? `<button class="btn" disabled>A server backup is running…</button>` : `<button class="btn" data-sb-run="1">Back up now</button>`} ${sv.LAST_GOOD && r.RUNNING !== "yes" ? `<button class="btn" data-run="_server">Test it now</button>` : ""} <button class="btn${svOn ? " danger" : ""}" data-sb-set="on" data-to="${svOn ? "no" : "yes"}">${svOn ? "Turn the server backup off" : "Turn the server backup on"}</button></p>`;
+				server = `<div class="grid">${block(`<h2>Server backup</h2><p>${esc(sv.REPO || "no backup host")}</p>`, `<div class="body"><p style="margin:0 0 8px">${state}</p><p class="note" style="margin:0">Every night, what the account backups leave out goes to the same backup host, encrypted with its own key: the settings of every service, the panel's and this dashboard's records and keys, the apps installed beside the panel, and every database that belongs to no account. ${sv.LAST_GOOD ? tested : ""}</p>${said}${more}${key}${buttons}</div>`)}</div>`;
+			}
 			const accounts = `<div class="body flush"><div class="scroll"><table id="rt-acc"><thead><tr><th>Account</th><th>Newest local backup</th><th>Offsite</th><th>Last good restore</th><th></th></tr></thead><tbody>${r.ACCOUNTS.map((a) => `<tr><td>${esc(a.USER)}</td><td class="mono">${esc(a.LOCAL || "none")}</td><td>${a.OFFSITE === "yes" ? "yes" : "no"}</td><td class="when">${a.LAST_GOOD ? esc(stamp(a.LAST_GOOD)) : "never"}</td><td>${r.RUNNING === "yes" || (!a.LOCAL && a.OFFSITE !== "yes") ? "" : `<button class="btn" data-run="${esc(a.USER)}">Test now</button>`}</td></tr>`).join("")}</tbody></table></div></div>`;
-			const lines = (x, cls, word) => x.map((t) => `<li class="${cls}"><b>${word}</b> ${esc(t)}</li>`).join("");
-			const runs = r.RUNS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Account</th><th>Backup</th><th>Result</th><th>What was checked</th></tr></thead><tbody>${r.RUNS.map((x) => `<tr><td class="when">${esc(stamp(x.TS))}<br><span class="note">${plural(x.SECONDS, "second", "seconds")}${x.ACTOR ? " · " + esc(x.ACTOR) : ""}</span></td><td>${esc(x.USER)}</td><td>${esc(x.KIND === "local" ? "Local" : "Offsite")}<br><span class="mono note">${esc(x.SOURCE)}</span></td><td>${res(x.RESULT)}</td><td><details><summary>${esc(x.PROBLEMS[0] || x.WARNINGS[0] || x.CHECKS.length + " checks passed")}</summary><ul class="rt-lines">${lines(x.PROBLEMS, "bad", "Failed:")}${lines(x.WARNINGS, "warn", "Warning:")}${lines(x.CHECKS, "", "OK:")}</ul></details></td></tr>`).join("")}</tbody></table></div></div>`
+			const runs = r.RUNS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Account</th><th>Backup</th><th>Result</th><th>What was checked</th></tr></thead><tbody>${r.RUNS.map((x) => `<tr><td class="when">${esc(stamp(x.TS))}<br><span class="note">${plural(x.SECONDS, "second", "seconds")}${x.ACTOR ? " · " + esc(x.ACTOR) : ""}</span></td><td>${esc(x.USER === "_server" ? "The server" : x.USER)}</td><td>${esc(x.KIND === "local" ? "Local" : x.KIND === "server" ? "Server" : "Offsite")}<br><span class="mono note">${esc(x.SOURCE)}</span></td><td>${res(x.RESULT)}</td><td><details><summary>${esc(x.PROBLEMS[0] || x.WARNINGS[0] || x.CHECKS.length + " checks passed")}</summary><ul class="rt-lines">${lines(x.PROBLEMS, "bad", "Failed:")}${lines(x.WARNINGS, "warn", "Warning:")}${lines(x.CHECKS, "", "OK:")}</ul></details></td></tr>`).join("")}</tbody></table></div></div>`
 				: `<p class="empty"><b>No test yet.</b>The first runs at the next daily check, or press "Test the next account now".</p>`;
 			main.innerHTML = `<p class="lede">A backup is only known to be good once it was restored. Each test restores one account's newest backups into a scratch folder on this server, never over the live account, checks every website, mail domain and database, and deletes the copy again.</p>
 				<div class="grid">${block(`<h2>Last good restore</h2><p>${on ? "tests on" : "tests off"}</p>`, `<div class="body"><p style="margin:0 0 12px">${head}</p><p style="margin:0">${runBtn} <button class="btn${on ? " danger" : ""}" id="rt-on" data-to="${on ? "no" : "yes"}">${on ? "Turn tests off" : "Turn tests on"}</button></p></div>`)}</div>
+				${server}
 				<div class="grid">${block(`<h2>Settings</h2>`, `<div class="body">${settings}</div>`)}</div>
 				<div class="grid">${block(`<h2>Accounts</h2><p>${plural(r.ACCOUNTS.length, "account", "accounts")}</p>`, accounts)}</div>
 				<div class="grid">${block(`<h2>Results</h2><p>newest first</p>`, runs)}</div>`;
@@ -4004,20 +4027,34 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				b.disabled = true;
 				if (await act({ action: "restore-set", key: "ON", to: b.dataset.to })) route(); else b.disabled = false;
 			};
+			// look again while a test or a server backup runs
+			const watch = () => {
+				const tick = setInterval(async () => {
+					if (mine !== state.token || location.hash !== "#restore") return clearInterval(tick);
+					const again = await get("restore");
+					if (again.RUNNING !== "yes" && !(again.SERVER && again.SERVER.RUNNING === "yes")) { clearInterval(tick); if (location.hash === "#restore") route(); }
+				}, 15000);
+			};
 			main.onclick = async (e) => {
+				const set = e.target.closest("[data-sb-set]");
+				if (set) {
+					if (set.dataset.sbSet === "on" && set.dataset.to === "no" && !set.classList.contains("sure")) { set.classList.add("sure"); set.textContent = "Yes, turn it off"; return; }
+					set.disabled = true;
+					if (await act({ action: "server-backup-set", key: set.dataset.sbSet, to: set.dataset.to })) route(); else set.disabled = false;
+					return;
+				}
+				const sb = e.target.closest("[data-sb-run]");
+				if (sb) {
+					sb.disabled = true;
+					if (await act({ action: "server-backup-run" })) { route(); watch(); } else sb.disabled = false;
+					return;
+				}
 				const b = e.target.closest("[data-run]");
 				if (!b) return;
 				b.disabled = true;
-				if (await act({ action: "restore-run", user: b.dataset.run })) {
-					route();
-					// look again while it runs
-					const tick = setInterval(async () => {
-						if (mine !== state.token || location.hash !== "#restore") return clearInterval(tick);
-						const again = await get("restore");
-						if (again.RUNNING !== "yes") { clearInterval(tick); if (location.hash === "#restore") route(); }
-					}, 15000);
-				} else b.disabled = false;
+				if (await act({ action: "restore-run", user: b.dataset.run })) { route(); watch(); } else b.disabled = false;
 			};
+			if (r.RUNNING === "yes" || (sv && sv.RUNNING === "yes")) watch();
 		},
 		async response() {
 			const mine = state.token;

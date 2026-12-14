@@ -1,0 +1,70 @@
+#!/usr/bin/python3
+# info: back up what the account backups leave out
+# options: [now|start|plan] [ACTOR] [json]
+#
+# example: v-backup-sys-server now
+#
+# This function makes the server backup: the settings of every service, the panel's and the
+# kit's records and keys, the apps installed beside the panel, the homes of people who are not
+# panel accounts, every database that belongs to no account (dumped), MongoDB, what the Docker
+# containers were started with, and lists of what is installed. It goes to the offsite backup
+# host of the incremental backups (v-add-backup-host-restic), into a repository of its own beside
+# the accounts', encrypted with its own key, and is thinned out like theirs.
+# Run nightly from cron, it does nothing while the server backup is off. "now" makes one in any
+# case; "start" makes one in the background and returns at once (the dashboard's button);
+# "plan" only shows what a backup would take and how large it is: nothing is dumped or sent.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_serverbackup as sb
+
+try:
+    if os.geteuid() != 0:
+        raise sb.Fail(sb.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + ['', '']
+    if a[0] not in ('', 'now', 'start', 'plan'):
+        raise sb.Fail(sb.E_ARGS, 'usage: v-backup-sys-server [now|start|plan] [ACTOR] [json]')
+    if a[0] == 'plan':
+        d = sb.plan()
+        if as_json:
+            print(json.dumps(d))
+        else:
+            print('A server backup would take %s (before the databases are dumped) into %s:' % (sb._mb(d['BYTES']), d['REPO'] or '(%s)' % d['WHY_NOT']))
+            for r in sorted(d['TAKE'], key=lambda r: -r['BYTES']):
+                print('  %9s  %-38s %s' % (sb._mb(r['BYTES']), r['PATH'], r['WHAT']))
+            print('Left out:')
+            for r in d['LEAVE']:
+                print('  %-48s %s' % (r['PATH'], r['WHY']))
+            print(d['NOTE'])
+        sys.exit(0)
+    if a[0] == 'start':
+        import subprocess
+        if sb.running():
+            raise sb.Fail(sb.E_INVALID, 'a server backup is running already')
+        if not sb.repo()[0]:
+            raise sb.Fail(sb.E_CONNECT, sb.repo()[1])
+        subprocess.Popen([os.path.abspath(sys.argv[0]), 'now', a[1] or 'by hand'], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print('Started.')
+        sys.exit(0)
+    now = a[0] == 'now'
+    r = sb.run(force=now, actor=a[1] or ('by hand' if now else ''))
+    if as_json:
+        print(json.dumps(r))
+    elif r['RESULT'] == 'off':
+        print('The server backup is off (v-change-sys-server-backup on yes).')
+    else:
+        print('Server backup: %s in %d s' % ({'done': 'MADE', 'warning': 'MADE, WITH WARNINGS', 'failed': 'FAILED'}[r['RESULT']], r['SECONDS']))
+        for x in r['CHECKS']:
+            print('  ok    ' + x)
+        for x in r['WARNINGS']:
+            print('  WARN  ' + x)
+        for x in r['PROBLEMS']:
+            print('  FAIL  ' + x)
+    sys.exit(4 if r['RESULT'] == 'failed' else 0)
+except sb.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

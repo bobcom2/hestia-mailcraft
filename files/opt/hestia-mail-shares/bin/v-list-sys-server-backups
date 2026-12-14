@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+# info: list the server backup: its state, its snapshots, or the recovery sheet
+# options: [json|snapshots|recovery|recovery-file PATH]
+#
+# example: v-list-sys-server-backups snapshots
+#
+# This function shows the server backup (v-backup-sys-server): whether it is on, when the last
+# one was made and what it said. "snapshots" asks the backup host for the backups kept there.
+# "recovery" prints the recovery sheet: where the backups are and the key that opens them, to be
+# kept somewhere that is not this server. It holds a secret, so it is printed to a terminal only;
+# "recovery-file PATH" writes it into a new file readable by root only instead.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_serverbackup as sb
+
+try:
+    if os.geteuid() != 0:
+        raise sb.Fail(sb.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['', '']
+    day = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'never'
+    if a[0] == 'recovery':
+        if not sys.stdout.isatty():
+            raise sb.Fail(sb.E_INVALID, 'the recovery sheet holds the key: it is printed to a terminal only '
+                          '(or: v-list-sys-server-backups recovery-file PATH)')
+        print(sb.recovery())
+    elif a[0] == 'recovery-file':
+        if not a[1].startswith('/') or os.path.lexists(a[1]):
+            raise sb.Fail(sb.E_INVALID, 'name a new file by its full path')
+        sheet = sb.recovery()
+        with os.fdopen(os.open(a[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as f:
+            f.write(sheet + '\n')
+        print('Written to %s (readable by root only). Move it off this server, then delete it here.' % a[1])
+    elif a[0] == 'snapshots':
+        rows = sb.snapshots()
+        if a[1] == 'json':
+            print(json.dumps(rows))
+        else:
+            for r in rows:
+                print('%s  %s  %s' % (r['ID'], day(r['TS']) if r['TS'] else r['TIME'], r['HOST']))
+            if not rows:
+                print('No server backup yet.')
+    elif a[0] in ('', 'json'):
+        d = sb.status()
+        if a[0] == 'json':
+            print(json.dumps(d))
+        else:
+            print('Server backup: %s; %s' % ('on' if d['ON'] == 'yes' else 'off',
+                                              'to ' + d['REPO'] if d['READY'] == 'yes' else 'NOT READY: ' + d['WHY_NOT']))
+            print('Last good: %s%s' % (day(d['LAST_GOOD']), ' (snapshot %s)' % d['LAST_GOOD_SNAPSHOT'] if d.get('LAST_GOOD_SNAPSHOT') else ''))
+            print('Recovery sheet kept somewhere else: %s' % ('yes' if d['KEY_SAVED'] == 'yes' else 'NOT YET (v-list-sys-server-backups recovery)'))
+            for p in d['EXTRA']:
+                print('  also taken: ' + p)
+            for p in d['SKIP']:
+                print('  left out:   ' + p)
+            r = d['LAST']
+            if r:
+                print('Last run %s: %s in %d s%s' % (day(r['TS']), r['RESULT'], r['SECONDS'], ' (%s)' % r['ACTOR'] if r['ACTOR'] else ''))
+                for x in r['CHECKS']:
+                    print('  ok    ' + x)
+                for x in r['WARNINGS']:
+                    print('  WARN  ' + x)
+                for x in r['PROBLEMS']:
+                    print('  FAIL  ' + x)
+    else:
+        raise sb.Fail(sb.E_ARGS, 'usage: v-list-sys-server-backups [json|snapshots|recovery|recovery-file PATH]')
+except sb.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -198,7 +198,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"patch-scan" => "mdm_manage", "patch-server-now" => "mdm_manage", "patch-server-hold" => "mdm_manage", "patch-server-unhold" => "mdm_manage", "patch-kit-check" => "mdm_manage", "patch-kit-install" => "mdm_manage",
 			// once administrators only; now as their role allows
 			"switch" => "traps", "response-set" => "response", "response-rooted" => "response", "response-release" => "response",
-			"restore-set" => "restore", "restore-run" => "restore", "role-set" => "access", "users-access" => "access", "place-set" => "response",
+			"restore-set" => "restore", "restore-run" => "restore", "server-backup-run" => "restore", "server-backup-set" => "restore", "role-set" => "access", "users-access" => "access", "place-set" => "response",
 			"mfa-reset" => "mfa_reset", "mfa-reset-stop" => "mfa_reset", "mfa-trust-forget" => "mfa_reset",
 			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
 			"hold-answer" => "hold_release", "hold-unlock" => "hold_release", "hold-ban-lift" => "hold_release",
@@ -1055,7 +1055,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		// the restore tests (v-change-sys-restore-test)
 		$key = (string) ($_POST["key"] ?? "");
 		$to = (string) ($_POST["to"] ?? "");
-		if (!in_array($key, ["ON", "EVERY", "OFFSITE", "DATABASES", "MAX_GB", "OFFSITE_MAX_GB"], true) || !preg_match('/^(yes|no|\d{1,3})$/', $to)) {
+		if (!in_array($key, ["ON", "EVERY", "OFFSITE", "DATABASES", "SERVER", "MAX_GB", "OFFSITE_MAX_GB"], true) || !preg_match('/^(yes|no|\d{1,3})$/', $to)) {
 			sd_out(["error" => "Unknown setting."], 400);
 		}
 		$text = sd_run("v-change-sys-restore-test " . $key . " " . $to . " " . quoteshellarg((string) $_SESSION["user"]), $code);
@@ -1063,11 +1063,24 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	} elseif ($action === "restore-run") {
 		// one restore test now, in the background
 		$who = (string) ($_POST["user"] ?? "");
-		if ($who !== "" && !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who)) {
+		if ($who !== "" && $who !== "_server" && !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who)) {
 			sd_out(["error" => "Unknown account."], 400);
 		}
 		$text = sd_run("v-check-restore-test start " . quoteshellarg($who) . " " . quoteshellarg((string) $_SESSION["user"]), $code);
 		$done = "The restore test started. It takes a few minutes; this page shows the result when it is done.";
+	} elseif ($action === "server-backup-run") {
+		// one server backup now, in the background (v-backup-sys-server)
+		$text = sd_run("v-backup-sys-server start " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = "The server backup started. The first one takes a while; this page shows the result when it is done.";
+	} elseif ($action === "server-backup-set") {
+		// the server backup on or off, and whether its recovery sheet is kept somewhere else; the key itself is never shown here
+		$key = (string) ($_POST["key"] ?? "");
+		$to = (string) ($_POST["to"] ?? "");
+		if (!in_array($key, ["on", "key-saved"], true) || !in_array($to, ["yes", "no"], true)) {
+			sd_out(["error" => "Unknown setting."], 400);
+		}
+		$text = sd_run("v-change-sys-server-backup " . $key . " " . $to . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = "Saved.";
 	} elseif ($action === "response-release") {
 		$id = (string) ($_POST["id"] ?? "");
 		if (!preg_match('/^\d{1,9}$/', $id)) {

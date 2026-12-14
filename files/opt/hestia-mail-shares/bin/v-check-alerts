@@ -198,6 +198,42 @@ def check_backups(user, data, u):
             when = time.strftime('%Y-%m-%d', time.localtime(rt['LAST_PASS'])) if rt.get('LAST_PASS') else 'never'
             issues.append(('backup:restore', f'No backup has passed a restore test since {when}. '
                            'Run one: v-check-restore-test now, or see BezearOps, Restore tests.'))
+    if user == (SYS.get('ROOT_USER') or 'admin'):
+        issues += check_server_backup(rt)
+    return issues
+
+
+SERVER_BACKUP_HOURS = 50
+
+
+def check_server_backup(rt):
+    """The server backup (v-backup-sys-server), for the main administrator: the last one failed, none
+    was made for two nights, it failed its restore test, or its recovery sheet is on this server only."""
+    try:
+        with open('/var/lib/hestia-serverbackup/status.json') as f:
+            sb = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if sb.get('ON') != 'yes':
+        return []
+    issues = []
+    last = sb.get('LAST') or {}
+    good = sb.get('LAST_GOOD') or 0
+    day = lambda ts: time.strftime('%Y-%m-%d', time.localtime(ts)) if ts else 'never'
+    if last.get('RESULT') == 'failed':
+        issues.append(('backup:server', f'The server backup of {day(last.get("TS", 0))} failed: '
+                       + '; '.join((last.get('PROBLEMS') or ['see v-list-sys-server-backups'])[:3]) + '.'))
+    elif last and NOW - good > SERVER_BACKUP_HOURS * 3600:
+        issues.append(('backup:server', f'The last server backup is from {day(good)} (over {SERVER_BACKUP_HOURS} hours ago). '
+                       'Run one by hand to see why: v-backup-sys-server now.'))
+    if good and sb.get('KEY_SAVED') != 'yes':
+        issues.append(('backup:server-key', 'The key of the server backup is on this server only: if the server is lost, nobody can '
+                       'open its backups. Print the recovery sheet (v-list-sys-server-backups recovery), keep it somewhere else, '
+                       'then run v-change-sys-server-backup key-saved yes.'))
+    t = (rt or {}).get('SERVER') if rt and rt.get('ON') == 'yes' else None
+    if t and t.get('RESULT') == 'failed':
+        issues.append(('backup:restore-server', f'The server backup failed its restore test on {day(t.get("TS", 0))}: '
+                       + '; '.join(t.get('PROBLEMS') or ['see BezearOps, Restore tests']) + '.'))
     return issues
 
 

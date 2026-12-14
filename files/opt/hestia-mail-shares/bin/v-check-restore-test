@@ -11,6 +11,8 @@
 # Run daily from cron, it does something only when a test is due (every EVERY days, the account
 # tested longest ago next). "now" runs one at once; USER picks the account. "start" runs one in
 # the background and returns at once (the dashboard's button).
+# A test that names no account also tests the server backup (v-backup-sys-server): its dumps,
+# SQLite files and lists are restored and opened. USER "_server" tests the server backup alone.
 import json
 import os
 import sys
@@ -28,7 +30,7 @@ try:
         if rt.running():
             raise rt.Fail(rt.E_INVALID, 'a restore test is running already')
         b = (a[1:] + ['', ''])[:2]
-        if b[0] and b[0] not in rt.users():
+        if b[0] and b[0] != rt.SERVER and b[0] not in rt.users():
             raise rt.Fail(rt.E_NOTEXIST, "user %s doesn't exist" % b[0][:40])
         subprocess.Popen([os.path.abspath(sys.argv[0]), 'now', b[0], b[1] or 'by hand'], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -40,10 +42,10 @@ try:
     if as_json:
         print(json.dumps(rows))
     elif not rows:
-        print('No restore test is due.' if not now else 'Nothing to test: no account has a backup.')
+        print('No restore test is due.' if not now else 'Nothing to test: there is no backup of it.' if a[0] else 'Nothing to test: no account has a backup.')
     else:
         for r in rows:
-            print('%s backup of %s (%s): %s in %d s' % (r['KIND'], r['USER'], r['SOURCE'], r['RESULT'].upper(), r['SECONDS']))
+            print('%s backup of %s (%s): %s in %d s' % (r['KIND'], 'the server' if r['USER'] == rt.SERVER else r['USER'], r['SOURCE'], r['RESULT'].upper(), r['SECONDS']))
             for x in r['CHECKS']:
                 print('  ok    ' + x)
             for x in r['WARNINGS']:

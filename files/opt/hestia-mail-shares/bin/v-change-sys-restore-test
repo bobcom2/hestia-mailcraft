@@ -8,7 +8,8 @@
 # between tests, 1-90), OFFSITE (also test the restic snapshot: yes or no), DATABASES (load the
 # dumps into a throwaway database: yes or no), MAX_GB (a local backup larger than this is not
 # restored) and OFFSITE_MAX_GB (a snapshot up to this size is restored whole, a larger one only
-# as a sample of files; 0: always a sample).
+# as a sample of files; 0: always a sample). SERVER (also test the server backup,
+# v-backup-sys-server: yes or no).
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
