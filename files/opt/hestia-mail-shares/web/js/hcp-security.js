@@ -3453,7 +3453,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const d = await get("roles");
 			if (mine !== state.token) return;
 			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices",
-				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
+				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", hold_release: "Release held sign-ins", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
 			const ME = d.ME, MAIN = d.ME === d.ROOT_USER, MINE = d.MY_CAPS || [], ADMIN_ONLY = d.ADMIN_ONLY || [];
 			// who this account may change: not itself, not the main administrator; another administrator only as the main one
 			const mayChange = (a) => a.USER !== ME && a.MAIN !== "yes" && (a.PANEL_ROLE !== "admin" || MAIN);
@@ -3572,7 +3572,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -3597,7 +3597,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			try { d = await get("events", q.toString()); } catch (e) { if (mine === state.token) main.querySelector(".grid").innerHTML = block("<h2>Events</h2>", `<p class="empty">${esc(e.message)}</p>`); return; }
 			if (mine !== state.token) return;
 			const tone = (e) => e.KIND === "signin_failed" ? pill("bad", "ban", KIND[e.KIND]) : e.KIND === "signin" ? pill("good", "ok", KIND[e.KIND])
-				: e.KIND === "mailbox_open" || e.KIND === "response" || e.KIND === "verify" || e.KIND === "mfa" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
+				: e.KIND === "mailbox_open" || e.KIND === "response" || e.KIND === "verify" || e.KIND === "mfa" || e.KIND === "hold" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
 			// what was unusual about a mailbox sign-in (hcp_places), most serious first
 			const FLAG = [["travel", "bad", "Impossible travel"], ["new_country", "bad", "New country"], ["attacked", "bad", "Address in the security history"],
 				["hosting", "warn", "Hosting or VPN network"], ["new_region", "warn", "New region"], ["new_network", "warn", "New network"], ["new_client", "warn", "New kind of client"]];
@@ -3767,6 +3767,114 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					: b.id === "mfa-lock" ? await act({ action: "mfa-lock", to: b.dataset.to })
 					: await act({ action: "mfa-rule", user: b.dataset.rule, to: b.dataset.to });
 				if (ok) route(); else b.disabled = false;
+			};
+		},
+		async holds() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Held sign-ins</h2>", wait());
+			const d = await get("holds");
+			if (mine !== state.token) return;
+			const root = d.ROOT === "yes", every = d.EVERY === "yes";
+			const open = d.HOLDS.filter((h) => h.STATE === "open"), watched = d.HOLDS.filter((h) => h.STATE === "watched");
+			const past = d.HOLDS.filter((h) => h.STATE !== "open" && h.STATE !== "watched");
+			const CHECK = { callback: "Called back the phone number on file", email: "Code sent to their personal email", "questions+callback": "Security questions, and called back",
+				"questions+email": "Security questions, and the emailed code", in_person: "Saw them in person, or know their voice" };
+			const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
+			const from = (h) => `${esc([h.PLACE || h.COUNTRY, h.NETLABEL].filter(Boolean).join(" · "))} <span class="mono">${esc(h.IP)}</span>`;
+			const input = "padding:8px 11px;border:1px solid var(--field);border-radius:7px;background:var(--surface)";
+			const answer = (h) => `<details class="numbers" style="margin-top:8px"><summary>Answer…</summary><form class="hold-answer" data-id="${h.ID}" style="display:grid;gap:10px;max-width:560px">
+				<p class="note" style="margin:0">${h.CONTACT === "yes" ? "The owner was sent a notice and can answer it themselves. Answer for them only after you checked with them." : "This mailbox has no authenticator app and no personal email on file, so its owner can't approve this: you can, after you checked with them."} Your name, the check and the reason are recorded, and the owner is told.</p>
+				<label>What happened?<br><select name="what" class="btn"><option value="approve">It was the owner: approve</option><option value="block">It was not the owner: block</option><option value="release">End the hold, approve nothing</option></select></label>
+				<label data-part="check">How did you check?<br><select name="check" class="btn">${d.CHECKS.filter((k) => CHECK[k]).map((k) => `<option value="${k}">${esc(CHECK[k])}</option>`).join("")}</select></label>
+				<p class="note" data-part="block" hidden style="margin:0">Blocking bans that address for ${plural(d.TIMES.hold_ban_days, "day", "days")}, signs the mailbox out everywhere, and lets it sign in only from its usual places until its password is changed.</p>
+				<label>Why?<br><input name="reason" required minlength="5" maxlength="300" placeholder="Owner on the phone: at a conference in Bucharest this week" style="${input};width:100%"></label>
+				<p style="margin:0"><button class="btn">Save the answer</button></p></form></details>`;
+			const openBox = open.length ? `<div class="body"><ul class="plain-list" style="list-style:none;padding:0">${open.map((h) => `<li style="max-width:none;padding:10px 0;border-top:1px solid var(--line, var(--sunk))">
+				<b>${esc(h.MAILBOX)}</b> <span class="note">${esc(h.ACCOUNT)}</span> ${h.LEVEL === "mailbox" ? pill("bad", "ban", "Mailbox held") : pill("warn", "off", "Sign-in held")} ${h.CONTACT === "yes" ? "" : pill("off", "off", "Nothing on file")}
+				<br><span class="note">${esc(cap(h.CLIENT))} from ${from(h)}, ${esc(stamp(h.CREATED))}${h.ATTEMPTS > 1 ? `, tried ${num(h.ATTEMPTS)} times, last ${esc(stamp(h.LAST))}` : ""}</span>
+				<br><span class="note">Why: ${esc(h.WHY)}. Told: ${esc(h.TOLD.join(", ") || "nobody yet")}.</span>${answer(h)}</li>`).join("")}</ul></div>`
+				: `<p class="empty"><b>Nothing is held.</b>A sign-in with the right password from a place its mailbox never used waits here until its owner, or you, says whose it was.</p>`;
+			const lockedBox = d.LOCKED.length ? `<div class="body"><ul class="plain-list" style="list-style:none;padding:0">${d.LOCKED.map((m) => `<li style="max-width:none;padding:10px 0;border-top:1px solid var(--line, var(--sunk))">
+				<b>${esc(m.MAILBOX)}</b> <span class="note">${esc(m.ACCOUNT)}</span> ${pill("warn", "off", "Usual places only")}<br><span class="note">Since ${esc(stamp(m.SINCE))}: a sign-in was reported as not the owner's. It ends by itself when the password is changed.</span>
+				<details class="numbers" style="margin-top:8px"><summary>Let it out without a new password…</summary><form class="hold-unlock field" data-box="${esc(m.MAILBOX)}"><label class="sr" for="hold-why-${esc(m.MAILBOX)}">Why</label><input id="hold-why-${esc(m.MAILBOX)}" class="text" name="reason" required minlength="5" maxlength="300" placeholder="Reported by mistake: owner confirmed" style="width:min(340px,100%)"><button class="btn danger">Let it out</button></form></details></li>`).join("")}</ul></div>`
+				: `<p class="empty"><b>No mailbox is waiting for a new password.</b></p>`;
+			const watchBox = watched.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Mailbox</th><th>Would have held</th><th>From</th><th>Why</th></tr></thead><tbody>${watched.map((h) => `<tr><td class="when">${esc(stamp(h.CREATED))}</td><td>${esc(h.MAILBOX)}<br><span class="note">${esc(h.ACCOUNT)}</span></td>
+				<td>${h.LEVEL === "mailbox" ? "The mailbox" : "The sign-in"}<br><span class="note">${esc(h.CLIENT)}${h.ATTEMPTS > 1 ? `, ${num(h.ATTEMPTS)} times` : ""}</span></td><td>${from(h)}</td><td>${esc(cap(h.WHY))}</td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>Nothing would have been held.</b>While holds only watch, a sign-in they would have stopped is let in and listed here, so you can see what turning them on would do.</p>`;
+			const BAN = { banned: ["bad", "ban", "Banned"], would: ["off", "off", "Would be banned"], lifted: ["good", "ok", "Lifted"], ended: ["off", "off", "Over"] };
+			const now = Date.now() / 1000;
+			const banBox = d.BANS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Address</th><th>Guessing at</th><th>Ban</th><th></th></tr></thead><tbody>${d.BANS.map((b) => { const st = b.STATE === "banned" && b.UNTIL <= now ? "ended" : b.STATE; return `<tr><td class="when">${esc(stamp(b.TS))}</td><td class="mono">${esc(b.IP)}</td>
+				<td>${esc(b.MAILBOX)}${b.ACCOUNT ? `<br><span class="note">${esc(b.ACCOUNT)}</span>` : `<br><span class="note">no such mailbox</span>`}</td>
+				<td>${pill(...(BAN[st] || ["off", "off", st]))}${st === "banned" ? ` <span class="note">until ${esc(stamp(b.UNTIL))}</span>` : st === "lifted" && b.LIFTED_BY ? ` <span class="note">by ${esc(b.LIFTED_BY)}</span>` : ""}</td>
+				<td>${st === "banned" ? `<button class="btn" data-ban-lift="${esc(b.IP)}">Lift</button>` : ""}</td></tr>`; }).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>No spread-out guessing.</b>${num(d.TIMES.guess_fails)} wrong passwords for one mailbox from ${num(d.TIMES.guess_addresses)} or more addresses within ${plural(d.TIMES.guess_hours, "hour", "hours")} bans every one of those addresses for ${plural(d.TIMES.hold_ban_days, "day", "days")}.</p>`;
+			const END = { approved: ["good", "ok", "Approved"], blocked: ["bad", "ban", "Blocked"], released: ["off", "off", "Released"], lapsed: ["off", "off", "Lapsed"], noted: ["off", "off", "Let in, noted"] };
+			const pastBox = past.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Mailbox</th><th>From</th><th>Why</th><th>How it ended</th></tr></thead><tbody>${past.slice(0, 200).map((h) => `<tr><td class="when">${esc(stamp(h.CREATED))}</td><td>${esc(h.MAILBOX)}<br><span class="note">${esc(h.ACCOUNT)}</span></td>
+				<td>${from(h)}<br><span class="note">${esc(h.CLIENT)}</span></td><td>${esc(cap(h.WHY))}</td>
+				<td>${pill(...(END[h.STATE] || ["off", "off", h.STATE]))}${h.ENDED ? ` <span class="note">${esc(stamp(h.ENDED))}${h.ENDED_BY ? `, by ${esc(h.ENDED_BY === "owner" ? "the owner" : h.ENDED_BY)}` : ""}</span>` : ""}${h.REASON ? `<br><span class="note">${h.CHECK ? esc(CHECK[h.CHECK] || h.CHECK) + ": " : ""}${esc(h.REASON)}</span>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>No earlier holds.</b></p>`;
+			// the mode: the server's is the main administrator's; each organization may have its own
+			const MODE = { off: "Off", watch: "Watching only", on: "On" };
+			const modePill = (m) => m === "on" ? pill("good", "ok", "On") : m === "watch" ? pill("warn", "off", "Watching only") : pill("off", "off", "Off");
+			const pick = (who, own, opts) => `<label class="sr" for="hold-mode-${esc(who)}">Holds for ${esc(who === "system" ? "the server" : who)}</label><select id="hold-mode-${esc(who)}" class="btn" data-hold-mode="${esc(who)}">${opts.map(([k, name]) => `<option value="${k}"${k === own ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>`;
+			const serverOpts = [["off", "Off"], ["watch", "Watching only"], ["on", "On"]];
+			const orgOpts = [["default", `As the server (${MODE[d.MODE] || d.MODE})`], ...serverOpts];
+			const modes = `<div class="body"><p class="note" style="margin:0 0 10px">Watching only holds nothing: what would have been held is listed, so you can see what it would do. Off for the server is off for everybody.</p>
+				<ul class="traps"><li><span class="name">The server</span><span class="state">${modePill(d.MODE)}</span><span class="do">${root ? pick("system", d.MODE, serverOpts) : ""}</span></li>
+				${d.ORGS.map((o) => `<li><span class="name">${esc(o.ACCOUNT)}</span><span class="state">${modePill(o.MODE)}${o.OWN ? "" : ` <span class="note">as the server</span>`}</span><span class="do">${d.MODE !== "off" && (every || o.ACCOUNT === d.ME) ? pick(o.ACCOUNT, o.OWN || "default", orgOpts) : ""}</span></li>`).join("")}</ul></div>`;
+			const TIME = { hold_wait_minutes: "Minutes a webmail sign-in from a new country or a VPN has for its code, before the mailbox is held", hold_link_hours: "Hours the two links of a notice work",
+				hold_network_days: "Days an approved network stays approved without being used", hold_trip_days: "Days a place approved for a trip stays approved", hold_lapse_days: "Days after which a held sign-in nobody answered is dropped",
+				hold_ban_days: "Days an address is banned: after “Not me”, and for spread-out guessing", guess_fails: "Wrong passwords for one mailbox that count as guessing", guess_addresses: "…from at least this many addresses", guess_hours: "…within this many hours" };
+			const times = `<div class="body"><ul class="traps">${Object.keys(TIME).filter((k) => k in d.TIMES).map((k) => `<li><span class="name" style="font-weight:400">${esc(TIME[k])}</span><span class="state">${root ? "" : num(d.TIMES[k])}</span>
+				<span class="do">${root ? `<form class="hold-time field" data-key="${k}"><label class="sr" for="hold-time-${k}">${esc(TIME[k])}</label><input id="hold-time-${k}" name="value" type="number" inputmode="numeric" min="${d.LIMITS[k][1]}" max="${d.LIMITS[k][2]}" value="${d.TIMES[k]}" style="width:96px"><button class="btn">Save</button></form>` : ""}</span></li>`).join("")}</ul></div>`;
+			main.innerHTML = `<p class="lede">A sign-in with the right password from a place its mailbox never used is held until someone says whose it was. ${d.MODE === "on" ? "Holds are on." : d.MODE === "watch" ? "Holds are only watching: nothing is refused yet." : "Holds are off."} ${open.length ? plural(open.length, "sign-in waits", "sign-ins wait") + " for an answer." : ""}</p>
+				<div class="grid">${block(`<h2>Waiting for an answer</h2><p>${open.length ? plural(open.length, "sign-in", "sign-ins") : "none"}</p>`, openBox)}</div>
+				${d.LOCKED.length ? `<div class="grid">${block(`<h2>Waiting for a new password</h2><p>${plural(d.LOCKED.length, "mailbox", "mailboxes")}</p>`, lockedBox)}</div>` : ""}
+				${watched.length || d.MODE === "watch" || d.ORGS.some((o) => o.MODE === "watch") ? `<div class="grid">${block(`<h2>Would have been held</h2><p>while only watching</p>`, watchBox)}</div>` : ""}
+				<div class="grid">${block(`<h2>Password guessing from many addresses</h2><p>${d.BANS.length ? plural(d.BANS.length, "address", "addresses") : "none"}</p>`, banBox)}</div>
+				<div class="grid">${block(`<h2>Holds on or off</h2><p>${every ? "the server and each organization" : "your organization"}</p>`, modes)}</div>
+				<div class="grid">${block(`<h2>Times and limits</h2><p>${root ? "for the whole server" : "set by the main administrator"}</p>`, times)}</div>
+				<div class="grid">${block(`<h2>Earlier holds</h2><p>newest first</p>`, pastBox)}</div>`;
+			const parts = (f) => {
+				const what = f.elements.what.value;
+				f.querySelector('[data-part="check"]').hidden = what !== "approve";
+				f.querySelector('[data-part="block"]').hidden = what !== "block";
+				const b = f.querySelector("button");
+				b.classList.toggle("danger", what === "block");
+				b.classList.remove("sure");
+				b.textContent = what === "approve" ? "Approve the sign-in" : what === "block" ? "Block it" : "Release the hold";
+			};
+			document.querySelectorAll("form.hold-answer").forEach(parts);
+			main.onchange = async (e) => {
+				const f = e.target.closest("form.hold-answer");
+				if (f && e.target.name === "what") { parts(f); return; }
+				const s = e.target.closest("select[data-hold-mode]");
+				if (!s) return;
+				s.disabled = true;
+				refocus = "#" + s.id;
+				await act({ action: "hold-mode", user: s.dataset.holdMode, to: s.value });
+				route();
+			};
+			main.onsubmit = async (e) => {
+				const f = e.target.closest("form.hold-answer, form.hold-unlock, form.hold-time");
+				if (!f) return;
+				e.preventDefault();
+				const b = f.querySelector("button");
+				const sure = f.classList.contains("hold-unlock") || (f.classList.contains("hold-answer") && f.elements.what.value === "block");
+				if (sure && !b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Yes, " + b.textContent.charAt(0).toLowerCase() + b.textContent.slice(1); return; }
+				b.disabled = true;
+				const ok = f.classList.contains("hold-answer")
+					? await act({ action: "hold-answer", id: f.dataset.id, what: f.elements.what.value, check: f.elements.what.value === "approve" ? f.elements.check.value : "", reason: f.elements.reason.value })
+					: f.classList.contains("hold-unlock") ? await act({ action: "hold-unlock", mailbox: f.dataset.box, reason: f.elements.reason.value })
+					: await act({ action: "hold-time", key: f.dataset.key, value: f.elements.value.value });
+				if (ok) route(); else { b.disabled = false; b.classList.remove("sure"); }
+			};
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-ban-lift]");
+				if (!b) return;
+				if (!b.classList.contains("sure")) { b.classList.add("sure", "danger"); b.textContent = "Yes, lift the ban"; return; }
+				b.disabled = true;
+				if (await act({ action: "hold-ban-lift", ip: b.dataset.banLift })) route(); else b.disabled = false;
 			};
 		},
 		async restore() {
@@ -3979,9 +4087,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

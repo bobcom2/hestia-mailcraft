@@ -1,12 +1,15 @@
 """The mailbox authenticator, on the proxy's side (Hestia's kit: hcp_mfa).
 
 A sign-in with the right password may still owe a code: from a new address (unless the browser
-is a trusted device of the mailbox), a new country, a VPN. Whether it does, and every change to
+is a trusted device of the mailbox), a new country, a VPN. Or it is held (hcp_hold): from an
+unusual place, with nothing on file to ask the owner with. Whether it does, and every change to
 what protects a mailbox, is decided by a helper that runs as root (v-ask-mailbox-security,
 behind hestia-mfa.socket); this proxy only asks it, and keeps in mind for a few minutes who was
 let by. A server without the helper lets everybody by, as before.
 
-  needs(mailbox, ip, agent)   whether this sign-in still owes a code
+  needs(mailbox, ip, agent)   '' | 'required' (this sign-in still owes a code) | 'held'
+  app_needs(mailbox, ip)      whether a calendar or contacts app's sign-in is held
+  sweep()                     the sessions the holds ended ("Not me", a new password), ended here
   endpoint                    /security: what the sign-in page and the Security page ask
 """
 import asyncio
@@ -23,14 +26,22 @@ ASK_FOR = 20        # one that owes a code is not asked about again sooner
 DOWN_FOR = 60       # no helper: not tried again sooner
 MOST = 5000
 
+SWEEP_EVERY = 60    # how often the helper is asked whose sessions were ended
+
 _passed = {}        # (mailbox, ip) -> until (monotonic)
-_asked = {}
+_asked = {}         # (mailbox, ip) -> (until, 'required' | 'held')
+_app = {}           # (mailbox, ip) -> (until, held): calendar and contacts apps
+_ended = {}         # mailbox -> when its sessions were ended (time.time())
+_swept = [0.0, 0]   # when the helper was last asked (monotonic), and up to when it has answered
 
 # what a sign-in that still owes a code may ask
 OPEN = ('gate', 'prove', 'send_code')
 OPS = OPEN + ('status', 'begin', 'confirm', 'remove', 'unlock', 'set_email', 'confirm_email', 'set_phone',
-              'set_questions', 'trust_delete', 'reset_cancel', 'not_me')
-FIELDS = ('code', 'method', 'trust', 'remember', 'purpose', 'email', 'phone', 'items', 'id')
+              'set_questions', 'trust_delete', 'reset_cancel', 'not_me',
+              'holds', 'hold_answer', 'network_delete', 'set_password', 'signins', 'alive')
+FIELDS = ('code', 'method', 'trust', 'remember', 'purpose', 'email', 'phone', 'items', 'id',
+          'answer', 'token', 'days', 'network', 'password', 'kind')
+SOURCES = ('roundcube', 'tachyon')
 
 
 async def ask(question):
@@ -71,42 +82,92 @@ def mark(mailbox, ip):
 
 def forget(mailbox):
     """Nobody is let by for MAILBOX on what was decided before."""
-    for held in (_passed, _asked):
+    for held in (_passed, _asked, _app):
         for key in [k for k in held if k[0] == mailbox]:
             held.pop(key, None)
 
 
+def end(mailbox, when=None):
+    """Every session of MAILBOX ends here: its tokens, and what was decided for it before.
+    (Roundcube asks "alive" and ends its own.)"""
+    from user import tokens
+    _room(_ended)
+    _ended[mailbox] = max(_ended.get(mailbox, 0), when or time.time())
+    forget(mailbox)
+    tokens.revoke_all(mailbox)
+
+
+async def sweep():
+    """The sessions the helper says were ended since it was last asked (an administrator's
+    "Not me" in the dashboard, a password changed there), ended here. Asked once a minute."""
+    now = time.monotonic()
+    if now - _swept[0] < SWEEP_EVERY:
+        return
+    first = _swept[0] == 0.0
+    _swept[0] = now
+    asked = int(time.time())
+    out = await ask({'op': 'ended', 'since': asked - 12 * 3600 if first else _swept[1] - 5})
+    if not out or not out.get('ok') or not isinstance(out.get('data'), dict):
+        return
+    _swept[1] = asked
+    done = out['data'].get('ENDED')
+    for mailbox, when in (done.items() if isinstance(done, dict) else ()):
+        if isinstance(when, (int, float)) and when > _ended.get(str(mailbox), 0):
+            end(str(mailbox), when)
+
+
 async def needs(mailbox, ip, agent='', source='mailcraft'):
-    """Whether a sign-in to MAILBOX from IP, its password right, still owes a code."""
+    """Whether a sign-in to MAILBOX from IP, its password right, may go on: '' (yes),
+    'required' (it still owes a code), 'held' (the holds refuse it)."""
     key, now = (mailbox, ip), time.monotonic()
     if _passed.get(key, 0) > now:
-        return False
-    if _asked.get(key, 0) > now:
-        return True
+        return ''
+    asked = _asked.get(key)
+    if asked and asked[0] > now:
+        return asked[1]
     out = await ask({'op': 'gate', 'mailbox': mailbox, 'ip': ip, 'agent': agent, 'source': source})
     if not out or not out.get('ok') or not isinstance(out.get('data'), dict):
         # no helper on this server, or it failed: nobody is locked out by that
         _room(_passed)
         _passed[key] = now + DOWN_FOR
-        return False
-    if out['data'].get('ASK') == 'yes':
+        return ''
+    why = 'held' if out['data'].get('HELD') == 'yes' else 'required' if out['data'].get('ASK') == 'yes' else ''
+    if why:
         _room(_asked)
-        _asked[key] = now + ASK_FOR
-        return True
+        _asked[key] = (now + ASK_FOR, why)
+        return why
     mark(mailbox, ip)
-    return False
+    return ''
 
 
-def owed():
-    """The answer to a sign-in that owes a code (the sign-in page then asks /security)."""
-    return JSONResponse({'mfa': 'required'}, status_code=403, headers={'Cache-Control': 'no-store'})
+async def app_needs(mailbox, ip, source='dav'):
+    """Whether a calendar or contacts app's sign-in to MAILBOX from IP, its password right, is
+    held (it can't show a page: the holds decide as for a mail app)."""
+    key, now = (mailbox, ip), time.monotonic()
+    known = _app.get(key)
+    if known and known[0] > now:
+        return known[1]
+    out = await ask({'op': 'app_check', 'mailbox': mailbox, 'ip': ip, 'source': source})
+    if not out or not out.get('ok') or not isinstance(out.get('data'), dict):
+        _room(_app)
+        _app[key] = (now + DOWN_FOR, False)
+        return False
+    held = out['data'].get('ALLOW') == 'no'
+    _room(_app)
+    _app[key] = (now + (ASK_FOR if held else PASS_FOR), held)
+    return held
+
+
+def owed(why='required'):
+    """The answer to a sign-in that owes a code, or is held (the sign-in page then asks /security)."""
+    return JSONResponse({'mfa': why or 'required'}, status_code=403, headers={'Cache-Control': 'no-store'})
 
 
 async def endpoint(request):
     """/security (POST {"op": ...}): the sign-in page's questions (gate, prove, send_code) and
     the Security page's. For one's own mailbox only; never for a shared one, a personal account
     or an administrator's look into a mailbox."""
-    from user import auth_log, tokens
+    from user import auth_log
     if not request.user.is_authenticated:
         return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
     if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by') \
@@ -124,10 +185,21 @@ async def endpoint(request):
     mailbox = request.user.username.lower()
     ip = request.client.host if request.client else '-'
     agent = request.headers.get('User-Agent', '')[:200]
-    source = 'roundcube' if request.headers.get('X-Hcp-Source') == 'roundcube' else 'mailcraft'
+    source = request.headers.get('X-Hcp-Source')
+    source = source if source in SOURCES else 'mailcraft'
     opened = op in OPEN and not (op == 'send_code' and body.get('purpose') == 'unlock')
-    if not opened and not request.scope.get('by_token') and await needs(mailbox, ip, agent, source):
-        return owed()
+    if op == 'alive':
+        # (another webmail on this server, Roundcube, asks whether its session was ended; told
+        # whatever this sign-in owes: it is only a time, and only for the right password)
+        return JSONResponse({'ENDED': int(_ended.get(mailbox, 0))}, headers={'Cache-Control': 'no-store'})
+    if not opened and not request.scope.get('by_token'):
+        why = await needs(mailbox, ip, agent, source)
+        if why:
+            return owed(why)
+    if op == 'set_password' and request.scope.get('by_token'):
+        # (a session left open on a shared computer changes nobody's password)
+        return JSONResponse({'error': 'type your current password to change it'}, status_code=403,
+                            headers={'Cache-Control': 'no-store'})
     question = {'op': op, 'mailbox': mailbox, 'ip': ip, 'agent': agent, 'source': source}
     question.update({k: body[k] for k in FIELDS if k in body})
     out = await ask(question)
@@ -137,20 +209,19 @@ async def endpoint(request):
         return JSONResponse({'error': str(out.get('error') or 'That could not be done.')}, status_code=422,
                             headers={'Cache-Control': 'no-store'})
     data = out.get('data') if isinstance(out.get('data'), dict) else {}
-    if op == 'gate' and data.get('ASK') != 'yes':
+    if op == 'gate' and data.get('ASK') != 'yes' and data.get('HELD') != 'yes':
         mark(mailbox, ip)
     if op == 'prove':
         if data.get('OK') == 'yes':
             mark(mailbox, ip)
-        else:
+        elif data.get('HELD') != 'yes':
             # (counted like a wrong password: fail2ban)
             auth_log.warning(f'JMAP code refused: rip={ip} user={mailbox[:200]!r}')
     if op in ('confirm', 'confirm_email'):
         # protection began or changed: what was passed before counts no more, but for this address
         forget(mailbox)
         mark(mailbox, ip)
-    if op == 'not_me':
+    if op == 'not_me' or (op in ('hold_answer', 'set_password') and data.get('ENDED') == 'yes'):
         # every webmail session of the mailbox ends, this one too
-        forget(mailbox)
-        tokens.revoke_all(mailbox)
+        end(mailbox)
     return JSONResponse(data, headers={'Cache-Control': 'no-store'})

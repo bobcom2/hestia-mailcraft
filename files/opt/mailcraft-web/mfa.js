@@ -4,6 +4,8 @@
    A sign-in whose password is right may still owe a code: from a new address, a new country, a
    VPN. The server says so (403 {"mfa": "required"}); hcpMfa.pass(email, authorization) then asks
    /jmap/security what is owed and settles it:
+     - a sign-in that is held (403 {"mfa": "held"}: an unusual place, and nothing on file to ask
+       the owner with) is told so, and nothing opens;
      - a browser trusted before proves it with a signing key that never leaves it (Web Crypto,
        kept in IndexedDB so that it can't be exported): no code, when only the address is new;
      - otherwise the owner types the code of their authenticator app, or one sent to their
@@ -230,6 +232,12 @@
 						busy = false;
 						go.disabled = false;
 						if (a.status !== 200) { say(failed(a)); return; }
+						if (a.data.HELD === "yes") {
+							// (held meanwhile: a code opens nothing)
+							shut();
+							heldPanel(email, a.data.ERROR).catch(gaveUp);
+							return;
+						}
 						if (a.data.OK !== "yes") {
 							say(a.data.ERROR || "That code isn't right.");
 							code.value = "";
@@ -249,11 +257,47 @@
 		});
 	}
 
+	// A sign-in that is held: told so. Always rejects, once the owner has read it.
+	function heldPanel(email, words) {
+		return new Promise(function (done, gaveUp) {
+			var style = document.createElement("style");
+			style.textContent = STYLE;
+			var box = document.createElement("div");
+			box.id = "hcp_mfa";
+			box.setAttribute("role", "alertdialog");
+			box.setAttribute("aria-modal", "true");
+			box.setAttribute("aria-labelledby", "hcp_mfa_h");
+			box.setAttribute("aria-describedby", "hcp_mfa_why");
+			box.innerHTML = '<form novalidate><h1 id="hcp_mfa_h">This sign-in is held</h1>' +
+				"<p>The password for <b>" + esc(email) + "</b> is right, but this sign-in was not let in.</p>" +
+				'<p id="hcp_mfa_why">' + esc(words || "It comes from a place this mailbox has not signed in from before. Your administrator has been told and can release it.") + "</p>" +
+				"<p>Signing in from a place you usually use still works.</p>" +
+				'<div class="row"><button type="submit" class="go">OK</button></div></form>';
+			function shut(e) {
+				if (e) e.preventDefault();
+				document.removeEventListener("keydown", keys, true);
+				box.remove();
+				style.remove();
+				gaveUp(new Error("This sign-in is held."));
+			}
+			function keys(e) {
+				if (e.key === "Escape") shut(e);
+				if (e.key === "Tab") { e.preventDefault(); box.querySelector("button").focus(); }
+			}
+			box.querySelector("form").addEventListener("submit", shut);
+			document.head.appendChild(style);
+			document.body.appendChild(box);
+			document.addEventListener("keydown", keys, true);
+			box.querySelector("button").focus();
+		});
+	}
+
 	// What a sign-in owes, settled. `auth` is its Authorization header (the password's).
 	function pass(email, auth) {
 		return ask(auth, { op: "gate" }).then(function (a) {
 			if (a.status !== 200) throw new Error(failed(a));
 			var gate = a.data;
+			if (gate.HELD === "yes") return heldPanel(email, gate.HELD_WHY);
 			if (gate.ASK !== "yes") return true;
 			return trusted(email, auth, gate).then(function (ok) {
 				return ok || prompt(email, auth, gate);

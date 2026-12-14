@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: change an organization's own mode for held mailbox sign-ins
+# options: ACCOUNT MODE off|watch|on|default [actor=USER]
+#
+# example: v-change-org-hold-setting acme MODE on
+# example: v-change-org-hold-setting acme MODE default
+#
+# An organization (a Hestia account and its mailboxes) can hold sign-ins while the server only
+# watches, or the other way round; default: the server's mode. The server's "off" turns holds
+# off for everybody whatever is set here. ACTOR: the panel account asking: the organization's
+# own account, or an administrator with the "Release held sign-ins" permission.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_hold as hold
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if not x.startswith('actor=')]
+    actor = next((x[6:] for x in sys.argv[1:] if x.startswith('actor=')), '')
+    if len(args) != 3 or args[1].lower() != 'mode':
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-org-hold-setting ACCOUNT MODE off|watch|on|default [actor=USER]')
+    try:
+        value = hold.set_org(args[0], args[2], actor)
+    except hold.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+    sec._run([os.path.join(sec.HESTIA, 'bin', 'v-log-action'), 'system', 'Warning', 'Security',
+              'Held sign-ins: mode of %s set to %s by %s' % (args[0][:64], value, actor or 'root')])
+    print('%s: %s' % (args[0], value))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

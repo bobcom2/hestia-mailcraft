@@ -46,6 +46,7 @@ CAPS = [
     ('mail_open_full', 'Open any mailbox with full access (asks for a reason; the owner is told)'),
     ('mfa_reset', "Reset authenticators: ask for a mailbox's authenticator app to be reset (it waits a day; the owner is told)"),
     ('mfa_lift', 'Lift reset wait: do a waiting reset now, after checking who is asking'),
+    ('hold_release', 'Release held sign-ins: approve, block or release a held mailbox sign-in, and lift guessing bans'),
     ('maintenance', 'Maintenance notices for every account'),
     ('mail_relay', 'The server\'s outgoing mail relay (Amazon SES)'),
     ('server_security', "The panel's Security tab for the whole server: bans, allowlist, blocklists, collections"),

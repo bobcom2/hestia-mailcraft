@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: list the networks approved for a mailbox's mail and calendar apps
+# options: MAILBOX [json]
+#
+# example: v-list-mailbox-networks info@example.com
+#
+# A mail app can't show a page, so its sign-ins are approved per network: the provider and the
+# country, which a phone on mobile data keeps while its address changes. A network stays
+# approved while it is used (90 days after its last use, unless changed). HOW: seen (while the
+# mailbox was being learned, or only watched), seeded (from the log, before holds were turned
+# on), owner ("This was me"), staff (approved in BezearOps), trip (until the trip's end), noted
+# (let in: nobody to ask). See v-delete-mailbox-network.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_hold as hold
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    if len(args) != 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-mailbox-networks MAILBOX [json]')
+    try:
+        nets = hold.networks(args[0])
+    except hold.Refused as e:
+        raise sec.Fail(sec.E_INVALID, str(e))
+    when = lambda ts: time.strftime('%Y-%m-%d', time.localtime(ts)) if ts else '-'
+    if 'json' in sys.argv[1:]:
+        print(json.dumps({'MAILBOX': args[0].lower(), 'NETWORKS': nets}))
+    else:
+        print('%-18s %-40s %-7s %-10s %s' % ('NETWORK', 'NAME', 'HOW', 'LAST USED', 'UNTIL'))
+        for n in nets:
+            print('%-18s %-40s %-7s %-10s %s' % (n['NETWORK'][:18], n['LABEL'][:40], n['HOW'], when(n['LAST']), when(n['UNTIL'])))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

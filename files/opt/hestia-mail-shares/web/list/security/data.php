@@ -201,6 +201,8 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"restore-set" => "restore", "restore-run" => "restore", "role-set" => "access", "users-access" => "access", "place-set" => "response",
 			"mfa-reset" => "mfa_reset", "mfa-reset-stop" => "mfa_reset", "mfa-trust-forget" => "mfa_reset",
 			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
+			"hold-answer" => "hold_release", "hold-unlock" => "hold_release", "hold-ban-lift" => "hold_release",
+			"hold-mode" => "hold_release", "hold-time" => "hold_release",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -916,6 +918,65 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		} else {
 			sd_out(["error" => "Unknown action."], 400);
 		}
+	} elseif (str_starts_with($action, "hold-")) {
+		// held sign-ins (hcp_hold): the commands check the permission and whose mailbox it is again
+		$me = quoteshellarg("actor=" . (string) $_SESSION["user"]);
+		$reason = trim(preg_replace('/\s+/', " ", (string) ($_POST["reason"] ?? "")));
+		$reason_ok = mb_strlen($reason) >= 5 && mb_strlen($reason) <= 300;
+		if ($action === "hold-answer") {
+			$id = (string) ($_POST["id"] ?? "");
+			$what = (string) ($_POST["what"] ?? "");
+			$check = (string) ($_POST["check"] ?? "");
+			if (!preg_match('/^\d{1,9}$/', $id) || !in_array($what, ["approve", "block", "release"], true)
+				|| ($what === "approve" && !in_array($check, ["callback", "email", "questions+callback", "questions+email", "in_person"], true))) {
+				sd_out(["error" => "Pick what to do, and for an approval how you checked that it is the owner."], 400);
+			}
+			if (!$reason_ok) {
+				sd_out(["error" => "Say why (at least a few words): it is recorded with your name."], 400);
+			}
+			$text = sd_run("v-change-mailbox-hold " . $id . " " . $what . " " . quoteshellarg($reason)
+				. ($what === "approve" ? " " . quoteshellarg("check=" . $check) : "") . " " . $me, $code);
+			$done = ["approve" => "Approved: the sign-in gets in on its next try. The owner was told.",
+				"block" => "Blocked: that address is banned, the mailbox was signed out everywhere and its owner is asked for a new password.",
+				"release" => "Released: the hold is over, and nothing was approved."][$what];
+		} elseif ($action === "hold-unlock") {
+			$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+			if (!preg_match('/^[a-z0-9._%+-]+@[a-z0-9.-]+$/', $box)) {
+				sd_out(["error" => "Unknown mailbox."], 400);
+			}
+			if (!$reason_ok) {
+				sd_out(["error" => "Say why (at least a few words): it is recorded with your name."], 400);
+			}
+			$text = sd_run("v-change-mailbox-hold " . quoteshellarg($box) . " unlock " . quoteshellarg($reason) . " " . $me, $code);
+			$done = $box . " can sign in from new places again without a new password.";
+		} elseif ($action === "hold-ban-lift") {
+			$ip = (string) ($_POST["ip"] ?? "");
+			if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+				sd_out(["error" => "Unknown address."], 400);
+			}
+			$text = sd_run("v-delete-guessing-ban " . quoteshellarg($ip) . " " . $me, $code);
+			$done = "The ban of " . $ip . " was lifted.";
+		} elseif ($action === "hold-mode") {
+			$who = (string) ($_POST["user"] ?? "");
+			$to = (string) ($_POST["to"] ?? "");
+			if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', $who) || !in_array($to, $who === "system" ? ["off", "watch", "on"] : ["off", "watch", "on", "default"], true)) {
+				sd_out(["error" => "Unknown setting."], 400);
+			}
+			$text = $who === "system" ? sd_run("v-change-sys-hold-setting MODE " . $to . " " . $me, $code)
+				: sd_run("v-change-org-hold-setting " . quoteshellarg($who) . " MODE " . $to . " " . $me, $code);
+			$words = ["off" => "off", "watch" => "watching only: nothing is held, what would have been is listed", "on" => "on", "default" => "as the server's"];
+			$done = "Holds for " . ($who === "system" ? "the server" : $who) . " are " . $words[$to] . ".";
+		} elseif ($action === "hold-time") {
+			$key = (string) ($_POST["key"] ?? "");
+			$value = (string) ($_POST["value"] ?? "");
+			if (!preg_match('/^(hold|guess)_[a-z_]{3,30}$/', $key) || $key === "hold_mode" || !preg_match('/^\d{1,6}$/', $value)) {
+				sd_out(["error" => "Type a whole number."], 400);
+			}
+			$text = sd_run("v-change-sys-hold-setting " . quoteshellarg($key) . " " . $value . " " . $me, $code);
+			$done = "Saved.";
+		} else {
+			sd_out(["error" => "Unknown action."], 400);
+		}
 	} elseif ($action === "users-access") {
 		$to = (string) ($_POST["to"] ?? "");
 		$default = (string) ($_POST["default"] ?? "");
@@ -1027,7 +1088,7 @@ $sd_view_needs = [
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"],
 	"patches" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
-	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"],
+	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
@@ -1045,6 +1106,18 @@ if ($view === "response") {
 		sd_out(["error" => "This part is for administrators."], 422);
 	}
 	sd_out(sd_json("v-list-sys-response json"));
+}
+if ($view === "holds") {
+	// held sign-ins (v-list-mailbox-holds): an administrator account every organization's, any
+	// other only its own
+	if (!$sd_can("hold_release")) {
+		sd_out(["error" => "Your role doesn't include held sign-ins."], 422);
+	}
+	$me = (string) $_SESSION["user"];
+	$every = ($_SESSION["userContext"] ?? "") === "admin";
+	$d = sd_json("v-list-mailbox-holds " . ($every ? "" : quoteshellarg("only=" . $me) . " ") . "json");
+	$root = preg_match("/^ROOT_USER='([^'\n]+)'$/m", sd_roles_file(), $r_) ? $r_[1] : (string) ($_SESSION["ROOT_USER"] ?? "admin");
+	sd_out($d + ["ME" => $me, "ROOT" => $me === $root ? "yes" : "no", "EVERY" => $every ? "yes" : "no"]);
 }
 if ($view === "mfa") {
 	// mailbox authenticators (v-list-mailbox-mfa): an administrator account every organization's,

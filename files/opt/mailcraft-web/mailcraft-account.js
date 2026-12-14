@@ -1318,7 +1318,46 @@
 		};
 		signOutButton(email);
 		protectNudge(email, password);
+		holdNudge(email, password);
 		start();
+	}
+
+	// A sign-in that waits for the owner's answer (the holds: one that was held, or a mail app
+	// on a new network), or a password that has to be changed: a bar that leads to the Security
+	// page, and stays until it is closed. Not for a mailbox an administrator opened.
+	var HOLD_KEY = "mailcraft_hold_seen";
+	function holdNudge(email, secret) {
+		if (ssoOf(email) || !window.hcpMfa) return;
+		window.hcpMfa.ask(basic(email, secret), { op: "holds" }).then(function (a) {
+			if (a.status !== 200 || document.getElementById("mc_hold")) return;
+			var seen = [];
+			try { seen = JSON.parse(sessionStorage.getItem(HOLD_KEY) || "[]") || []; } catch (e) {}
+			var waiting = (a.data.HOLDS || []).filter(function (h) { return seen.indexOf(h.ID) < 0; });
+			var held = waiting.filter(function (h) { return h.STATE === "open"; });
+			var locked = a.data.LOCKED === "yes" && seen.indexOf("locked") < 0;
+			if (!waiting.length && !locked) return;
+			var text = locked ? "A sign-in was reported as not yours. Change your password."
+				: held.length ? (held.length > 1 ? held.length + " sign-ins to this mailbox were held." : "A sign-in to this mailbox was held.") + " Was it you?"
+				: "A mail app signed in from a new network. Was it you?";
+			var bar = document.createElement("div");
+			bar.id = "mc_hold";
+			bar.setAttribute("role", "alert");
+			bar.style.cssText = "position:fixed;left:50%;bottom:" + (document.getElementById("mc_nudge") ? 96 : 44) + "px;transform:translateX(-50%);z-index:15;display:flex;align-items:center;gap:12px;" +
+				"max-width:min(92vw,560px);padding:10px 12px 10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Segoe UI',sans-serif;" +
+				"color:#fff;background:#8a2d16;box-shadow:0 2px 12px rgba(0,0,0,.3)";
+			var words = document.createElement("span");
+			words.textContent = text;
+			bar.appendChild(words);
+			bar.insertAdjacentHTML("beforeend", '<a href="./security.html" target="_blank" rel="opener" style="color:#fff;font-weight:600;white-space:nowrap">' + (locked ? "Change it" : "Review") + "</a>" +
+				'<button type="button" aria-label="Close" style="border:0;background:none;color:#f3d6cd;font:18px/1 system-ui;cursor:pointer;padding:4px 6px">\u00d7</button>');
+			function close() {
+				try { sessionStorage.setItem(HOLD_KEY, JSON.stringify(seen.concat(waiting.map(function (h) { return h.ID; }), locked ? ["locked"] : []))); } catch (e) {}
+				bar.remove();
+			}
+			bar.querySelector("button").addEventListener("click", close);
+			bar.querySelector("a").addEventListener("click", function () { setTimeout(close, 0); });
+			document.body.appendChild(bar);
+		});
 	}
 
 	// A mailbox with neither an authenticator app nor a personal email is told where to set them

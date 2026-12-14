@@ -130,6 +130,14 @@ try:
                 print('authenticator: %d reset(s) done' % done)
     except Exception as e:
         print('authenticator: %s' % str(e)[:200])
+    # holds (hcp_hold): unanswered code pages become holds, reminders, lapses, spread-out guessing
+    try:
+        import hcp_hold
+        done = hcp_hold.run_due()
+        if any(done.values()):
+            print('holds: %s' % ', '.join('%d %s' % (v, k.lower()) for k, v in done.items() if v))
+    except Exception as e:
+        print('holds: %s' % str(e)[:200])
     if sys.stdout.isatty() or '--full' in sys.argv[1:]:
         print('%d new alerts kept' % new)
         if sec.decoy_conf().get('PORT'):

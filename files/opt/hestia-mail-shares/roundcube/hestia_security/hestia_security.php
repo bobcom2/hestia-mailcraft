@@ -8,6 +8,10 @@
  * Roundcube opens but the page that takes it. Settings gets a link to the mailbox's Security
  * page, where the app and the recovery contacts are set up.
  *
+ * The holds (hcp_hold) come the same way: a sign-in that is held (an unusual place, and nothing
+ * on file to ask the owner with) ends on a page that says so, and a session the owner or an
+ * administrator ended ("Not me", a new password) is ended here within a minute.
+ *
  * A server without the proxy, or without its helper, lets everybody by as before.
  *
  * $config['hestia_security_url']   where the proxy is asked (http://127.0.0.1:8790/security)
@@ -17,6 +21,7 @@
 class hestia_security extends rcube_plugin
 {
     private $rc;
+    const CHECK_EVERY = 60;   // seconds between two questions whether the session was ended
 
     public function init()
     {
@@ -61,6 +66,14 @@ class hestia_security extends rcube_plugin
     public function login_after($args)
     {
         [$status, $gate] = $this->ask(['op' => 'gate']);
+        if ($status === 200 && ($gate['HELD'] ?? '') === 'yes') {
+            // held: nothing opens. The session ends and a page says why.
+            $user = (string) $this->rc->get_user_name();
+            $this->rc->kill_session();
+            $this->held_page($user, (string) ($gate['HELD_WHY'] ?? ''));
+        }
+        $_SESSION['hcp_mfa_since'] = time();
+        $_SESSION['hcp_mfa_checked'] = time();
         if ($status === 200 && ($gate['ASK'] ?? '') === 'yes') {
             $_SESSION['hcp_mfa_owed'] = [
                 'methods' => array_values(array_intersect(['totp', 'email'], (array) ($gate['METHODS'] ?? []))),
@@ -78,7 +91,19 @@ class hestia_security extends rcube_plugin
     /** While a code is owed, every request but the code page and signing out goes to the code page. */
     public function startup($args)
     {
-        if (empty($_SESSION['hcp_mfa_owed']) || empty($_SESSION['user_id'])) {
+        if (empty($_SESSION['user_id'])) {
+            return $args;
+        }
+        if ($args['task'] !== 'logout' && $this->ended()) {
+            $this->rc->kill_session();
+            if ($this->rc->output instanceof rcmail_output_json || !empty($_REQUEST['_remote'])) {
+                header('HTTP/1.1 403 Forbidden');
+                exit;
+            }
+            header('Location: ./?_task=login');
+            exit;
+        }
+        if (empty($_SESSION['hcp_mfa_owed'])) {
             return $args;
         }
         if ($args['task'] === 'logout' || $args['action'] === 'plugin.hestia_security') {
@@ -90,6 +115,57 @@ class hestia_security extends rcube_plugin
         }
         $this->rc->output->redirect(['_task' => 'mail', '_action' => 'plugin.hestia_security']);
         return $args;
+    }
+
+    /** Whether this session was ended since it began (asked of the proxy once a minute). */
+    private function ended()
+    {
+        $now = time();
+        if (empty($_SESSION['hcp_mfa_since']) || $now - (int) ($_SESSION['hcp_mfa_checked'] ?? 0) < self::CHECK_EVERY) {
+            return false;
+        }
+        $_SESSION['hcp_mfa_checked'] = $now;
+        [$status, $data] = $this->ask(['op' => 'alive']);
+        // (no answer, or one that is not about this: the session goes on)
+        return $status === 200 && (int) ($data['ENDED'] ?? 0) >= (int) $_SESSION['hcp_mfa_since'];
+    }
+
+    /** What the two small pages share (their own: they must not depend on the skin being loaded). */
+    private function page_top($title)
+    {
+        header('Content-Type: text/html; charset=UTF-8');
+        header('Cache-Control: no-store');
+        header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+        return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            . '<meta name="robots" content="noindex"><title>' . htmlspecialchars($title, ENT_QUOTES, 'UTF-8') . '</title><style>'
+            . ':root{color-scheme:light dark}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;'
+            . 'background:#f2f2f4;color:#1d1d1f;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}'
+            . '.card{width:100%;max-width:380px;box-sizing:border-box;background:#fff;border-radius:12px;padding:26px 24px 20px;box-shadow:0 2px 24px rgba(0,0,0,.12)}'
+            . 'h1{margin:0 0 6px;font-size:20px;font-weight:600}p{margin:0 0 14px;color:#555;font-size:14px}p b{color:#1d1d1f;overflow-wrap:anywhere}'
+            . 'label{display:block;margin:0 0 12px;font-size:13px;color:#444}'
+            . 'input[name=code]{display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:10px 12px;font:600 22px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.3em;text-align:center;'
+            . 'color:inherit;background:#fff;border:1px solid #c7c7cc;border-radius:8px}'
+            . 'button{min-height:40px;padding:8px 16px;font:inherit;font-weight:600;border-radius:8px;cursor:pointer;border:1px solid #c7c7cc;background:transparent;color:inherit}'
+            . 'button.go{color:#fff;background:#2f6fdf;border-color:#2f6fdf}button.link{min-height:0;padding:0;border:0;font-weight:400;color:#2f6fdf;text-decoration:underline}'
+            . '.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;align-items:center}.err{color:#c4302b}.said{color:#1a7f37}.other{margin:14px 0 0;font-size:13px}'
+            . 'a{color:#2f6fdf}input:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #2f6fdf;outline-offset:2px}'
+            . '@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}.card{background:#2a2a2d;box-shadow:none}p{color:#b0b0b5}p b{color:#fff}label{color:#d0d0d4}'
+            . 'input[name=code]{background:#1f1f21;border-color:#48484d}button{border-color:#5a5a60}button.link,a{color:#7fb0ff}.err{color:#ff7b72}.said{color:#56d364}}'
+            . '</style></head><body>';
+    }
+
+    /** The page a held sign-in ends on (the session is over by now). */
+    private function held_page($user, $why)
+    {
+        $q = fn($s) => htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
+        header('HTTP/1.1 403 Forbidden');
+        echo $this->page_top('This sign-in is held')
+            . '<div class="card" role="alert"><h1>This sign-in is held</h1>'
+            . '<p>The password for <b>' . $q($user) . '</b> is right, but this sign-in was not let in.</p>'
+            . '<p>' . $q($why !== '' ? $why : 'It comes from a place this mailbox has not signed in from before. Your administrator has been told and can release it.') . '</p>'
+            . '<p>Signing in from a place you usually use still works.</p>'
+            . '<div class="row"><a href="./?_task=login">Back to sign-in</a></div></div></body></html>';
+        exit;
     }
 
     /** The page that takes the code (its own small page: it must not depend on the skin being loaded). */
@@ -131,6 +207,11 @@ class hestia_security extends rcube_plugin
                             $this->rc->output->redirect(['_task' => 'mail']);
                             return;
                         }
+                        if ($status === 200 && ($data['HELD'] ?? '') === 'yes') {
+                            $user = (string) $this->rc->get_user_name();
+                            $this->rc->kill_session();
+                            $this->held_page($user, (string) ($data['ERROR'] ?? ''));
+                        }
                         $error = $status === 200 ? (string) ($data['ERROR'] ?? "That code isn't right.")
                             : ($status === 429 ? 'Too many attempts. Wait a minute and try again.' : ucfirst((string) ($data['error'] ?? 'The mail server did not answer. Try again shortly.')));
                     }
@@ -155,25 +236,8 @@ class hestia_security extends rcube_plugin
                 : 'Type the 6-digit code from the message sent to ' . $q($owed['email'] ?: 'your personal email') . '.');
         $action = $q($this->rc->url(['_task' => 'mail', '_action' => 'plugin.hestia_security']));
         $logout = $q($this->rc->url(['_task' => 'logout', '_token' => $this->rc->get_request_token()]));
-        header('Content-Type: text/html; charset=UTF-8');
-        header('Cache-Control: no-store');
-        header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-        echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-            . '<meta name="robots" content="noindex"><title>Check that it’s you</title><style>'
-            . ':root{color-scheme:light dark}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;'
-            . 'background:#f2f2f4;color:#1d1d1f;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}'
-            . 'form.card{width:100%;max-width:380px;box-sizing:border-box;background:#fff;border-radius:12px;padding:26px 24px 20px;box-shadow:0 2px 24px rgba(0,0,0,.12)}'
-            . 'h1{margin:0 0 6px;font-size:20px;font-weight:600}p{margin:0 0 14px;color:#555;font-size:14px}p b{color:#1d1d1f;overflow-wrap:anywhere}'
-            . 'label{display:block;margin:0 0 12px;font-size:13px;color:#444}'
-            . 'input[name=code]{display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:10px 12px;font:600 22px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.3em;text-align:center;'
-            . 'color:inherit;background:#fff;border:1px solid #c7c7cc;border-radius:8px}'
-            . 'button{min-height:40px;padding:8px 16px;font:inherit;font-weight:600;border-radius:8px;cursor:pointer;border:1px solid #c7c7cc;background:transparent;color:inherit}'
-            . 'button.go{color:#fff;background:#2f6fdf;border-color:#2f6fdf}button.link{min-height:0;padding:0;border:0;font-weight:400;color:#2f6fdf;text-decoration:underline}'
-            . '.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;align-items:center}.err{color:#c4302b}.said{color:#1a7f37}.other{margin:14px 0 0;font-size:13px}'
-            . 'a{color:#2f6fdf}input:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #2f6fdf;outline-offset:2px}'
-            . '@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#eee}form.card{background:#2a2a2d;box-shadow:none}p{color:#b0b0b5}p b{color:#fff}label{color:#d0d0d4}'
-            . 'input[name=code]{background:#1f1f21;border-color:#48484d}button{border-color:#5a5a60}button.link,a{color:#7fb0ff}.err{color:#ff7b72}.said{color:#56d364}}'
-            . '</style></head><body><form class="card" method="post" action="' . $action . '" autocomplete="off">'
+        echo $this->page_top('Check that it’s you')
+            . '<form class="card" method="post" action="' . $action . '" autocomplete="off">'
             . '<input type="hidden" name="_token" value="' . $token . '"><input type="hidden" name="method" value="' . $q($method) . '">'
             . '<h1>Check that it’s you</h1>'
             . '<p>This sign-in to <b>' . $q($this->rc->get_user_name()) . '</b> comes from ' . $q(implode(', and ', $reasons)) . '.</p>'

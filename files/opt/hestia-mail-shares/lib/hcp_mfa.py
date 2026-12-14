@@ -928,7 +928,8 @@ def prove(mailbox, ip, agent='', source='mailcraft', code='', method='totp', tru
 
 def not_me(mailbox, ip='', agent=''):
     """The owner says a sign-in or a reset was not theirs: every trusted device and approved
-    address is forgotten, and waiting resets are stopped. (Holding the mailbox: step 3.)"""
+    address is forgotten, and waiting resets are stopped. (hcp_hold does the rest for a held
+    sign-in: the ban, the sessions, the password.)"""
     mailbox = _box(mailbox)
     db = connect()
     try:
@@ -1046,6 +1047,11 @@ def forget_gone(db):
     for table in ('mfa', 'recovery', 'trust', 'approved'):
         known.update(r[0] for r in db.execute('SELECT DISTINCT mailbox FROM %s' % table))
     known.update(r[0] for r in db.execute("SELECT DISTINCT mailbox FROM resets WHERE state = 'waiting'"))
+    for table in ('networks', 'holds', 'locked', 'blocked'):  # (the holds: hcp_hold, where it is in use)
+        try:
+            known.update(r[0] for r in db.execute('SELECT DISTINCT mailbox FROM %s' % table))
+        except sqlite3.OperationalError:
+            pass
     missing = {}
     for key, value in db.execute('SELECT key, value FROM settings WHERE scope = ?', (GONE,)).fetchall():
         if key in have or key not in known:
@@ -1062,6 +1068,11 @@ def forget_gone(db):
             db.execute("UPDATE resets SET state = 'cancelled', ended_by = 'the kit: mailbox deleted', done = ? "
                        "WHERE mailbox = ? AND state = 'waiting'", (now, mailbox))
             db.execute('DELETE FROM settings WHERE scope = ? AND key = ?', (GONE, mailbox))
+            try:
+                import hcp_hold
+                hcp_hold.forget(db, mailbox)
+            except Exception:
+                pass
             removed.append(mailbox)
     db.commit()
     for mailbox in removed:

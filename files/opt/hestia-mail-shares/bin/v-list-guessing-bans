@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# info: list the addresses banned for guessing a mailbox's password from many addresses
+# options: [only=USER,...] [json]
+#
+# example: v-list-guessing-bans
+#
+# A mailbox with 10 failed sign-ins from 5 or more addresses in 24 hours has those addresses
+# banned for 7 days (hcp_hold; the numbers: v-change-sys-hold-setting). Each address stays under
+# what CrowdSec bans by itself; together they are one guesser. STATE: banned, would (only
+# watching: it would have been banned), lifted (by hand: v-delete-guessing-ban). Never counted:
+# the server's own addresses, the allow list, and the networks the mailbox itself uses.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_hold as hold
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = dict(x.split('=', 1) for x in sys.argv[1:] if '=' in x)
+    bad = [k for k in a if k != 'only'] + [x for x in sys.argv[1:] if '=' not in x and x != 'json']
+    if bad:
+        raise sec.Fail(sec.E_ARGS, 'unknown option: %s' % bad[0][:40])
+    bans = hold.listing([u for u in a['only'].split(',') if u] if 'only' in a else None)['BANS']
+    when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else '-'
+    if 'json' in sys.argv[1:]:
+        print(json.dumps({'BANS': bans}))
+    else:
+        print('%-40s %-7s %-36s %-16s %-16s %s' % ('ADDRESS', 'STATE', 'MAILBOX', 'SINCE', 'UNTIL', 'FAILURES'))
+        for b in bans:
+            print('%-40s %-7s %-36s %-16s %-16s %d' % (b['IP'], b['STATE'], b['MAILBOX'][:36], when(b['TS']), when(b['UNTIL']), b['FAILS']))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

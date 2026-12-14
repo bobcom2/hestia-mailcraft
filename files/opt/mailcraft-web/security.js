@@ -1,6 +1,9 @@
 /* The Security page of a mailbox (security.html): the authenticator app, the ways to reach the
    owner that are not the mailbox itself, the browsers they trusted, and stopping a reset they
-   did not ask for. Everything is asked of /jmap/security (mfa.js: hcpMfa.ask), as the mailbox
+   did not ask for. And the holds: the sign-ins that wait for the owner's answer (This was me /
+   Not me, also reached by the two links of the notice: #hold=ID.TOKEN&answer=me|no, which only
+   point at the buttons and do nothing by themselves), the networks approved for mail apps, a
+   new password, and the mailbox's own log. Everything is asked of /jmap/security (mfa.js: hcpMfa.ask), as the mailbox
    signed in: with MailCraft's session of this tab when there is one, else with the password
    typed here, traded at once for a token that is kept only while the page is open. */
 (function () {
@@ -11,6 +14,10 @@
 	var S = null;       // what the server says of the mailbox (op status)
 	var setup = null;   // a setup of the app under way: {SECRET, URI}
 	var mine = "";      // this browser's trusted-device id, when it is one
+	var H = null;       // the holds' side (op holds); null on a server without them
+	var link = null;    // the notice's link the page was opened with: {id, token, answer}
+	var log = null;     // the mailbox's own log, once asked for (op signins)
+	var logAsk = { days: 30, kind: "" };
 
 	function esc(s) {
 		return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; });
@@ -152,10 +159,17 @@
 
 	// --- the page --------------------------------------------------------------------------------
 
+	// (a server without the holds answers nothing: the page is then as it was before them)
+	function holds() {
+		return api("holds", link ? { id: link.id, token: link.token } : {}).catch(function () { return null; });
+	}
+
 	function load() {
-		return Promise.all([api("status"), window.hcpMfa.held(me.email)]).then(function (got) {
+		return Promise.all([api("status"), window.hcpMfa.held(me.email), holds()]).then(function (got) {
 			S = got[0];
 			mine = got[1] && got[1].id ? got[1].id : "";
+			H = got[2];
+			log = null;
 			$("#signin").hidden = true;
 			$("#page").hidden = false;
 			$("#who").textContent = S.MAILBOX;
@@ -168,8 +182,106 @@
 		return '<section class="card' + (cls ? " " + cls : "") + '" id="' + id + '" aria-labelledby="' + id + '-h"><h2 id="' + id + '-h">' + title + "</h2>" + body + '<p class="msg" role="status"></p></section>';
 	}
 
-	function draw() {
+	function cap(s) {
+		s = String(s || "");
+		return s.charAt(0).toUpperCase() + s.slice(1);
+	}
+
+	// The holds, first on the page: a password to change, and each sign-in that waits for an answer.
+	function holdCards() {
+		if (!H) return "";
 		var out = "";
+		if (H.LOCKED === "yes") {
+			out += card("locked", "Change your password",
+				"<p>A sign-in to this mailbox was reported as not yours. Until the password is changed, only the places this mailbox usually signs in from can sign in.</p>" +
+				'<p><a href="#password">Change it below.</a></p>', "warn");
+		}
+		var list = H.HOLDS || [];
+		if (link && !list.some(function (h) { return h.ID === link.id; })) {
+			out += card("answered", "That sign-in is not waiting any more",
+				"<p>The link you opened is for a sign-in that was already answered, or whose time ran out. Nothing was changed.</p>");
+		}
+		list.forEach(function (h) {
+			var noted = h.STATE === "noted", whole = h.LEVEL === "mailbox", admin = H.HOW === "admin" && !noted;
+			var title = noted ? "A mail app signed in from a new network" : whole ? "Your mailbox is held after an unusual sign-in" : "A sign-in was held";
+			var where = [h.PLACE || h.COUNTRY, h.NETLABEL].filter(Boolean).join(" · ") + (h.IP ? " (" + h.IP + ")" : "");
+			var body = '<dl class="facts"><dt>When</dt><dd>' + esc(when(h.CREATED)) + (h.ATTEMPTS > 1 ? ", tried " + h.ATTEMPTS + " times, last " + esc(when(h.LAST)) : "") + "</dd>" +
+				"<dt>Where</dt><dd>" + esc(where) + "</dd><dt>With</dt><dd>" + esc(cap(h.CLIENT)) + "</dd><dt>Why</dt><dd>" + esc(cap(h.WHY)) + "</dd></dl>";
+			if (noted) body += "<p>It was let in, because only the network is new. If it was you, nothing needs doing.</p>";
+			else if (whole) body += "<p>The password was right, but nothing was let in from there. Until this is answered, only the places this mailbox usually signs in from can sign in.</p>";
+			else body += "<p>The password was right, but that network was not let in. Everything else keeps working.</p>";
+			if (link && link.id === h.ID) {
+				body += '<p class="picked">You opened the “' + (link.answer === "no" ? "Not me" : "This was me") + "” link. Press the button to confirm: nothing was changed yet.</p>";
+			}
+			if (admin) {
+				body += "<p>With no authenticator app and no personal email on file, your administrator approves this, and has been told. If it was not you, say so here.</p>";
+			}
+			body += '<form data-form="hold-me" data-id="' + h.ID + '" novalidate>' +
+				(whole && !admin ? '<label class="inline">Travelling? Let that place in for <input name="days" type="number" inputmode="numeric" min="1" max="' + esc(H.TRIP_MOST) + '" value="' + esc(H.TRIP_DAYS) + '"> days</label>' : "") +
+				'<div class="row">' + (admin ? "" : '<button type="submit" class="go" data-answer="me">This was me</button>') +
+				'<button type="button" class="danger" data-act="hold-no" data-id="' + h.ID + '" data-answer="no">Not me</button></div></form>' +
+				'<p class="fine">“Not me” blocks that address, signs this mailbox out everywhere and asks you for a new password.</p>';
+			out += card("hold-" + h.ID, title, body, noted ? "" : "warn");
+		});
+		return out;
+	}
+
+	var HOW = { seen: "used before", seeded: "used before", noted: "new, let in", owner: "approved by you", trip: "approved for a trip", staff: "approved by your administrator" };
+	var KIND = { signin: "Signed in", signin_failed: "Sign-in failed", verify: "Code checked", hold: "Hold", mfa: "Security change", mailbox_open: "Opened by an administrator" };
+
+	// The rest of the holds' side, lower on the page: approved networks, the password, the log.
+	function moreCards() {
+		if (!H) return "";
+		var nets = H.NETWORKS || [];
+		var out = card("networks", "Networks approved for your mail apps",
+			"<p>A mail app (a phone, Outlook, Thunderbird) connects without being held from these networks, and from the places this mailbox already signs in from. A sign-in from anywhere else waits for your answer. A network you stop using drops off by itself.</p>" +
+			(nets.length ? '<ul class="list">' + nets.map(function (n) {
+				var far = n.UNTIL - Date.now() / 1000 > 300 * 86400;
+				return "<li><span><b>" + esc(n.LABEL || n.NETWORK) + "</b><small>" + esc(HOW[n.HOW] || "approved") + ", last used " + esc(when(n.LAST)) +
+					(far ? "" : ", until " + esc(when(n.UNTIL))) + '</small></span><button type="button" data-act="network-remove" data-id="' + esc(n.NETWORK) + '">Remove</button></li>';
+			}).join("") + "</ul>" : '<p><span class="state off">None yet</span></p>'));
+		out += card("password", "Change your password",
+			"<p>At least 10 characters, with letters and a digit or a sign. Every webmail session and mail app is signed out, and signs in again with the new one.</p>" +
+			'<form data-form="password-set" novalidate autocomplete="on"><input type="text" name="username" autocomplete="username" value="' + esc(me.email) + '" hidden>' +
+			'<label>Current password<input name="current" type="password" autocomplete="current-password"></label>' +
+			'<label>New password<input name="fresh" type="password" autocomplete="new-password" minlength="10" maxlength="128"></label>' +
+			'<label>New password, again<input name="again" type="password" autocomplete="new-password" maxlength="128"></label>' +
+			'<div class="row"><button type="submit">Change the password</button></div></form>');
+		out += card("activity", "Recent activity",
+			"<p>What happened on this mailbox: sign-ins, failed sign-ins, holds, and changes to its security.</p>" +
+			'<div class="row filters"><label class="inline">Show <select data-log="kind">' +
+			[["", "everything"], ["signin", "sign-ins"], ["signin_failed", "failed sign-ins"], ["hold", "holds"], ["mfa", "security changes"], ["verify", "code checks"], ["mailbox_open", "opened by an administrator"]].map(function (o) {
+				return '<option value="' + o[0] + '"' + (o[0] === logAsk.kind ? " selected" : "") + ">" + o[1] + "</option>";
+			}).join("") + '</select></label><label class="inline">from the last <select data-log="days">' +
+			[7, 30, 90].map(function (d) { return '<option value="' + d + '"' + (d === logAsk.days ? " selected" : "") + ">" + d + " days</option>"; }).join("") +
+			'</select></label></div><div class="loglist">' + logList() + "</div>");
+		return out;
+	}
+
+	function logList() {
+		if (!log) return "<p>Loading…</p>";
+		var rows = log.EVENTS || [];
+		if (!rows.length) return "<p>Nothing in that time.</p>";
+		return '<ul class="list log">' + rows.map(function (e) {
+			var bits = [when(e.TS) + (e.COUNT > 1 ? " (" + e.COUNT + " times, last " + when(e.LAST) + ")" : ""), cap(e.CLIENT), e.PLACE, e.IP].filter(Boolean);
+			if ((e.UNUSUAL || []).length) bits.push("unusual: " + e.UNUSUAL.join(", "));
+			if (e.BY) bits.push("by " + e.BY);
+			return '<li class="k-' + esc(e.KIND) + '"><span><b>' + esc(e.DETAIL || KIND[e.KIND] || e.KIND) + "</b><small>" + esc((e.DETAIL ? (KIND[e.KIND] || e.KIND) + " · " : "") + bits.join(" · ")) + "</small></span></li>";
+		}).join("") + "</ul>" + (rows.length >= 200 ? '<p class="fine">The 200 latest are shown. Pick one kind or fewer days to see further back.</p>' : "");
+	}
+
+	function loadLog() {
+		var asked = logAsk.kind + "/" + logAsk.days;
+		return api("signins", { days: logAsk.days, kind: logAsk.kind }).then(function (d) {
+			if (asked !== logAsk.kind + "/" + logAsk.days) return;   // (asked again meanwhile)
+			log = d;
+			var box = $("#activity .loglist");
+			if (box) box.innerHTML = logList();
+		}, function (e) { note("activity", e.message); });
+	}
+
+	function draw() {
+		var out = '<p class="msg good" id="flash" role="status"></p>' + holdCards();
 		// a reset somebody asked for: the owner's to stop
 		(S.RESETS || []).forEach(function (r) {
 			out += card("reset-" + r.ID, "A reset of your authenticator app is waiting",
@@ -230,27 +342,68 @@
 				return "<li><span><b>" + esc(d.LABEL || "A browser") + "</b>" + (d.ID === mine ? " (this one)" : "") + "<small>last used " + esc(when(d.LAST)) + (d.IP ? " from " + esc(d.IP) : "") +
 					", trusted until " + esc(when(d.EXPIRES)) + '</small></span><button type="button" data-act="device-remove" data-id="' + esc(d.ID) + '">Remove</button></li>';
 			}).join("") + "</ul>" : '<p><span class="state off">None</span></p>'));
+		out += moreCards();
 		// not me
 		out += card("notme", "Something wasn’t you?",
 			"<p>A sign-in, a code you didn’t ask for, a reset you didn’t request: this forgets every trusted browser and approved address, stops any waiting reset and signs your mailbox out of webmail everywhere. Then change your password.</p>" +
 			'<div class="row"><button type="button" class="danger" data-act="not-me">This wasn’t me: lock it down</button></div>');
 		$("#sections").innerHTML = out;
+		if (H && !log) loadLog();
+		// (the notice's link points at its button; pressing it is the owner's to do)
+		if (link) {
+			var picked = $("#hold-" + link.id + ' [data-answer="' + link.answer + '"]') || $("#answered");
+			if (picked) { picked.scrollIntoView({ block: "center" }); if (picked.focus) picked.focus({ preventScroll: true }); }
+		}
 	}
 
+	// A word in a card; when the card is gone (a hold that was answered), at the top of the page.
 	function note(sectionId, text, good) {
-		var m = $("#" + sectionId + " .msg");
+		var m = $("#" + sectionId + " .msg") || (text ? $("#flash") : null);
 		if (!m) return;
 		m.textContent = text || "";
 		m.classList.toggle("good", !!good);
+		if (m.id === "flash" && text) m.scrollIntoView({ block: "center" });
+	}
+
+	// Every session of the mailbox was ended, this page's too: back to its sign-in, with a word.
+	function ended(text) {
+		link = null;
+		try { sessionStorage.removeItem("mailcraft_jmap_sessions"); sessionStorage.removeItem("mailcraft_jmap_active"); } catch (err) { /* private mode */ }
+		signedOut(text);
+		$("#signin .msg").classList.add("good");
+	}
+
+	// The new password, asked for with the current one (never with this page's token). A code
+	// owed for the sign-in or for the change is asked for once each, as in api().
+	function changePassword(current, fresh, tried) {
+		tried = tried || {};
+		var auth = basic(me.email, current), body = { op: "set_password", password: fresh };
+		if (link) { body.id = link.id; body.token = link.token; }
+		return window.hcpMfa.ask(auth, body).then(function (a) {
+			if (a.status === 200) return a.data;
+			if (a.status === 401) throw new Error("The current password isn’t right.");
+			if (a.status === 403 && a.data.mfa === "required" && !tried.gate) {
+				tried.gate = true;
+				return window.hcpMfa.pass(me.email, auth).then(function () { return changePassword(current, fresh, tried); });
+			}
+			if (a.status === 403 && a.data.mfa === "held") throw new Error("This sign-in is held: the password can be changed from a place you usually sign in from.");
+			if (a.status === 422 && /^enter a code first/.test(a.data.error || "") && !tried.unlock) {
+				tried.unlock = true;
+				return unlock().then(function () { return changePassword(current, fresh, tried); });
+			}
+			var text = a.data.error || "The mail server didn't answer (" + a.status + "). Try again shortly.";
+			throw new Error(cap(text) + (/[.!?]$/.test(text) ? "" : "."));
+		});
 	}
 
 	// What was asked, done; the page drawn again with what the server now says; then a word on it.
 	function run(sectionId, work, done) {
 		note(sectionId, "");
 		return work().then(function () {
-			return api("status");
-		}).then(function (s) {
-			S = s;
+			return Promise.all([api("status"), holds()]);
+		}).then(function (got) {
+			S = got[0];
+			H = got[1];
 			draw();
 			if (done) note(sectionId, done, true);
 		}, function (e) {
@@ -300,11 +453,28 @@
 			api("not_me").then(function () {
 				return window.hcpMfa.forget(me.email);
 			}).then(function () {
-				try { sessionStorage.removeItem("mailcraft_jmap_sessions"); sessionStorage.removeItem("mailcraft_jmap_active"); } catch (err) { /* private mode */ }
-				signedOut("Done: trusted browsers and approved addresses are forgotten, and webmail is signed out everywhere. Change your mailbox password now (in Roundcube: Settings, Password), or ask your administrator to.");
-				$("#signin .msg").classList.add("good");
+				ended("Done: trusted browsers and approved addresses are forgotten, and webmail is signed out everywhere. Sign in again here and change your password, or ask your administrator to.");
 			}, function (err) { again(); note("notme", err.message); });
+		} else if (act === "hold-no") {
+			var hid = Number(b.dataset.id);
+			note("hold-" + hid, "");
+			api("hold_answer", { id: hid, answer: "no", token: link && link.id === hid ? link.token : "" }).then(function () {
+				ended("Done: that address is blocked and this mailbox was signed out everywhere. Sign in again here and change your password.");
+			}, function (err) { again(); note("hold-" + hid, err.message); });
+		} else if (act === "network-remove") {
+			var net = b.dataset.id;
+			run("networks", function () { return api("network_delete", { network: net }); }, "Removed: a mail app on that network is held until you approve it again.").then(again);
 		}
+	}
+
+	function changed(e) {
+		var s = e.target.closest("select[data-log]");
+		if (!s) return;
+		if (s.dataset.log === "days") logAsk.days = Number(s.value) || 30; else logAsk.kind = s.value;
+		log = null;
+		note("activity", "");
+		$("#activity .loglist").innerHTML = logList();
+		loadLog();
 	}
 
 	function submitted(e) {
@@ -316,6 +486,29 @@
 		if (f.elements.code && !/^\d{6}$/.test(code)) { note(sec, "Type the 6 digits of the code."); f.elements.code.focus(); return; }
 		go.disabled = true;
 		var again = function () { go.disabled = false; };
+		if (kind === "hold-me") {
+			var hid = Number(f.dataset.id), days = f.elements.days ? Number(f.elements.days.value) : 0;
+			var ask = { id: hid, answer: "me", token: link && link.id === hid ? link.token : "" };
+			if (f.elements.days) {
+				if (!(days >= 1 && days <= Number(f.elements.days.max))) { again(); note(sec, "Type a number of days, from 1 to " + f.elements.days.max + "."); f.elements.days.focus(); return; }
+				ask.days = Math.round(days);
+			}
+			run(sec, function () { return api("hold_answer", ask).then(function () { if (link && link.id === hid) link = null; }); },
+				"Thanks: that sign-in is approved. A mail app that was refused connects on its next try.").then(again);
+			return;
+		}
+		if (kind === "password-set") {
+			var current = f.elements.current.value, fresh = f.elements.fresh.value;
+			var wrong = !current ? ["current", "Type your current password."] : fresh.length < 10 ? ["fresh", "The new password needs at least 10 characters."]
+				: !(/[A-Za-z]/.test(fresh) && /[^A-Za-z]/.test(fresh)) ? ["fresh", "The new password needs letters and at least one digit or sign."]
+				: fresh !== f.elements.again.value ? ["again", "The two new passwords are not the same."] : fresh === current ? ["fresh", "That is the password you have now."] : null;
+			if (wrong) { again(); note(sec, wrong[1]); f.elements[wrong[0]].focus(); return; }
+			note(sec, "");
+			changePassword(current, fresh).then(function () {
+				ended("The password was changed, and this mailbox was signed out everywhere. Sign in with the new one.");
+			}, function (err) { again(); note(sec, err.message); });
+			return;
+		}
 		if (kind === "app-confirm") {
 			run("app", function () { return api("confirm", { code: code }).then(function () { setup = null; }); }, "The authenticator app is on. Keep the phone safe: without it, the help desk has to reset the app, and that takes a day.").then(again);
 		} else if (kind === "email-set") {
@@ -343,7 +536,14 @@
 		$("#signin form").addEventListener("submit", signIn);
 		$("#sections").addEventListener("click", clicked);
 		$("#sections").addEventListener("submit", submitted);
-		$("#leave").addEventListener("click", function () { signedOut(""); });
+		$("#sections").addEventListener("change", changed);
+		$("#leave").addEventListener("click", function () { link = null; signedOut(""); });
+		// the notice's link: #hold=ID.TOKEN&answer=me|no (kept in mind, and taken out of the address bar)
+		var m = /^#hold=(\d{1,12})\.([A-Za-z0-9_-]{16,128})&answer=(me|no)$/.exec(location.hash);
+		if (m) {
+			link = { id: Number(m[1]), token: m[2], answer: m[3] };
+			try { history.replaceState(null, "", location.pathname + location.search); } catch (err) { /* an old browser keeps it */ }
+		}
 		var given = new URLSearchParams(location.search).get("email");
 		if (given && ok.test(given)) $("#signin form").elements.username.value = given;
 		me = fromMailCraft();

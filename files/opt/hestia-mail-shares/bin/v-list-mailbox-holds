@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+# info: list held mailbox sign-ins, mailboxes waiting for a new password, and the holds' settings
+# options: [mailbox=ADDRESS] [state=STATE] [only=USER,...] [json]
+#
+# example: v-list-mailbox-holds
+# example: v-list-mailbox-holds state=open
+# example: v-list-mailbox-holds mailbox=info@example.com json
+#
+# A sign-in with the right password from a place the mailbox never used is held (hcp_hold): one
+# network (a held sign-in), or the whole mailbox but for its usual places (a new country,
+# impossible travel, a hosting or VPN network, an address seen attacking). STATE: open, watched
+# (only watching: it would have been held), noted (let in: nobody to ask), approved, blocked,
+# released, lapsed. ONLY: just these accounts' mailboxes (BezearOps, for who sees only their own).
+# See v-change-mailbox-hold.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_hold as hold
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = dict(x.split('=', 1) for x in sys.argv[1:] if '=' in x)
+    bad = [k for k in a if k not in ('mailbox', 'state', 'only')] + [x for x in sys.argv[1:] if '=' not in x and x != 'json']
+    if bad:
+        raise sec.Fail(sec.E_ARGS, 'unknown option: %s' % bad[0][:40])
+    out = hold.listing([u for u in a['only'].split(',') if u] if 'only' in a else None, a.get('state', ''), a.get('mailbox', ''))
+    when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else '-'
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(out))
+    else:
+        print('%-5s %-9s %-8s %-34s %-16s %-26s %s' % ('ID', 'STATE', 'HOLDS', 'MAILBOX', 'WHEN', 'FROM', 'WHY'))
+        for h in out['HOLDS']:
+            print('%-5d %-9s %-8s %-34s %-16s %-26s %s%s' % (
+                h['ID'], h['STATE'], 'mailbox' if h['LEVEL'] == 'mailbox' else 'sign-in', h['MAILBOX'][:34], when(h['CREATED']),
+                ('%s, %s' % (h['PLACE'], h['NETLABEL']))[:26], h['WHY'], ' (%s: %s)' % (h['ENDED_BY'], h['REASON']) if h['ENDED_BY'] and h['REASON'] else ''))
+        for m in out['LOCKED']:
+            print('waiting for a new password since %s: %s' % (when(m['SINCE']), m['MAILBOX']))
+        print('Mode: %s%s' % (out['MODE'], ''.join(', %s: %s' % (o['ACCOUNT'], o['OWN']) for o in out['ORGS'] if o['OWN'])))
+except hold.Refused as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(sec.E_INVALID)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

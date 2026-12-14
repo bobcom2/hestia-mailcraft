@@ -19,6 +19,7 @@ new Hestia has changed a file so that a step no longer fits, that step's files a
 has them (the panel works, without that addition; the other steps, the v-* commands and
 MailCraft's Share Folder still work), and that is said in the log, naming the step, once per version.
 """
+import base64
 import contextlib
 import filecmp
 import glob
@@ -1361,6 +1362,212 @@ def roundcube_security():
         say("turned on Roundcube's authenticator plugin (%s)" % conf)
 
 
+POLICY_SERVICE = '/etc/systemd/system/hestia-policy.service'
+POLICY_SERVICE_TEXT = '''# hestia-mail-shares: Dovecot asks here about every mail app sign-in whose password was right
+# (its auth policy); the holds (hcp_hold) answer through hestia-mfa.socket. This machine only.
+[Unit]
+Description=Mail app sign-in check for Dovecot (holds)
+After=network.target hestia-mfa.socket
+
+[Service]
+User=jmapproxy
+Group=jmapproxy
+ExecStart=/usr/bin/python3 %s
+Environment=POLICY_PORT=%d
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+'''
+POLICY_PORT = 8793
+POLICY_SECRET = '/etc/jmap-proxy/policy.secret'
+POLICY_CONF = '/etc/dovecot/conf.d/99-zz-hestia-policy.conf'
+POLICY_KEY_CONF = '/etc/dovecot/hestia-policy.conf.ext'
+POLICY_CONF_TEXT = '''# hestia-mail-shares: holds. Every sign-in whose password was right is asked about at a service
+# on this machine (hestia-policy.service): a mail app from a place the mailbox never used is
+# refused until its owner approves it. Asked only after the password was checked; nothing made
+# from the password is sent; with no answer in 2 seconds the sign-in goes through as before.
+# Turn the holds off with: v-change-sys-hold-setting MODE off (no need to remove this file).
+# The secret Dovecot shows the service is in a file of its own, which only root and Dovecot read
+# (anybody else's doveconf goes on without it). The nonce is no secret here: it only salts a
+# hash of the password, and that hash is not among the attributes sent below.
+auth_policy_server_url = http://127.0.0.1:%d/
+auth_policy_hash_nonce = %s
+!include_try %s
+auth_policy_check_before_auth = no
+auth_policy_check_after_auth = yes
+auth_policy_report_after_auth = no
+auth_policy_reject_on_fail = no
+auth_policy_server_timeout_msecs = 2000
+auth_policy_request_attributes = login=%%{requested_username} remote=%%{rip} protocol=%%s
+'''
+POLICY_KEY_TEXT = '''# hestia-mail-shares: what Dovecot shows the mail app sign-in check (see conf.d/99-zz-hestia-policy.conf)
+auth_policy_server_api_header = Authorization: Basic %s
+'''
+
+
+def _write_conf(path, text, mode, gid):
+    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.chown(path + '.new', 0, gid)
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+
+
+def mail_policy():
+    """The mail apps' door to the holds (hcp_hold): the service Dovecot asks (lib/hcp_policy.py),
+    its secret, and Dovecot's settings that point at it. Where the authenticator's socket is."""
+    if not os.path.exists(MFA_SOCKET) or not os.path.isdir('/etc/dovecot/conf.d') or not os.path.isdir('/etc/jmap-proxy'):
+        return
+    try:
+        import grp
+        proxy_gid = grp.getgrnam('jmapproxy').gr_gid
+        dovecot_gid = grp.getgrnam('dovecot').gr_gid
+    except (ImportError, KeyError):
+        return
+    try:
+        found = re.match(r'(\d+)\.(\d+)\.(\d+)', subprocess.run(['dovecot', '--version'], capture_output=True, text=True, timeout=30).stdout)
+        version = tuple(int(x) for x in found.groups()) if found else None
+    except (OSError, subprocess.TimeoutExpired):
+        version = None
+    if version is None or not (2, 2, 27) <= version < (2, 4, 0):
+        # (2.4 writes its settings another way: not touched until this knows how)
+        if version is not None and os.path.exists(POLICY_CONF) is False:
+            once('mail-policy-version', 'holds: mail apps are not checked on this Dovecot (%s): only 2.2.27 to 2.3 is known' % '.'.join(map(str, version)))
+        return
+    unit = POLICY_SERVICE_TEXT % (os.path.join(HERE, 'lib', 'hcp_policy.py'), POLICY_PORT)
+    have_secret = os.path.exists(POLICY_SECRET) and len(read(POLICY_SECRET).strip()) >= 32
+    if STATUS:
+        if not have_secret:
+            say('MISSING  ' + POLICY_SECRET)
+        if not os.path.exists(POLICY_SERVICE) or read(POLICY_SERVICE) != unit:
+            say('MISSING  ' + POLICY_SERVICE)
+        for path in (POLICY_CONF, POLICY_KEY_CONF):
+            if not os.path.exists(path):
+                say('MISSING  ' + path)
+        if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-policy.service']).returncode != 0:
+            say('MISSING  the mail app sign-in check (hestia-policy.service is not running)')
+        return
+    if not have_secret:
+        fd = os.open(POLICY_SECRET + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+        with os.fdopen(fd, 'w') as f:
+            f.write(base64.b64encode(os.urandom(36)).decode().replace('+', 'a').replace('/', 'b') + '\n')
+        os.chown(POLICY_SECRET + '.new', 0, proxy_gid)
+        os.chmod(POLICY_SECRET + '.new', 0o640)
+        os.replace(POLICY_SECRET + '.new', POLICY_SECRET)
+    key = read(POLICY_SECRET).strip()
+    # the service first: Dovecot is only pointed at something that answers
+    restart = False
+    if not os.path.exists(POLICY_SERVICE) or read(POLICY_SERVICE) != unit:
+        with open(POLICY_SERVICE, 'w', encoding='utf-8') as f:
+            f.write(unit)
+        os.chmod(POLICY_SERVICE, 0o644)
+        subprocess.run(['systemctl', 'daemon-reload'])
+        restart = True
+        say('put the mail app sign-in check in place')
+    code = os.path.join(HERE, 'lib', 'hcp_policy.py')
+    mark = os.path.join(STATE, 'policy-code')
+    now = hashlib.sha256((read(code) + key).encode()).hexdigest() if os.path.exists(code) else ''
+    if not now:
+        return
+    if not os.path.exists(mark) or read(mark) != now:
+        restart = True
+    running = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-policy.service']).returncode == 0
+    if restart or not running:
+        subprocess.run(['systemctl', 'enable', 'hestia-policy.service'], capture_output=True)
+        done = subprocess.run(['systemctl', 'restart', 'hestia-policy.service'], capture_output=True, text=True)
+        if done.returncode != 0:
+            once('mail-policy-start' + done.stderr, 'the mail app sign-in check could not be started: ' + done.stderr.strip()[:200])
+            return
+        with open(mark, 'w', encoding='utf-8') as f:
+            f.write(now)
+        say('started the mail app sign-in check')
+    files = ((POLICY_KEY_CONF, POLICY_KEY_TEXT % base64.b64encode(key.encode()).decode(), 0o640, dovecot_gid),
+             (POLICY_CONF, POLICY_CONF_TEXT % (POLICY_PORT, hashlib.sha256(('nonce' + key).encode()).hexdigest()[:32], POLICY_KEY_CONF), 0o644, 0))
+    if all(os.path.exists(path) and read(path) == text for path, text, mode, gid in files):
+        return
+    before = [(path, read(path) if os.path.exists(path) else None, mode, gid) for path, text, mode, gid in files]
+    for path, text, mode, gid in files:
+        _write_conf(path, text, mode, gid)
+    # Dovecot must still read its settings, as itself and as anybody else: else the files are taken back
+    try:
+        good = subprocess.run(['doveconf', '-n'], capture_output=True, timeout=60).returncode == 0 \
+            and subprocess.run(['doveconf', '-n'], capture_output=True, timeout=60, user='nobody', group='nogroup').returncode == 0 \
+            and 'auth_policy_server_api_header' in subprocess.run(['doveconf', '-n'], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        good = False
+    if not good:
+        for path, text, mode, gid in before:
+            if text is None:
+                os.unlink(path)
+            else:
+                _write_conf(path, text, mode, gid)
+        once('mail-policy-conf', "holds: Dovecot did not accept the settings for the mail app check: they were taken back")
+        return
+    subprocess.run(['doveadm', 'reload'], capture_output=True, timeout=60)
+    say('pointed Dovecot at the mail app sign-in check')
+
+
+TACHYON_DATA = '/var/lib/tachyon/data/_data_/*'
+
+
+def tachyon_security():
+    """Tachyon's part of the mailbox authenticator and the holds: the plugin (tachyon/hestia-security
+    here) among Tachyon's plugins, and in its list of enabled ones. Put back when either is made again."""
+    source = os.path.join(HERE, 'tachyon', 'hestia-security')
+    if not os.path.isdir(source) or not os.path.exists(MFA_SOCKET):
+        return
+    for data in sorted(d for d in glob.glob(TACHYON_DATA) if os.path.isdir(os.path.join(d, 'plugins'))):
+        plugins = os.path.join(data, 'plugins')
+        owner = os.stat(plugins)
+        target_dir = os.path.join(plugins, 'hestia-security')
+        for name in sorted(os.listdir(source)):
+            src, target = os.path.join(source, name), os.path.join(target_dir, name)
+            if not os.path.isfile(src) or (os.path.exists(target) and filecmp.cmp(src, target, shallow=False)):
+                continue
+            if STATUS:
+                say(f'MISSING  {target}')
+                continue
+            if not os.path.isdir(target_dir):
+                os.mkdir(target_dir, 0o700)
+                os.chown(target_dir, owner.st_uid, owner.st_gid)
+            shutil.copyfile(src, target + '.new')
+            os.chown(target + '.new', owner.st_uid, owner.st_gid)
+            os.chmod(target + '.new', 0o644)
+            os.replace(target + '.new', target)
+            say(f'restored {target}')
+        conf = os.path.join(data, 'configs', 'application.ini')
+        if not os.path.exists(os.path.join(target_dir, 'index.php')) or not os.path.exists(conf):
+            continue
+        text = read(conf)
+        section = re.search(r'(?ms)^\[plugins\]\s*$(.*?)(?=^\[|\Z)', text)
+        listed = re.search(r'(?m)^(enabled_list\s*=\s*")([^"\r\n]*)(")', section.group(1)) if section else None
+        if not listed:
+            once('tachyon-list' + conf, "holds: Tachyon's list of plugins was not found in %s: its sign-ins are not checked" % conf)
+            continue
+        names = [n.strip() for n in listed.group(2).split(',') if n.strip()]
+        if 'hestia-security' in names:
+            continue
+        if STATUS:
+            say("MISSING  Tachyon's security plugin (hestia-security in %s)" % conf)
+            continue
+        at = section.start(1) + listed.start(2)
+        new = text[:at] + ','.join(names + ['hestia-security']) + text[at + len(listed.group(2)):]
+        mode = os.stat(conf)
+        with open(conf + '.new', 'w', encoding='utf-8', newline='') as f:
+            f.write(new)
+        os.chown(conf + '.new', mode.st_uid, mode.st_gid)
+        os.chmod(conf + '.new', mode.st_mode & 0o777)
+        os.replace(conf + '.new', conf)
+        say("turned on Tachyon's security plugin (%s)" % conf)
+
+
 NGINX_CONNECTIONS = 16384    # per nginx worker (Hestia's own file says 1024)
 NGINX_FILES = 65536          # open files per nginx worker: two per proxied connection
 NGINX_CONF = '/etc/nginx/nginx.conf'
@@ -1712,7 +1919,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, mfa_helper, roundcube_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, mfa_helper, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

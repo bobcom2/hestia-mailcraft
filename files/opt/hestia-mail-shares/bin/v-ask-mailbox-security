@@ -7,25 +7,57 @@
 # Webmail (the MailCraft proxy) can't read the authenticator's data: it asks here, over a socket
 # only it may write to (hestia-mfa.socket), after it has checked the mailbox's password itself.
 # Questions: gate, prove, send_code, status, begin, confirm, remove, unlock, set_email,
-# confirm_email, set_phone, set_questions, trust_delete, reset_cancel, not_me. The answer is
+# confirm_email, set_phone, set_questions, trust_delete, reset_cancel, not_me; and for the holds
+# (hcp_hold): app_check (a mail or calendar app's sign-in), ended (whose sessions were ended),
+# holds, hold_answer, network_delete, set_password, signins. The answer is
 # {"ok": true, "data": ...} or {"ok": false, "error": "..."}.
 import json
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_mfa as mfa
+import hcp_hold as hold
 
 
 def answer(q):
     op = str(q.get('op') or '')
     box = str(q.get('mailbox') or '')
     ip, agent = str(q.get('ip') or '')[:64], str(q.get('agent') or '')[:300]
-    source = 'roundcube' if q.get('source') == 'roundcube' else 'mailcraft'
+    source = q.get('source') if q.get('source') in ('roundcube', 'tachyon') else 'mailcraft'
     if op == 'gate':
-        return mfa.gate(box, ip, agent, source)
+        g = mfa.gate(box, ip, agent, source)
+        g.update(hold.web(box, ip, agent, source, g))
+        if g.get('ASK') == 'yes' or g.get('HELD') == 'yes':
+            g['PAGE'] = mfa.page_url(box)   # (for a webmail that has no page of its own to take a code)
+        return g
     if op == 'prove':
-        return mfa.prove(box, ip, agent, source, str(q.get('code') or ''), 'email' if q.get('method') == 'email' else 'totp',
-                         q.get('trust') if isinstance(q.get('trust'), dict) else None, str(q.get('remember') or ''))
+        g = mfa.gate(box, ip, agent, source)
+        h = hold.web(box, ip, agent, source, g)
+        if h['HELD'] == 'yes':
+            # (a sign-in that is held is not let in by proving nothing)
+            return {'OK': 'no', 'ERROR': h['HELD_WHY'], 'HELD': 'yes'}
+        code = str(q.get('code') or '')
+        out = mfa.prove(box, ip, agent, source, code, 'email' if q.get('method') == 'email' else 'totp',
+                        q.get('trust') if isinstance(q.get('trust'), dict) else None, str(q.get('remember') or ''))
+        if g['ASK'] == 'yes' and code and out.get('OK') == 'yes':
+            hold.proved(box, ip, agent)
+        return out
+    if op == 'app_check':
+        return hold.check(box, ip, str(q.get('source') or 'imap'), agent)
+    if op == 'ended':
+        return {'ENDED': hold.ended(int(q.get('since') or 0))}
+    if op == 'holds':
+        return hold.mine(box, str(q.get('token') or ''), int(q.get('id') or 0))
+    if op == 'hold_answer':
+        days = q.get('days')
+        return hold.owner_answer(box, int(q.get('id') or 0), str(q.get('answer') or ''), ip, agent, str(q.get('token') or ''),
+                                 int(days) if isinstance(days, int) and not isinstance(days, bool) else None)
+    if op == 'network_delete':
+        return {'DONE': hold.network_delete(box, str(q.get('network') or ''), ip, agent)}
+    if op == 'set_password':
+        return hold.set_password(box, q.get('password'), ip, agent, str(q.get('token') or ''), int(q.get('id') or 0))
+    if op == 'signins':
+        return hold.signins(box, int(q.get('days') or 30), str(q.get('kind') or ''))
     if op == 'send_code':
         return {'SENT': mfa.send_code(box, 'unlock' if q.get('purpose') == 'unlock' else 'signin', ip, agent)}
     if op == 'status':

@@ -25,7 +25,7 @@ import hcp_events as ev
 LEARN_SIGNINS = 5
 LEARN_DAYS = 3
 KINDS = ('country', 'region', 'network', 'client')
-WEB = ('mailcraft', 'roundcube', 'panel')
+WEB = ('mailcraft', 'roundcube', 'tachyon', 'panel')
 
 
 def connect(db=None):
