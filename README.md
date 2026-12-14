@@ -767,6 +767,62 @@ not touched. At the sign-in page itself a sighting alerts and closes the session
 does not refuse the sign-in: the second factor is asked, as for any untrusted browser, and the
 enrolled browser is signed out on its first page.
 
+### The server backup
+
+Hestia's backups hold the accounts: their websites, mail, DNS zones and databases. The server
+backup (`lib/hcp_serverbackup.py`) holds the rest, so that the server can be built again as it
+was. It is set up where incremental (restic) backups are (`v-add-backup-host-restic`), goes to the
+same place as one more repository beside the accounts' (`_server`, a name no account can have)
+and has a key of its own. It runs every night at 06:20 (`v-backup-sys-server`, in Hestia's system
+crontab, kept there by the update repair).
+
+| Taken | How |
+| --- | --- |
+| `/etc`, the panel's `conf`, `ssl` and `data`, the crontabs, root's home | as files |
+| `/opt`, `/usr/local`, `/srv`, `/var/www`, the homes of people who are not panel accounts | as files |
+| The kit's records (`/var/lib/hestia-*`), the webmails, calendars, Samba, Redis, CrowdSec, fail2ban, the spam filter, Docker's named volumes | as files |
+| SQLite files under `/var/lib`, `/opt` and `/srv` | copied through SQLite and checked, so a file in use is whole |
+| MariaDB and PostgreSQL databases that belong to no account, PostgreSQL's roles, MariaDB's sign-ins | dumped; a stopped PostgreSQL cluster is taken as it lies |
+| MongoDB | dumped when the backup has a sign-in (`v-change-sys-server-backup mongo FILE`, a `mongodump --config` file); without one its data folder is copied while it runs, with a warning |
+| Docker | what each container was started with, the networks, the compose files; images are downloaded again |
+| Inventory | lists of what is installed and switched on |
+
+Left out: the accounts (they have their own backups), caches in the homes (`.cache`, `.npm`,
+`.cargo/registry` and the like), the panel's own PHP and web server, open sessions, the offline
+map and what is downloaded again. Every backup carries a manifest of what was taken and what was
+not. `v-backup-sys-server plan` shows the list and the sizes and sends nothing.
+`v-change-sys-server-backup add PATH` takes one more folder, `skip PATH` leaves one out.
+
+The upload is limited to 10 MB a second and runs at low priority. How many backups are kept
+follows the accounts' setting (`restic.conf`).
+
+**The recovery sheet.** The key of this repository is on the server only
+(`conf/server-backup.key`), and the accounts' backup keys are inside the backup: without it
+nothing can be opened once the server is gone. `v-list-sys-server-backups recovery` prints, on a
+terminal only, where the backup is and its key. Keep that somewhere else, then say so
+(`v-change-sys-server-backup key-saved yes`, or **I have stored it** in the dashboard). Until then
+every test warns and the main administrator is alerted. The dashboard never shows the key.
+
+**Tested every week.** The restore test (`v-check-restore-test`) tests the server backup after
+the account whose turn it is, or alone with `v-check-restore-test now _server`: the collected
+part and a sample of 200 other files are restored into a folder of their own and compared, every
+SQLite file is opened, every dump is read to its end. A warning from the night it was made (a
+database taken while running) is repeated there.
+
+**Alerts** (Backups, for the main administrator): the last run failed, no good backup for 50
+hours, the restore test failed, the recovery sheet is not kept somewhere else.
+
+**Bringing something back.** `v-restore-sys-server-backup SNAPSHOT FOLDER [PATH...]` writes into
+a folder under `/var/tmp`, `/tmp`, `/mnt` or `/media`, never over the live server; from there it
+is put in place by hand. `v-list-sys-server-backups snapshots` lists what there is.
+
+In the dashboard (Restore tests): the state of the server backup, its last run, **Back up now**,
+**Test it now**, on and off.
+
+Limits: a dump is as good as the moment it was made, and a restore test opens the dumps, it does
+not start the services from them. Rebuilding a whole server from this backup is a job by hand,
+with the inventory lists as the guide.
+
 ### Visitor footprints (optional)
 
 `v-change-sys-footprint on [alert|off] [honor|ignore] [KEEP_DAYS]` keeps a layered record of who
