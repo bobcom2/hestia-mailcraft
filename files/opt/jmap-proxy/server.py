@@ -373,6 +373,11 @@ async def login(request):
         return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
     if '*' in request.user.username or request.scope.get('shared_by') or getattr(request.user, 'sso', None):
         return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
+    # a sign-in with the password: the security event log (hcp_events) reads it, with the
+    # visitor's own address (Dovecot only ever sees 127.0.0.1 from here)
+    ip = request.client.host if request.client else '-'
+    agent = request.headers.get('User-Agent', '')[:200]
+    auth_log.info(f'JMAP login ok: rip={ip} user={request.user.username[:200]!r} ua={agent!r}')
     return JSONResponse({'token': tokens.issue(request.user.username, request.user.secret)},
                         headers={'Cache-Control': 'no-store'})
 

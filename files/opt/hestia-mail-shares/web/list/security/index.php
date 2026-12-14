@@ -32,7 +32,7 @@ $sd_needs = [
 	"sites" => ["sites", "sites_all"], "mydomains" => ["cloudflare_own"], "address" => ["history"],
 	"visitors" => ["visitors", "visitors_all"], "visitormap" => ["visitors", "visitors_all"],
 	"patterns" => ["history", "patterns_own"], "bans" => ["bans_view", "bans_own"], "allowlist" => ["bans_view"],
-	"blocklists" => ["bans_view"], "cloudflare" => ["cloudflare"], "status" => ["bans_view"], "mdm" => ["mdm", "mdm_all"], "traps" => ["traps"], "response" => ["response"], "restore" => ["restore"], "access" => ["access"],
+	"blocklists" => ["bans_view"], "cloudflare" => ["cloudflare"], "status" => ["bans_view"], "mdm" => ["mdm", "mdm_all"], "events" => ["history", "sites"], "traps" => ["traps"], "response" => ["response"], "restore" => ["restore"], "access" => ["access"],
 	"profile" => ["*"],
 ];
 // the profile is everybody's; "Your domains" is a user's (administrators have Cloudflare and Websites)
@@ -129,6 +129,7 @@ header("Referrer-Policy: " . (preg_match("/^KEY='/m", (string) @file_get_content
 			<?php if ($sd_shows("cloudflare")): ?><li><a href="#cloudflare" data-view="cloudflare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10.500a3.500 3.500 0 00.400-7A5.500 5.500 0 007.300 9.600 4.200 4.200 0 007 18z"/></svg>Cloudflare</a></li><?php endif; ?>
 			<?php if ($sd_shows("status")): ?><li><a href="#status" data-view="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.500-6 5 12 2.500-6h4"/></svg>Status</a></li><?php endif; ?>
 			<?php if ($sd_shows("mdm")): ?><li><a href="#mdm" data-view="mdm"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="11" height="9" rx="1.500"/><path d="M2 17h11"/><rect x="15.500" y="9" width="6" height="11" rx="1.500"/><path d="M18 17.500h1"/></svg>Devices</a></li><?php endif; ?>
+			<?php if ($sd_shows("events")): ?><li><a href="#events" data-view="events"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/><circle cx="18" cy="18" r="2.500"/></svg>Sign-ins &amp; events</a></li><?php endif; ?>
 			<?php if ($sd_shows("traps")): ?><li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li><?php endif; ?>
 			<?php if ($sd_shows("response")): ?><li><a href="#response" data-view="response"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5 13.500h6L10 21l8-10.500h-6z"/></svg>Response</a></li><?php endif; ?>
 			<?php if ($sd_shows("restore")): ?><li><a href="#restore" data-view="restore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.500 12a7.500 7.500 0 102.200-5.300"/><path d="M4 4.500v4h4"/><path d="M9 12.300l2 2 4-4.300"/></svg>Restore tests</a></li><?php endif; ?>

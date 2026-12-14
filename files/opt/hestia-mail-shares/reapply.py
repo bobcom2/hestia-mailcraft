@@ -1211,6 +1211,29 @@ def restore_test():
         once('restoretest' + done.stderr, 'the restore tests could not be scheduled: ' + done.stderr.strip()[:200])
 
 
+ROUNDCUBE_CONFS = ('/etc/roundcube/config.inc.php', '/var/lib/roundcube/config/config.inc.php')
+ROUNDCUBE_LOGINS = '$config["log_logins"] = true; // hestia-mail-shares: the security event log (hcp_events) reads it\n'
+
+
+def event_log():
+    """Roundcube writes its sign-ins, with the visitor's own address, to userlogins.log (Dovecot
+    only sees 127.0.0.1 from it): the security event log reads them. Put back when Roundcube's
+    config is made again."""
+    for conf in sorted({os.path.realpath(c) for c in ROUNDCUBE_CONFS if os.path.exists(c)}):
+        try:
+            text = read(conf)
+        except OSError:
+            continue
+        if re.search(r"""^\s*\$config\[['"]log_logins['"]\]""", text, re.M) or text.rstrip().endswith('?>'):
+            continue
+        if STATUS:
+            say("MISSING  Roundcube's sign-in log (log_logins in %s)" % conf)
+            continue
+        with open(conf, 'a', encoding='utf-8') as f:
+            f.write(('' if text.endswith('\n') else '\n') + ROUNDCUBE_LOGINS)
+        say("turned on Roundcube's sign-in log (%s)" % conf)
+
+
 NGINX_CONNECTIONS = 16384    # per nginx worker (Hestia's own file says 1024)
 NGINX_FILES = 65536          # open files per nginx worker: two per proxied connection
 NGINX_CONF = '/etc/nginx/nginx.conf'
@@ -1562,7 +1585,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, event_log, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

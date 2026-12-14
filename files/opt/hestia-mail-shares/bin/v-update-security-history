@@ -103,6 +103,16 @@ try:
         metro = 'CBSA: %s' % str(e)[:200]
     if metro and (sys.stdout.isatty() or '--full' in sys.argv[1:] or '--cbsa' in sys.argv[1:]):
         print(metro)
+    # the security event log (hcp_events): every sign-in, wherever it happened, and what was done
+    try:
+        import hcp_events
+        got = hcp_events.collect()
+        for name, why in got['failed'].items():
+            print('event log, %s: %s' % (name, why))
+        if sys.stdout.isatty() or '--full' in sys.argv[1:]:
+            print('event log: %d new events' % got['added'])
+    except Exception as e:
+        print('event log: %s' % str(e)[:200])
     # automatic response (v-change-sys-response): risky devices, sign-ins and attackers holding
     # a session have their access taken away; never in the way of the rest
     try:

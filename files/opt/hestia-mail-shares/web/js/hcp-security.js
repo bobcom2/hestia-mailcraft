@@ -3569,6 +3569,45 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				route();
 			};
 		},
+		async events(arg) {
+			const mine = state.token;
+			const q = new URLSearchParams(arg || "");
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test" };
+			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
+			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
+			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
+				<label class="sr" for="ev-mailbox">Mailbox or @domain</label><input id="ev-mailbox" value="${esc(q.get("mailbox") || "")}" placeholder="name@example.com or @example.com" autocomplete="off" spellcheck="false">
+				<label class="sr" for="ev-ip">Address</label><input id="ev-ip" value="${esc(q.get("ip") || "")}" placeholder="Address" autocomplete="off" spellcheck="false" style="max-width:170px">
+				<label class="sr" for="ev-kind">What</label><select id="ev-kind" class="btn">${opt(KIND, q.get("kind") || "", "Everything")}</select>
+				<label class="sr" for="ev-source">Where</label><select id="ev-source" class="btn">${opt(SRC, q.get("source") || "", "Everywhere")}</select>
+				<label class="sr" for="ev-days">Period</label><select id="ev-days" class="btn">${[[1, "Last day"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [400, "Everything kept"]].map(([v, t]) => `<option value="${v}"${String(v) === (q.get("days") || "7") ? " selected" : ""}>${t}</option>`).join("")}</select>
+				<button class="btn primary">Show</button></form>`;
+			main.innerHTML = `<p class="lede">Every sign-in and wrong password, wherever it happened (the panel, MailCraft, Roundcube, mail apps, sending mail), with the visitor's own address, and what was done about it. Kept 400 days.</p><div style="margin-top:12px">${form}</div><div class="grid">${block("<h2>Events</h2>", wait())}</div>`;
+			const go = (extra) => {
+				const n = new URLSearchParams();
+				for (const k of ["mailbox", "ip", "kind", "source", "days"]) { const v = $("#ev-" + k).value.trim(); if (v) n.set(k, v); }
+				if (extra) for (const [k, v] of Object.entries(extra)) n.set(k, v);
+				return n.toString();
+			};
+			$("#ev-find").onsubmit = (e) => { e.preventDefault(); refocus = "#ev-mailbox"; location.hash = "#events/" + encodeURIComponent(go()); };
+			if (!q.get("days")) q.set("days", "7");
+			let d;
+			try { d = await get("events", q.toString()); } catch (e) { if (mine === state.token) main.querySelector(".grid").innerHTML = block("<h2>Events</h2>", `<p class="empty">${esc(e.message)}</p>`); return; }
+			if (mine !== state.token) return;
+			const tone = (e) => e.KIND === "signin_failed" ? pill("bad", "ban", KIND[e.KIND]) : e.KIND === "signin" ? pill("good", "ok", KIND[e.KIND])
+				: e.KIND === "mailbox_open" || e.KIND === "response" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
+			const link = (k, v, text) => v ? `<a href="#events/${esc(encodeURIComponent(go({ [k]: v })))}">${esc(text || v)}</a>` : "";
+			const rows = d.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}${e.COUNT > 1 ? `<br><span class="note">${plural(e.COUNT, "time", "times")}, until ${esc(stamp(e.LAST))}</span>` : ""}</td>
+				<td>${tone(e)}<br><span class="note">${esc(SRC[e.SOURCE] || e.SOURCE)}</span></td>
+				<td>${e.MAILBOX ? link("mailbox", e.MAILBOX) : esc(e.ACCOUNT)}${e.MAILBOX && e.ACCOUNT ? `<br><span class="note">${esc(e.ACCOUNT)}</span>` : ""}</td>
+				<td class="mono">${e.IP ? `${link("ip", e.IP)}${d.ALL === "yes" ? ` <a class="note" href="#address/${encodeURIComponent(e.IP)}" title="Everything known about this address">look up</a>` : ""}` : ""}${e.COUNTRY ? `<br><span class="note">${esc(e.COUNTRY)}</span>` : ""}</td>
+				<td>${e.ACTOR ? `<b>${esc(e.ACTOR)}</b>: ` : ""}${esc(e.DETAIL)}${e.AGENT ? `<br><span class="note">${esc(e.AGENT.slice(0, 120))}</span>` : ""}</td></tr>`).join("");
+			const more = d.EVENTS.length >= 300 ? `<p style="margin:12px"><a class="btn" href="#events/${esc(encodeURIComponent(go({ before: d.EVENTS[d.EVENTS.length - 1].ID })))}">Older</a></p>` : "";
+			main.querySelector(".grid").innerHTML = block(`<h2>Events</h2><p>${d.EVENTS.length >= 300 ? "the newest 300" : plural(d.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`,
+				d.EVENTS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Mailbox or account</th><th>Address</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table></div></div>${more}`
+					: `<p class="empty"><b>Nothing found.</b>Try a longer period or fewer filters. The log is filled every 5 minutes.</p>`);
+		},
+
 		async restore() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Restore tests</h2>", wait());
@@ -3779,9 +3818,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

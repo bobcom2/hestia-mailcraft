@@ -952,6 +952,33 @@ if ($view === "response") {
 	}
 	sd_out(sd_json("v-list-sys-response json"));
 }
+if ($view === "events") {
+	// the security event log (v-list-security-events): everything with "history"; a user (or an
+	// administrator whose role has only their own websites) sees only their own account's
+	if (!$sd_can("history") && !$sd_can("sites")) {
+		sd_out(["error" => "Your role doesn't include the event log."], 422);
+	}
+	parse_str((string) ($_GET["arg"] ?? ""), $q);
+	$args = [];
+	$checks = ["mailbox" => '/^[A-Za-z0-9._%+*-]*@[A-Za-z0-9.-]+$/', "ip" => '/^[0-9a-fA-F:.]{2,45}$/', "kind" => '/^[a-z_]{1,20}$/',
+		"source" => '/^[a-z0-9]{1,12}$/', "days" => '/^\d{1,3}$/', "before" => '/^\d{1,12}$/', "account" => '/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/'];
+	foreach ($checks as $k => $re) {
+		$v = trim((string) ($q[$k] ?? ""));
+		if ($v === "") {
+			continue;
+		}
+		if (!preg_match($re, $v)) {
+			sd_out(["error" => "That " . $k . " doesn't look right."], 400);
+		}
+		$args[] = quoteshellarg($k . "=" . $v);
+	}
+	$all = $sd_can("history");
+	if (!$all) {
+		$args[] = quoteshellarg("only=" . $sd_user);
+	}
+	$list = sd_json("v-list-security-events " . implode(" ", $args) . " limit=300 json");
+	sd_out(["EVENTS" => is_array($list) ? $list : [], "ALL" => $all ? "yes" : "no", "ME" => (string) $_SESSION["user"]]);
+}
 if ($view === "roles") {
 	if (!$sd_can("access")) {
 		sd_out(["error" => "Your role doesn't include giving roles."], 422);
