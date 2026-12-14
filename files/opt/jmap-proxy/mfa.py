@@ -112,7 +112,9 @@ async def sweep():
     _swept[1] = asked
     done = out['data'].get('ENDED')
     for mailbox, when in (done.items() if isinstance(done, dict) else ()):
-        if isinstance(when, (int, float)) and when > _ended.get(str(mailbox), 0):
+        # (the helper counts in whole seconds: an ending in the very second of one known here is
+        # another one, e.g. a mailbox held right after its password was changed)
+        if isinstance(when, (int, float)) and int(when) >= int(_ended.get(str(mailbox), 0)):
             end(str(mailbox), when)
 
 

@@ -1336,7 +1336,10 @@
 			var held = waiting.filter(function (h) { return h.STATE === "open"; });
 			var locked = a.data.LOCKED === "yes" && seen.indexOf("locked") < 0;
 			if (!waiting.length && !locked) return;
-			var text = locked ? "A sign-in was reported as not yours. Change your password."
+			// (a new password is waited for: the bar can't be closed, and comes back until it is changed)
+			var must = a.data.LOCKED === "yes";
+			locked = locked || must;
+			var text = locked ? (a.data.LOCKED_BY === "staff" ? "Your administrator asks you to set a new password." : "A sign-in was reported as not yours. Change your password.")
 				: held.length ? (held.length > 1 ? held.length + " sign-ins to this mailbox were held." : "A sign-in to this mailbox was held.") + " Was it you?"
 				: "A mail app signed in from a new network. Was it you?";
 			var bar = document.createElement("div");
@@ -1348,14 +1351,17 @@
 			var words = document.createElement("span");
 			words.textContent = text;
 			bar.appendChild(words);
-			bar.insertAdjacentHTML("beforeend", '<a href="./security.html" target="_blank" rel="opener" style="color:#fff;font-weight:600;white-space:nowrap">' + (locked ? "Change it" : "Review") + "</a>" +
-				'<button type="button" aria-label="Close" style="border:0;background:none;color:#f3d6cd;font:18px/1 system-ui;cursor:pointer;padding:4px 6px">\u00d7</button>');
+			bar.insertAdjacentHTML("beforeend", '<a href="./security.html' + (locked ? "#password" : "") + '" target="_blank" rel="opener" style="color:#fff;font-weight:600;white-space:nowrap">' + (locked ? "Change it" : "Review") + "</a>" +
+				(must ? "" : '<button type="button" aria-label="Close" style="border:0;background:none;color:#f3d6cd;font:18px/1 system-ui;cursor:pointer;padding:4px 6px">\u00d7</button>'));
+			if (must) bar.style.paddingRight = "16px";
 			function close() {
-				try { sessionStorage.setItem(HOLD_KEY, JSON.stringify(seen.concat(waiting.map(function (h) { return h.ID; }), locked ? ["locked"] : []))); } catch (e) {}
+				try { sessionStorage.setItem(HOLD_KEY, JSON.stringify(seen.concat(waiting.map(function (h) { return h.ID; })))); } catch (e) {}
 				bar.remove();
 			}
-			bar.querySelector("button").addEventListener("click", close);
-			bar.querySelector("a").addEventListener("click", function () { setTimeout(close, 0); });
+			if (!must) {
+				bar.querySelector("button").addEventListener("click", close);
+				bar.querySelector("a").addEventListener("click", function () { setTimeout(close, 0); });
+			}
 			document.body.appendChild(bar);
 		});
 	}

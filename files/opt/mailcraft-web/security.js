@@ -193,7 +193,8 @@
 		var out = "";
 		if (H.LOCKED === "yes") {
 			out += card("locked", "Change your password",
-				"<p>A sign-in to this mailbox was reported as not yours. Until the password is changed, only the places this mailbox usually signs in from can sign in.</p>" +
+				"<p>" + (H.LOCKED_BY === "staff" ? "Your administrator asks you to set a new password for this mailbox." : "A sign-in to this mailbox was reported as not yours.") +
+				" Until the password is changed, only the places this mailbox usually signs in from can sign in.</p>" +
 				'<p><a href="#password">Change it below.</a></p>', "warn");
 		}
 		var list = H.HOLDS || [];
@@ -348,6 +349,11 @@
 			"<p>A sign-in, a code you didn’t ask for, a reset you didn’t request: this forgets every trusted browser and approved address, stops any waiting reset and signs your mailbox out of webmail everywhere. Then change your password.</p>" +
 			'<div class="row"><button type="button" class="danger" data-act="not-me">This wasn’t me: lock it down</button></div>');
 		$("#sections").innerHTML = out;
+		// (opened to change the password: a new one is waited for, and webmail's bar led here)
+		if (location.hash === "#password" && !draw.went) {
+			var pw = document.getElementById("password");
+			if (pw) { draw.went = true; pw.scrollIntoView(); }
+		}
 		if (H && !log) loadLog();
 		// (the notice's link points at its button; pressing it is the owner's to do)
 		if (link) {

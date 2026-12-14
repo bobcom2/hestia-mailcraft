@@ -9,6 +9,11 @@ It decides nothing itself: it asks the root helper that webmail asks too
 so a mail app that signs in every minute costs one question. Dovecot sends a shared secret with
 each question (the file POLICY_SECRET names), so nothing else on the machine can ask.
 
+A mailbox its administrator holds is refused from everywhere but this machine itself (webmail
+here signs in over the loopback, and tells the owner why on its own page). When something is
+decided about a mailbox (a hold, "Not me", a new password), hcp_hold says so here (command
+"forget", the same secret), and what was remembered for that mailbox counts no more.
+
 Nobody is locked out by this service failing: no answer from the helper in time, or anything
 unexpected, lets the sign-in through, and so does Dovecot itself when it gets no answer here
 (auth_policy_reject_on_fail = no). Nothing derived from a password is asked for or kept."""
@@ -37,6 +42,37 @@ PROTOCOLS = {'imap': 'imap', 'pop3': 'pop3', 'smtp': 'smtp', 'submission': 'smtp
 
 _known = {}         # (login, remote, protocol) -> (until, allowed)
 _lock = threading.Lock()
+_own = None
+
+
+def own_addresses():
+    """This machine's own addresses: webmail here signs in from them, and checks for itself."""
+    out = {'127.0.0.1', '::1'}
+    for family, probe in ((socket.AF_INET, '192.0.2.1'), (socket.AF_INET6, '2001:db8::1')):
+        try:
+            s = socket.socket(family, socket.SOCK_DGRAM)
+            try:
+                s.connect((probe, 9))     # (nothing is sent: it only tells which address would be used)
+                out.add(s.getsockname()[0])
+            finally:
+                s.close()
+        except OSError:
+            pass
+    try:
+        out.update(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None))
+    except OSError:
+        pass
+    return out
+
+
+def forget(login):
+    """What was remembered for LOGIN counts no more. Returns how many answers that were."""
+    login = str(login or '').strip().lower()[:320]
+    with _lock:
+        gone = [k for k in _known if k[0] == login]
+        for k in gone:
+            _known.pop(k, None)
+    return len(gone)
 
 
 def log(text):
@@ -68,22 +104,35 @@ def ask(question):
         s.close()
 
 
+# what the mail app is told (Dovecot hands the words on), by what the holds answered
+HELD_WORDS = 'This sign-in is held: answer the notice sent to you, then try again.'
+WORDS = {
+    'held by the administrator': 'This mailbox is held by its administrator: nobody can sign in to it until they release it.',
+    'password to be changed': 'This mailbox needs a new password: change it in webmail, then sign in with the new one.',
+}
+
+
 def decide(login, remote, protocol):
     """Whether this sign-in (its password was right) is let through: (allowed, words)."""
     proto = PROTOCOLS.get(str(protocol or '').lower())
     login, remote = str(login or '').strip().lower()[:320], str(remote or '').strip()[:64]
     if not proto or '@' not in login or '*' in login or not remote:
         return True, 'not judged'
+    global _own
+    if _own is None:
+        _own = own_addresses()
     try:
-        if not ipaddress.ip_address(remote).is_global:
-            return True, 'not judged'   # (webmail on this machine checks for itself; a private network)
+        if ipaddress.ip_address(remote).is_loopback or remote in _own:
+            return True, 'not judged'   # (webmail on this machine checks for itself)
     except ValueError:
         return True, 'not judged'
+    # (a private network is asked about too: nothing is held there, but for a mailbox its
+    # administrator holds)
     key, now = (login, remote, proto), time.monotonic()
     with _lock:
         hit = _known.get(key)
         if hit and hit[0] > now:
-            return hit[1], 'as before'
+            return hit[1], 'as before' if hit[1] else hit[2]
     out = ask({'op': 'app_check', 'mailbox': login, 'ip': remote, 'source': proto})
     if out is None:
         return True, 'no answer: let through'
@@ -92,7 +141,7 @@ def decide(login, remote, protocol):
         if len(_known) >= MOST:
             for k in [k for k, v in _known.items() if v[0] <= now] or list(_known)[:MOST // 10]:
                 _known.pop(k, None)
-        _known[key] = (now + (PASS_FOR if allowed else REFUSE_FOR), allowed)
+        _known[key] = (now + (PASS_FOR if allowed else REFUSE_FOR), allowed, str(out.get('WHY') or ''))
     if not allowed:
         log('held: user=%r rip=%s service=%s (%s)' % (login, remote, proto, out.get('WHY') or ''))
     return allowed, str(out.get('WHY') or '')
@@ -136,18 +185,20 @@ class Handler(BaseHTTPRequestHandler):
             if not self.key or not hmac.compare_digest(self.headers.get('Authorization', ''), want):
                 return self.answer(401, {'status': 0, 'msg': 'not asked by Dovecot'})
             command = (parse_qs(urlparse(self.path).query).get('command') or [''])[0]
-            if command != 'allow':
-                return self.answer(200, {'status': 0, 'msg': 'noted'})
             try:
                 q = json.loads(raw or b'{}')
             except ValueError:
                 q = {}
             if not isinstance(q, dict):
                 q = {}
+            if command == 'forget':
+                return self.answer(200, {'status': 0, 'msg': 'forgot %d' % forget(q.get('login'))})
+            if command != 'allow':
+                return self.answer(200, {'status': 0, 'msg': 'noted'})
             allowed, why = decide(q.get('login'), q.get('remote'), q.get('protocol'))
             if allowed:
                 return self.answer(200, {'status': 0, 'msg': 'accepted'})
-            return self.answer(200, {'status': -1, 'msg': 'This sign-in is held: answer the notice sent to you, then try again.'})
+            return self.answer(200, {'status': -1, 'msg': WORDS.get(why, HELD_WORDS)})
         except Exception as e:   # (whatever goes wrong here, the sign-in is not refused for it)
             log('error: %s: %s' % (type(e).__name__, str(e)[:200]))
             try:

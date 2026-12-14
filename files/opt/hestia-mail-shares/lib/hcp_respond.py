@@ -351,6 +351,45 @@ def release(iid, actor=''):
     return back
 
 
+def release_one(iid, mailbox, actor=''):
+    """One mail account an incident held let back in; the others stay held. With none left the
+    incident is released. Returns the accounts still held."""
+    mailbox = str(mailbox or '').strip().lower()
+    db = connect()
+    r = db.execute('SELECT user, held, state, done FROM incidents WHERE id = ?', (int(iid),)).fetchone()
+    if not r:
+        raise Fail(E_NOTEXIST, 'no such incident')
+    user, held, state, done = r[0], json.loads(r[1] or '[]'), r[2], json.loads(r[3] or '[]')
+    if state == 'released' or mailbox not in held:
+        raise Fail(E_NOTEXIST, 'that incident does not hold %s' % (mailbox[:80] or 'that mail account'))
+    acc, _, d = mailbox.partition('@')
+    code, _, err = sec._run([os.path.join(HESTIA, 'bin', 'v-unsuspend-mail-account'), user, d, acc], 120)
+    if code != 0:
+        raise Fail(E_INVALID, '%s could not be let back in%s' % (mailbox, ': ' + err.strip()[:120] if (err or '').strip() else ''))
+    left = [a for a in held if a != mailbox]
+    done.append('mail back for %s%s' % (mailbox, ' (by %s)' % actor if actor else ''))
+    with db:
+        if left:
+            db.execute('UPDATE incidents SET held = ?, done = ? WHERE id = ?', (json.dumps(left), json.dumps(done), int(iid)))
+        else:
+            db.execute("UPDATE incidents SET held = '[]', done = ?, state = 'released', released = ?, released_by = ? WHERE id = ?",
+                       (json.dumps(done), int(time.time()), str(actor or '')[:40], int(iid)))
+    _log(user, 'Info', 'Automatic response %d: mail back for %s%s%s' % (
+        int(iid), mailbox, ' by %s' % actor if actor else '', '' if left else '; nothing left held, released'))
+    return left
+
+
+def _ask_password(mailbox, ip):
+    """An attacker's address in one mailbox's open session: that mailbox alone is signed out and
+    asked for a new password (hcp_hold.staff_act). The words for the incident."""
+    try:
+        import hcp_hold as hold
+        hold.staff_act(mailbox, 'password', reason='The address %s was caught attacking while signed in to this mailbox' % ip, auto=True)
+        return '%s: signed out, and a new password asked' % mailbox
+    except Exception as e:
+        return '%s: no new password asked (%s)' % (mailbox, str(e)[:80] or type(e).__name__)
+
+
 # ------------------------------------------------------------------ acting
 
 def _esc(s):
@@ -369,9 +408,11 @@ def _tell(user, title, html):
             pass
 
 
-def act(db, trigger, user, what, ip='', key='', session='', dry=False):
+def act(db, trigger, user, what, ip='', key='', session='', dry=False, mailboxes=()):
     """One incident: the trigger's action carried out. KEY keeps the same thing from being acted on
-    twice. Returns the incident (dict) or None when it was acted on already or is off."""
+    twice. MAILBOXES (the attacker trigger): the mailboxes that address was signed in to, each
+    signed out and asked for a new password by itself. Returns the incident (dict) or None when
+    it was acted on already or is off."""
     c = conf()
     action = c[trigger.upper()]
     if action == 'off':
@@ -399,6 +440,8 @@ def act(db, trigger, user, what, ip='', key='', session='', dry=False):
             m = kick_mail(user=user)
         done.append('%d panel session%s ended' % (n, '' if n == 1 else 's'))
         done.append('%d mail connection%s dropped' % (m, '' if m == 1 else 's'))
+        if trigger == 'attacker' and ip:
+            done += [_ask_password(box, ip) for box in mailboxes]
         if action == 'hold' and user and not boss:
             held = hold_mail(user)
             done.append(('mail held: ' + ', '.join(held)) if held else 'no mail account to hold')
@@ -419,7 +462,14 @@ def act(db, trigger, user, what, ip='', key='', session='', dry=False):
     if held:
         html += '<p>The mail stays held until an administrator releases it (BezearOps → Response).</p>'
     root = _hconf().get('ROOT_USER') or 'admin'
-    for who in {u for u in (user, root) if u}:
+    owners = set()
+    if mailboxes and action in ('end', 'hold'):
+        try:
+            import hcp_events as ev
+            owners = {ev.owner_of(box) for box in mailboxes}
+        except Exception:
+            pass
+    for who in {u for u in {user, root} | owners if u}:
         _tell(who, 'Security: access was taken away' if action in ('end', 'hold') else 'Security: something to look at', html)
     return row
 
@@ -538,7 +588,7 @@ def run(dry=False):
                 continue
             owner = users[0] if '@' not in users[0] else ''
             r = act(db, 'attacker', owner, 'The address %s was caught attacking (%s) while signed in as %s' % (ip, what, ', '.join(users)),
-                    ip=ip, key='attacker:%s:%d' % (ip, since), dry=dry)
+                    ip=ip, key='attacker:%s:%d' % (ip, since), dry=dry, mailboxes=[u for u in users if '@' in u and '*' not in u])
             if r:
                 out.append(r)
     if not dry:

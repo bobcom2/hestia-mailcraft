@@ -21,6 +21,7 @@ Three modes, for the server and per organization: off, watch (everything is deci
 recorded, nothing is refused and nobody is told), on. Mail apps ask through Dovecot's auth
 policy (hcp_policy), webmail through the gate (hcp_mfa). What is usual comes from the usual
 places (hcp_places); the data lives with the authenticator's (hcp_mfa.DB)."""
+import glob
 import hashlib
 import html
 import ipaddress
@@ -60,6 +61,18 @@ NOTICE_GAP = 86400            # one notice per mailbox and network a day
 GUESS_REASON = 'hestia: password guessing spread over many addresses'
 NOT_ME_REASON = 'hestia: the mailbox owner said "Not me"'
 WATCH_KEEP = 60 * 86400
+# one mailbox acted on by staff ("Act on a mailbox"): what, and the words the logs use
+ACTS = ('end', 'hold', 'password', 'release', 'unask')
+ACT_WORDS = {'end': 'Sessions ended', 'hold': 'Mailbox held', 'password': 'New password asked', 'release': 'Hold released',
+             'unask': 'Request for a new password taken back'}
+AUTO = 'the automatic response'
+STAFF_HELD = ('This mailbox is held by its administrator: nobody can sign in to it until they release it. '
+              'Mail sent to it keeps arriving. Ask your administrator.')
+ASKED_WHY = ('The administrator asked for a new password for this mailbox. Until it is changed, only the places it usually '
+             'signs in from can sign in.')
+TACHYON_STORAGE = '/var/lib/tachyon/data/_data_/*/storage'
+POLICY_URL = 'http://127.0.0.1:%s/?command=forget' % os.getenv('POLICY_PORT', '8793')
+POLICY_SECRET = os.getenv('POLICY_SECRET', '/etc/jmap-proxy/policy.secret')
 KEEP = 400 * 86400
 
 
@@ -88,6 +101,11 @@ def connect():
             ip TEXT NOT NULL, mailbox TEXT NOT NULL, ts INTEGER, until INTEGER, fails INTEGER DEFAULT 0, state TEXT DEFAULT 'banned',
             lifted_by TEXT DEFAULT '', PRIMARY KEY (ip, mailbox));
         CREATE TABLE IF NOT EXISTS told (mailbox TEXT NOT NULL, what TEXT NOT NULL, ts INTEGER, PRIMARY KEY (mailbox, what));
+        CREATE TABLE IF NOT EXISTS staff_holds (
+            mailbox TEXT PRIMARY KEY, since INTEGER, actor TEXT DEFAULT '', reason TEXT DEFAULT '', tries INTEGER DEFAULT 0, last INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS staff_acts (
+            id INTEGER PRIMARY KEY, ts INTEGER, mailbox TEXT NOT NULL, what TEXT, actor TEXT DEFAULT '', reason TEXT DEFAULT '', done TEXT DEFAULT '[]');
+        CREATE INDEX IF NOT EXISTS staff_acts_mailbox ON staff_acts (mailbox, ts);
     ''')
     return db
 
@@ -287,6 +305,42 @@ def _locked(db, mailbox):
     return bool(db.execute('SELECT 1 FROM locked WHERE mailbox = ?', (mailbox,)).fetchone())
 
 
+def _staff_hold(db, mailbox):
+    """(since, by, reason) when staff hold MAILBOX: nobody signs in, from anywhere, in any mode."""
+    return db.execute('SELECT since, actor, reason FROM staff_holds WHERE mailbox = ?', (mailbox,)).fetchone()
+
+
+def _asked(db, mailbox):
+    """Staff asked MAILBOX for a new password (locked, by no hold): that holds in any mode. A
+    lock "Not me" set (by a hold) is the holds' own, and only theirs while they are on."""
+    return bool(db.execute('SELECT 1 FROM locked WHERE mailbox = ? AND hold = 0', (mailbox,)).fetchone())
+
+
+def _tried(db, mailbox):
+    db.execute('UPDATE staff_holds SET tries = tries + 1, last = ? WHERE mailbox = ?', (_now(), mailbox))
+    db.commit()
+
+
+def _usual_app(db, mailbox, ip, agent, source):
+    """Whether a mail app at IP is at one of MAILBOX's usual places (as check() tells it; yes
+    when that can't be told)."""
+    flags = _judge(mailbox, ip, agent, source)
+    if flags is None:
+        return True
+    network = _network(_net(ip), ip)[0]
+    known = _approved(db, mailbox, network) or not ({'new_network', 'new_country', 'learning'} & set(flags))
+    return known and not _strong(flags, known)
+
+
+def _usual_web(db, mailbox, ip, agent, source):
+    """The same for a webmail sign-in (as web() tells it)."""
+    flags = _judge(mailbox, ip, agent, source)
+    if flags is None:
+        return True
+    network = _network(_net(ip), ip)[0]
+    return not _strong(flags, False) and (not ({'new_network', 'new_country'} & set(flags)) or _approved(db, mailbox, network))
+
+
 # --- holding ----------------------------------------------------------------------------------
 
 def _record(db, state, level, mailbox, ip, net, source, agent, reasons):
@@ -340,11 +394,16 @@ def check(mailbox, ip, source='imap', agent=''):
     except Refused:
         return out        # (not a mailbox's own sign-in: the administrator's look into one)
     source = source if source in APPS else 'imap'
-    if _ours(ip):
-        return out
     db = connect()
     try:
+        if _staff_hold(db, mailbox):
+            _tried(db, mailbox)
+            return {'ALLOW': 'no', 'WHY': 'held by the administrator', 'HOLD': 0}
+        if _ours(ip):
+            return out
         m = mode(mailbox, db)
+        if m != 'on' and _asked(db, mailbox) and not _usual_app(db, mailbox, ip, agent, source):
+            return {'ALLOW': 'no', 'WHY': 'password to be changed', 'HOLD': 0}
         if m == 'off':
             return out
         watch = m == 'watch'
@@ -415,11 +474,19 @@ def web(mailbox, ip, agent, source, gate):
         mailbox = mfa._box(mailbox)
     except Refused:
         return out
-    if _ours(ip):
-        return out
     db = connect()
     try:
+        if _staff_hold(db, mailbox):
+            _tried(db, mailbox)
+            return {'HELD': 'yes', 'HELD_BY': 'staff', 'HELD_WHY': STAFF_HELD}
+        asked = _asked(db, mailbox)
+        if asked or _locked(db, mailbox):
+            out['LOCKED'] = 'yes'      # (webmail then opens on "Change your password")
+        if _ours(ip):
+            return out
         m = mode(mailbox, db)
+        if m != 'on' and asked and not gate.get('METHODS') and not _usual_web(db, mailbox, ip, agent, source):
+            return {'HELD': 'yes', 'HELD_BY': 'password', 'HELD_WHY': ASKED_WHY}
         if m == 'off':
             return out
         watch = m == 'watch'
@@ -447,8 +514,9 @@ def web(mailbox, ip, agent, source, gate):
         held = _mailbox_hold(db, mailbox)
         if (held or _locked(db, mailbox)) and not usual:
             if not held:
-                return {'HELD': 'yes', 'HELD_WHY': "A sign-in to this mailbox was reported as not its owner's. Until its password is changed, "
-                                                   'only the places it usually signs in from can sign in.'}
+                return {'HELD': 'yes', 'HELD_BY': 'password', 'HELD_WHY': ASKED_WHY if asked else (
+                    "A sign-in to this mailbox was reported as not its owner's. Until its password is changed, "
+                    'only the places it usually signs in from can sign in.')}
             db.execute('UPDATE holds SET attempts = attempts + 1, last = ? WHERE id = ?', (_now(), held[0]))
             db.commit()
             return {'HELD': 'yes', 'HELD_WHY': 'This mailbox is held after an unusual sign-in: only its usual places can sign in. ' + admin}
@@ -603,15 +671,60 @@ def _notify(db, hid, reminder=False):
 
 # --- the answers ------------------------------------------------------------------------------
 
+def _policy_forget(mailbox):
+    """The mail apps' door (hcp_policy) remembers for ten minutes whom it let by: told to forget
+    MAILBOX, so what was just decided holds from its next sign-in on. (Replaced in tests.)"""
+    import base64
+    import urllib.request
+    try:
+        with open(POLICY_SECRET, encoding='utf-8') as f:
+            key = f.read().strip()
+        if not key:
+            return False
+        req = urllib.request.Request(POLICY_URL, data=json.dumps({'login': mailbox}).encode(), method='POST', headers={
+            'Authorization': 'Basic ' + base64.b64encode(key.encode()).decode(), 'Content-Type': 'application/json'})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _tachyon_end(mailbox, storage=None):
+    """Tachyon keeps each session (and each "remember me") as a file in the mailbox's folder:
+    removed, the session is over at its next request. Returns how many."""
+    name, _, domain = mailbox.rpartition('@')
+    if not name or not domain or name in ('.', '..') or domain in ('.', '..') or any(c in mailbox for c in '/\\\0'):
+        return 0
+    n = 0
+    for root in glob.glob(storage or TACHYON_STORAGE):
+        for sub in ('.sessions', '.sign_me'):
+            folder = os.path.join(root, domain, name, sub)
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for f in names:
+                path = os.path.join(folder, f)
+                try:
+                    if os.path.isfile(path) and not os.path.islink(path):
+                        os.unlink(path)
+                        n += 1
+                except OSError:
+                    pass
+    return n
+
+
 def _end_sessions(db, mailbox):
-    """Every webmail session of MAILBOX ends (the proxy asks what ended: op ended), and its mail
-    apps' connections are dropped."""
+    """Every webmail session of MAILBOX ends (the proxy asks what ended: op ended; Tachyon's are
+    removed), the mail apps' door forgets whom it let by, and its mail apps' connections are
+    dropped (in that order: an app that reconnects at once is asked about again)."""
     db.execute('INSERT OR REPLACE INTO ended VALUES (?, ?)', (mailbox, _now()))
     db.commit()
-    try:
-        sec._run(['doveadm', 'kick', mailbox], 30)
-    except Exception:
-        pass
+    for step in (lambda: _policy_forget(mailbox), lambda: _tachyon_end(mailbox), lambda: sec._run(['doveadm', 'kick', mailbox], 30)):
+        try:
+            step()
+        except Exception:
+            pass
 
 
 def _pw_mark(mailbox):
@@ -818,6 +931,152 @@ def _unlock(db, mailbox, how, actor=''):
     _event(mailbox, 'Sign-ins from new places are possible again (%s)' % how, actor=actor)
 
 
+# --- one mailbox, acted on by staff ------------------------------------------------------------
+
+OWNER_NOTE = {
+    'end': ('Your mailbox %(box)s was signed out everywhere',
+            'Your administrator signed your mailbox %(box)s out everywhere on %(when)s: every webmail session and mail app.\n\n'
+            'Your password is the same: sign in again with it.\n\nIf you do not know why, ask your administrator.'),
+    'hold': ('Your mailbox %(box)s is held',
+             'Your administrator has held your mailbox %(box)s since %(when)s: nobody can sign in to it, from anywhere, until they '
+             'release it.\n\nMail sent to you keeps arriving and will be there when it is released.\n\nAsk your administrator.'),
+    'password': ('Set a new password for %(box)s',
+                 'Your administrator asks you to set a new password for your mailbox %(box)s (%(when)s).\n\nChange it on the '
+                 'Security page:\n  %(page)s\n\nEvery webmail session and mail app was signed out. Until the password is changed, '
+                 'only the places this mailbox usually signs in from can open it.'),
+    'release': ('Your mailbox %(box)s is no longer held',
+                'Your administrator released your mailbox %(box)s on %(when)s: you can sign in again, with the same password.'),
+    'unask': ('No new password needed for %(box)s',
+              'Your administrator took back the request for a new password for your mailbox %(box)s (%(when)s): it can sign in '
+              'from new places again.'),
+}
+
+
+def _exists(mailbox, account):
+    """Whether MAILBOX is one of ACCOUNT's mailboxes (its domain being theirs is not enough)."""
+    return bool(account) and mailbox in {box.lower() for box, _ in mfa.mailboxes([account])}
+
+
+def staff_act(mailbox, what, actor='', reason='', auto=False):
+    """MAILBOX alone acted on: end (its sessions), hold (nobody signs in to it until release),
+    password (a new one asked: only its usual places until then), release (the hold), unask (the
+    request for a password). ACTOR needs "Act on a mailbox", and unless an administrator only
+    acts on their own account's; AUTO: the automatic response's own. Whatever the holds' mode
+    is. The owner is told at the personal email, the account and the main administrator too.
+    Returns {MAILBOX, DONE, TOLD}."""
+    mailbox = mfa._box(mailbox)
+    if what not in ACTS:
+        raise Refused('pick one of: %s' % ', '.join(ACTS))
+    reason = re.sub(r'\s+', ' ', (reason or '').strip())[:300]
+    if len(reason) < 5:
+        raise Refused('say why, in a few words: it is recorded with your name')
+    if not auto:
+        mfa._may(actor, 'mailbox_act', mailbox)
+    account = ev.owner_of(mailbox)
+    if not _exists(mailbox, account):
+        raise Refused('this mailbox is not known here')
+    by = AUTO if auto else (actor or 'root')
+    db = connect()
+    try:
+        now = _now()
+        held, asked = _staff_hold(db, mailbox), _asked(db, mailbox)
+        if what == 'end':
+            _end_sessions(db, mailbox)
+            done = ['every session ended']
+        elif what == 'hold':
+            if held:
+                raise Refused('that mailbox is held already (by %s, since %s)' % (held[1] or 'root', _when(held[0])))
+            db.execute('INSERT INTO staff_holds (mailbox, since, actor, reason) VALUES (?, ?, ?, ?)', (mailbox, now, by, reason))
+            db.commit()
+            _end_sessions(db, mailbox)
+            done = ['held: nobody signs in until it is released', 'every session ended']
+        elif what == 'password':
+            if asked:
+                raise Refused('that mailbox is asked for a new password already')
+            db.execute('INSERT OR REPLACE INTO locked VALUES (?, ?, 0, ?)', (mailbox, now, _pw_mark(mailbox)))
+            db.commit()
+            _end_sessions(db, mailbox)
+            done = ['a new password asked: only its usual places sign in until it is changed', 'every session ended']
+        elif what == 'release':
+            if not held:
+                raise Refused('that mailbox is not held')
+            db.execute('DELETE FROM staff_holds WHERE mailbox = ?', (mailbox,))
+            db.commit()
+            done = ['the hold released: it can sign in again']
+        else:
+            if not asked:
+                raise Refused('that mailbox was not asked for a new password')
+            _unlock(db, mailbox, 'the request was taken back by %s' % by, '' if auto else actor)
+            done = ['the request for a new password taken back']
+        db.execute('INSERT INTO staff_acts (ts, mailbox, what, actor, reason, done) VALUES (?, ?, ?, ?, ?, ?)',
+                   (now, mailbox, what, by, reason, json.dumps(done)))
+        db.commit()
+        if what in ('release', 'unask'):
+            _policy_forget(mailbox)     # (a mail app refused a moment ago is not kept out by what was remembered)
+        _event(mailbox, '%s (by %s): %s' % (ACT_WORDS[what], by, reason), actor='' if auto else actor)
+        # the owner: at the personal email (a note in the mailbox alone tells nobody who can't open it)
+        told = []
+        try:
+            subject, body = OWNER_NOTE[what]
+            words = {'box': mailbox, 'when': _when(now), 'page': mfa.page_url(mailbox)}
+            got = mfa._tell_owner(db, mailbox, subject % words, body % words, also_mailbox=what != 'hold')
+            if 'personal email' in got:
+                told.append("the owner's personal email")
+            elif got:
+                told.append('a note in the mailbox (no personal email on file)')
+        except Exception:
+            pass
+        if not auto:
+            try:
+                import hcp_secroles as roles
+                page = '<p>%s</p><p>Done: %s.</p><p>Why: %s</p>' % (
+                    html.escape('Mailbox %s: %s by %s.' % (mailbox, ACT_WORDS[what].lower(), by)), html.escape('; '.join(done)), html.escape(reason))
+                for who in sorted({u for u in (account, roles.root_user()) if u and u != actor}):
+                    _tell_account(who, 'Security: a mailbox was acted on', page)
+                    told.append(who)
+            except Exception:
+                pass
+        return {'MAILBOX': mailbox, 'ACCOUNT': account, 'DONE': done, 'TOLD': told}
+    finally:
+        db.close()
+
+
+def _connected(mailbox):
+    """How many mail app connections MAILBOX has open now (None when that can't be told)."""
+    try:
+        code, out, _ = sec._run(['doveadm', 'who', '-1', mailbox], 15)
+        if code != 0:
+            return None
+        return len([x for x in out.splitlines()[1:] if x.strip()])
+    except Exception:
+        return None
+
+
+def state(mailbox, accounts=None):
+    """For BezearOps' mailbox panel and v-list-mailbox-state: what staff did to MAILBOX and how
+    it stands. ACCOUNTS: only a mailbox of one of these accounts."""
+    mailbox = mfa._box(mailbox)
+    account = ev.owner_of(mailbox)
+    if not _exists(mailbox, account) or (accounts is not None and account not in set(accounts)):
+        raise Refused('this mailbox is not known here')
+    db = connect()
+    try:
+        held = db.execute('SELECT since, actor, reason, tries, last FROM staff_holds WHERE mailbox = ?', (mailbox,)).fetchone()
+        lock = db.execute('SELECT since, hold FROM locked WHERE mailbox = ?', (mailbox,)).fetchone()
+        acts = [{'ID': i, 'TS': ts, 'WHAT': what, 'WORDS': ACT_WORDS.get(what, what), 'BY': by, 'REASON': reason, 'DONE': json.loads(done or '[]')}
+                for i, ts, what, by, reason, done in db.execute(
+                    'SELECT id, ts, what, actor, reason, done FROM staff_acts WHERE mailbox = ? ORDER BY id DESC LIMIT 50', (mailbox,))]
+        waiting = db.execute("SELECT COUNT(*) FROM holds WHERE mailbox = ? AND state = 'open'", (mailbox,)).fetchone()[0]
+        return {'MAILBOX': mailbox, 'ACCOUNT': account, 'MODE': mode(mailbox, db),
+                'HELD': 'yes' if held else 'no', 'HELD_SINCE': held[0] if held else 0, 'HELD_BY': held[1] if held else '',
+                'HELD_REASON': held[2] if held else '', 'HELD_TRIES': held[3] if held else 0, 'HELD_LAST': held[4] if held else 0,
+                'ASKED': 'yes' if lock and not lock[1] else 'no', 'LOCKED': 'yes' if lock else 'no', 'LOCKED_SINCE': lock[0] if lock else 0,
+                'EMAIL': 'yes' if mfa._has_email(db, mailbox) else 'no', 'APP': 'yes' if mfa._has_app(db, mailbox) else 'no',
+                'WAITING': waiting, 'CONNECTED': _connected(mailbox), 'ACTS': acts}
+    finally:
+        db.close()
+
+
 # --- the password -----------------------------------------------------------------------------
 
 def _change_password(account, domain, name, path):
@@ -845,7 +1104,9 @@ def set_password(mailbox, new, ip='', agent='', token='', hid=0):
     try:
         if not (not mfa._has_app(db, mailbox) and _token_ok(db, int(hid or 0), mailbox, token)):
             mfa._need_unlocked(db, mailbox, ip)
-        fd, path = tempfile.mkstemp(prefix='hcp-pw-', dir='/tmp' if os.path.isdir('/tmp') else None)
+        # (Hestia reads a password only from a temp file named as its own are: /tmp/hst.<letters and digits>)
+        path = os.path.join('/tmp' if os.path.isdir('/tmp') else tempfile.gettempdir(), 'hst.' + secrets.token_hex(12))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.write(new + '\n')
@@ -909,7 +1170,7 @@ def mine(mailbox, token='', hid=0):
                 for n, label, first, last, how, until in db.execute(
                     'SELECT network, label, first, last, how, until FROM networks WHERE mailbox = ? AND until > ? ORDER BY last DESC', (mailbox, _now()))]
         return {'MODE': mode(mailbox, db), 'HOLDS': [_public(h) for h in rows], 'NETWORKS': nets,
-                'LOCKED': 'yes' if _locked(db, mailbox) else 'no',
+                'LOCKED': 'yes' if _locked(db, mailbox) else 'no', 'LOCKED_BY': 'staff' if _asked(db, mailbox) else 'owner',
                 'HOW': 'code' if app else ('link' if linked else 'code') if email else 'admin',
                 'LINKED': 'yes' if linked else 'no', 'TRIP_DAYS': _num('hold_trip_days', db), 'TRIP_MOST': TIMES['hold_trip_days'][2]}
     finally:
@@ -997,7 +1258,11 @@ def listing(accounts=None, state='', mailbox=''):
             holds.append(p)
             if len(holds) >= 500:
                 break
-        locked = [{'MAILBOX': m, 'ACCOUNT': ev.owner_of(m), 'SINCE': since, 'HOLD': hid}
+        staff = [{'MAILBOX': m, 'ACCOUNT': ev.owner_of(m), 'SINCE': since, 'BY': by, 'REASON': why, 'TRIES': tries, 'LAST': last}
+                 for m, since, by, why, tries, last in db.execute(
+                     'SELECT mailbox, since, actor, reason, tries, last FROM staff_holds ORDER BY since DESC')
+                 if want is None or ev.owner_of(m) in want]
+        locked = [{'MAILBOX': m, 'ACCOUNT': ev.owner_of(m), 'SINCE': since, 'HOLD': hid, 'BY': 'owner' if hid else 'staff'}
                   for m, since, hid in db.execute('SELECT mailbox, since, hold FROM locked ORDER BY since DESC')
                   if want is None or ev.owner_of(m) in want]
         bans = [{'IP': ip, 'MAILBOX': m, 'ACCOUNT': ev.owner_of(m), 'TS': ts, 'UNTIL': until, 'FAILS': fails, 'STATE': st, 'LIFTED_BY': lb}
@@ -1005,7 +1270,7 @@ def listing(accounts=None, state='', mailbox=''):
                     'SELECT ip, mailbox, ts, until, fails, state, lifted_by FROM guess_bans ORDER BY ts DESC LIMIT 1000')
                 if want is None or ev.owner_of(m) in want or (not ev.owner_of(m) and want is None)]
         orgs = sorted({a for _, a in mfa.mailboxes(accounts)})
-        return {'HOLDS': holds, 'LOCKED': locked, 'BANS': bans, 'MODE': sys_mode(db),
+        return {'HOLDS': holds, 'LOCKED': locked, 'STAFF_HOLDS': staff, 'BANS': bans, 'MODE': sys_mode(db),
                 'ORGS': [{'ACCOUNT': a, 'OWN': mfa.get_setting('org:' + a, 'hold_mode', db) or '',
                           'MODE': 'off' if sys_mode(db) == 'off' else (mfa.get_setting('org:' + a, 'hold_mode', db) or sys_mode(db))} for a in orgs],
                 'TIMES': {k: _num(k, db) for k in TIMES}, 'LIMITS': {k: list(v) for k, v in TIMES.items()}, 'CHECKS': list(CHECKS)}
@@ -1191,7 +1456,7 @@ def guess_lift(ip, actor=''):
 
 def forget(db, mailbox):
     """Everything kept about a mailbox that is gone."""
-    for table in ('networks', 'holds', 'hold_links', 'blocked', 'locked', 'pending_web', 'ended', 'told'):
+    for table in ('networks', 'holds', 'hold_links', 'blocked', 'locked', 'pending_web', 'ended', 'told', 'staff_holds', 'staff_acts'):
         try:
             db.execute('DELETE FROM %s WHERE mailbox = ?' % table, (mailbox,))
         except Exception:
@@ -1206,6 +1471,13 @@ def run_due():
     db = connect()
     try:
         now = _now()
+        # a new password asked ("Not me", or by staff): out again once the password is another one
+        for mailbox, mark in db.execute('SELECT mailbox, mark FROM locked').fetchall():
+            cur = _pw_mark(mailbox)
+            if mark and cur and cur != mark:
+                _unlock(db, mailbox, 'the password was changed')
+                out['UNLOCKED'] += 1
+        db.execute('DELETE FROM staff_acts WHERE ts < ?', (now - KEEP,))
         if sys_mode(db) == 'off':
             db.execute('DELETE FROM pending_web')
             db.commit()
@@ -1237,12 +1509,6 @@ def run_due():
             db.execute("UPDATE holds SET state = 'lapsed', ended = ?, ended_by = 'the kit' WHERE id = ?", (now, hid))
             _event(mailbox, 'Held sign-in %d lapsed, nobody answered: %s stays unapproved' % (hid, label))
             out['LAPSED'] += 1
-        # "Not me": out again once the password is another one
-        for mailbox, mark in db.execute('SELECT mailbox, mark FROM locked').fetchall():
-            cur = _pw_mark(mailbox)
-            if mark and cur and cur != mark:
-                _unlock(db, mailbox, 'the password was changed')
-                out['UNLOCKED'] += 1
         db.execute('DELETE FROM blocked WHERE until > 0 AND until < ?', (now,))
         db.execute('DELETE FROM networks WHERE until < ?', (now,))
         db.execute('DELETE FROM hold_links WHERE exp < ?', (now,))

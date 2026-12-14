@@ -40,6 +40,8 @@
 	try { state.days = [1, 7, 30, 90].includes(+localStorage.getItem("hcpSecDays")) ? +localStorage.getItem("hcpSecDays") : 7; } catch (e) { /* private mode */ }
 	const period = () => (state.days === 1 ? "the last 24 hours" : `the last ${state.days} days`);
 	const ipLink = (ip) => (!can("history") ? `<span class="ip">${esc(ip)}</span>` : `<a class="ip" href="#address/${encodeURIComponent(ip)}">${esc(ip)}</a>`);
+	/* a mailbox's name: for who may act on a mailbox, the way to its panel */
+	const boxLink = (m) => (can("mailbox_act") ? `<a href="#mailbox/${encodeURIComponent(m)}" title="Act on this mailbox: end its sessions, hold it, ask for a new password">${esc(m)}</a>` : esc(m));
 
 	async function get(view, arg) {
 		const q = new URLSearchParams({ view, days: state.days });
@@ -3453,7 +3455,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const d = await get("roles");
 			if (mine !== state.token) return;
 			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices",
-				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", hold_release: "Release held sign-ins", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
+				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", hold_release: "Release held sign-ins", mailbox_act: "Act on a mailbox", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
 			const ME = d.ME, MAIN = d.ME === d.ROOT_USER, MINE = d.MY_CAPS || [], ADMIN_ONLY = d.ADMIN_ONLY || [];
 			// who this account may change: not itself, not the main administrator; another administrator only as the main one
 			const mayChange = (a) => a.USER !== ME && a.MAIN !== "yes" && (a.PANEL_ROLE !== "admin" || MAIN);
@@ -3617,7 +3619,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			// one mailbox: where it usually signs in from, and (with the permission) allowing a place ahead of a trip
 			const P = d.PLACES, PK = { country: "Countries", region: "Regions", network: "Networks", client: "Clients" };
 			const placeBox = !P ? "" : block(`<h2>Usual places of ${esc(P.MAILBOX)}</h2><p>${P.LEARNING === "yes" ? `still learning: ${plural(P.SIGNINS, "sign-in", "sign-ins")} so far (needs ${P.LEARN_SIGNINS} over ${P.LEARN_DAYS} days)` : `${plural(P.SIGNINS, "sign-in", "sign-ins")} since ${esc(stamp(P.FIRST))}`}</p>`,
-				`<div class="body">${Object.keys(PK).map((k) => P.PLACES[k].length ? `<h3 class="sub-h">${PK[k]}</h3><ul class="plain-list">${P.PLACES[k].map((r) => `<li><b>${esc(r.LABEL || r.VALUE)}</b> <span class="note">${r.HOW === "allowed" ? `allowed${r.ACTOR ? " by " + esc(r.ACTOR) : ""}${r.COUNT ? ", " + plural(r.COUNT, "sign-in", "sign-ins") : ""}` : `${plural(r.COUNT, "sign-in", "sign-ins")}, last ${esc(stamp(r.LAST))}`}${r.UNTIL ? (r.ENDED === "yes" ? ` · <b>ended</b> ${esc(stamp(r.UNTIL))}, news again` : ` · until ${esc(stamp(r.UNTIL))}`) : ""}</span>${d.CAN_CHANGE === "yes" ? ` <button class="btn" data-forget="${esc(k)}" data-value="${esc(r.VALUE)}" title="A sign-in from here is news again">Forget</button>` : ""}</li>`).join("")}</ul>` : "").join("") || `<p class="note">No sign-in from a real address yet.</p>`}
+				`<div class="body">${can("mailbox_act") ? `<p style="margin:0 0 12px"><a class="btn" href="#mailbox/${encodeURIComponent(P.MAILBOX)}">Act on this mailbox…</a> <span class="note">End its sessions, hold it, or ask for a new password.</span></p>` : ""}${Object.keys(PK).map((k) => P.PLACES[k].length ? `<h3 class="sub-h">${PK[k]}</h3><ul class="plain-list">${P.PLACES[k].map((r) => `<li><b>${esc(r.LABEL || r.VALUE)}</b> <span class="note">${r.HOW === "allowed" ? `allowed${r.ACTOR ? " by " + esc(r.ACTOR) : ""}${r.COUNT ? ", " + plural(r.COUNT, "sign-in", "sign-ins") : ""}` : `${plural(r.COUNT, "sign-in", "sign-ins")}, last ${esc(stamp(r.LAST))}`}${r.UNTIL ? (r.ENDED === "yes" ? ` · <b>ended</b> ${esc(stamp(r.UNTIL))}, news again` : ` · until ${esc(stamp(r.UNTIL))}`) : ""}</span>${d.CAN_CHANGE === "yes" ? ` <button class="btn" data-forget="${esc(k)}" data-value="${esc(r.VALUE)}" title="A sign-in from here is news again">Forget</button>` : ""}</li>`).join("")}</ul>` : "").join("") || `<p class="note">No sign-in from a real address yet.</p>`}
 				${d.CAN_CHANGE === "yes" ? `<form class="field" id="ev-allow" style="margin-top:12px"><label class="sr" for="ev-allow-country">Country to allow</label><input id="ev-allow-country" maxlength="2" placeholder="PT" style="max-width:70px;text-transform:uppercase" autocomplete="off"><label class="sr" for="ev-allow-days">For how long</label><select id="ev-allow-days" class="btn"><option value="7">for 7 days</option><option value="14" selected>for 14 days</option><option value="30">for 30 days</option><option value="90">for 90 days</option><option value="">for good</option></select><button class="btn">Allow a country</button><span class="note">for an owner about to travel: a sign-in from there isn't news until then, and is again afterwards</span></form>` : ""}</div>`);
 			const more = d.EVENTS.length >= 300 ? `<p style="margin:12px"><a class="btn" href="#events/${esc(encodeURIComponent(go({ before: d.EVENTS[d.EVENTS.length - 1].ID })))}">Older</a></p>` : "";
 			main.querySelector(".grid").outerHTML = (placeBox ? `<div class="grid">${placeBox}</div>` : "") + `<div class="grid" id="ev-list"></div>`;
@@ -3671,7 +3673,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				${reset ? `<br><button class="btn" data-stop="${r.ID}" style="margin-top:8px">Stop this reset</button>` : ""}${liftForm(r)}</li>`).join("")}</ul></div>`
 				: `<p class="empty"><b>No reset is waiting.</b>A reset asked for below waits ${plural(d.RESET_DELAY_HOURS, "hour", "hours")} before it takes effect, so an owner who did not ask for it can stop it.</p>`;
 			const hasWait = new Set(waiting.map((r) => r.MAILBOX));
-			const boxRow = (m) => `<tr><td>${esc(m.MAILBOX)}<br><span class="note">${esc(m.ACCOUNT)}</span></td>
+			const boxRow = (m) => `<tr><td>${boxLink(m.MAILBOX)}<br><span class="note">${esc(m.ACCOUNT)}</span></td>
 				<td>${m.AUTHENTICATOR === "on" ? pill("good", "ok", "On") : pill("off", "off", "Not set up")}${m.SINCE ? `<br><span class="note">since ${esc(stamp(m.SINCE))}</span>` : ""}${m.PAUSED_UNTIL ? `<br><span class="note">codes paused until ${esc(stamp(m.PAUSED_UNTIL))}</span>` : ""}</td>
 				<td>${m.EMAIL ? `<span class="mono">${esc(m.EMAIL)}</span>` : `<span class="note">none</span>`}${m.PHONE ? `<br><span class="mono">phone ${esc(m.PHONE)}</span>` : ""}${m.QUESTIONS.length ? `<br><span class="note">${plural(m.QUESTIONS.length, "question", "questions")}</span>` : ""}</td>
 				<td>${m.TRUSTED ? `${plural(m.TRUSTED, "device", "devices")}${reset ? ` <button class="btn" data-forget-trust="${esc(m.MAILBOX)}" title="The next sign-in from a new address asks for a code again">Forget</button>` : ""}` : `<span class="note">none</span>`}</td>
@@ -3790,14 +3792,18 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				<label>Why?<br><input name="reason" required minlength="5" maxlength="300" placeholder="Owner on the phone: at a conference in Bucharest this week" style="${input};width:100%"></label>
 				<p style="margin:0"><button class="btn">Save the answer</button></p></form></details>`;
 			const openBox = open.length ? `<div class="body"><ul class="plain-list" style="list-style:none;padding:0">${open.map((h) => `<li style="max-width:none;padding:10px 0;border-top:1px solid var(--line, var(--sunk))">
-				<b>${esc(h.MAILBOX)}</b> <span class="note">${esc(h.ACCOUNT)}</span> ${h.LEVEL === "mailbox" ? pill("bad", "ban", "Mailbox held") : pill("warn", "off", "Sign-in held")} ${h.CONTACT === "yes" ? "" : pill("off", "off", "Nothing on file")}
+				<b>${boxLink(h.MAILBOX)}</b> <span class="note">${esc(h.ACCOUNT)}</span> ${h.LEVEL === "mailbox" ? pill("bad", "ban", "Mailbox held") : pill("warn", "off", "Sign-in held")} ${h.CONTACT === "yes" ? "" : pill("off", "off", "Nothing on file")}
 				<br><span class="note">${esc(cap(h.CLIENT))} from ${from(h)}, ${esc(stamp(h.CREATED))}${h.ATTEMPTS > 1 ? `, tried ${num(h.ATTEMPTS)} times, last ${esc(stamp(h.LAST))}` : ""}</span>
 				<br><span class="note">Why: ${esc(h.WHY)}. Told: ${esc(h.TOLD.join(", ") || "nobody yet")}.</span>${answer(h)}</li>`).join("")}</ul></div>`
 				: `<p class="empty"><b>Nothing is held.</b>A sign-in with the right password from a place its mailbox never used waits here until its owner, or you, says whose it was.</p>`;
 			const lockedBox = d.LOCKED.length ? `<div class="body"><ul class="plain-list" style="list-style:none;padding:0">${d.LOCKED.map((m) => `<li style="max-width:none;padding:10px 0;border-top:1px solid var(--line, var(--sunk))">
-				<b>${esc(m.MAILBOX)}</b> <span class="note">${esc(m.ACCOUNT)}</span> ${pill("warn", "off", "Usual places only")}<br><span class="note">Since ${esc(stamp(m.SINCE))}: a sign-in was reported as not the owner's. It ends by itself when the password is changed.</span>
+				<b>${boxLink(m.MAILBOX)}</b> <span class="note">${esc(m.ACCOUNT)}</span> ${pill("warn", "off", "Usual places only")}<br><span class="note">Since ${esc(stamp(m.SINCE))}: ${m.BY === "staff" ? "staff asked for a new password" : "a sign-in was reported as not the owner's"}. It ends by itself when the password is changed.</span>
 				<details class="numbers" style="margin-top:8px"><summary>Let it out without a new password…</summary><form class="hold-unlock field" data-box="${esc(m.MAILBOX)}"><label class="sr" for="hold-why-${esc(m.MAILBOX)}">Why</label><input id="hold-why-${esc(m.MAILBOX)}" class="text" name="reason" required minlength="5" maxlength="300" placeholder="Reported by mistake: owner confirmed" style="width:min(340px,100%)"><button class="btn danger">Let it out</button></form></details></li>`).join("")}</ul></div>`
 				: `<p class="empty"><b>No mailbox is waiting for a new password.</b></p>`;
+			const staffHeld = d.STAFF_HOLDS || [];
+			const staffBox = `<div class="body"><ul class="plain-list" style="list-style:none;padding:0">${staffHeld.map((m) => `<li style="max-width:none;padding:10px 0;border-top:1px solid var(--line, var(--sunk))">
+				<b>${boxLink(m.MAILBOX)}</b> <span class="note">${esc(m.ACCOUNT)}</span> ${pill("bad", "ban", "Held by staff")}<br><span class="note">Since ${esc(stamp(m.SINCE))}, by ${esc(m.BY || "root")}: ${esc(m.REASON)}</span>
+				<br><span class="note">${m.TRIES ? `${plural(m.TRIES, "sign-in was", "sign-ins were")} refused since, the last ${esc(stamp(m.LAST))}.` : "No sign-in was tried since."} Nobody signs in to it until it is released${can("mailbox_act") ? `: <a href="#mailbox/${encodeURIComponent(m.MAILBOX)}">open its panel</a>` : ""}.</span></li>`).join("")}</ul></div>`;
 			const watchBox = watched.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Mailbox</th><th>Would have held</th><th>From</th><th>Why</th></tr></thead><tbody>${watched.map((h) => `<tr><td class="when">${esc(stamp(h.CREATED))}</td><td>${esc(h.MAILBOX)}<br><span class="note">${esc(h.ACCOUNT)}</span></td>
 				<td>${h.LEVEL === "mailbox" ? "The mailbox" : "The sign-in"}<br><span class="note">${esc(h.CLIENT)}${h.ATTEMPTS > 1 ? `, ${num(h.ATTEMPTS)} times` : ""}</span></td><td>${from(h)}</td><td>${esc(cap(h.WHY))}</td></tr>`).join("")}</tbody></table></div></div>`
 				: `<p class="empty"><b>Nothing would have been held.</b>While holds only watch, a sign-in they would have stopped is let in and listed here, so you can see what turning them on would do.</p>`;
@@ -3829,6 +3835,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				<span class="do">${root ? `<form class="hold-time field" data-key="${k}"><label class="sr" for="hold-time-${k}">${esc(TIME[k])}</label><input id="hold-time-${k}" name="value" type="number" inputmode="numeric" min="${d.LIMITS[k][1]}" max="${d.LIMITS[k][2]}" value="${d.TIMES[k]}" style="width:96px"><button class="btn">Save</button></form>` : ""}</span></li>`).join("")}</ul></div>`;
 			main.innerHTML = `<p class="lede">A sign-in with the right password from a place its mailbox never used is held until someone says whose it was. ${d.MODE === "on" ? "Holds are on." : d.MODE === "watch" ? "Holds are only watching: nothing is refused yet." : "Holds are off."} ${open.length ? plural(open.length, "sign-in waits", "sign-ins wait") + " for an answer." : ""}</p>
 				<div class="grid">${block(`<h2>Waiting for an answer</h2><p>${open.length ? plural(open.length, "sign-in", "sign-ins") : "none"}</p>`, openBox)}</div>
+				${staffHeld.length ? `<div class="grid">${block(`<h2>Held by staff</h2><p>${plural(staffHeld.length, "mailbox", "mailboxes")}</p>`, staffBox)}</div>` : ""}
 				${d.LOCKED.length ? `<div class="grid">${block(`<h2>Waiting for a new password</h2><p>${plural(d.LOCKED.length, "mailbox", "mailboxes")}</p>`, lockedBox)}</div>` : ""}
 				${watched.length || d.MODE === "watch" || d.ORGS.some((o) => o.MODE === "watch") ? `<div class="grid">${block(`<h2>Would have been held</h2><p>while only watching</p>`, watchBox)}</div>` : ""}
 				<div class="grid">${block(`<h2>Password guessing from many addresses</h2><p>${d.BANS.length ? plural(d.BANS.length, "address", "addresses") : "none"}</p>`, banBox)}</div>
@@ -3875,6 +3882,74 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (!b.classList.contains("sure")) { b.classList.add("sure", "danger"); b.textContent = "Yes, lift the ban"; return; }
 				b.disabled = true;
 				if (await act({ action: "hold-ban-lift", ip: b.dataset.banLift })) route(); else b.disabled = false;
+			};
+		},
+		async mailbox(arg) {
+			const mine = state.token;
+			const box = String(arg || "").trim().toLowerCase();
+			if (!box) {
+				main.innerHTML = `<p class="empty"><b>No mailbox picked.</b>Open one by its name in Held sign-ins, Sign-ins and events or Authenticators.</p>`;
+				return;
+			}
+			main.innerHTML = block(`<h2>${esc(box)}</h2>`, wait());
+			const d = await get("mailbox", box);
+			if (mine !== state.token) return;
+			const held = d.HELD === "yes", asked = d.ASKED === "yes", locked = d.LOCKED === "yes";
+			const input = "padding:8px 11px;border:1px solid var(--field);border-radius:7px;background:var(--surface)";
+			/* what can be done now: [key, name, what it does, an example reason] */
+			const DO = [
+				["end", "End its sessions", "Signs the mailbox out everywhere: every webmail session, mail app and calendar app. The password stays the same, so whoever has it signs in again.", "Their phone was lost at the airport"],
+				!held && ["hold", "Hold the mailbox", "Nobody signs in to it, from anywhere, until you release it: webmail, mail apps, calendars, sending. Mail sent to it keeps arriving and will be there afterwards.", "Left the company today"],
+				!asked && ["password", "Ask for a new password", "Signs the mailbox out and asks its owner for a new password. Until it is changed, only the places the mailbox usually signs in from can sign in, and webmail opens on “Change your password”.", "The password was on a shared screen"],
+				held && ["release", "Release the hold", "The mailbox can sign in again, with the same password.", "Back from leave"],
+				asked && ["unask", "Take back the password request", "New places can sign in again without a new password. This also happens by itself once the password is changed.", "Asked for the wrong mailbox"],
+			].filter(Boolean);
+			const SURE = ["end", "hold", "password"];
+			const heldLine = held ? `${pill("bad", "ban", "Held")} since ${esc(stamp(d.HELD_SINCE))}, by <b>${esc(d.HELD_BY || "root")}</b>: ${esc(d.HELD_REASON)}<br><span class="note">${d.HELD_TRIES ? `${plural(d.HELD_TRIES, "sign-in was", "sign-ins were")} refused since, the last ${esc(stamp(d.HELD_LAST))}.` : "No sign-in was tried since."} Mail sent to it keeps arriving.</span>`
+				: `${pill("good", "ok", "Not held")}`;
+			const pwLine = asked ? `${pill("warn", "off", "New password asked")} since ${esc(stamp(d.LOCKED_SINCE))}<br><span class="note">Only its usual places sign in until the password is changed.</span>`
+				: locked ? `${pill("warn", "off", "Usual places only")} since ${esc(stamp(d.LOCKED_SINCE))}<br><span class="note">A sign-in was answered “Not me”: its owner is asked for a new password.</span>`
+				: `${pill("off", "off", "Not asked")}`;
+			const facts = `<ul class="traps">
+				<li><span class="name">Hold</span><span class="what">${heldLine}</span></li>
+				<li><span class="name">New password</span><span class="what">${pwLine}</span></li>
+				<li><span class="name">Mail apps connected now</span><span class="what">${d.CONNECTED === null || d.CONNECTED === undefined ? `<span class="note">Could not be told.</span>` : `${d.CONNECTED ? plural(d.CONNECTED, "connection", "connections") : "None"}. <span class="note">Webmail sessions are not counted here; “End its sessions” ends those too.</span>`}</span></li>
+				<li><span class="name">Reaching the owner</span><span class="what">${d.EMAIL === "yes" ? "A personal email is on file: they are told there." : `<b>Nothing on file</b> outside the mailbox. <span class="note">Only the administrators are told${held ? "" : ", and a note is left in the mailbox"}.</span>`}${d.APP === "yes" ? ` <span class="note">Authenticator app: on.</span>` : ""}</span></li>
+				${d.WAITING ? `<li><span class="name">Held sign-ins</span><span class="what">${plural(d.WAITING, "sign-in waits", "sign-ins wait")} for an answer${ALLOWED.includes("holds") ? `: <a href="#holds">Held sign-ins</a>` : ""}.</span></li>` : ""}
+			</ul>`;
+			const form = `<form id="mb-act" style="display:grid;gap:10px;max-width:600px">
+				<label for="mb-what">What to do</label><select id="mb-what" name="what" class="btn" style="justify-self:start">${DO.map(([k, name]) => `<option value="${k}">${esc(name)}</option>`).join("")}</select>
+				<p class="note" id="mb-note" style="margin:0"></p>
+				<label for="mb-why">Why?</label><input id="mb-why" name="reason" required minlength="5" maxlength="300" autocomplete="off" style="${input};width:100%">
+				<p class="note" style="margin:0">Your name, the time and the reason are recorded. The owner is told what was done, not your reason.</p>
+				<p style="margin:0"><button class="btn" id="mb-go"></button></p></form>`;
+			const acts = d.ACTS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>By</th><th>Why</th></tr></thead><tbody>${d.ACTS.map((a) => `<tr><td class="when">${esc(stamp(a.TS))}</td><td>${esc(a.WORDS)}</td><td>${esc(a.BY)}</td><td>${esc(a.REASON)}</td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>Nothing was done to this mailbox yet.</b>What staff do to it shows here, with who did it and why.</p>`;
+			const back = [ALLOWED.includes("events") && `<a href="#events/${encodeURIComponent(new URLSearchParams({ mailbox: d.MAILBOX }).toString())}">Its sign-ins and events</a>`,
+				ALLOWED.includes("holds") && `<a href="#holds">Held sign-ins</a>`, ALLOWED.includes("mfa") && `<a href="#mfa">Authenticators</a>`].filter(Boolean).join(" · ");
+			main.innerHTML = `<p class="lede">This acts on <b>${esc(d.MAILBOX)}</b> alone: the other mailboxes of ${esc(d.ACCOUNT)} are not touched. It works whether held sign-ins are on, only watching or off.${back ? ` ${back}.` : ""}</p>
+				<div class="grid">${block(`<h2>${esc(d.MAILBOX)}</h2><p>${esc(d.ACCOUNT)}</p>`, `<div class="body">${facts}</div>`)}</div>
+				<div class="grid">${block(`<h2>Act on it</h2><p>one mailbox</p>`, `<div class="body">${form}</div>`)}</div>
+				<div class="grid">${block(`<h2>What was done to it</h2><p>${d.ACTS.length ? "newest first" : "nothing yet"}</p>`, acts)}</div>`;
+			const f = $("#mb-act"), go = $("#mb-go");
+			const parts = () => {
+				const row = DO.find((x) => x[0] === f.elements.what.value);
+				$("#mb-note").textContent = row[2];
+				$("#mb-why").placeholder = row[3];
+				go.textContent = row[1];
+				go.classList.toggle("danger", SURE.includes(row[0]));
+				go.classList.remove("sure");
+			};
+			parts();
+			main.onchange = (e) => { if (e.target.id === "mb-what") parts(); };
+			main.onsubmit = async (e) => {
+				if (e.target !== f) return;
+				e.preventDefault();
+				const what = f.elements.what.value;
+				if (SURE.includes(what) && !go.classList.contains("sure")) { go.classList.add("sure"); go.textContent = "Yes, " + go.textContent.charAt(0).toLowerCase() + go.textContent.slice(1); return; }
+				go.disabled = true;
+				refocus = "#mb-what";
+				if (await act({ action: "mailbox-act", mailbox: d.MAILBOX, what, reason: f.elements.reason.value })) route(); else { go.disabled = false; parts(); }
 			};
 		},
 		async restore() {
@@ -3945,7 +4020,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const help = {
 				device: "Set off when an enrolled device fails a rule where the device policy says block (after its grace days), or is marked lost. A rooted phone counts only where rooted devices are not allowed below.",
 				signin: "Set off by a panel sign-in that worked from an address that attacked this server before, or after impossible travel from the sign-in before it.",
-				attacker: "Set off when an address that was just caught attacking (CrowdSec, a decoy, a trap) holds an open panel session or mail connection. Only that address's sessions are ended.",
+				attacker: "Set off when an address that was just caught attacking (CrowdSec, a decoy, a trap) holds an open panel session or mail connection. Only that address's sessions are ended, and a mailbox it was signed in to is signed out and asked for a new password (that mailbox alone).",
 			};
 			const actions = r.ACTIONS.map((a) => a.ACTION);
 			const word = Object.fromEntries(r.ACTIONS.map((a) => [a.ACTION, a.NAME]));
@@ -3962,7 +4037,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				<p style="margin:0 16px 14px"><button class="btn" data-where="all:all" data-to="yes">Allow everywhere</button> <button class="btn danger" data-where="all:all" data-to="no">Refuse everywhere</button></p></div>`;
 			const inc = r.INCIDENTS;
 			const state_ = (i) => i.STATE === "released" ? pill("off", "ok", "Released") : i.HELD.length ? pill("bad", "ban", "Mail held") : pill("warn", "ok", "Open");
-			const list = inc.length ? `<div class="body flush"><div class="scroll"><table id="rs-inc"><thead><tr><th>When</th><th>What</th><th>Account</th><th>Done</th><th>State</th><th></th></tr></thead><tbody>${inc.map((i) => `<tr><td class="when">${esc(stamp(i.TS))}</td><td>${esc(i.WHAT)}</td><td>${esc(i.USER || "-")}</td><td>${esc(i.DONE.join("; ") || word[i.ACTION] || i.ACTION)}</td><td>${state_(i)}</td><td>${i.STATE === "open" ? `<button class="btn" data-release="${i.ID}">${i.HELD.length ? "Release mail" : "Close"}</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`
+			const list = inc.length ? `<div class="body flush"><div class="scroll"><table id="rs-inc"><thead><tr><th>When</th><th>What</th><th>Account</th><th>Done</th><th>State</th><th></th></tr></thead><tbody>${inc.map((i) => `<tr><td class="when">${esc(stamp(i.TS))}</td><td>${esc(i.WHAT)}</td><td>${esc(i.USER || "-")}</td><td>${esc(i.DONE.join("; ") || word[i.ACTION] || i.ACTION)}</td><td>${state_(i)}${i.STATE === "open" && i.HELD.length > 1 ? `<ul class="plain-list" style="list-style:none;padding:0;margin:8px 0 0">${i.HELD.map((m) => `<li style="margin:4px 0;white-space:nowrap"><span class="note">${esc(m)}</span> <button class="btn" data-release-one="${i.ID}" data-box="${esc(m)}" aria-label="Release ${esc(m)} only">Release</button></li>`).join("")}</ul>` : ""}</td><td>${i.STATE === "open" ? `<button class="btn" data-release="${i.ID}">${i.HELD.length > 1 ? "Release all" : i.HELD.length ? "Release mail" : "Close"}</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`
 				: `<p class="empty"><b>Nothing yet.</b>What the response does shows here.</p>`;
 			main.innerHTML = `<p class="lede">When a device, a sign-in or an attacker looks risky, access is taken away by itself instead of only being reported. It looks every 5 minutes${r.LAST ? ", last at " + esc(stamp(r.LAST)) : ""}.</p>
 				<div class="grid">${block(`<h2>Automatic response</h2><p>${on ? "on" : "off"}</p>`, `<div class="body"><p style="margin:0 0 12px">${on ? pill("good", "ok", "On") : pill("off", "off", "Off")} <button class="btn${on ? " danger" : ""}" id="rs-on" data-to="${on ? "no" : "yes"}">${on ? "Turn off" : "Turn on"}</button></p>${rules}</div>`)}</div>
@@ -3988,6 +4063,13 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				route();
 			};
 			main.onclick = async (e) => {
+				const one = e.target.closest("[data-release-one]");
+				if (one) {
+					if (!one.classList.contains("sure")) { one.classList.add("sure"); one.textContent = "Yes, release it"; return; }
+					one.disabled = true;
+					if (await act({ action: "response-release-one", id: one.dataset.releaseOne, mailbox: one.dataset.box })) route(); else one.disabled = false;
+					return;
+				}
 				const b = e.target.closest("[data-where],[data-release]");
 				if (!b) return;
 				if (!b.classList.contains("sure") && (b.dataset.release !== undefined || b.dataset.where === "all:all")) {
@@ -4087,9 +4169,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
@@ -4097,7 +4179,8 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		let [name, ...rest] = (location.hash.slice(1) || HOME).split("/");
 		/* the devices are in the profile now */
 		if (name === "devices") name = "profile";
-		const view = views[name] && ALLOWED.includes(name) ? name : HOME, arg = decodeURIComponent(rest.join("/") || "");
+		/* (a mailbox's panel has no entry of its own in the menu: it is opened from a mailbox's name) */
+		const view = views[name] && (ALLOWED.includes(name) || (name === "mailbox" && can("mailbox_act"))) ? name : HOME, arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
 		redraw = null;
 		main.onclick = main.onchange = main.onsubmit = null;

@@ -203,6 +203,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
 			"hold-answer" => "hold_release", "hold-unlock" => "hold_release", "hold-ban-lift" => "hold_release",
 			"hold-mode" => "hold_release", "hold-time" => "hold_release",
+			"mailbox-act" => "mailbox_act", "response-release-one" => "response",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -918,6 +919,25 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		} else {
 			sd_out(["error" => "Unknown action."], 400);
 		}
+	} elseif ($action === "mailbox-act") {
+		// one mailbox acted on (v-change-mailbox-state): the command checks the permission and whose
+		// mailbox it is again
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		$what = (string) ($_POST["what"] ?? "");
+		$reason = trim(preg_replace('/\s+/', " ", (string) ($_POST["reason"] ?? "")));
+		if (!preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box) || !in_array($what, ["end", "hold", "password", "release", "unask"], true)) {
+			sd_out(["error" => "Pick a mailbox and what to do."], 400);
+		}
+		if (mb_strlen($reason) < 5 || mb_strlen($reason) > 300) {
+			sd_out(["error" => "Say why (at least a few words): it is recorded with your name."], 400);
+		}
+		$text = sd_run("v-change-mailbox-state " . quoteshellarg($box) . " " . $what . " " . quoteshellarg($reason)
+			. " " . quoteshellarg("actor=" . (string) $_SESSION["user"]), $code);
+		$done = ["end" => $box . " was signed out everywhere. Its password is the same.",
+			"hold" => $box . " is held: nobody signs in to it until you release it. Mail sent to it keeps arriving.",
+			"password" => $box . " was signed out and is asked for a new password.",
+			"release" => $box . " is released: it can sign in again.",
+			"unask" => $box . " is no longer asked for a new password."][$what];
 	} elseif (str_starts_with($action, "hold-")) {
 		// held sign-ins (hcp_hold): the commands check the permission and whose mailbox it is again
 		$me = quoteshellarg("actor=" . (string) $_SESSION["user"]);
@@ -1053,6 +1073,15 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-change-sys-response release " . $id . " " . quoteshellarg((string) $_SESSION["user"]), $code);
 		$done = trim($text) ?: "Released.";
+	} elseif ($action === "response-release-one") {
+		// one of the mail accounts an incident holds, let back in; the others stay held
+		$id = (string) ($_POST["id"] ?? "");
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		if (!preg_match('/^\d{1,9}$/', $id) || !preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box)) {
+			sd_out(["error" => "Unknown incident or mail account."], 400);
+		}
+		$text = sd_run("v-change-sys-response release-one " . $id . " " . quoteshellarg($box) . " " . quoteshellarg((string) $_SESSION["user"]), $code);
+		$done = trim($text) ?: "Released.";
 	} else {
 		sd_out(["error" => "Unknown action."], 400);
 	}
@@ -1088,7 +1117,7 @@ $sd_view_needs = [
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"],
 	"patches" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
-	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"],
+	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
@@ -1118,6 +1147,24 @@ if ($view === "holds") {
 	$d = sd_json("v-list-mailbox-holds " . ($every ? "" : quoteshellarg("only=" . $me) . " ") . "json");
 	$root = preg_match("/^ROOT_USER='([^'\n]+)'$/m", sd_roles_file(), $r_) ? $r_[1] : (string) ($_SESSION["ROOT_USER"] ?? "admin");
 	sd_out($d + ["ME" => $me, "ROOT" => $me === $root ? "yes" : "no", "EVERY" => $every ? "yes" : "no"]);
+}
+if ($view === "mailbox") {
+	// one mailbox, for the panel that acts on it (v-list-mailbox-state): an administrator account
+	// any organization's, any other only its own
+	if (!$sd_can("mailbox_act")) {
+		sd_out(["error" => "Your role doesn't include acting on a mailbox."], 422);
+	}
+	$box = strtolower($arg);
+	if (!preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box)) {
+		sd_out(["error" => "That is not a mailbox."], 422);
+	}
+	$every = ($_SESSION["userContext"] ?? "") === "admin";
+	$text = sd_run("v-list-mailbox-state " . quoteshellarg($box) . " " . ($every ? "" : quoteshellarg("only=" . (string) $_SESSION["user"]) . " ") . "json", $code);
+	$d = $code === 0 ? json_decode($text, true) : null;
+	if (!is_array($d)) {
+		sd_out(["error" => trim(preg_replace('/^Error:\s*/', "", $code === 0 ? "" : $text)) ?: "That mailbox could not be read."], 422);
+	}
+	sd_out($d);
 }
 if ($view === "mfa") {
 	// mailbox authenticators (v-list-mailbox-mfa): an administrator account every organization's,

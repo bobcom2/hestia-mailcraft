@@ -35,7 +35,7 @@ def answer(q):
         h = hold.web(box, ip, agent, source, g)
         if h['HELD'] == 'yes':
             # (a sign-in that is held is not let in by proving nothing)
-            return {'OK': 'no', 'ERROR': h['HELD_WHY'], 'HELD': 'yes'}
+            return {'OK': 'no', 'ERROR': h['HELD_WHY'], 'HELD': 'yes', 'HELD_BY': h.get('HELD_BY', '')}
         code = str(q.get('code') or '')
         out = mfa.prove(box, ip, agent, source, code, 'email' if q.get('method') == 'email' else 'totp',
                         q.get('trust') if isinstance(q.get('trust'), dict) else None, str(q.get('remember') or ''))

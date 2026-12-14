@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+# info: how one mailbox stands (held, asked for a new password) and what staff did to it; or every mailbox acted on
+# options: [MAILBOX] [only=USER,...] [json]
+#
+# example: v-list-mailbox-state
+# example: v-list-mailbox-state info@example.com
+# example: v-list-mailbox-state info@example.com json
+#
+# With MAILBOX: whether its administrator holds it (since when, by whom, why, and how often a
+# sign-in was refused meanwhile), whether a new password is waited for, how many mail app
+# connections it has open now, and the last things staff did to it (v-change-mailbox-state).
+# Without: the mailboxes held, and those waiting for a new password. ONLY: just these
+# accounts' mailboxes (BezearOps, for who sees only their own).
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_hold as hold
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = dict(x.split('=', 1) for x in sys.argv[1:] if '=' in x and '@' not in x.split('=', 1)[0])
+    rest = [x for x in sys.argv[1:] if x != 'json' and not ('=' in x and '@' not in x.split('=', 1)[0])]
+    if [k for k in a if k != 'only'] or len(rest) > 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-mailbox-state [MAILBOX] [only=USER,...] [json]')
+    only = [u for u in a['only'].split(',') if u] if 'only' in a else None
+    as_json = 'json' in sys.argv[1:]
+    when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else '-'
+    if rest:
+        s = hold.state(rest[0], only)
+        if as_json:
+            print(json.dumps(s))
+        else:
+            print('%s (%s)' % (s['MAILBOX'], s['ACCOUNT']))
+            print('Held:          %s' % ('since %s by %s: %s (%d sign-in%s refused%s)' % (
+                when(s['HELD_SINCE']), s['HELD_BY'] or 'root', s['HELD_REASON'], s['HELD_TRIES'], '' if s['HELD_TRIES'] == 1 else 's',
+                ', last ' + when(s['HELD_LAST']) if s['HELD_LAST'] else '') if s['HELD'] == 'yes' else 'no'))
+            print('New password:  %s' % ('asked by staff since %s' % when(s['LOCKED_SINCE']) if s['ASKED'] == 'yes'
+                                         else 'waited for since %s (a sign-in was answered "Not me")' % when(s['LOCKED_SINCE']) if s['LOCKED'] == 'yes' else 'not asked'))
+            print('Mail apps now: %s' % ('unknown' if s['CONNECTED'] is None else s['CONNECTED']))
+            for act in s['ACTS']:
+                print('%-16s %-38s %-14s %s' % (when(act['TS']), act['WORDS'], act['BY'][:14], act['REASON']))
+    else:
+        d = hold.listing(only)
+        if as_json:
+            print(json.dumps({'HELD': d['STAFF_HOLDS'], 'LOCKED': d['LOCKED']}))
+        else:
+            for m in d['STAFF_HOLDS']:
+                print('held since %s by %s: %s (%s)' % (when(m['SINCE']), m['BY'] or 'root', m['MAILBOX'], m['REASON']))
+            for m in d['LOCKED']:
+                print('waiting for a new password since %s: %s (%s)' % (when(m['SINCE']), m['MAILBOX'], 'asked by staff' if m['BY'] == 'staff' else '"Not me"'))
+            if not d['STAFF_HOLDS'] and not d['LOCKED']:
+                print('No mailbox is held or waiting for a new password.')
+except hold.Refused as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(sec.E_INVALID)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

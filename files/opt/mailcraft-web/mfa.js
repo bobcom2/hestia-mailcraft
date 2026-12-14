@@ -235,7 +235,7 @@
 						if (a.data.HELD === "yes") {
 							// (held meanwhile: a code opens nothing)
 							shut();
-							heldPanel(email, a.data.ERROR).catch(gaveUp);
+							heldPanel(email, a.data.ERROR, a.data.HELD_BY).catch(gaveUp);
 							return;
 						}
 						if (a.data.OK !== "yes") {
@@ -257,8 +257,11 @@
 		});
 	}
 
-	// A sign-in that is held: told so. Always rejects, once the owner has read it.
-	function heldPanel(email, words) {
+	// A sign-in that is held: told so. Always rejects, once the owner has read it. `by`: "staff"
+	// (the administrator holds the whole mailbox: no place gets in), "password" (a new password
+	// is waited for: usual places still get in), or nothing (an unusual place).
+	function heldPanel(email, words, by) {
+		var staff = by === "staff";
 		return new Promise(function (done, gaveUp) {
 			var style = document.createElement("style");
 			style.textContent = STYLE;
@@ -268,17 +271,17 @@
 			box.setAttribute("aria-modal", "true");
 			box.setAttribute("aria-labelledby", "hcp_mfa_h");
 			box.setAttribute("aria-describedby", "hcp_mfa_why");
-			box.innerHTML = '<form novalidate><h1 id="hcp_mfa_h">This sign-in is held</h1>' +
-				"<p>The password for <b>" + esc(email) + "</b> is right, but this sign-in was not let in.</p>" +
+			box.innerHTML = '<form novalidate><h1 id="hcp_mfa_h">' + (staff ? "This mailbox is held" : "This sign-in is held") + "</h1>" +
+				"<p>The password for <b>" + esc(email) + "</b> is right, but " + (staff ? "nobody can sign in to this mailbox right now." : "this sign-in was not let in.") + "</p>" +
 				'<p id="hcp_mfa_why">' + esc(words || "It comes from a place this mailbox has not signed in from before. Your administrator has been told and can release it.") + "</p>" +
-				"<p>Signing in from a place you usually use still works.</p>" +
+				(staff ? "" : "<p>Signing in from a place you usually use still works.</p>") +
 				'<div class="row"><button type="submit" class="go">OK</button></div></form>';
 			function shut(e) {
 				if (e) e.preventDefault();
 				document.removeEventListener("keydown", keys, true);
 				box.remove();
 				style.remove();
-				gaveUp(new Error("This sign-in is held."));
+				gaveUp(new Error(staff ? "This mailbox is held by its administrator." : "This sign-in is held."));
 			}
 			function keys(e) {
 				if (e.key === "Escape") shut(e);
@@ -297,7 +300,7 @@
 		return ask(auth, { op: "gate" }).then(function (a) {
 			if (a.status !== 200) throw new Error(failed(a));
 			var gate = a.data;
-			if (gate.HELD === "yes") return heldPanel(email, gate.HELD_WHY);
+			if (gate.HELD === "yes") return heldPanel(email, gate.HELD_WHY, gate.HELD_BY);
 			if (gate.ASK !== "yes") return true;
 			return trusted(email, auth, gate).then(function (ok) {
 				return ok || prompt(email, auth, gate);

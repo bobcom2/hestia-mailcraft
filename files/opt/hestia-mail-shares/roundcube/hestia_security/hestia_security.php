@@ -70,10 +70,17 @@ class hestia_security extends rcube_plugin
             // held: nothing opens. The session ends and a page says why.
             $user = (string) $this->rc->get_user_name();
             $this->rc->kill_session();
-            $this->held_page($user, (string) ($gate['HELD_WHY'] ?? ''));
+            $this->held_page($user, (string) ($gate['HELD_WHY'] ?? ''), (string) ($gate['HELD_BY'] ?? ''));
         }
         $_SESSION['hcp_mfa_since'] = time();
         $_SESSION['hcp_mfa_checked'] = time();
+        if ($status === 200 && ($gate['LOCKED'] ?? '') === 'yes' && ($gate['ASK'] ?? '') !== 'yes') {
+            // a new password is waited for: the sign-in lands on the way to change it
+            $_SESSION['hcp_mfa_locked'] = true;
+            $args['_task'] = 'settings';
+            $args['_action'] = 'plugin.hestia_security_open';
+            unset($args['_mbox'], $args['_uid']);
+        }
         if ($status === 200 && ($gate['ASK'] ?? '') === 'yes') {
             $_SESSION['hcp_mfa_owed'] = [
                 'methods' => array_values(array_intersect(['totp', 'email'], (array) ($gate['METHODS'] ?? []))),
@@ -154,16 +161,19 @@ class hestia_security extends rcube_plugin
             . '</style></head><body>';
     }
 
-    /** The page a held sign-in ends on (the session is over by now). */
-    private function held_page($user, $why)
+    /** The page a held sign-in ends on (the session is over by now). BY "staff": the administrator
+     *  holds the whole mailbox, and no place gets in. */
+    private function held_page($user, $why, $by = '')
     {
         $q = fn($s) => htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
+        $staff = $by === 'staff';
+        $title = $staff ? 'This mailbox is held' : 'This sign-in is held';
         header('HTTP/1.1 403 Forbidden');
-        echo $this->page_top('This sign-in is held')
-            . '<div class="card" role="alert"><h1>This sign-in is held</h1>'
-            . '<p>The password for <b>' . $q($user) . '</b> is right, but this sign-in was not let in.</p>'
+        echo $this->page_top($title)
+            . '<div class="card" role="alert"><h1>' . $title . '</h1>'
+            . '<p>The password for <b>' . $q($user) . '</b> is right, but ' . ($staff ? 'nobody can sign in to this mailbox right now.' : 'this sign-in was not let in.') . '</p>'
             . '<p>' . $q($why !== '' ? $why : 'It comes from a place this mailbox has not signed in from before. Your administrator has been told and can release it.') . '</p>'
-            . '<p>Signing in from a place you usually use still works.</p>'
+            . ($staff ? '' : '<p>Signing in from a place you usually use still works.</p>')
             . '<div class="row"><a href="./?_task=login">Back to sign-in</a></div></div></body></html>';
         exit;
     }
@@ -210,7 +220,7 @@ class hestia_security extends rcube_plugin
                         if ($status === 200 && ($data['HELD'] ?? '') === 'yes') {
                             $user = (string) $this->rc->get_user_name();
                             $this->rc->kill_session();
-                            $this->held_page($user, (string) ($data['ERROR'] ?? ''));
+                            $this->held_page($user, (string) ($data['ERROR'] ?? ''), (string) ($data['HELD_BY'] ?? ''));
                         }
                         $error = $status === 200 ? (string) ($data['ERROR'] ?? "That code isn't right.")
                             : ($status === 429 ? 'Too many attempts. Wait a minute and try again.' : ucfirst((string) ($data['error'] ?? 'The mail server did not answer. Try again shortly.')));
@@ -280,6 +290,16 @@ class hestia_security extends rcube_plugin
     {
         $page = (string) $this->rc->config->get('hestia_security_page', '');
         $url = $page . '?email=' . rawurlencode((string) $this->rc->get_user_name());
+        if (!empty($_SESSION['hcp_mfa_locked'])) {
+            // (a new password is waited for: this page is where the sign-in landed)
+            return html::div(['class' => 'box formcontent', 'style' => 'padding:20px;max-width:640px'],
+                html::tag('h2', ['class' => 'boxtitle'], 'Change your password')
+                . html::p(null, 'A new password is needed for this mailbox. Until it is changed, only the places this mailbox usually signs in from can sign in.')
+                . ($page !== ''
+                    ? html::p(null, html::a(['href' => $url . '#password', 'target' => '_blank', 'rel' => 'noopener', 'class' => 'button mainaction btn btn-primary'], 'Change it on the Security page'))
+                    : html::p(null, 'Ask your administrator for the address of the Security page.'))
+                . html::p(null, 'Changing it signs you out everywhere: sign in again with the new password.'));
+        }
         return html::div(['class' => 'box formcontent', 'style' => 'padding:20px;max-width:640px'],
             html::tag('h2', ['class' => 'boxtitle'], rcube::Q($this->gettext('security')))
             . html::p(null, 'An authenticator app on your phone shows a code that a sign-in from a new address, a new country or a VPN must give besides your password. '

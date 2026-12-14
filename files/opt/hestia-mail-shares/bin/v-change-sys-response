@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: change the automatic response
-# options: on|off | TRIGGER ACTION | rooted WHERE yes|no | release ID [ACTOR]
+# options: on|off | TRIGGER ACTION | rooted WHERE yes|no | release ID [ACTOR] | release-one ID MAILBOX [ACTOR]
 #
 # example: v-change-sys-response device hold
 # example: v-change-sys-response rooted android:own yes
@@ -15,7 +15,8 @@
 # a kind of device (apple, android, other) or kind:ownership (android:byod); an allowed rooted
 # device never sets the response off. A single device's exception is set on the device itself
 # (v-change-mdm-device USER ID allow-root yes).
-# "release" closes an incident and lets the mail accounts it held back in.
+# "release" closes an incident and lets the mail accounts it held back in. "release-one" lets
+# one of them back in and leaves the others held (the incident closes once none is left).
 import json
 import os
 import sys
@@ -31,6 +32,11 @@ try:
             raise rs.Fail(rs.E_ARGS, 'usage: v-change-sys-response release ID [ACTOR]')
         back = rs.release(int(a[1]), a[2])
         print('Released.' + (' Mail back for ' + ', '.join(back) + '.' if back else ''))
+    elif a[0] == 'release-one':
+        if not a[1].isdigit() or '@' not in a[2]:
+            raise rs.Fail(rs.E_ARGS, 'usage: v-change-sys-response release-one ID MAILBOX [ACTOR]')
+        left = rs.release_one(int(a[1]), a[2], a[3])
+        print('Mail back for %s.' % a[2].lower() + (' Still held: ' + ', '.join(left) + '.' if left else ' Nothing left held: the incident is released.'))
     elif a[0] == 'rooted':
         rs.set_rooted(a[1], a[2], a[3])
         print('Changed.')
@@ -38,7 +44,7 @@ try:
         rs.change(a[0], a[1], a[2])
         print('Changed.')
     else:
-        raise rs.Fail(rs.E_ARGS, 'usage: v-change-sys-response on|off | TRIGGER ACTION | rooted WHERE yes|no | release ID')
+        raise rs.Fail(rs.E_ARGS, 'usage: v-change-sys-response on|off | TRIGGER ACTION | rooted WHERE yes|no | release ID | release-one ID MAILBOX')
 except rs.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)
