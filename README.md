@@ -22,10 +22,14 @@ Everything needed to put this on a HestiaCP mail server, ready to copy over and 
 
 ## Install
 
+This is the **Ubuntu 26.04** branch, `main-26.04` (Dovecot 2.4, Python 3.14, PHP 8.5). It installs
+on Ubuntu 22.04 too, but a 22.04 server belongs on `main`. The matching branches of the sources:
+bobcom2/hestiacp `mailcraft-sharing-26.04` and bobcom2/mailcraft `hestia-26.04`.
+
 On the server, as root:
 
 ```
-git clone https://github.com/bobcom2/hestia-mailcraft
+git clone --branch main-26.04 https://github.com/bobcom2/hestia-mailcraft
 cd hestia-mailcraft
 ./install.sh --check            # says whether the server can take it; changes nothing
 ./install.sh example.com        # example.com: one of the server's mail domains
@@ -39,31 +43,48 @@ system's; add `--no-apps` to leave Node.js out.
 
 Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client › MailCraft*.
 
+On Ubuntu 26.04 the kit's own updates (Security › Patches) take only a branch with 26.04 in its
+name, so that an update can't put the 22.04 kit back. Set their source once:
+
+```
+v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing-26.04 install/common/jmap-proxy
+```
+
 The server needs to reach pypi.org once, for the mail proxy's Python packages, and
 packagecloud.io and GitHub for CrowdSec. Running
 `install.sh` again is safe: it puts the same files in place.
 
-### What it was tested on
+### What it was made for, and what it was tested on
 
-Ubuntu 22.04, HestiaCP 1.10.10, Dovecot 2.3, Exim 4.95, nginx in front of Apache: one server,
-where it was built, and where the installer was run again over the existing installation. **It
-has not been installed on a fresh second server yet**; treat the first one as a test, and keep a
-backup. `--check` refuses a server it wasn't made for (another mail server, Dovecot other than 2.3 or 2.4, no nginx).
+| | Ubuntu 26.04 (this branch) | Ubuntu 22.04 (`main`) |
+| --- | --- | --- |
+| HestiaCP | 1.10.10 (its installer takes 26.04) | 1.10.10 |
+| Dovecot | 2.4: settings from `files/opt/hestia-mail-shares/dovecot-2.4/` | 2.3: settings from `files/etc/dovecot/conf.d/` |
+| Exim | 4.99 | 4.95 |
+| Python, PHP | 3.14, 8.5 | 3.10, 8.x |
+| Radicale | 3.6 | 3.0 |
+| nginx in front of Apache | yes | yes |
+| Tested | **not yet on a real 26.04 server** | one server, where it was built, with the installer run again over it |
 
-**Ubuntu 26.04 (this branch, `main-26.04`):** also takes Dovecot 2.4. Its settings are in
-`files/opt/hestia-mail-shares/dovecot-2.4/`, under the same names as the 2.3 ones, and `install.sh`
-picks them by the Dovecot it finds. The kit reads Dovecot 2.4's and newer OpenSSH's log wording,
-works with Radicale 3.6, rebuilds a Python app's venv made by another Python, and runs on Python 3.14
-and PHP 8.5. **Not yet tried on a real 26.04 server.** To check there: PostgreSQL 19 from
-PostgreSQL's repository (Ubuntu has 18), the proxy's venv made on Python 3.14, Exim's sign-in through
-Dovecot 2.4, and the CrowdSec iptables bouncer. Install from this branch
-(`git clone --branch main-26.04 https://github.com/bobcom2/hestia-mailcraft`). On Ubuntu 26.04 the
-kit's own updates take only a branch with 26.04 in its name, so set their source to
-`v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing-26.04 install/common/jmap-proxy`.
+`install.sh` picks the Dovecot settings by the Dovecot it finds; both sets carry the same file
+names, so one never stands beside the other. `--check` refuses a server it wasn't made for
+(another mail server, a Dovecot other than 2.3 or 2.4, no nginx). **Neither has been installed on a
+fresh second server yet**; treat the first one as a test, and keep a backup.
+
+Made for 26.04 on this branch: Dovecot 2.4's settings for shared mailboxes, the proxy's views, the
+admin mailbox sign-in and the mail app check; Dovecot 2.4's and newer OpenSSH's log wording;
+Radicale 3.6's sign-in; a Python app's venv made again when the system's Python changed; Python 3.14
+and PHP 8.5. To check on the first 26.04 server:
+
+- PostgreSQL: a server moved from 22.04 with PostgreSQL 19 needs 19 again, from PostgreSQL's own
+  repository (HestiaCP's installer adds it; Ubuntu's own is 18), or its dumps won't load.
+- The mail proxy's Python packages on Python 3.14 (`/opt/jmap-proxy/venv`).
+- Exim's sign-in through Dovecot 2.4 (Dovecot's upgrade notes say it can hang).
+- CrowdSec with the iptables bouncer, and its Dovecot parser with 2.4's wording.
 
 ### A test server in WSL (Windows)
 
-A throwaway Ubuntu 22.04 next to any WSL distro you already have, for a first install that touches
+A throwaway Ubuntu 26.04 next to any WSL distro you already have, for a first install that touches
 no real server. WSL shares Windows' kernel and network, so firewall, mail delivery and public-address
 results there don't carry over to a real server. Only the first steps below were tried (to the start
 of HestiaCP's own installer); the rest is the order to follow.
@@ -71,7 +92,7 @@ of HestiaCP's own installer); the rest is the order to follow.
 In PowerShell:
 
 ```
-wsl --install -d Ubuntu-22.04 --name hestia-test --location C:\Users\<you>\WSL\hestia-test --no-launch
+wsl --install -d Ubuntu-26.04 --name hestia-test --location C:\Users\<you>\WSL\hestia-test --no-launch
 ```
 
 Then, as root in it (`wsl -d hestia-test -u root`):
@@ -92,7 +113,7 @@ printf '127.0.0.1 localhost\n127.0.1.1 kittest.hestia.test kittest\n' > /etc/hos
   what this kit expects: `--apache yes --phpfpm yes --named yes --exim yes --dovecot yes --mysql yes
   --vsftpd yes --iptables yes --fail2ban yes` (nginx is always installed in front). It takes 20 to 30
   minutes, most of it installing packages.
-- Then this kit, as under Install: `./install.sh --check`, a mail domain in HestiaCP, and
+- Then this kit from this branch, as under Install: `./install.sh --check`, a mail domain in HestiaCP, and
   `./install.sh <that domain>`. `.test` names never resolve on the internet: good for a test, not
   for certificates.
 
@@ -684,7 +705,7 @@ turns it off for everybody at the next sign-in.
 
 How each door asks:
 
-- **Mail apps**: Dovecot's auth policy (2.2.27 to 2.3) asks `hestia-policy.service`
+- **Mail apps**: Dovecot's auth policy (2.2.27 to 2.4; 2.4 has its own wording of the settings) asks `hestia-policy.service`
   (`lib/hcp_policy.py`, 127.0.0.1:8793) after the password was right; Exim's sign-ins go through
   Dovecot, so sending is covered. `reapply.py` writes `/etc/dovecot/conf.d/99-zz-hestia-policy.conf`
   and, for Dovecot and root only, `/etc/dovecot/hestia-policy.conf.ext` with the secret, checks that
