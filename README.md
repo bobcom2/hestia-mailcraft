@@ -50,13 +50,16 @@ where it was built, and where the installer was run again over the existing inst
 has not been installed on a fresh second server yet**; treat the first one as a test, and keep a
 backup. `--check` refuses a server it wasn't made for (another mail server, Dovecot other than 2.3 or 2.4, no nginx).
 
-**Ubuntu 26.04 (this branch, `ubuntu-26.04`):** also takes Dovecot 2.4. Its settings are in
+**Ubuntu 26.04 (this branch, `main-26.04`):** also takes Dovecot 2.4. Its settings are in
 `files/opt/hestia-mail-shares/dovecot-2.4/`, under the same names as the 2.3 ones, and `install.sh`
 picks them by the Dovecot it finds. The kit reads Dovecot 2.4's and newer OpenSSH's log wording,
 works with Radicale 3.6, rebuilds a Python app's venv made by another Python, and runs on Python 3.14
 and PHP 8.5. **Not yet tried on a real 26.04 server.** To check there: PostgreSQL 19 from
 PostgreSQL's repository (Ubuntu has 18), the proxy's venv made on Python 3.14, Exim's sign-in through
-Dovecot 2.4, and the CrowdSec iptables bouncer.
+Dovecot 2.4, and the CrowdSec iptables bouncer. Install from this branch
+(`git clone --branch main-26.04 https://github.com/bobcom2/hestia-mailcraft`). On Ubuntu 26.04 the
+kit's own updates take only a branch with 26.04 in its name, so set their source to
+`v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing-26.04 install/common/jmap-proxy`.
 
 ### A test server in WSL (Windows)
 
@@ -943,7 +946,7 @@ The source user is never deleted. The rules, stages and commands are in
 | `files/opt/hestia-mail-shares` (Assets) | Check-out, acceptance, depreciation, audits, repairs and labels, after [Snipe-IT](https://github.com/grokability/snipe-it): its behaviour, written anew, no code copied | GPL-3.0, as this kit; Snipe-IT itself is AGPL-3.0 |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 
-The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing) (HestiaCP, branch `mailcraft-sharing`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia) (MailCraft, branch `hestia`). The asset management follows [bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops) (Snipe-IT, branch `bezearops`), kept as the reference.
+The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing-26.04) (HestiaCP, branch `mailcraft-sharing-26.04`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia-26.04) (MailCraft, branch `hestia-26.04`); for Ubuntu 22.04, `mailcraft-sharing`, `main` and `hestia`. The asset management follows [bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops) (Snipe-IT, branch `bezearops`), kept as the reference.
 
 To build MailCraft yourself: apply `patches/mailcraft-hestia.patch` to MailCraft at that commit,
 run `trunk build --release` in `apps/mailcraft-web`, and put `mailcraft-account.js` before the

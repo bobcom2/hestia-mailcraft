@@ -18,7 +18,7 @@
 # (Mail, edit the domain, Webmail Client).
 #
 # Tested on Ubuntu 22.04 with HestiaCP 1.10.10, Dovecot 2.3, Exim 4.95, nginx in front of Apache.
-# This branch (ubuntu-26.04) also takes Dovecot 2.4 (Ubuntu 26.04); not yet tried on a real 26.04 server.
+# This branch (main-26.04) also takes Dovecot 2.4 (Ubuntu 26.04); not yet tried on a real 26.04 server.
 # README.md says what each step puts where.
 
 set -u

@@ -78,6 +78,30 @@ def conf():
     return c
 
 
+def ubuntu_version():
+    """(26, 4) on Ubuntu 26.04; None when not Ubuntu or not readable."""
+    try:
+        with open('/etc/os-release', encoding='utf-8') as f:
+            text = f.read()
+    except OSError:
+        return None
+    if not re.search(r'^ID=ubuntu$', text, re.M):
+        return None
+    m = re.search(r'^VERSION_ID="?(\d+)\.(\d+)', text, re.M)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def wrong_branch(c):
+    """Why the kit's branch doesn't fit this server, or ''. The kit for Ubuntu 26.04 is kept on
+    branches of its own (bobcom2/hestiacp mailcraft-sharing-26.04, bobcom2/hestia-mailcraft
+    main-26.04): from another branch, an update would put the 22.04 kit back on a 26.04 server."""
+    v = ubuntu_version()
+    if v and v >= (26, 4) and '26.04' not in (c.get('BRANCH') or ''):
+        return ('this server runs Ubuntu %d.%02d: the kit comes from a 26.04 branch (such as mailcraft-sharing-26.04), '
+                'not %s; set it with v-change-sys-patches kit-source' % (v[0], v[1], c.get('BRANCH') or 'main'))
+    return ''
+
+
 def set_source(repo, branch='main', path='', fork='', fork_branch='main'):
     ok = lambda r: re.fullmatch(r'[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}', r or '')
     word = lambda b: re.fullmatch(r'[A-Za-z0-9._/-]{1,100}', b or '') and '..' not in b
@@ -527,6 +551,8 @@ def check(force=False):
                 out['KIT_AT'] = old.get('KIT_AT') or old.get('AT', 0)
         except Exception as e:
             out['ERRORS'].append('the kit: %s' % str(e)[:160])
+        if wrong_branch(c):
+            out['ERRORS'].append('the kit: ' + wrong_branch(c))
     if 'LIMITED' not in out:
         out['KIT_AT'] = out['AT']
     _save(CACHE, out)
@@ -561,6 +587,8 @@ def precheck(sha, replace_local=False):
         raise Fail(sec.E_NOTEXIST, 'no fork is set (v-change-sys-patches kit-source)')
     if not re.fullmatch(r'[0-9a-f]{40}', sha or ''):
         raise Fail(sec.E_INVALID, 'a whole commit id (40 characters)')
+    if wrong_branch(c):
+        raise Fail(sec.E_INVALID, wrong_branch(c))
     # only a commit on the branch: GitHub serves any commit of any fork under every repository's name
     try:
         cmp = _api('repos/%s/compare/%s...%s' % (c['REPO'], sha, c['BRANCH']))
