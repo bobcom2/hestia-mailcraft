@@ -26,13 +26,46 @@ This is the **Ubuntu 26.04** branch, `main-26.04` (Dovecot 2.4, Python 3.14, PHP
 on Ubuntu 22.04 too, but a 22.04 server belongs on `main`. The matching branches of the sources:
 bobcom2/hestiacp `mailcraft-sharing-26.04` and bobcom2/mailcraft `hestia-26.04`.
 
-On the server, as root:
+A new server takes three steps, all as root on it. **Not yet tried on a real 26.04 server**: do it
+first on a test server (see *A test server in WSL* below) and keep a backup.
+
+### 1. HestiaCP
+
+HestiaCP's own package, installed with the fork's copy of HestiaCP's Ubuntu installer. Start that
+script directly: HestiaCP's usual `hst-install.sh` downloads the official one, which leaves out the
+fork's one change (the host's system mail stays on the server, and postmaster, webmaster and abuse
+get mailboxes on the server's mail domain once it is added). HestiaCP 1.10.10's installer takes
+Ubuntu 26.04, and every package source it uses serves it.
+
+```
+wget https://raw.githubusercontent.com/bobcom2/hestiacp/mailcraft-sharing-26.04/install/hst-install-ubuntu.sh
+bash hst-install-ubuntu.sh --apache yes --phpfpm yes --named yes --exim yes --dovecot yes \
+    --mysql yes --postgresql yes --vsftpd yes --iptables yes --fail2ban yes
+```
+
+It asks for the server's name, the administrator's email address and password, and takes 20 to
+30 minutes, most of it installing packages.
+
+- PostgreSQL comes from PostgreSQL's own repository, in its newest version (Ubuntu's own is 18).
+  Dumps from an older PostgreSQL, such as a 22.04 server's 19, load into it.
+- The script compares itself with HestiaCP's current release and stops when they differ. It is
+  1.10.10 on both sides today; after a new HestiaCP release, the fork's copy needs that release
+  first.
+- Ubuntu's WSL image has an empty `admin` group, and the installer then refuses the user name
+  `admin`: `groupdel admin` first, or pick another name.
+
+Then add one of the server's mail domains in the panel (*Mail › Add Mail Domain*): the kit needs one.
+
+### 2. The kit
+
+MailCraft, the mail proxy, shared mailboxes and folders, the contact list, the security dashboard
+and the rest:
 
 ```
 git clone --branch main-26.04 https://github.com/bobcom2/hestia-mailcraft
 cd hestia-mailcraft
 ./install.sh --check            # says whether the server can take it; changes nothing
-./install.sh example.com        # example.com: one of the server's mail domains
+./install.sh example.com        # example.com: the mail domain added in step 1
 ```
 
 CrowdSec (the panel's SECURITY menu) is installed too; add `--no-crowdsec` to leave it out.
@@ -41,18 +74,24 @@ when the server has no Node.js 20 or newer (Next.js needs it), Node.js 22 (LTS) 
 system's; add `--no-apps` to leave Node.js out.
 `./crowdsec.sh` does that part alone, on a server that already has the rest.
 
+The server needs to reach pypi.org once, for the mail proxy's Python packages, and
+packagecloud.io and GitHub for CrowdSec. Running
+`install.sh` again is safe: it puts the same files in place.
+
 Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client › MailCraft*.
 
-On Ubuntu 26.04 the kit's own updates (Security › Patches) take only a branch with 26.04 in its
-name, so that an update can't put the 22.04 kit back. Set their source once:
+### 3. The fork's own HestiaCP changes
+
+The fork also changes some of HestiaCP's own commands and pages beyond the kit. They come with
+the kit's updates, from the fork itself. On Ubuntu 26.04 those updates take only a branch with
+26.04 in its name, so that an update can't put the 22.04 kit back. Set their source once:
 
 ```
 v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing-26.04 install/common/jmap-proxy
 ```
 
-The server needs to reach pypi.org once, for the mail proxy's Python packages, and
-packagecloud.io and GitHub for CrowdSec. Running
-`install.sh` again is safe: it puts the same files in place.
+Then, in the security dashboard: *Patches*, and install the newest commit. From then on the
+dashboard shows each new commit on that branch, and installs it when asked.
 
 ### What it was made for, and what it was tested on
 
