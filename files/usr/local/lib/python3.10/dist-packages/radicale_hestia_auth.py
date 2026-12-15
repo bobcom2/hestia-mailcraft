@@ -3,7 +3,8 @@ it has checked the password (or MailCraft token) of. It proves that with a passw
 secret only it and Radicale can read: HMAC-SHA256(secret, address). Radicale listens on 127.0.0.1
 only, and nobody else on the server (a hosted site's PHP, say) can make that password.
 
-Installed as /usr/local/lib/python3.10/dist-packages/radicale_hestia_auth.py, named in
+Installed as /usr/local/lib/python3.X/dist-packages/radicale_hestia_auth.py (X: the server's Python,
+3.10 on Ubuntu 22.04, 3.14 on 26.04), named in
 /etc/radicale/config as [auth] type = radicale_hestia_auth. The secret: /etc/radicale/hestia-secret
 (root:radicale 0440), the same as /etc/jmap-proxy/radicale-secret (root:jmapproxy 0440)."""
 import hashlib
@@ -21,7 +22,9 @@ def password_for(secret, address):
 
 
 class Auth(auth.BaseAuth):
-    def login(self, login, password):
+    # Later Radicale versions (3.6 on Ubuntu 26.04) call _login() from a login() of their own that
+    # adds caching and returns a pair; 3.0.6 (Ubuntu 22.04) has no _login() and calls login() directly
+    def _login(self, login, password):
         address = (login or '').strip().lower()
         if not ADDRESS.fullmatch(address) or '..' in address:
             return ''
@@ -35,3 +38,6 @@ class Auth(auth.BaseAuth):
         if hmac.compare_digest(password_for(secret, address), password or ''):
             return address
         return ''
+
+    if not hasattr(auth.BaseAuth, '_login'):
+        login = _login

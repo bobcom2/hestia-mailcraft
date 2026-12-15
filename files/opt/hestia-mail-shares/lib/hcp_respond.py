@@ -293,12 +293,7 @@ def _accounts(user):
 def mail_who():
     """Open mail connections: [(login, ip)] from doveadm who."""
     code, out, _ = sec._run(['doveadm', 'who', '-1'], 30)
-    rows = []
-    for line in out.splitlines()[1:] if code == 0 else ():
-        f = line.split()
-        if len(f) >= 4:
-            rows.append((f[0], f[3]))
-    return rows
+    return sec.who_rows(out) if code == 0 else []
 
 
 def kick_mail(user=None, ip=None):

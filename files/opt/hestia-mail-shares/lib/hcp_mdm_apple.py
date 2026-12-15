@@ -63,6 +63,13 @@ TYPE_WORDS = {'DeviceLock': 'lock it', 'EraseDevice': 'erase it', 'RestartDevice
 
 # ------------------------------------------------------------------ files and settings
 
+
+def _not_after(cert):
+    """A certificate's end as a Unix time (cryptography 42 and later: not_valid_after_utc)."""
+    end = getattr(cert, 'not_valid_after_utc', None)
+    return int((end or cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)).timestamp())
+
+
 def _write(path, data, mode=0o600):
     os.makedirs(DIR, mode=0o700, exist_ok=True)
     with open(path + '.new', 'wb') as f:
@@ -133,7 +140,7 @@ def _cert_info():
     except (OSError, ValueError):
         return '', 0
     uid = [a.value for a in cert.subject if a.oid.dotted_string == UID_OID]
-    return (uid[0] if uid else ''), int(cert.not_valid_after.replace(tzinfo=datetime.timezone.utc).timestamp())
+    return (uid[0] if uid else ''), _not_after(cert)
 
 
 def ready():
@@ -203,7 +210,7 @@ def make_request(email, country='US', renew=False):
     _write(PUSH_CSR, csr.public_bytes(serialization.Encoding.PEM))
     pki = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'mdmcert.download')])
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(pki.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
             .not_valid_after(now + datetime.timedelta(days=365))
@@ -311,7 +318,7 @@ def install_cert(text, force=False):
                    'to enroll again. Renew the old one in the portal with the same Apple ID instead, or install it anyway.')
     _write(PUSH_CRT, cert.public_bytes(serialization.Encoding.PEM))
     _ca(make=True)
-    until = int(cert.not_valid_after.replace(tzinfo=datetime.timezone.utc).timestamp())
+    until = _not_after(cert)
     _note(TOPIC=topic, ON='yes', SINCE=int(time.time()), CERT_UNTIL=until, RENEW='')
     for p in (REQUEST, PKI_KEY, PKI_CRT, PUSH_CSR):
         if os.path.exists(p):
@@ -357,7 +364,7 @@ def _ca(make=False):
             raise Fail(sec.E_NOTEXIST, 'Apple management is not set up')
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'HestiaCP Apple device management')])
-        now = datetime.datetime.utcnow()
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
                 .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
                 .not_valid_after(now + datetime.timedelta(days=7300))
@@ -384,7 +391,7 @@ def _identity(ref):
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
     ca_key, ca = _ca()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     cert = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'HestiaCP device %s' % ref)]))
             .issuer_name(ca.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=3650))

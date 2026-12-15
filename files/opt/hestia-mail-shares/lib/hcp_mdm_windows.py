@@ -131,7 +131,7 @@ def _ca(make=False):
             raise Fail(sec.E_NOTEXIST, 'Windows management is not set up')
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'HestiaCP device management')])
-        now = datetime.datetime.utcnow()
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
                 .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
                 .not_valid_after(now + datetime.timedelta(days=7300))
@@ -424,7 +424,7 @@ def _sign(request_der, subject):
         ok = False
     if not ok:
         raise Fail(sec.E_INVALID, 'the certificate request is not in order')
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     # long-lived on purpose: the PC is known by the secret it was given, not by this certificate
     cert = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject[:60])]))
             .issuer_name(ca.subject).public_key(req.public_key()).serial_number(x509.random_serial_number())
@@ -539,7 +539,7 @@ def enroll(body, base, ip=''):
         db.execute('INSERT OR REPLACE INTO win_devices (device_id, mdm, user, cred, name, enrolled, last_seen, last_ip) VALUES (?,?,?,?,?,?,?,?)',
                    (device_id, dev['id'], code['USER'], hashlib.sha256(secret.encode()).hexdigest(), name, int(time.time()), 0, mdm._text(ip, 64)))
     mdm.check_all(tell=False)
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     stamp = '%Y-%m-%dT%H:%M:%S.000Z'
     security = ('<o:Security s:mustUnderstand="1" xmlns:o="%s"><u:Timestamp u:Id="_0"><u:Created>%s</u:Created><u:Expires>%s</u:Expires>'
                 '</u:Timestamp></o:Security>' % (NS_SECEXT, (now - datetime.timedelta(minutes=5)).strftime(stamp),
@@ -782,7 +782,7 @@ def _signin_parts(db, row, oid, now):
     ca_key, ca = _ca()
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = (row['name'] or row['device_id'])[:40]
-    stamp = datetime.datetime.utcnow()
+    stamp = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     cert = (x509.CertificateBuilder()
             .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'HestiaCP sign-in: %s' % name),
                                      x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, row['mdm'][:60])]))

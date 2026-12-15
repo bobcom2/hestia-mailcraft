@@ -18,6 +18,7 @@
 # (Mail, edit the domain, Webmail Client).
 #
 # Tested on Ubuntu 22.04 with HestiaCP 1.10.10, Dovecot 2.3, Exim 4.95, nginx in front of Apache.
+# This branch (ubuntu-26.04) also takes Dovecot 2.4 (Ubuntu 26.04); not yet tried on a real 26.04 server.
 # README.md says what each step puts where.
 
 set -u
@@ -83,8 +84,10 @@ if [ "${PROXY_SYSTEM:-}" != 'nginx' ] && [ "${WEB_SYSTEM:-}" != 'nginx' ]; then
 fi
 dovecot_version=$(dovecot --version 2> /dev/null | cut -d ' ' -f 1)
 case $dovecot_version in
-	2.3.*) ;;
-	*) problems+=("Dovecot is ${dovecot_version:-missing}; this was made for 2.3 (2.4 writes its configuration differently)") ;;
+	2.3.*) dovecot_conf="$FILES/etc/dovecot/conf.d" ;;
+	# 2.4 writes its configuration differently: the same settings in its words
+	2.4.*) dovecot_conf="$FILES/opt/hestia-mail-shares/dovecot-2.4" ;;
+	*) problems+=("Dovecot is ${dovecot_version:-missing}; this was made for 2.3 and 2.4") ;;
 esac
 for plugin in lib20_virtual_plugin.so lib01_acl_plugin.so lib02_imap_acl_plugin.so; do
 	if ! find /usr/lib/dovecot /usr/lib64/dovecot -name "$plugin" 2> /dev/null | grep -q .; then
@@ -172,7 +175,7 @@ put etc/logrotate.d/jmap-proxy /etc/logrotate.d/jmap-proxy 644 root:root
 
 say "Dovecot: the views the proxy reads, sharing (ACLs and the shared/ namespace)"
 for f in 00-shared-mailboxes-plugins.conf 01-jmap-proxy-plugins.conf 99-jmap-proxy.conf 99-shared-mailboxes.conf; do
-	put "etc/dovecot/conf.d/$f" "/etc/dovecot/conf.d/$f" 644 root:root
+	install -m 644 -o root -g root "$dovecot_conf/$f" "/etc/dovecot/conf.d/$f" || fail "/etc/dovecot/conf.d/$f couldn't be put in place"
 done
 put etc/dovecot/virtual/All/dovecot-virtual /etc/dovecot/virtual/All/dovecot-virtual 644 root:root
 install -d -m 755 /etc/dovecot/virtual/shared

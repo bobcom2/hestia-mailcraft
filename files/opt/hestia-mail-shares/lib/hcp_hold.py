@@ -1047,7 +1047,7 @@ def _connected(mailbox):
         code, out, _ = sec._run(['doveadm', 'who', '-1', mailbox], 15)
         if code != 0:
             return None
-        return len([x for x in out.splitlines()[1:] if x.strip()])
+        return len(sec.who_rows(out))
     except Exception:
         return None
 

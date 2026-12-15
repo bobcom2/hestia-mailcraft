@@ -76,9 +76,11 @@ def installed():
         sans = []
     cn = [a.value for a in c.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
     issuer = ', '.join(a.value for a in c.issuer.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)) or c.issuer.rfc4514_string()
-    left = (c.not_valid_after - datetime.datetime.utcnow()).total_seconds() / 86400
+    # cryptography 42 and later: not_valid_after_utc (the naive one warns, and goes away later)
+    end = c.not_valid_after_utc.replace(tzinfo=None) if hasattr(c, 'not_valid_after_utc') else c.not_valid_after
+    left = (end - datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)).total_seconds() / 86400
     return {'NAMES': sorted(set(sans or cn)), 'ISSUER': issuer, 'DAYS_LEFT': int(left),
-            'NOT_AFTER': c.not_valid_after.strftime('%Y-%m-%d %H:%M UTC')}
+            'NOT_AFTER': end.strftime('%Y-%m-%d %H:%M UTC')}
 
 
 def due(want=None):

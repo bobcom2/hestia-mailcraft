@@ -250,11 +250,10 @@ def mailboxes_at(user, ip):
     found = set()
     try:
         code, out, _ = sec._run(['doveadm', 'who', '-1'], 30)
-        for line in out.splitlines()[1:] if code == 0 else ():
-            f = line.split()
+        for login, at in sec.who_rows(out) if code == 0 else ():
             # (a login by somebody else into the mailbox, "box*master", is not the mailbox's own)
-            if len(f) >= 4 and f[3] == ip and '@' in f[0] and '*' not in f[0]:
-                found.add(f[0].lower())
+            if at == ip and '@' in login and '*' not in login:
+                found.add(login.lower())
     except Exception:
         pass
     try:

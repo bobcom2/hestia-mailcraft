@@ -202,7 +202,7 @@ R_JMAP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) JMAP (login ok|login fai
 R_JMAP_FIELD = re.compile(r"(\w+)=('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|\S+)")
 R_RC = re.compile(r'^\[([^\]]+)\]: (?:<[^>]*> )?(Successful|Failed) login for (\S+?)(?: \(ID: \d+\))? from (\S+?)(?: in session|$)')
 R_DOVE_OK = re.compile(r'^(\w{3} +\d+ \d\d:\d\d:\d\d) (imap|pop3|submission|managesieve)-login: Info: Login: user=<([^>]*)>.*?rip=([^,]+)')
-R_DOVE_FAIL = re.compile(r'^(\w{3} +\d+ \d\d:\d\d:\d\d) (imap|pop3|submission|managesieve)-login: Info: (?:Disconnected|Aborted login)[^(]*\((?:auth failed|tried to use)[^)]*\): user=<([^>]*)>.*?rip=([^,]+)')
+R_DOVE_FAIL = re.compile(r'^(\w{3} +\d+ \d\d:\d\d:\d\d) (imap|pop3|submission|managesieve)-login: Info: (?:Disconnected|Aborted login|Login aborted)[^(]*\((?:auth failed|tried to use)[^)]*\)(?: \(\w+\))?: user=<([^>]*)>.*?rip=([^,]+)')
 R_EXIM_FAIL = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ authenticator failed for .*?\[([0-9a-fA-F:.]+)\](?::\d+)?: 535 .*?\(set_id=([^)]*)\)')
 R_EXIM_OK = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ <= .*? H=.*?\[([0-9a-fA-F:.]+)\](?::\d+)? .*?A=\w+:(\S+)')
 R_ACTIVITY = re.compile(r"(\w+)='([^']*)'")

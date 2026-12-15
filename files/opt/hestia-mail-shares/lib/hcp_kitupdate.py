@@ -376,7 +376,9 @@ def _check_syntax(rel, data, work):
         f.write(data)
     head = data[:80]
     if rel.endswith('.php'):
-        cmd = ['php', '-l', tmp]
+        # Hestia's own PHP runs the panel's files (the system's may be another version, or none)
+        php = os.path.join(HESTIA, 'php', 'bin', 'php')
+        cmd = [php if os.path.exists(php) else 'php', '-l', tmp]
     elif rel.endswith('.sh') or head.startswith(b'#!/bin/bash') or head.startswith(b'#!/bin/sh') or head.startswith(b'#!/usr/bin/env bash'):
         cmd = ['bash', '-n', tmp]
     elif rel.endswith('.py') or head.startswith(b'#!/usr/bin/python') or head.startswith(b'#!/usr/bin/env python'):

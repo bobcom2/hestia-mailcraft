@@ -604,6 +604,25 @@ def as_user(user, app, argv, log, timeout=1800):
     return r.returncode == 0
 
 
+def _venv_version(root):
+    """The Python version a folder's .venv was made with ('' when that can't be told)."""
+    try:
+        with open(os.path.join(root, '.venv', 'pyvenv.cfg'), encoding='utf-8', errors='replace') as f:
+            for line in f:
+                key, _, value = line.partition('=')
+                if key.strip() in ('version', 'version_info'):
+                    return value.strip()
+    except OSError:
+        pass
+    return ''
+
+
+def _minor(version):
+    """'3.14.3' -> '3.14'; '' when not a version (then nothing is made again for it)."""
+    m = re.match(r'(\d+\.\d+)', version or '')
+    return m.group(1) if m else ''
+
+
 def install_steps(app):
     """The commands that install the app's dependencies, as the user, from the folder's files."""
     root, runtime, how = app['ROOT'], app['RUNTIME'], app.get('INSTALL', 'auto')
@@ -624,8 +643,13 @@ def install_steps(app):
         return [['npm', 'install']]
     if runtime == 'python':
         steps = []
+        py = python_bin(app.get('VERSION', 'system'))
         if not has('.venv/bin/python'):
-            steps.append([python_bin(app.get('VERSION', 'system')), '-m', 'venv', '.venv'])
+            # (also a venv whose Python is gone, such as 3.10 after a move to Ubuntu 26.04)
+            steps.append([py, '-m', 'venv', '--clear', '.venv'] if has('.venv') else [py, '-m', 'venv', '.venv'])
+        elif '' != _minor(_venv_version(root)) != _minor(_version([py, '--version'])) != '':
+            # Made by another Python (the system's moved on): its packages are not found any more
+            steps.append([py, '-m', 'venv', '--clear', '.venv'])
         steps.append(['.venv/bin/python', '-m', 'pip', 'install', '--upgrade', 'pip'])
         if has('requirements.txt'):
             steps.append(['.venv/bin/python', '-m', 'pip', 'install', '-r', 'requirements.txt'])

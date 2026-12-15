@@ -1464,6 +1464,33 @@ auth_policy_reject_on_fail = no
 auth_policy_server_timeout_msecs = 2000
 auth_policy_request_attributes = login=%%{requested_username} remote=%%{rip} protocol=%%s
 '''
+# Dovecot 2.4: the same, in 2.4's words (the timeout is an http client setting, the attributes a
+# list: emptied first, so none of 2.4's defaults, such as a hash of the password, is sent)
+POLICY_CONF_TEXT_24 = '''# hestia-mail-shares: holds (Dovecot 2.4). Every sign-in whose password was right is asked about
+# at a service on this machine (hestia-policy.service): a mail app from a place the mailbox never
+# used is refused until its owner approves it. Asked only after the password was checked; nothing
+# made from the password is sent; with no answer in 2 seconds the sign-in goes through as before.
+# Turn the holds off with: v-change-sys-hold-setting MODE off (no need to remove this file).
+# The secret Dovecot shows the service is in a file of its own, which only root and Dovecot read
+# (anybody else's doveconf goes on without it). The nonce is no secret here: it only salts a
+# hash of the password, and that hash is not among the attributes sent below.
+auth_policy_server_url = http://127.0.0.1:%d/
+auth_policy_hash_nonce = %s
+!include_try %s
+auth_policy_check_before_auth = no
+auth_policy_check_after_auth = yes
+auth_policy_report_after_auth = no
+auth_policy_reject_on_fail = no
+auth_policy {
+  http_client_request_timeout = 2s
+}
+auth_policy_request_attributes =
+auth_policy_request_attributes {
+  login = %%{requested_username}
+  remote = %%{remote_ip}
+  protocol = %%{protocol}
+}
+'''
 POLICY_KEY_TEXT = '''# hestia-mail-shares: what Dovecot shows the mail app sign-in check (see conf.d/99-zz-hestia-policy.conf)
 auth_policy_server_api_header = Authorization: Basic %s
 '''
@@ -1478,6 +1505,69 @@ def _write_conf(path, text, mode, gid):
     os.replace(path + '.new', path)
 
 
+def dovecot_version():
+    try:
+        found = re.match(r'(\d+)\.(\d+)\.(\d+)', subprocess.run(['dovecot', '--version'], capture_output=True, text=True, timeout=30).stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return tuple(int(x) for x in found.groups()) if found else None
+
+
+def dovecot24():
+    """Dovecot 2.4 only (Ubuntu 26.04 and later): the shared mailboxes' settings (ACL plugin, the
+    shared/ namespace, the list of shares) and, with the JMAP proxy, its all-mail views, from
+    dovecot-2.4/ here. On 2.3 these were put in place by hand (see the README) and are not touched.
+    Taken back if Dovecot does not accept them."""
+    if not os.path.isdir('/etc/dovecot/conf.d'):
+        return
+    version = dovecot_version()
+    if version is None or not (2, 4, 0) <= version < (2, 5, 0):
+        return
+    src = os.path.join(HERE, 'dovecot-2.4')
+    files = [('00-shared-mailboxes-plugins.conf', '/etc/dovecot/conf.d/00-shared-mailboxes-plugins.conf'),
+             ('99-shared-mailboxes.conf', '/etc/dovecot/conf.d/99-shared-mailboxes.conf')]
+    if os.path.isdir('/etc/jmap-proxy'):
+        # (the same names as the installer's 2.3 files, so one never stands beside the other)
+        files += [('01-jmap-proxy-plugins.conf', '/etc/dovecot/conf.d/01-jmap-proxy-plugins.conf'),
+                  ('99-jmap-proxy.conf', '/etc/dovecot/conf.d/99-jmap-proxy.conf'),
+                  ('virtual-All', '/etc/dovecot/virtual/All/dovecot-virtual')]
+    wanted = [(read(os.path.join(src, name)), path) for name, path in files if os.path.exists(os.path.join(src, name))]
+    if len(wanted) != len(files):
+        return
+    todo = [(text, path) for text, path in wanted if not (os.path.exists(path) and read(path) == text)]
+    if not todo:
+        return
+    if STATUS:
+        for text, path in todo:
+            say('MISSING  ' + path)
+        return
+    before = [(path, read(path) if os.path.exists(path) else None) for text, path in todo]
+    for text, path in todo:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    if os.path.isdir('/etc/dovecot/virtual'):
+        for root, dirs, names in os.walk('/etc/dovecot/virtual'):
+            os.chmod(root, 0o755)
+    try:
+        good = subprocess.run(['doveconf', '-n'], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        good = False
+    if not good:
+        for path, text in before:
+            if text is None:
+                os.unlink(path)
+            else:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(text)
+        once('dovecot24-conf', 'shared mailboxes: Dovecot 2.4 did not accept the settings in dovecot-2.4/: they were taken back')
+        return
+    subprocess.run(['doveadm', 'reload'], capture_output=True, timeout=60)
+    say('put the shared mailbox settings for Dovecot 2.4 in place')
+
+
 def mail_policy():
     """The mail apps' door to the holds (hcp_hold): the service Dovecot asks (lib/hcp_policy.py),
     its secret, and Dovecot's settings that point at it. Where the authenticator's socket is."""
@@ -1489,16 +1579,13 @@ def mail_policy():
         dovecot_gid = grp.getgrnam('dovecot').gr_gid
     except (ImportError, KeyError):
         return
-    try:
-        found = re.match(r'(\d+)\.(\d+)\.(\d+)', subprocess.run(['dovecot', '--version'], capture_output=True, text=True, timeout=30).stdout)
-        version = tuple(int(x) for x in found.groups()) if found else None
-    except (OSError, subprocess.TimeoutExpired):
-        version = None
-    if version is None or not (2, 2, 27) <= version < (2, 4, 0):
-        # (2.4 writes its settings another way: not touched until this knows how)
+    version = dovecot_version()
+    if version is None or not (2, 2, 27) <= version < (2, 5, 0):
+        # (a later Dovecot may write its settings another way: not touched until this knows how)
         if version is not None and os.path.exists(POLICY_CONF) is False:
-            once('mail-policy-version', 'holds: mail apps are not checked on this Dovecot (%s): only 2.2.27 to 2.3 is known' % '.'.join(map(str, version)))
+            once('mail-policy-version', 'holds: mail apps are not checked on this Dovecot (%s): only 2.2.27 to 2.4 is known' % '.'.join(map(str, version)))
         return
+    conf_text = POLICY_CONF_TEXT_24 if version >= (2, 4, 0) else POLICY_CONF_TEXT
     unit = POLICY_SERVICE_TEXT % (os.path.join(HERE, 'lib', 'hcp_policy.py'), POLICY_PORT)
     have_secret = os.path.exists(POLICY_SECRET) and len(read(POLICY_SECRET).strip()) >= 32
     if STATUS:
@@ -1547,7 +1634,7 @@ def mail_policy():
             f.write(now)
         say('started the mail app sign-in check')
     files = ((POLICY_KEY_CONF, POLICY_KEY_TEXT % base64.b64encode(key.encode()).decode(), 0o640, dovecot_gid),
-             (POLICY_CONF, POLICY_CONF_TEXT % (POLICY_PORT, hashlib.sha256(('nonce' + key).encode()).hexdigest()[:32], POLICY_KEY_CONF), 0o644, 0))
+             (POLICY_CONF, conf_text % (POLICY_PORT, hashlib.sha256(('nonce' + key).encode()).hexdigest()[:32], POLICY_KEY_CONF), 0o644, 0))
     if all(os.path.exists(path) and read(path) == text for path, text, mode, gid in files):
         return
     before = [(path, read(path) if os.path.exists(path) else None, mode, gid) for path, text, mode, gid in files]
@@ -1977,7 +2064,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

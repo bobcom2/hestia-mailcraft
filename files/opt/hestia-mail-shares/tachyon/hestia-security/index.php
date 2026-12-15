@@ -43,7 +43,10 @@ class HestiaSecurityPlugin extends \Tachyon\Plugins\AbstractPlugin
 		]]);
 		$sText = @\file_get_contents($sUrl, false, $rContext);
 		$iStatus = 0;
-		if (isset($http_response_header[0]) && \preg_match('#^HTTP/\S+\s+(\d{3})#', $http_response_header[0], $aMatch)) {
+		// PHP 8.4 and later: http_get_last_response_headers() ($http_response_header is deprecated in 8.5;
+		// read by name so 8.5 does not warn about it here)
+		$hcpHeaders = \function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : (get_defined_vars()['http_response_header'] ?? null);
+		if (isset($hcpHeaders[0]) && \preg_match('#^HTTP/\S+\s+(\d{3})#', $hcpHeaders[0], $aMatch)) {
 			$iStatus = (int) $aMatch[1];
 		}
 		$aData = \json_decode((string) $sText, true);

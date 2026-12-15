@@ -122,6 +122,11 @@ fi
 
 # Dovecot: who may open each shared mailbox
 if [[ "$IMAP_SYSTEM" =~ dovecot ]] && command -v doveadm > /dev/null; then
+	# Without the acl plugin (on Dovecot 2.4: mail_plugins { acl = yes }, see dovecot-2.4/) every
+	# doveadm acl below would fail unseen and the shares would silently not be applied
+	if doveadm acl 2>&1 | grep -qi 'unknown command'; then
+		check_result "$E_NOTEXIST" "Dovecot's acl plugin is not loaded: the shares of $domain can't be applied"
+	fi
 	for s_account in $accounts; do
 		if [ -n "$only_account" ] && [ "$s_account" != "$only_account" ]; then
 			continue

@@ -346,6 +346,23 @@ WantedBy=multi-user.target
 '''
 
 
+def who_rows(out):
+    """doveadm who -1 output as [(login, ip)]. The columns are found by the header line
+    (Dovecot 2.3: username proto pid ip; 2.4 may name and add them differently)."""
+    lines = [x for x in out.splitlines() if x.strip()]
+    if not lines:
+        return []
+    head = [h.strip('()#').lower() for h in lines[0].split()]
+    user_at = head.index('username') if 'username' in head else 0
+    ip_at = next((i for i, h in enumerate(head) if h in ('ip', 'ips', 'remote_ip', 'rip')), 3)
+    rows = []
+    for line in lines[1:]:
+        f = line.split()
+        if len(f) > max(user_at, ip_at):
+            rows.append((f[user_at], f[ip_at]))
+    return rows
+
+
 def _run(cmd, timeout=60):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -456,7 +473,7 @@ def _network(text):
         return None
 
 
-ACCEPTED = re.compile(r'(?:\w{3} +\d+ [\d:]+|\S+) \S+ sshd\[\d+\]: Accepted \S+ for \S+ from (\S+) port \d+')
+ACCEPTED = re.compile(r'(?:\w{3} +\d+ [\d:]+|\S+) \S+ sshd(?:-session)?\[\d+\]: Accepted \S+ for \S+ from (\S+) port \d+')
 PANEL_LOGIN = re.compile(r"DATE='([\d-]+)' TIME='[^']*' IP='([^']+)' ACTION='login' STATUS='success'")
 
 

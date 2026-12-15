@@ -55,7 +55,10 @@ class hestia_security extends rcube_plugin
         ]]);
         $text = @file_get_contents($url, false, $context);
         $status = 0;
-        if (isset($http_response_header[0]) && preg_match('#^HTTP/\S+\s+(\d{3})#', $http_response_header[0], $m)) {
+        // PHP 8.4 and later: http_get_last_response_headers() ($http_response_header is deprecated in 8.5;
+        // read by name so 8.5 does not warn about it here)
+        $hcpHeaders = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : (get_defined_vars()['http_response_header'] ?? null);
+        if (isset($hcpHeaders[0]) && preg_match('#^HTTP/\S+\s+(\d{3})#', $hcpHeaders[0], $m)) {
             $status = (int) $m[1];
         }
         $data = json_decode((string) $text, true);

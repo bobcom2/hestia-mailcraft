@@ -53,7 +53,26 @@ cat > "$GLOBAL_ACL" << 'EOF'
 EOF
 chmod 644 "$GLOBAL_ACL"
 
-cat > "$CONF" << EOF
+if dovecot --version | grep -q '^2\.4'; then
+	# Dovecot 2.4: passdbs are named, %s is %{protocol}, the plugin {} block is gone
+	cat > "$CONF" << EOF
+# Admin mailbox SSO (Hestia, Dovecot 2.4): see $GLOBAL_ACL and $MASTERS.
+auth_master_user_separator = *
+
+passdb hestia-sso {
+  driver = passwd-file
+  passwd_file_path = $MASTERS.%{protocol}
+  default_password_scheme = SHA512-CRYPT
+  master = yes
+  # The mailbox must still exist in the normal passdb
+  result_success = continue
+}
+
+# Per-mailbox ACL files as before (99-shared-mailboxes.conf), plus the global file for the master logins
+acl_global_path = $GLOBAL_ACL
+EOF
+else
+	cat > "$CONF" << EOF
 # Admin mailbox SSO (Hestia): see $GLOBAL_ACL and $MASTERS.
 # Loads after 99-shared-mailboxes.conf, whose acl line this one replaces.
 auth_master_user_separator = *
@@ -71,6 +90,7 @@ plugin {
   acl = vfile:$GLOBAL_ACL
 }
 EOF
+fi
 chmod 644 "$CONF"
 
 doveconf -n > /dev/null
