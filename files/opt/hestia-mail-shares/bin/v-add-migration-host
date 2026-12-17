@@ -27,6 +27,6 @@ def main(argv):
     print()
     print('Add this line to /root/.ssh/authorized_keys on %s:' % mg.check_host(argv[0]))
     print(pub)
-    mg.log_action('admin', 'Migration server %s added.' % mg.check_host(argv[0]))
+    mg.log_action(mg.root_user(), 'Migration server %s added.' % mg.check_host(argv[0]))
 
 mg.run_main(main)

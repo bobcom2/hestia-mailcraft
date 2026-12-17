@@ -51,7 +51,12 @@ def _int64(n):
 
 def names():
     """The host name, then the security dashboard's own address when it is on."""
-    out = [socket.getfqdn()]
+    # the name the server was given (hostname -f): getfqdn() goes by /etc/hosts, where a line such
+    # as '127.0.0.1 localhost <hostname>' makes it answer 'localhost'
+    host = socket.gethostname()
+    if '.' not in host:
+        host = socket.getfqdn()
+    out = [host]
     conf = os.path.join(HESTIA, 'conf', 'security-dashboard.conf')
     try:
         text = open(conf, encoding='utf-8').read()
@@ -96,7 +101,14 @@ def due(want=None):
 
 
 class Acme:
-    def __init__(self, user='admin'):
+    def __init__(self, user=None):
+        # the panel's admin: ROOT_USER in hestia.conf (named at install, not always 'admin')
+        if user is None:
+            try:
+                m = re.search(r"^ROOT_USER='([^']+)'", open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8').read(), re.M)
+            except OSError:
+                m = None
+            user = m.group(1) if m else 'admin'
         d = os.path.join(HESTIA, 'data', 'users', user, 'ssl')
         conf = dict(re.findall(r"^(\w+)='([^']*)'", open(os.path.join(d, 'le.conf'), encoding='utf-8').read(), re.M))
         if not conf.get('KID'):

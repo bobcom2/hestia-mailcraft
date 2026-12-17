@@ -16,6 +16,6 @@ def main(argv):
     if not argv:
         raise mg.Fail(mg.E_ARGS, 'Usage: v-delete-migration-host HOST')
     mg.delete_host(argv[0])
-    mg.log_action('admin', 'Migration server %s removed.' % mg.check_host(argv[0]))
+    mg.log_action(mg.root_user(), 'Migration server %s removed.' % mg.check_host(argv[0]))
 
 mg.run_main(main)

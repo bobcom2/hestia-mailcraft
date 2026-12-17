@@ -1810,7 +1810,7 @@ function cs_alert_row($a, $ban_action, $filter = null) {
 					<input type="checkbox" class="form-check-input" style="position:static;margin:3px 0 0" name="v_auto" value="yes"<?= $cf_auto || !$cf_has_token ? " checked" : "" ?>>
 					<span><?= tohtml(!$cs_admin_view ? _("Put my DNS domains added from now on on Cloudflare by themselves, once their nameservers are this server's.") : _("Put DNS domains added from now on on Cloudflare by themselves, for the users ticked below (users who connect their own Cloudflare account are left to it). A domain goes once its nameservers are this server's, which only its owner can set: a domain someone adds here without owning it never reaches your Cloudflare account. Domains that are here already are put there one by one, below.")) ?></span>
 				</label>
-				<?php if ($cs_admin_view) { $cf_auto_users = array_filter(explode(",", cs_str($cf_settings["AUTO_USERS"] ?? "admin"))); $cf_own = array_filter(explode(",", cs_str($cf_settings["USERS_WITH_TOKEN"] ?? ""))); ?>
+				<?php if ($cs_admin_view) { $cf_auto_users = array_filter(explode(",", cs_str($cf_settings["AUTO_USERS"] ?? ($_SESSION["ROOT_USER"] ?? "admin")))); $cf_own = array_filter(explode(",", cs_str($cf_settings["USERS_WITH_TOKEN"] ?? ""))); ?>
 				<div class="u-mt10 cs-chips" style="flex-wrap:wrap">
 					<span class="form-label" style="margin:0 6px 0 0"><?= tohtml(_("Users:")) ?></span>
 					<?php foreach ($cf_users as $cf_u) { $cf_u = (string) $cf_u; ?>

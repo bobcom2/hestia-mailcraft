@@ -103,7 +103,7 @@ def main(argv):
     os.rename(new, target)
     ap.shutil.rmtree(tmp, ignore_errors=True)
     ap.shutil.rmtree(old, ignore_errors=True)
-    ap.log_action('admin', 'Go %s installed for web apps (%s).' % (want_version, rel['version']))
+    ap.log_action(ap.root_user(), 'Go %s installed for web apps (%s).' % (want_version, rel['version']))
     print(rel['version'][2:])
 
 

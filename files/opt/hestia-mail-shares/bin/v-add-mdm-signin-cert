@@ -28,7 +28,7 @@ try:
         raise mdm.Fail(mdm.sec.E_NOTEXIST, 'no such device of %s' % a[0])
     if dev[2] != 'active':
         raise mdm.Fail(mdm.sec.E_INVALID, 'the device is marked %s' % dev[2])
-    win.signin_cert({'id': dev[0]}, a[2] or 'admin')
+    win.signin_cert({'id': dev[0]}, a[2] or mdm._conf(os.path.join(mdm.HESTIA, 'conf', 'hestia.conf')).get('ROOT_USER') or 'admin')
     print('Done: the PC gets its sign-in certificate at its next call.')
 except mdm.sec.Fail as e:
     print('Error: %s' % e)

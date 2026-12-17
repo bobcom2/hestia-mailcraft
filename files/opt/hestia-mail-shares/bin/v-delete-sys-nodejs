@@ -32,7 +32,7 @@ def main(argv):
     if not os.path.isdir(target):
         raise ap.Fail(ap.E_NOTEXIST, 'Node.js %s is not installed here' % argv[0])
     ap.shutil.rmtree(target)
-    ap.log_action('admin', 'Node.js %s removed.' % argv[0])
+    ap.log_action(ap.root_user(), 'Node.js %s removed.' % argv[0])
 
 
 run(main)

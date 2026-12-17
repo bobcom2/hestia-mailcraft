@@ -2868,7 +2868,12 @@ def bl_rules(nets=None):
         _bl_fill(trusted_set, 'net', family, ours)
         wanted.add(trusted_set)
         wanted.update(drops)
-        want = ['-A %s -m set --match-set %s src -j RETURN' % (BL_CHAIN, trusted_set)]
+        # Replies to connections this server opened itself go through first: a list that holds a
+        # shared address (Google's front ends hold go.dev, for one) must not cut the server off from
+        # it. Only new connections from a listed address are dropped. (Written as iptables -S
+        # prints it, so the comparison below matches.)
+        want = ['-A %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN' % BL_CHAIN]
+        want += ['-A %s -m set --match-set %s src -j RETURN' % (BL_CHAIN, trusted_set)]
         want += ['-A %s -m set --match-set %s src -j DROP' % (BL_CHAIN, s) for s in drops]
         code, out, _ = _run([tool, '-w', '5', '-S', BL_CHAIN])
         if code != 0:

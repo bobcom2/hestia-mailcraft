@@ -51,6 +51,16 @@ import time
 
 HESTIA = '/usr/local/hestia'
 BIN = HESTIA + '/bin'
+
+
+def root_user():
+    """The panel's admin: ROOT_USER in hestia.conf (named at install, not always 'admin')."""
+    try:
+        with open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8') as f:
+            m = re.search(r"^ROOT_USER='([^']+)'", f.read(), re.M)
+            return m.group(1) if m else 'admin'
+    except OSError:
+        return 'admin'
 DIR = HESTIA + '/data/migration'
 KEY = DIR + '/id_ed25519'
 KNOWN = DIR + '/known_hosts'

@@ -100,7 +100,7 @@ def main(argv):
     for u, d, app in ap.all_apps():
         if app.get('RUNTIME') == 'node' and app.get('VERSION') == major and ap.status(u, d)['STATE'] == 'active':
             ap.systemctl('restart', ap.unit_name(u, d))
-    ap.log_action('admin', 'Node.js %s installed for web apps (%s).' % (major, rel['version']))
+    ap.log_action(ap.root_user(), 'Node.js %s installed for web apps (%s).' % (major, rel['version']))
     print(rel['version'])
 
 

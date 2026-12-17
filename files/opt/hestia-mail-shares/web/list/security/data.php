@@ -125,7 +125,7 @@ function sd_user_zones($user) {
 		}
 		$out[] = [
 			"ZONE" => $zone, "LINKED" => $z["LINKED"] ?? "no", "STATUS" => $z["STATUS"] ?? "",
-			"BY" => $owner === $user ? "you" : ($owner === "" ? "" : (in_array($owner, ["server", "admin"], true) ? "the administrator" : "another account")),
+			"BY" => $owner === $user ? "you" : ($owner === "" ? "" : (in_array($owner, ["server", "admin", (string) ($_SESSION["ROOT_USER"] ?? "admin")], true) ? "the administrator" : "another account")),
 			"DNS" => $mine, "SITES" => $sites, "SHARED" => count($users) > 1 || ($users && !in_array($user, $users, true)) ? "yes" : "no",
 			"RECORDS" => (int) ($z["RECORDS"] ?? 0), "PROXIED" => (int) ($z["PROXIED"] ?? 0), "SYNCED" => (int) ($z["SYNCED"] ?? 0),
 			"NS" => $z["NS"] ?? [], "NOW_NS" => $z["NOW_NS"] ?? [], "POINTS" => $z["POINTS"] ?? "",

@@ -636,7 +636,7 @@ def tell(n, what, dry=False, log=print):
     if n.get('BELL') == 'yes' and what not in ('remind',) and not dry:
         topic = {'announce': KINDS.get(n['KIND'], 'Maintenance') + (' now' if n['START'] <= time.time() + 60 else ' planned'),
                  'done': 'Maintenance complete', 'cancel': 'Maintenance cancelled'}[what]
-        for user in sorted(set(people) | {'admin'}):
+        for user in sorted(set(people) | {root_user()}):
             if 'bell:' + user in sent:
                 continue
             down = [k.split('/', 1)[1] for k in down_for(n, {user})] if what == 'done' else ()

@@ -1644,7 +1644,8 @@ def mail_policy():
     try:
         good = subprocess.run(['doveconf', '-n'], capture_output=True, timeout=60).returncode == 0 \
             and subprocess.run(['doveconf', '-n'], capture_output=True, timeout=60, user='nobody', group='nogroup').returncode == 0 \
-            and 'auth_policy_server_api_header' in subprocess.run(['doveconf', '-n'], capture_output=True, text=True, timeout=60).stdout
+            and 'Authorization: Basic' in subprocess.run(['doveconf', 'auth_policy_server_api_header'], capture_output=True, text=True, timeout=60).stdout
+        # (asked by name: Dovecot 2.4.2's doveconf -n shows it inside auth_policy { } as server_api_header)
     except (OSError, subprocess.SubprocessError, KeyError, ValueError):
         good = False
     if not good:
@@ -1958,8 +1959,9 @@ def footprint():
         try:
             sys.path.insert(0, os.path.join(HERE, 'lib'))
             import hcp_footprint
-            missing = [d for u, d, p in hcp_footprint.web_domains() if p not in hcp_footprint.SKIP_PROXY and not os.path.exists(
-                os.path.join(hcp_footprint._web_conf_dir(u, d), 'nginx.ssl.conf_' + hcp_footprint.INCLUDE))]
+            # (a website without HTTPS has it in nginx.conf_ only)
+            missing = [d for u, d, p in hcp_footprint.web_domains() if p not in hcp_footprint.SKIP_PROXY and not any(os.path.exists(
+                os.path.join(hcp_footprint._web_conf_dir(u, d), conf + hcp_footprint.INCLUDE)) for conf in ('nginx.ssl.conf_', 'nginx.conf_'))]
             if missing and STATUS:
                 say('MISSING  the location request of visitor footprints on ' + ', '.join(missing))
             elif missing:

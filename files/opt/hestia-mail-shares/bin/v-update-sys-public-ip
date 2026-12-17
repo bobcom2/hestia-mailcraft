@@ -305,9 +305,13 @@ def change(old, new, why):
 
 
 def tell(old, new, found, problems, backup):
-    code, out, _ = run([os.path.join(BIN, 'v-list-user'), 'admin', 'json'], 30)
     try:
-        contact = json.loads(out)['admin']['CONTACT'] if code == 0 else ''
+        root = re.search(r"^ROOT_USER='([^']+)'", open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8').read(), re.M).group(1)
+    except (OSError, AttributeError):
+        root = 'admin'
+    code, out, _ = run([os.path.join(BIN, 'v-list-user'), root, 'json'], 30)
+    try:
+        contact = json.loads(out)[root]['CONTACT'] if code == 0 else ''
     except (ValueError, KeyError, TypeError):
         contact = ''
     if not contact or not os.path.exists(MAILER):

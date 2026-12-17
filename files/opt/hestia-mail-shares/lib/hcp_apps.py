@@ -29,6 +29,16 @@ import subprocess
 import time
 
 HESTIA = '/usr/local/hestia'
+
+
+def root_user():
+    """The panel's admin: ROOT_USER in hestia.conf (named at install, not always 'admin')."""
+    try:
+        with open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8') as f:
+            m = re.search(r"^ROOT_USER='([^']+)'", f.read(), re.M)
+            return m.group(1) if m else 'admin'
+    except OSError:
+        return 'admin'
 RUNTIMES_DIR = '/opt/hestia-runtimes'
 LAUNCH_DIR = '/etc/hestia-apps'
 UNIT_DIR = '/etc/systemd/system'

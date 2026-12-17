@@ -37,6 +37,16 @@ import urllib.parse
 import urllib.request
 
 HESTIA = '/usr/local/hestia'
+
+
+def root_user():
+    """The panel's admin: ROOT_USER in hestia.conf (named at install, not always 'admin')."""
+    try:
+        with open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8') as f:
+            m = re.search(r"^ROOT_USER='([^']+)'", f.read(), re.M)
+            return m.group(1) if m else 'admin'
+    except OSError:
+        return 'admin'
 CONF = HESTIA + '/conf/cloudflare.conf'
 STATE_DIR = HESTIA + '/data/cloudflare'
 STATE = STATE_DIR + '/zones.json'
@@ -764,7 +774,7 @@ def delegation(zone, domains, public=None, cf_ns=None):
 
 
 def auto_users(conf):
-    return {u.strip() for u in conf.get('AUTO_USERS', 'admin').split(',') if u.strip()}
+    return {u.strip() for u in conf.get('AUTO_USERS', root_user()).split(',') if u.strip()}
 
 
 def drop_cache():
