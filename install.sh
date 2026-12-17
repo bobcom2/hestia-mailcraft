@@ -283,6 +283,10 @@ else
 	echo "    (Exim's configuration was left as it was: the Internal tag won't show until this is looked at)"
 fi
 
+say "Exim: this host's own mail (root@, noreply@ the server's name) stays here"
+/opt/hestia-mail-shares/exim-system-mail.py \
+	|| echo "    (Exim's configuration was left as it was: mail to this host's own name may loop until this is looked at)"
+
 if [ "$with_crowdsec" = yes ]; then
 	"$HERE/crowdsec.sh" || echo "    (CrowdSec wasn't set up completely: run ./crowdsec.sh again to see why)"
 fi
