@@ -203,7 +203,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
 			"hold-answer" => "hold_release", "hold-unlock" => "hold_release", "hold-ban-lift" => "hold_release",
 			"hold-mode" => "hold_release", "hold-time" => "hold_release",
-			"mailbox-act" => "mailbox_act", "response-release-one" => "response", "site" => "connected", "mailrule" => "mailrules", "calendar" => "mailrules",
+			"mailbox-act" => "mailbox_act", "response-release-one" => "response", "site" => "connected", "mailrule" => "mailrules", "calendar" => "mailrules", "mailgroup" => "mailrules",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -1263,6 +1263,26 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-manage-calendars " . $what . " " . implode(" ", $args) . " json " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
 		$done = ["room" => "Added. It answers invitations sent to its address.", "equipment" => "Added. It answers invitations sent to its address.",
 			"set" => "Saved.", "remove" => "Removed.", "shared" => "Added.", "grant" => "Given.", "revoke" => "Taken away.", "unshare" => "Removed."][$what];
+	} elseif ($action === "mailgroup") {
+		// distribution groups (v-manage-mail-groups): the command checks the organization is the actor's
+		$what = (string) ($_POST["what"] ?? "");
+		$args = [];
+		$takes = ["add" => 3, "set" => 3, "member" => 2, "unmember" => 2, "remove" => 1];
+		if (!isset($takes[$what])) {
+			sd_out(["error" => "Unknown action."], 400);
+		}
+		for ($i_ = 0; $i_ < $takes[$what]; $i_++) {
+			$v_ = trim((string) ($_POST["a" . $i_] ?? ""));
+			if ($v_ === "") {
+				continue;
+			}
+			if (mb_strlen($v_) > 200 || preg_match('/[\x00-\x1f]/', $v_) || str_starts_with($v_, "actor=")) {
+				sd_out(["error" => "A value is too long or has characters it can't have."], 400);
+			}
+			$args[] = quoteshellarg($v_);
+		}
+		$text = sd_run("v-manage-mail-groups " . $what . " " . implode(" ", $args) . " json " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+		$done = ["add" => "Added.", "set" => "Saved.", "member" => "Added.", "unmember" => "Taken out.", "remove" => "Removed."][$what];
 	} elseif ($action === "mailrule") {
 		// mail rules (v-manage-mail-rules): the command checks the organization is the actor's, and holds are administrators'
 		$what = (string) ($_POST["what"] ?? "");
@@ -1404,6 +1424,9 @@ if ($view === "mailrules") {
 			$text = sd_run("v-manage-calendars show " . quoteshellarg($org_) . " json " . $me_, $code);
 			$c_ = $code === 0 ? json_decode($text, true) : null;
 			$out["CALENDARS"] = is_array($c_) ? $c_ : null;
+			$text = sd_run("v-manage-mail-groups list " . quoteshellarg($org_) . " json " . $me_, $code);
+			$g_ = $code === 0 ? json_decode($text, true) : null;
+			$out["GROUPS"] = is_array($g_) ? $g_ : null;
 		} else {
 			$out["ERROR"] = trim(preg_replace('/^Error:\s*/', "", $text)) ?: "The mail rules could not be read.";
 		}

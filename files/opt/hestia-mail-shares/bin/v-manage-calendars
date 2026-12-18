@@ -212,6 +212,12 @@ def main():
             local = rest[1].lower()
             if taken(who.owners[org], org, local):
                 fail('%s@%s is already a mailbox or alias' % (local, org), E_EXISTS)
+            try:
+                import hcp_groups
+                if hcp_groups.group(hcp_groups.ready(db), '%s@%s' % (local, org)):
+                    fail('%s@%s is already a distribution group' % (local, org), E_EXISTS)
+            except ImportError:
+                pass
             address = hc.add_resource(db, '%s@%s' % (local, org), rest[2], what, rest[3] if len(rest) == 4 else 0)
             d.note('%s %s added' % (what, address), account=who.owners[org], actor=actor)
             out, changed = hc.resource(db, address), True

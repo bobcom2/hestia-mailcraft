@@ -1,0 +1,193 @@
+#!/usr/bin/python3
+# info: distribution groups of an organization: an address that hands its mail on to its members
+# options: WHAT [ARGS...] [json] [actor=USER]
+#
+# example: v-manage-mail-groups add sales@example.com "Sales" actor=alice
+# example: v-manage-mail-groups member sales@example.com ana@example.com
+# example: v-manage-mail-groups set sales@example.com senders anyone
+#
+# list ORGANIZATION                    its groups, with their members and who may send to them
+# show ADDRESS                         one group
+# add ADDRESS NAME [SENDERS]           a group: ADDRESS (LOCAL@ORGANIZATION, free: not a mailbox, alias,
+#                                      forward, room or equipment); SENDERS: organization (the default:
+#                                      people signed in with a mailbox of the organization), members, anyone
+# set ADDRESS name|senders VALUE
+# member ADDRESS MEMBER                a member: a mailbox, alias or group of the same organization
+# unmember ADDRESS MEMBER
+# remove ADDRESS                       the group taken away; its mail is then refused (no such address)
+#
+# Groups take mail only while mail rules are on (v-manage-mail-rules enable): Exim hands their mail
+# on. They are in the organization's address book once calendars are on (v-manage-calendars enable).
+# With actor=USER (BezearOps): an administrator may do anything; an account owner only for the
+# organizations (mail domains) it owns.
+import json
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_groups as hg
+
+USAGE = 'usage: v-manage-mail-groups WHAT [ARGS...] [json] [actor=USER] (see the header)'
+HESTIA = sec.HESTIA
+E_EXISTS = 4
+RULES_MARK = '/var/lib/hestia-mail-shares/mail-rules'
+CALENDARS_MARK = '/var/lib/hestia-mail-shares/calendars'
+
+
+def fail(text, code=sec.E_INVALID):
+    raise sec.Fail(code, text)
+
+
+def administrators():
+    import hcp_respond as rs
+    return rs.admins()
+
+
+class Who:
+    def __init__(self, actor):
+        self.actor = actor
+        self.all = not actor or actor in administrators()
+        self.owners = d.owners()
+
+    def org(self, org):
+        org = (org or '').lower()
+        if not hg.DOMAIN.fullmatch(org):
+            fail('an organization is given by its mail domain')
+        if org not in self.owners:
+            fail('%s is not an organization of the directory' % org, sec.E_NOTEXIST)
+        if not self.all and self.owners[org] != self.actor:
+            fail('%s is not your organization' % org, sec.E_FORBIDEN)
+        return org
+
+
+def hestia_has(user, domain, local):
+    """Whether LOCAL@DOMAIN is a mailbox, alias or forward of Hestia's."""
+    try:
+        with open(os.path.join(HESTIA, 'data', 'users', user, 'mail', domain + '.conf'), encoding='utf-8', errors='replace') as f:
+            text = f.read()
+    except OSError:
+        return False
+    for line in text.splitlines():
+        if not line.startswith('ACCOUNT='):
+            continue
+        if line.startswith("ACCOUNT='%s'" % local):
+            return True
+        if "ALIAS='" in line and local in line.split("ALIAS='", 1)[1].split("'", 1)[0].split(','):
+            return True
+    return False
+
+
+def resource(db, address):
+    try:
+        return db.execute('SELECT 1 FROM cal_resources WHERE address = ?', (address,)).fetchone() is not None
+    except Exception:
+        return False
+
+
+def later(db):
+    """Exim's lists now; the address book at the calendars' next run, started at once."""
+    hg.write_exim(db)
+    if os.path.exists(CALENDARS_MARK):
+        subprocess.run(['systemctl', 'start', '--no-block', 'hestia-calendars.service'], capture_output=True)
+
+
+def shown(g):
+    return {'ADDRESS': g['address'], 'ORGANIZATION': g['org'], 'NAME': g['name'], 'SENDERS': g['senders'],
+            'MEMBERS': g['members'], 'ADDED': g['added'], 'BY': g['by'],
+            'TAKES_MAIL': 'yes' if os.path.exists(RULES_MARK) and g['members'] else
+                          'no: mail rules are off' if not os.path.exists(RULES_MARK) else 'no: it has no members'}
+
+
+def main():
+    a = sys.argv[1:]
+    if sum(1 for x in a if x.startswith('actor=')) > 1:
+        fail('actor= is given once, last', sec.E_ARGS)
+    actor = a[-1][6:] if a and a[-1].startswith('actor=') else ''
+    a = a[:-1] if actor or (a and a[-1] == 'actor=') else a
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a:
+        fail(USAGE, sec.E_ARGS)
+    who = Who(actor)
+    db = hg.ready(d.connect())
+    what, rest = a[0], a[1:]
+
+    def owned(address):
+        g = hg.group(db, address)
+        if not g:
+            fail('%s is not a group' % address, sec.E_NOTEXIST)
+        who.org(g['org'])
+        return g
+    try:
+        if what == 'list' and len(rest) == 1:
+            out = [shown(g) for g in hg.groups(db, who.org(rest[0]))]
+        elif what == 'show' and len(rest) == 1:
+            out = shown(owned(rest[0]))
+        elif what == 'add' and len(rest) in (2, 3):
+            address = rest[0].lower()
+            org = who.org(address.rpartition('@')[2])
+            if hestia_has(who.owners[org], org, address.partition('@')[0]) or resource(db, address):
+                fail('%s is already a mailbox, alias, room or equipment' % address, E_EXISTS)
+            if hg.group(db, address):
+                fail('%s is already a group' % address, E_EXISTS)
+            hg.add(db, address, rest[1], rest[2] if len(rest) == 3 else 'organization', by=actor)
+            db.commit()
+            d.note('mail group %s added' % address, account=who.owners[org], actor=actor)
+            later(db)
+            out = shown(hg.group(db, address))
+        elif what == 'set' and len(rest) == 3:
+            g = owned(rest[0])
+            hg.change(db, g['address'], rest[1], rest[2])
+            db.commit()
+            d.note('mail group %s: %s set to %s' % (g['address'], rest[1], rest[2]), account=who.owners[g['org']], actor=actor)
+            later(db)
+            out = shown(hg.group(db, g['address']))
+        elif what in ('member', 'unmember') and len(rest) == 2:
+            g = owned(rest[0])
+            member = rest[1].lower()
+            if what == 'member':
+                local, _, dom = member.partition('@')
+                if dom == g['org'] and not (hestia_has(who.owners[g['org']], dom, local) or hg.group(db, member)):
+                    fail('%s is not a mailbox, alias or group of %s' % (member, g['org']), sec.E_NOTEXIST)
+                hg.add_member(db, g['address'], member)
+            elif not hg.remove_member(db, g['address'], member):
+                fail('%s is not a member of %s' % (member, g['address']), sec.E_NOTEXIST)
+            db.commit()
+            d.note('mail group %s: %s %s' % (g['address'], 'added' if what == 'member' else 'took out', member),
+                   account=who.owners[g['org']], actor=actor)
+            later(db)
+            out = shown(hg.group(db, g['address']))
+        elif what == 'remove' and len(rest) == 1:
+            g = owned(rest[0])
+            hg.remove(db, g['address'])
+            db.commit()
+            d.note('mail group %s removed' % g['address'], account=who.owners[g['org']], actor=actor)
+            later(db)
+            out = {'REMOVED': g['address']}
+        else:
+            fail(USAGE, sec.E_ARGS)
+    except hg.Refused as e:
+        db.rollback()
+        fail(str(e))
+    except BaseException:
+        db.rollback()          # (nothing half done is left waiting in the database)
+        raise
+    if as_json:
+        print(json.dumps(out))
+    elif isinstance(out, list):
+        for r in out:
+            print('  '.join('%s=%s' % (k, ','.join(v) if isinstance(v, list) else v) for k, v in r.items()))
+    else:
+        for k, v in out.items():
+            print('%-14s %s' % (k, ', '.join(v) if isinstance(v, list) else v))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    main()
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

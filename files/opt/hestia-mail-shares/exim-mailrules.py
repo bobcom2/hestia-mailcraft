@@ -6,6 +6,9 @@
   gets no footer.
 - Rooms and equipment: mail to their addresses goes to room-book.py (hcp_calendars), as the
   radicale user, which answers meeting invitations.
+- Distribution groups (hcp_groups): mail to a group's address goes to its members; mail from
+  someone it is not open to (by default: anyone not signed in with a mailbox of its organization)
+  is refused while it is being sent.
 - Legal hold: Exim's system filter keeps a copy of every message to or from a held mailbox, once
   per message, in the hold journal (/var/lib/hestia-legalhold/journal), where its people cannot
   reach it.
@@ -30,6 +33,8 @@ JOURNAL = '/var/lib/hestia-legalhold/journal'
 HOLD_LIST = '/etc/exim4/hcp-legalhold'
 RESOURCES_LIST = '/etc/exim4/hcp-resources'
 FOOTERS = '/etc/exim4/hcp-footers'
+GROUPS_LIST = '/etc/exim4/hcp-groups'
+SENDERS_LIST = '/etc/exim4/hcp-group-senders'
 BEGIN = '  # hestia-mail-shares: mailbox rules (exim-mailrules.py)'
 END = '  # hestia-mail-shares: end of mailbox rules'
 FBEGIN = '# hestia-mail-shares: legal hold (exim-mailrules.py)'
@@ -58,15 +63,35 @@ hcp_resource_pipe:
 ''' % HERE + END + '\n\n'
 
 # A room or equipment address (hcp_calendars) hands its mail to room-book.py; the address it is
-# given comes from the list (Exim gives a program nothing a message brought)
+# given comes from the list (Exim gives a program nothing a message brought). (No no_more: when the address
+# is not in the list the router declines, and no_more would then end the routing of every other
+# address of the server.)
 RESOURCES = BEGIN + '''
 hcp_resources:
   driver = accept
   domains = +local_domains
   address_data = ${lookup{${lc:$local_part@$domain}}lsearch{%s}{$value}fail}
   transport = hcp_resource_pipe
-  no_more
-''' % RESOURCES_LIST + END + '\n\n'
+
+hcp_groups:
+  driver = redirect
+  domains = +local_domains
+  data = ${lookup{${lc:$local_part@$domain}}lsearch{%s}{$value}fail}
+  qualify_preserve_domain
+''' % (RESOURCES_LIST, GROUPS_LIST) + END + '\n\n'
+
+# Who may send to a group: the mailbox signed in, or (mail handed over on this server, by the
+# webmail) its sender; a group in the senders list takes mail only from an address or @domain there
+GROUP_SENDERS = BEGIN + '''
+  warn    set acl_m_hcpwho = ${lc:$authenticated_id}
+  warn    hosts         = +relay_from_hosts
+          condition     = ${if def:authenticated_id{no}{yes}}
+          set acl_m_hcpwho = ${lc:$sender_address}
+  deny    message       = $local_part@$domain takes mail only from the people it is open to
+          domains       = +local_domains
+          condition     = ${lookup{${lc:$local_part@$domain}}lsearch{%s}{yes}{no}}
+          !condition    = ${if and{{!eq{$acl_m_hcpwho}{}}{forany{<, ${lookup{${lc:$local_part@$domain}}lsearch{%s}}}{or{{eq{$item}{$acl_m_hcpwho}}{eq{$item}{@${domain:$acl_m_hcpwho}}}}}}}}
+''' % (SENDERS_LIST, SENDERS_LIST) + END + '\n'
 
 FOOTER = BEGIN + '''
   transport_filter = ${if exists{%s/${lc:$sender_address}.txt}{%s/mail-footer.py ${lc:$sender_address}}{}}
@@ -83,7 +108,7 @@ endif
 
 # (where, what): after the line WHERE; the SMTP transports to other servers get the footer
 ANCHORS = (('system_filter_user = Debian-exim\n', MAIN), ('begin transports\n', '\n' + JOURNAL_TRANSPORT),
-           ('begin routers\n', '\n' + RESOURCES))
+           ('begin routers\n', '\n' + RESOURCES), ('  accept  hosts         = :\n', GROUP_SENDERS))
 FOOTED = ('remote_smtp', 'smtp_relay_smtp')
 
 
@@ -92,14 +117,24 @@ def without(text, begin, end, blocks=()):
     to END (an older version's)."""
     for block in blocks:
         text = text.replace(block, '')
-    out, skipping = [], False
+    out, skipping, framed, eat = [], False, False, False
     for line in text.split('\n'):
         if line.strip() == begin.strip():
-            skipping = True
+            skipping, framed = True, bool(out) and out[-1] == ''
         elif skipping and line.strip() == end.strip():
-            skipping = False
+            skipping, eat = False, framed
         elif not skipping:
-            out.append(line)
+            # (a block put in with an empty line on each side takes one of them with it)
+            if eat and line == '' and out and out[-1] == '':
+                out.pop()
+            elif eat:
+                pass
+            else:
+                out.append(line)
+                continue
+            eat = False
+            if line != '':
+                out.append(line)
     return '\n'.join(out)
 
 
@@ -150,7 +185,7 @@ def places():
     os.makedirs(JOURNAL, mode=0o700, exist_ok=True)
     os.chown(JOURNAL, exim.pw_uid, exim.pw_gid)
     os.chmod(JOURNAL, 0o700)
-    for path in (HOLD_LIST, RESOURCES_LIST):
+    for path in (HOLD_LIST, RESOURCES_LIST, GROUPS_LIST, SENDERS_LIST):
         if not os.path.exists(path):
             with open(path, 'w', encoding='utf-8'):
                 pass
@@ -163,7 +198,7 @@ def main():
         sys.exit('run as root')
     text = open(TEMPLATE, encoding='utf-8').read()
     ftext = open(FILTER, encoding='utf-8').read()
-    base = without(text, BEGIN, END, ('\n' + JOURNAL_TRANSPORT, '\n' + RESOURCES, MAIN, FOOTER))
+    base = without(text, BEGIN, END, ('\n' + JOURNAL_TRANSPORT, '\n' + RESOURCES, MAIN, FOOTER, GROUP_SENDERS))
     fbase = without(ftext, FBEGIN, FEND, ('\n' + FILTER_BLOCK,))
     footed = sum(1 for t in FOOTED if ('\n%s:\n  driver = smtp\n' % t) in base)
     there = text.count(BEGIN) == len(ANCHORS) + footed and FBEGIN in ftext

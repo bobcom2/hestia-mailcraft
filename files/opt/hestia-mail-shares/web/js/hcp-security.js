@@ -4220,12 +4220,26 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				<label>Who<br><input name="who" placeholder="Support, or name@${esc(o.ORGANIZATION)}" required></label><label>May<br><select name="access"><option value="read">read</option><option value="edit">change</option></select></label><button class="btn">Give</button></form></div>`).join("") : "";
 			const sharedForm = `<div class="body"><form id="cal-shared" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><label>New shared calendar<br><input name="title" maxlength="80" placeholder="Holidays" required></label><button class="btn">Add</button></form>
 				<p class="note" style="margin:8px 0 0">It shows beside their own calendar for those it's given to, in their mail app and on their phone. Colleagues see only when each other is busy, never what the meetings are.</p></div>`;
+			/* distribution groups (v-manage-mail-groups): an address that hands its mail on to its members */
+			const SENDERS = { organization: `People of ${o.ORGANIZATION}`, members: "Its members only", anyone: "Anyone, also from outside" };
+			const senderPick = (g) => `<select data-senders="${esc(g.ADDRESS)}" aria-label="Who may send to ${esc(g.ADDRESS)}">${Object.entries(SENDERS).map(([v, t]) => `<option value="${v}"${g.SENDERS === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+			const groupRows = r.GROUPS && r.GROUPS.length ? r.GROUPS.map((g) => `<div class="body"><p style="margin:0 0 6px"><b>${esc(g.NAME)}</b> <span class="mono">${esc(g.ADDRESS)}</span>
+				${g.TAKES_MAIL === "yes" ? pill("good", "ok", "Takes mail") : pill("warn", "off", g.TAKES_MAIL.replace(/^no: /, ""))} <button class="btn danger" data-rmgroup="${esc(g.ADDRESS)}">Remove</button></p>
+				<p style="margin:0 0 6px"><label>Who may send to it ${senderPick(g)}</label></p>
+				${g.MEMBERS.length ? `<p style="margin:0 0 6px">${g.MEMBERS.map((m) => `<span class="pill mono">${esc(m)} <button class="btn" data-unmember="${esc(g.ADDRESS)}" data-who="${esc(m)}" title="Take out">×</button></span>`).join(" ")}</p>` : `<p class="note" style="margin:0 0 6px">No members yet.</p>`}
+				<form class="grp-member" data-group="${esc(g.ADDRESS)}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><label>Add a member<br><input name="who" placeholder="name@${esc(o.ORGANIZATION)}" required></label><button class="btn">Add</button></form></div>`).join("") : "";
+			const groupForm = `<div class="body"><form id="grp-add" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+				<label>Name<br><input name="title" maxlength="80" placeholder="Sales" required></label>
+				<label>Address<br><input name="local" maxlength="63" placeholder="sales" required style="width:9em">@${esc(o.ORGANIZATION)}</label>
+				<label>Who may send to it<br><select name="senders">${Object.entries(SENDERS).map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("")}</select></label><button class="btn">Add</button></form>
+				<p class="note" style="margin:8px 0 0">Mail to the group's address goes to each member. A member can be a mailbox, an alias or another group of ${esc(o.ORGANIZATION)}. Mail from someone the group isn't open to is refused, and they're told why. The group is in ${esc(o.ORGANIZATION)}'s address book with its members.${o.ON === "yes" ? "" : " It takes mail once mail rules are turned on."}</p></div>`;
+			const groupBlock = r.GROUPS ? `<div class="grid">${block(`<h2>Distribution groups</h2><p>${plural(r.GROUPS.length, "group", "groups")}</p>`, groupRows + groupForm)}</div>` : "";
 			const calBlocks = cals ? `<div class="grid">${block(`<h2>Rooms and equipment</h2><p>${plural(cals.RESOURCES.length, "one", "of them")}</p>`, roomRows + roomForm)}</div>
 				<div class="grid">${block("<h2>Shared calendars</h2>", sharedRows + sharedForm)}</div>` : "";
-			main.innerHTML = `<p class="lede">Rules for ${esc(o.ORGANIZATION)}'s mail and calendars: the signature and disclaimer on mail going out, out-of-office replies, how long mail is kept, rooms and shared calendars.</p>${err}${pick}${o.ON === "yes" ? "" : `<p class="empty"><b>Mail rules are off on this server.</b>What you set here is kept, and takes effect when an administrator turns mail rules on.</p>`}
+			main.innerHTML = `<p class="lede">Rules for ${esc(o.ORGANIZATION)}'s mail and calendars: the signature and disclaimer on mail going out, out-of-office replies, how long mail is kept, distribution groups, rooms and shared calendars.</p>${err}${pick}${o.ON === "yes" ? "" : `<p class="empty"><b>Mail rules are off on this server.</b>What you set here is kept, and takes effect when an administrator turns mail rules on.</p>`}
 				<div class="grid">${block("<h2>Signature and disclaimer</h2>", footer)}</div>
 				<div class="grid">${block(`<h2>Out-of-office replies</h2><p>${plural(o.AWAY.length, "reply", "replies")}</p>`, aways + awayForm)}</div>
-				<div class="grid">${block("<h2>Retention</h2>", ret)}</div>${calBlocks}${holds}`;
+				<div class="grid">${block("<h2>Retention</h2>", ret)}</div>${groupBlock}${calBlocks}${holds}`;
 			const mr = async (what, ...a) => act(Object.fromEntries([["action", "mailrule"], ["what", what], ...a.map((v, i) => ["a" + i, v ?? ""])]));
 			const form = (id, fn) => { const f = $(id); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector("button"); b.disabled = true; if (await fn(f.elements)) route(); else b.disabled = false; }; };
 			const org = o.ORGANIZATION;
@@ -4240,6 +4254,18 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			form("#cal-room", (el) => el.kind.value === "equipment" ? cal("equipment", org, el.local.value.trim().toLowerCase(), el.title.value.trim())
 				: cal("room", org, el.local.value.trim().toLowerCase(), el.title.value.trim(), el.seats.value || ""));
 			form("#cal-shared", (el) => cal("shared", org, el.title.value.trim()));
+			const grp = async (what, ...a) => act(Object.fromEntries([["action", "mailgroup"], ["what", what], ...a.map((v, i) => ["a" + i, v ?? ""])]));
+			form("#grp-add", (el) => grp("add", el.local.value.trim().toLowerCase() + "@" + org, el.title.value.trim(), el.senders.value));
+			main.querySelectorAll(".grp-member").forEach((f) => { f.onsubmit = async (e) => {
+				e.preventDefault();
+				const b = f.querySelector("button");
+				b.disabled = true;
+				if (await grp("member", f.dataset.group, f.elements.who.value.trim().toLowerCase())) route(); else b.disabled = false;
+			}; });
+			main.querySelectorAll("[data-senders]").forEach((s) => { s.onchange = async () => {
+				s.disabled = true;
+				if (await grp("set", s.dataset.senders, "senders", s.value)) route(); else s.disabled = false;
+			}; });
 			main.querySelectorAll(".cal-grant").forEach((f) => { f.onsubmit = async (e) => {
 				e.preventDefault();
 				const b = f.querySelector("button");
@@ -4257,7 +4283,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (!t || t.form) return;
 				const ds = t.dataset;
 				if (ds.release && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, release it"; return; }
-				if ((ds.rmres || ds.unshare) && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, remove it"; return; }
+				if ((ds.rmres || ds.unshare || ds.rmgroup) && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, remove it"; return; }
 				t.disabled = true;
 				let got = false;
 				if (ds.off) got = await mr("away-off", ds.off);
@@ -4265,6 +4291,8 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				else if (ds.outside) got = await cal("set", ds.outside, "outside", ds.to);
 				else if (ds.rmres) got = await cal("remove", ds.rmres);
 				else if (ds.unshare) got = await cal("unshare", ds.unshare);
+				else if (ds.rmgroup) got = await grp("remove", ds.rmgroup);
+				else if (ds.unmember) got = await grp("unmember", ds.unmember, ds.who);
 				else if (ds.revoke) got = await cal("revoke", ds.revoke, ds.kind, ds.who);
 				else if (ds.release) got = await mr("release", ds.release);
 				else if (ds.export) {
