@@ -39,6 +39,7 @@ CAPS = [
     ('mdm_all', "Every account's devices, to look at"),
     ('mdm_manage', 'The device policy, and to mark devices lost, retire and allow them'),
     ('connected', "Connected sites of their own organizations: who signs in to them with their mail address, and sharing them"),
+    ('mailrules', "Mail rules and calendars of their own organizations: signatures, disclaimers, out-of-office replies, retention, rooms and shared calendars"),
     # what only administrators had before the roles reached the whole platform
     ('traps', 'Traps and decoys: turn them on and off'),
     ('response', 'Automatic response: its settings, and releasing held mail'),
@@ -63,8 +64,8 @@ ADMIN_ONLY = ('maintenance', 'mail_relay', 'server_security', 'apps', 'migrate')
 
 ROLES = [
     ('none', 'No access', []),
-    ('owner', 'Website owner', ['sites', 'devices', 'cloudflare_own', 'mdm', 'connected']),
-    ('manager', 'Site manager', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'mdm', 'connected']),
+    ('owner', 'Website owner', ['sites', 'devices', 'cloudflare_own', 'mdm', 'connected', 'mailrules']),
+    ('manager', 'Site manager', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'mdm', 'connected', 'mailrules']),
     ('analyst', 'Security analyst', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'sites_all', 'history', 'bans_view', 'cloudflare', 'mdm', 'mdm_all']),
     ('responder', 'Responder', ['sites', 'visitors', 'devices', 'patterns_own', 'bans_own', 'cloudflare_own', 'sites_all', 'history', 'bans_view', 'cloudflare', 'ban', 'mdm', 'mdm_all']),
     ('helpdesk', 'Help desk', ['devices', 'mdm', 'mdm_all', 'sites_all', 'history', 'bans_view', 'mail_open']),

@@ -5,7 +5,7 @@
 // everything, until given another). A user: their role while users are let in, never the
 // permissions that need an administrator account (SD_ADMIN_ONLY).
 
-const SD_CAPS = ["sites", "visitors", "devices", "patterns_own", "bans_own", "cloudflare_own", "sites_all", "history", "bans_view", "cloudflare", "ban", "allow", "visitors_all", "mdm", "mdm_all", "mdm_manage", "connected",
+const SD_CAPS = ["sites", "visitors", "devices", "patterns_own", "bans_own", "cloudflare_own", "sites_all", "history", "bans_view", "cloudflare", "ban", "allow", "visitors_all", "mdm", "mdm_all", "mdm_manage", "connected", "mailrules",
 	"traps", "response", "restore", "mail_open", "mail_open_full", "mfa_reset", "mfa_lift", "hold_release", "mailbox_act", "maintenance", "mail_relay", "server_security", "apps", "migrate", "access"];
 const SD_ADMIN_ONLY = ["maintenance", "mail_relay", "server_security", "apps", "migrate"];
 

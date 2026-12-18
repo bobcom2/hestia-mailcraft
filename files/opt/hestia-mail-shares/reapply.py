@@ -1671,6 +1671,89 @@ def connected_sites():
                 once('connected-sites' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
 
 
+MAILRULES_UNITS = {
+    '/etc/systemd/system/hestia-mailrules.service': f"""# HestiaCP kit (hcp_mailrules): out-of-office replies started and ended, held mailboxes copied
+[Unit]
+Description=HestiaCP kit: mail rules
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-manage-mail-rules run
+Nice=10
+IOSchedulingClass=idle
+""",
+    '/etc/systemd/system/hestia-mailrules.timer': """[Unit]
+Description=HestiaCP kit: mail rules every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5:40
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+""",
+    '/etc/systemd/system/hestia-mailrules-daily.service': f"""# HestiaCP kit (hcp_mailrules): retention, footers written again from the directory
+[Unit]
+Description=HestiaCP kit: mail rules, daily
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-manage-mail-rules daily
+Nice=10
+IOSchedulingClass=idle
+""",
+    '/etc/systemd/system/hestia-mailrules-daily.timer': """[Unit]
+Description=HestiaCP kit: mail rules, daily
+
+[Timer]
+OnCalendar=*-*-* 03:47
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def mail_rules():
+    """The organization's mail rules (hcp_mailrules), once an administrator turned them on
+    (v-manage-mail-rules enable): Exim's footer filter and legal hold journal (exim-mailrules.py;
+    an update of Hestia that writes its own Exim configuration takes them out) and the timers."""
+    if not os.path.exists(os.path.join(STATE, 'mail-rules')):
+        return
+    tool = os.path.join(HERE, 'exim-mailrules.py')
+    stale = [path for path, text in MAILRULES_UNITS.items() if not (os.path.exists(path) and read(path) == text)]
+    state = subprocess.run([tool, '--status'], capture_output=True, text=True) if os.path.exists(tool) else None
+    if STATUS:
+        for path in stale:
+            say('MISSING  ' + path)
+        if state is not None and 'MISSING' in state.stdout:
+            say('MISSING  the mail rules in Exim (footers, legal hold)')
+        return
+    if state is not None and 'MISSING' in state.stdout:
+        done = subprocess.run([tool], capture_output=True, text=True)
+        text = (done.stdout + done.stderr).strip()
+        if done.returncode == 0:
+            say('put the mail rules back into Exim')
+        else:
+            once('mailrules' + text, 'the mail rules could not be put back into Exim: ' + text[:300])
+    for path in stale:
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(MAILRULES_UNITS[path])
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    if stale:
+        subprocess.run(['systemctl', 'daemon-reload'])
+    for u in ('hestia-mailrules.timer', 'hestia-mailrules-daily.timer'):
+        if subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode != 0:
+            done = subprocess.run(['systemctl', 'enable', '--now', u], capture_output=True, text=True)
+            if done.returncode == 0:
+                say('started ' + u)
+            else:
+                once('mail-rules' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
+
+
 def _directory_conf():
     conf = {}
     try:
@@ -2544,7 +2627,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

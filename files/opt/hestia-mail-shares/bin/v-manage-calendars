@@ -1,0 +1,230 @@
+#!/usr/bin/python3
+# info: calendars of an organization: rooms and equipment that answer invitations, shared calendars, free/busy
+# options: WHAT [ARGS...] [json] [actor=USER]
+#
+# example: v-manage-calendars room example.com boardroom "Boardroom" 12 actor=alice
+# example: v-manage-calendars shared example.com "On call"
+# example: v-manage-calendars grant 3 group "Support" read
+#
+# orgs                                 the organizations one may manage calendars for
+# show ORGANIZATION                    its rooms and equipment, and its shared calendars with who may use them
+# room ORGANIZATION NAME TITLE [CAPACITY]
+#                                      a room: NAME@ORGANIZATION answers meeting invitations (the name must be free:
+#                                      not a mailbox, alias or forward)
+# equipment ORGANIZATION NAME TITLE    the same, for equipment (a projector, a car)
+# set ADDRESS KEY VALUE                name | capacity | ahead_days (how far ahead it can be booked) |
+#                                      longest_hours | outside (1: people of other organizations may book it) |
+#                                      state (active | paused)
+# remove ADDRESS                       a room or equipment taken away (its calendar stays in Radicale)
+# shared ORGANIZATION TITLE            a shared calendar
+# grant ID person|group WHO read|edit
+# revoke ID person|group WHO
+# unshare ID                           a shared calendar taken away (its events stay in Radicale)
+# apply                                Radicale's rights, the rooms for Exim and room-book.py, written out
+#
+# Rooms answer only while mail rules are on (v-manage-mail-rules enable): Exim hands them their mail.
+# With actor=USER (BezearOps): an administrator may do anything; an account owner only for the
+# organizations (mail domains) it owns.
+import json
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_calendars as hc
+
+USAGE = 'usage: v-manage-calendars WHAT [ARGS...] [json] [actor=USER] (see the header)'
+HESTIA = sec.HESTIA
+E_EXISTS = 4
+
+
+def fail(text, code=sec.E_INVALID):
+    raise sec.Fail(code, text)
+
+
+def administrators():
+    import hcp_respond as rs
+    return rs.admins()
+
+
+class Who:
+    def __init__(self, actor):
+        self.actor = actor
+        self.all = not actor or actor in administrators()
+        self.owners = d.owners()
+
+    def org(self, org):
+        org = (org or '').lower()
+        if not hc.DOMAIN.fullmatch(org):
+            fail('an organization is given by its mail domain')
+        if org not in self.owners:
+            fail('%s is not an organization of the directory' % org, sec.E_NOTEXIST)
+        if not self.all and self.owners[org] != self.actor:
+            fail('%s is not your organization' % org, sec.E_FORBIDEN)
+        return org
+
+
+def taken(user, domain, local):
+    """Whether LOCAL@DOMAIN is already a mailbox, alias or forward of Hestia's."""
+    try:
+        with open(os.path.join(HESTIA, 'data', 'users', user, 'mail', domain + '.conf'), encoding='utf-8', errors='replace') as f:
+            text = f.read()
+    except OSError:
+        return False
+    if "ACCOUNT='%s'" % local in text:
+        return True
+    for line in text.splitlines():
+        if line.startswith("ACCOUNT=") and ("ALIAS='" in line):
+            alias = line.split("ALIAS='", 1)[1].split("'", 1)[0]
+            if local in alias.split(','):
+                return True
+    return False
+
+
+def directory_view():
+    """({org: [mailbox]}, {(org, group): [mailbox]}) from the directory, or empty ones when its sync is off."""
+    conf = d.settings()
+    if conf.get('SYNC') != 'on':
+        return {}, {}
+    have = d.open_backend(conf).read(d.base_dn(conf))
+    by_org, groups = {}, {}
+    for p in d.people(have):
+        if p['STATE'] == 'active':
+            by_org.setdefault(p['ORGANIZATION'], []).append(p['EMAIL'].lower())
+    for g in d.groups(have):
+        groups[(g['ORGANIZATION'], g['NAME'])] = [m.lower() for m in g['MEMBERS']]
+    return by_org, groups
+
+
+def apply(db):
+    by_org, groups = directory_view()
+    changed = hc.write_rights(hc.rights_text(db, by_org, groups))
+    hc.write_settings(db)
+    hc.write_resources_list(db)
+    hc.write_proxy_list(hc.shared_map(db, by_org, groups))
+    if changed:
+        # (Radicale reads its rights as it starts)
+        conf = open('/etc/radicale/config', encoding='utf-8').read()
+        if 'type = from_file' not in conf:
+            conf = conf.replace('[rights]\ntype = owner_only', '[rights]\ntype = from_file\nfile = %s' % hc.RIGHTS)
+            with open('/etc/radicale/config.new', 'w', encoding='utf-8') as f:
+                f.write(conf)
+            st = os.stat('/etc/radicale/config')
+            os.chmod('/etc/radicale/config.new', st.st_mode)
+            os.chown('/etc/radicale/config.new', st.st_uid, st.st_gid)
+            os.replace('/etc/radicale/config.new', '/etc/radicale/config')
+        subprocess.run(['systemctl', 'try-restart', 'radicale'], capture_output=True)
+    for r in hc.resources(db):
+        try:
+            hc.ensure_calendar(r['address'], name=r['name'])
+        except (OSError, RuntimeError):
+            pass
+    for c in hc.shared(db):
+        try:
+            hc.ensure_calendar(c['owner'], c['slug'], c['name'])
+        except (OSError, RuntimeError):
+            pass
+    return {'RIGHTS': 'changed' if changed else 'same', 'ROOMS': len(hc.resources(db)), 'SHARED': len(hc.shared(db))}
+
+
+def main():
+    a = sys.argv[1:]
+    if sum(1 for x in a if x.startswith('actor=')) > 1:
+        fail('actor= is given once, last', sec.E_ARGS)
+    actor = a[-1][6:] if a and a[-1].startswith('actor=') else ''
+    a = a[:-1] if actor or (a and a[-1] == 'actor=') else a
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a:
+        fail(USAGE, sec.E_ARGS)
+    who = Who(actor)
+    db = hc.ready(d.connect())
+    what, rest = a[0], a[1:]
+    out = None
+    changed = False
+
+    def owned_resource(address):
+        r = hc.resource(db, address)
+        if not r:
+            fail('%s is not a room or equipment' % address, sec.E_NOTEXIST)
+        who.org(r['org'])
+        return r
+
+    def owned_calendar(cid):
+        if not cid.isdigit():
+            fail('a shared calendar is given by its number')
+        c = [x for x in hc.shared(db) if x['id'] == int(cid)]
+        if not c:
+            fail('there is no shared calendar %s' % cid, sec.E_NOTEXIST)
+        who.org(c[0]['org'])
+        return c[0]
+    try:
+        if what == 'orgs' and not rest:
+            out = sorted(o for o, u in who.owners.items() if who.all or u == actor)
+        elif what == 'show' and len(rest) == 1:
+            org = who.org(rest[0])
+            out = {'ORGANIZATION': org, 'RESOURCES': hc.resources(db, org), 'SHARED': hc.shared(db, org)}
+        elif what in ('room', 'equipment') and len(rest) in (3, 4) and not (what == 'equipment' and len(rest) == 4):
+            org = who.org(rest[0])
+            local = rest[1].lower()
+            if taken(who.owners[org], org, local):
+                fail('%s@%s is already a mailbox or alias' % (local, org), E_EXISTS)
+            address = hc.add_resource(db, '%s@%s' % (local, org), rest[2], what, rest[3] if len(rest) == 4 else 0)
+            d.note('%s %s added' % (what, address), account=who.owners[org], actor=actor)
+            out, changed = hc.resource(db, address), True
+        elif what == 'set' and len(rest) == 3:
+            r = owned_resource(rest[0])
+            hc.set_resource(db, r['address'], rest[1], rest[2])
+            out, changed = hc.resource(db, r['address']), True
+        elif what == 'remove' and len(rest) == 1:
+            r = owned_resource(rest[0])
+            hc.remove_resource(db, r['address'])
+            d.note('%s %s removed' % (r['kind'], r['address']), account=who.owners[r['org']], actor=actor)
+            out, changed = {'REMOVED': r['address']}, True
+        elif what == 'shared' and len(rest) == 2:
+            org = who.org(rest[0])
+            cid = hc.add_shared(db, org, rest[1])
+            d.note('shared calendar %s added for %s' % (rest[1], org), account=who.owners[org], actor=actor)
+            out, changed = [x for x in hc.shared(db) if x['id'] == cid][0], True
+        elif what == 'grant' and len(rest) == 4:
+            c = owned_calendar(rest[0])
+            hc.grant(db, c['id'], rest[1], rest[2], rest[3])
+            out, changed = [x for x in hc.shared(db) if x['id'] == c['id']][0], True
+        elif what == 'revoke' and len(rest) == 3:
+            c = owned_calendar(rest[0])
+            hc.revoke(db, c['id'], rest[1], rest[2])
+            out, changed = [x for x in hc.shared(db) if x['id'] == c['id']][0], True
+        elif what == 'unshare' and len(rest) == 1:
+            c = owned_calendar(rest[0])
+            hc.remove_shared(db, c['id'])
+            d.note('shared calendar %s removed' % c['name'], account=who.owners[c['org']], actor=actor)
+            out, changed = {'REMOVED': c['id']}, True
+        elif what == 'apply' and not rest:
+            if not who.all:
+                fail('only an administrator may do that', sec.E_FORBIDEN)
+        else:
+            fail(USAGE, sec.E_ARGS)
+        db.commit()
+        if changed or what == 'apply':
+            done = apply(db)
+            out = done if what == 'apply' else out
+    except hc.Refused as e:
+        fail(str(e))
+    if as_json:
+        print(json.dumps(out))
+    elif isinstance(out, list):
+        for r in out:
+            print('  '.join('%s=%s' % (k, v) for k, v in (r.items() if isinstance(r, dict) else [('ORGANIZATION', r)])))
+    else:
+        for k, v in (out or {}).items():
+            print('%-14s %s' % (k, v if not isinstance(v, (list, dict)) else json.dumps(v)))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    main()
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

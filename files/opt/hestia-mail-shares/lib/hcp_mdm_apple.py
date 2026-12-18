@@ -119,6 +119,10 @@ def connect():
             uuid TEXT PRIMARY KEY, ref TEXT, type TEXT, body TEXT, created INTEGER, sent INTEGER DEFAULT 0,
             done INTEGER DEFAULT 0, status TEXT DEFAULT '', result TEXT DEFAULT '', actor TEXT DEFAULT '');
     ''')
+    try:
+        db.execute("ALTER TABLE apple_devices ADD COLUMN account_hash TEXT DEFAULT ''")
+    except Exception:
+        pass       # (there already)
     return db
 
 
@@ -856,6 +860,79 @@ def push_policy(*a):
         with db:
             db.execute('UPDATE apple_devices SET rule_hash = ? WHERE ref = ?', (h, row['ref']))
         push(row)
+    push_accounts()
+    return None
+
+
+MAILBOX = re.compile(r'[a-z0-9._%+-]{1,64}@(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}')
+
+
+def account_profile(mailbox, name=''):
+    """A profile with MAILBOX's mail (IMAP and SMTP at mail.<domain>) and calendar (CalDAV through
+    webmail.<domain>/jmap/dav/), with no password in it: the person types theirs once on the device."""
+    domain = mailbox.split('@')[1]
+    ident = PROFILE_ID + '.account'
+    stable = lambda part: str(uuid.uuid5(uuid.NAMESPACE_DNS, ident + part + mailbox)).upper()
+    mail = {'PayloadType': 'com.apple.mail.managed', 'PayloadVersion': 1, 'PayloadIdentifier': ident + '.mail',
+            'PayloadUUID': stable('mail'), 'PayloadDisplayName': mailbox,
+            'EmailAccountDescription': mailbox, 'EmailAccountName': name or mailbox, 'EmailAccountType': 'EmailTypeIMAP',
+            'EmailAddress': mailbox,
+            'IncomingMailServerHostName': 'mail.' + domain, 'IncomingMailServerPortNumber': 993, 'IncomingMailServerUseSSL': True,
+            'IncomingMailServerUsername': mailbox, 'IncomingMailServerAuthentication': 'EmailAuthPassword',
+            'OutgoingMailServerHostName': 'mail.' + domain, 'OutgoingMailServerPortNumber': 587, 'OutgoingMailServerUseSSL': True,
+            'OutgoingMailServerUsername': mailbox, 'OutgoingMailServerAuthentication': 'EmailAuthPassword',
+            'OutgoingPasswordSameAsIncomingPassword': True, 'PreventMove': True, 'SMIMEEnabled': False}
+    cal = {'PayloadType': 'com.apple.caldav.account', 'PayloadVersion': 1, 'PayloadIdentifier': ident + '.calendar',
+           'PayloadUUID': stable('calendar'), 'PayloadDisplayName': 'Calendar',
+           'CalDAVAccountDescription': mailbox, 'CalDAVHostName': 'webmail.' + domain, 'CalDAVPort': 443, 'CalDAVUseSSL': True,
+           'CalDAVUsername': mailbox, 'CalDAVPrincipalURL': 'https://webmail.%s/jmap/dav/%s/' % (domain, mailbox)}
+    return {'PayloadType': 'Configuration', 'PayloadVersion': 1, 'PayloadIdentifier': ident, 'PayloadUUID': stable('profile'),
+            'PayloadDisplayName': 'Mail and calendar: ' + mailbox, 'PayloadRemovalDisallowed': False,
+            'PayloadContent': [mail, cal]}
+
+
+def assigned_mailbox(db, dev):
+    """The mailbox of the person DEV is assigned to (Devices: Assigned to), when it is an address of
+    one of the device's Hestia account's mail domains; '' otherwise."""
+    try:
+        row = db.execute('SELECT assigned_to FROM assets WHERE device = ?', (dev['id'],)).fetchone()
+    except Exception:
+        return ''
+    who = (row[0] if row else '').strip().lower()
+    if not MAILBOX.fullmatch(who):
+        return ''
+    try:
+        import hcp_directory
+        owner = hcp_directory.owners().get(who.split('@')[1])
+    except Exception:
+        owner = None
+    return who if owner == dev['user'] else ''
+
+
+def push_accounts():
+    """Each enrolled Apple device gets the mail and calendar account of the person it is assigned to
+    (and loses it when it is assigned to nobody, or someone else)."""
+    if not ready():
+        return None
+    db = connect()
+    for r in db.execute('SELECT ref FROM apple_devices WHERE enrolled > 0').fetchall():
+        row = _row(db, 'ref = ?', (r[0],))
+        devs = mdm._rows(db, 'WHERE id = ?', (row['mdm'],)) if row['mdm'] else []
+        if not devs or devs[0]['state'] == 'retired':
+            continue
+        who = assigned_mailbox(db, devs[0])
+        prof = account_profile(who) if who else None
+        h = hashlib.sha256(json.dumps(prof, sort_keys=True).encode()).hexdigest()[:16] if prof else ''
+        had = db.execute('SELECT account_hash FROM apple_devices WHERE ref = ?', (row['ref'],)).fetchone()[0] or ''
+        if h == had:
+            continue
+        if prof:
+            _queue(db, row['ref'], 'InstallProfile', {'Payload': plistlib.dumps(prof)})
+        elif had:
+            _queue(db, row['ref'], 'RemoveProfile', {'Identifier': PROFILE_ID + '.account'})
+        with db:
+            db.execute('UPDATE apple_devices SET account_hash = ? WHERE ref = ?', (h, row['ref']))
+        push(row)
     return None
 
 
@@ -864,7 +941,7 @@ def rules(dev):
     out = []
     for kind, sent, done, status_word, result, body in db.execute(
             "SELECT c.type, c.sent, c.done, c.status, c.result, c.body FROM apple_commands c JOIN apple_devices d ON d.ref = c.ref "
-            "WHERE d.mdm = ? AND (c.type = 'InstallProfile' OR (c.type = 'RemoveProfile' AND c.body LIKE '%passcode%')) "
+            "WHERE d.mdm = ? AND ((c.type = 'InstallProfile' AND c.body NOT LIKE '%.account%') OR (c.type = 'RemoveProfile' AND c.body LIKE '%passcode%')) "
             'ORDER BY c.created DESC LIMIT 1', (dev['id'],)):
         state = 'waiting' if not done else 'kept' if status_word == 'Acknowledged' else 'refused'
         out.append({'LABEL': 'Passcode required' if kind == 'InstallProfile' else 'Passcode rule taken back',
@@ -884,6 +961,10 @@ def sync():
         db.execute('DELETE FROM apple_commands WHERE done > 0 AND done < ?', (now - 90 * 86400,))
         # an enrollment profile handed out but never used
         db.execute('DELETE FROM apple_devices WHERE enrolled = 0 AND created < ?', (now - 7 * 86400,))
+    try:
+        push_accounts()      # (a device assigned to someone else since)
+    except Exception:
+        pass
     asked = 0
     for r in db.execute('SELECT ref FROM apple_devices WHERE enrolled > 0 AND token != ?', ('',)).fetchall():
         row = _row(db, 'ref = ?', (r[0],))

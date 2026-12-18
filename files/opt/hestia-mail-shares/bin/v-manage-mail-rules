@@ -1,0 +1,394 @@
+#!/usr/bin/python3
+# info: mailbox rules for an organization: out-of-office, signatures and disclaimers, retention, legal hold
+# options: WHAT [ARGS...] [json] [actor=USER]
+#
+# example: v-manage-mail-rules set example.com signature "{name}\n{title}\n{phone}" actor=alice
+# example: v-manage-mail-rules away ana@example.com "Away until Monday." starts=2027-01-04 ends=2027-01-11
+# example: v-manage-mail-rules hold ana@example.com "Case 2027-03"
+#
+# orgs                                 the organizations one may set rules for
+# show ORGANIZATION                    its settings, the replies set for its people, and (administrators) holds
+# set ORGANIZATION KEY VALUE           signature | disclaimer (text with {name} {title} {department} {phone}
+#                                      {email} {organization}; \n for a new line; - for none) | retention_days
+#                                      (0 = off, else 30 or more) | retention_folders (all | trash | trash+junk)
+# preview ORGANIZATION MAILBOX         the footer MAILBOX's mail would get
+# away MAILBOX MESSAGE [starts=YYYY-MM-DD] [ends=YYYY-MM-DD]
+#                                      an out-of-office reply set for MAILBOX (a reply they had set themself
+#                                      comes back after)
+# away-off MAILBOX
+# holds [MAILBOX]                      legal holds (administrators)
+# hold MAILBOX MATTER                  a legal hold placed (administrators)
+# release HOLD                         a legal hold released (administrators); what was kept stays
+# export HOLD                          what a hold kept, as one .tar.gz in /root (administrators); prints its path
+# apply                                footers and the hold list written out for Exim
+# enable                               turned on (administrators): Exim's footer filter and hold journal, and the
+#                                      timers; until then rules can be set but nothing acts on them
+# disable                              turned off again; settings, holds and what holds kept stay
+# run                                  replies started and ended, held mailboxes copied (every few minutes)
+# daily                                retention, and what run does
+#
+# With actor=USER (BezearOps): an administrator may do anything; an account owner only for the
+# organizations (mail domains) it owns, and never legal holds.
+import datetime
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_mailrules as mr
+
+USAGE = 'usage: v-manage-mail-rules WHAT [ARGS...] [json] [actor=USER] (see the header)'
+HESTIA = sec.HESTIA
+E_EXISTS, E_UPDATE = 4, 19         # (Hestia's codes)
+BIN = os.path.join(HESTIA, 'bin')
+
+
+def fail(text, code=sec.E_INVALID):
+    raise sec.Fail(code, text)
+
+
+def administrators():
+    import hcp_respond as rs
+    return rs.admins()
+
+
+class Who:
+    def __init__(self, actor):
+        self.actor = actor
+        self.all = not actor or actor in administrators()
+        self.owners = d.owners()
+
+    def org(self, org):
+        org = (org or '').lower()
+        if not mr.DOMAIN.fullmatch(org):
+            fail('an organization is given by its mail domain')
+        if org not in self.owners:
+            fail('%s is not an organization of the directory' % org, sec.E_NOTEXIST)
+        if not self.all and self.owners[org] != self.actor:
+            fail('%s is not your organization' % org, sec.E_FORBIDEN)
+        return org
+
+    def mailbox(self, mailbox):
+        mailbox = (mailbox or '').lower()
+        if not mr.MAILBOX.fullmatch(mailbox):
+            fail('a mailbox is given by its address')
+        self.org(mailbox.split('@')[1])
+        if not exists(mailbox):
+            fail('there is no mailbox %s' % mailbox, sec.E_NOTEXIST)
+        return mailbox
+
+    def admin(self):
+        if not self.all:
+            fail('only an administrator may do that', sec.E_FORBIDEN)
+
+
+def parts(mailbox):
+    """(Hestia account, domain, account name) of MAILBOX."""
+    account, domain = mailbox.split('@')
+    return d.owners().get(domain, ''), domain, account
+
+
+def exists(mailbox):
+    user, domain, account = parts(mailbox)
+    try:
+        with open(os.path.join(HESTIA, 'data', 'users', user, 'mail', domain + '.conf'), encoding='utf-8', errors='replace') as f:
+            return any(line.startswith("ACCOUNT='%s'" % account) for line in f)
+    except OSError:
+        return False
+
+
+def maildir(mailbox):
+    user, domain, account = parts(mailbox)
+    return '/home/%s/mail/%s/%s' % (user, domain, account)
+
+
+def day(v, end=False):
+    try:
+        t = datetime.datetime.strptime(v, '%Y-%m-%d')
+    except ValueError:
+        fail('a date is YYYY-MM-DD')
+    return int(t.timestamp()) + (86400 if end else 0)
+
+
+def people():
+    conf = d.settings()
+    if conf.get('SYNC') != 'on':
+        return []
+    have = d.open_backend(conf).read(d.base_dn(conf))
+    return d.people(have)
+
+
+def hestia(*args):
+    p = subprocess.run([os.path.join(BIN, args[0])] + list(args[1:]), capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout).strip()[-200:])
+    return p.stdout
+
+
+# --- the pieces Exim reads ----------------------------------------------------------------------
+
+def apply(db, everyone=None):
+    n = mr.write_footers(db, everyone if everyone is not None else people())
+    mr.write_hold_list(db)
+    state = subprocess.run([os.path.join('/opt/hestia-mail-shares', 'exim-mailrules.py'), '--status'], capture_output=True, text=True)
+    return {'FOOTERS': n, 'HELD': len(mr.held(db)), 'EXIM': 'in place' if 'in place' in state.stdout else 'MISSING'}
+
+
+# --- out-of-office ------------------------------------------------------------------------------
+
+def run_away(db, actor=''):
+    done = []
+    for mailbox, what, message in mr.away_due(db):
+        user, domain, account = parts(mailbox)
+        try:
+            if what == 'on':
+                own = ''
+                path = '/home/%s/conf/mail/%s/autoreply.%s.msg' % (user, domain, account)
+                if os.path.exists(path):
+                    with open(path, encoding='utf-8', errors='replace') as f:
+                        own = f.read().strip()
+                hestia('v-add-mail-account-autoreply', user, domain, account, message)
+                mr.away_done(db, mailbox, 'on', own)
+                d.note('out-of-office reply on for %s' % mailbox, account=user, mailbox=mailbox, actor=actor)
+            elif what == 'off':
+                own = mr.own_reply(db, mailbox)
+                hestia('v-delete-mail-account-autoreply', user, domain, account)
+                if own:
+                    hestia('v-add-mail-account-autoreply', user, domain, account, own)
+                mr.away_done(db, mailbox, 'off')
+                d.note('out-of-office reply off for %s' % mailbox, account=user, mailbox=mailbox, actor=actor)
+            else:
+                mr.away_done(db, mailbox, 'off')
+            db.commit()
+            done.append({'MAILBOX': mailbox, 'DONE': what})
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            done.append({'MAILBOX': mailbox, 'DONE': what, 'ERROR': str(e)})
+    return done
+
+
+# --- legal hold ---------------------------------------------------------------------------------
+
+def copy_holds(db):
+    copied = 0
+    for h in mr.holds(db):
+        if h['released']:
+            continue
+        md = maildir(h['mailbox'])
+        if not os.path.isdir(md):
+            continue
+        n = mr.copy_held(md, mr.store_of(h['mailbox']))
+        db.execute('UPDATE legal_holds SET last_copy = ?, files = files + ? WHERE id = ?', (int(time.time()), n, h['id']))
+        copied += n
+    db.commit()
+    return copied
+
+
+def export(db, hold_id):
+    h = [x for x in mr.holds(db) if x['id'] == hold_id]
+    if not h:
+        fail('there is no hold %s' % hold_id, sec.E_NOTEXIST)
+    h = h[0]
+    store = mr.store_of(h['mailbox'])
+    out = '/root/legal-hold-%d-%s-%s.tar.gz' % (hold_id, h['mailbox'].replace('@', '_at_'), time.strftime('%Y%m%d-%H%M%S'))
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as f, tarfile.open(fileobj=f, mode='w:gz') as tar:
+        if os.path.isdir(os.path.join(store, 'mail')):
+            tar.add(os.path.join(store, 'mail'), arcname='mailbox')
+        # what Exim's journal kept to or from the person (by its envelope, in the Received/Envelope headers)
+        journal = mr.JOURNAL
+        for sub in ('cur', 'new'):
+            base = os.path.join(journal, sub)
+            for name in sorted(os.listdir(base)) if os.path.isdir(base) else ():
+                path = os.path.join(base, name)
+                try:
+                    with open(path, 'rb') as m:
+                        head = m.read(65536).split(b'\n\n', 1)[0].lower()
+                except OSError:
+                    continue
+                if h['mailbox'].encode() in head:
+                    tar.add(path, arcname='journal/' + name.split(':2,')[0])
+    return out
+
+
+MARK = '/var/lib/hestia-mail-shares/mail-rules'
+UNITS = ('hestia-mailrules.timer', 'hestia-mailrules-daily.timer')
+
+
+def enabled():
+    return os.path.exists(MARK)
+
+
+def enable(db, actor=''):
+    tool = '/opt/hestia-mail-shares/exim-mailrules.py'
+    p = subprocess.run([tool], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        fail('Exim: ' + (p.stderr or p.stdout).strip()[-300:], E_UPDATE)
+    os.makedirs(os.path.dirname(MARK), exist_ok=True)
+    with open(MARK, 'w', encoding='utf-8') as f:
+        f.write('on\n')
+    re = subprocess.run(['/opt/hestia-mail-shares/reapply.py'], capture_output=True, text=True, timeout=900)
+    d.note('mail rules turned on', actor=actor)
+    out = apply(db)
+    out['TIMERS'] = 'on' if all(subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode == 0 for u in UNITS) else \
+        'not started: ' + (re.stdout + re.stderr).strip()[-200:]
+    return out
+
+
+def disable(actor=''):
+    if os.path.exists(MARK):
+        os.unlink(MARK)
+    for u in UNITS:
+        subprocess.run(['systemctl', 'disable', '--now', u], capture_output=True)
+    p = subprocess.run(['/opt/hestia-mail-shares/exim-mailrules.py', '--remove'], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        fail('Exim: ' + (p.stderr or p.stdout).strip()[-300:], E_UPDATE)
+    d.note('mail rules turned off', actor=actor)
+    return {'ON': 'no'}
+
+
+def run_retention(db):
+    by_org = {}
+    for p in people():
+        if p['STATE'] != 'removed':
+            by_org.setdefault(p['ORGANIZATION'], []).append(p['EMAIL'].lower())
+    out = []
+    for mailbox, days, folders in mr.retention_targets(db, by_org):
+        q = mr.retention_query(days, folders)
+        p = subprocess.run(['doveadm', 'expunge', '-u', mailbox] + q, capture_output=True, text=True, timeout=600)
+        out.append({'MAILBOX': mailbox, 'DAYS': days, 'FOLDERS': folders, 'OK': 'yes' if p.returncode == 0 else 'no'})
+    mr.ran(db, 'retention')
+    db.commit()
+    return out
+
+
+def main():
+    a = sys.argv[1:]
+    if sum(1 for x in a if x.startswith('actor=')) > 1:
+        fail('actor= is given once, last', sec.E_ARGS)
+    actor = a[-1][6:] if a and a[-1].startswith('actor=') else ''
+    a = a[:-1] if actor or (a and a[-1] == 'actor=') else a
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a:
+        fail(USAGE, sec.E_ARGS)
+    who = Who(actor)
+    db = mr.ready(d.connect())
+    what, rest = a[0], a[1:]
+    opts = {}
+    while rest and '=' in rest[-1] and rest[-1].split('=', 1)[0] in ('starts', 'ends'):
+        k, v = rest.pop().split('=', 1)
+        opts[k] = v
+    out = None
+    try:
+        if what == 'orgs' and not rest:
+            out = sorted(o for o, u in who.owners.items() if who.all or u == actor)
+        elif what == 'show' and len(rest) == 1:
+            org = who.org(rest[0])
+            out = {'ORGANIZATION': org, 'ON': 'yes' if enabled() else 'no', 'SETTINGS': mr.settings(db, org),
+                   'AWAY': [x for x in mr.aways(db) if x['mailbox'].endswith('@' + org)]}
+            if who.all:
+                out['HOLDS'] = [h for h in mr.holds(db) if h['mailbox'].endswith('@' + org)]
+        elif what == 'set' and len(rest) == 3:
+            org = who.org(rest[0])
+            value = '' if rest[2] == '-' else rest[2].replace('\\n', '\n')
+            mr.set_setting(db, org, rest[1], value)
+            db.commit()
+            d.note('mail rule %s set for %s' % (rest[1], org), account=who.owners[org], actor=actor)
+            if rest[1] in ('signature', 'disclaimer'):
+                apply(db)
+            out = mr.settings(db, org)
+        elif what == 'preview' and len(rest) == 2:
+            org = who.org(rest[0])
+            mailbox = rest[1].lower()
+            p = [x for x in people() if x['EMAIL'].lower() == mailbox and x['ORGANIZATION'] == org]
+            if not p:
+                fail('%s is not a person of %s' % (mailbox, org), sec.E_NOTEXIST)
+            p = p[0]
+            text, rich = mr.footer_for(mr.settings(db, org), {'name': p['NAME'] if p['NAME'] != p['EMAIL'] else '', 'title': p['TITLE'],
+                                                              'department': p['DEPARTMENT'], 'phone': p['PHONE'], 'email': mailbox,
+                                                              'organization': org})
+            out = {'TEXT': text, 'HTML': rich}
+        elif what == 'away' and len(rest) == 2:
+            mailbox = who.mailbox(rest[0])
+            starts = day(opts['starts']) if 'starts' in opts else 0
+            ends = day(opts['ends'], end=True) if 'ends' in opts else 0
+            mr.set_away(db, mailbox, rest[1].replace('\\n', '\n'), starts, ends, by=actor or 'root')
+            db.commit()
+            d.note('out-of-office reply set for %s' % mailbox, account=parts(mailbox)[0], mailbox=mailbox, actor=actor)
+            out = {'MAILBOX': mailbox, 'RUN': run_away(db, actor)}
+        elif what == 'away-off' and len(rest) == 1:
+            mailbox = who.mailbox(rest[0])
+            mr.clear_away(db, mailbox)
+            db.commit()
+            out = {'MAILBOX': mailbox, 'RUN': run_away(db, actor)}
+        elif what == 'holds' and len(rest) <= 1:
+            who.admin()
+            out = mr.holds(db, rest[0] if rest else None)
+        elif what == 'hold' and len(rest) == 2:
+            who.admin()
+            if not enabled():
+                fail('mail rules are off: turn them on first (v-manage-mail-rules enable), or the mail is not kept', E_UPDATE)
+            mailbox = who.mailbox(rest[0])
+            hid = mr.place_hold(db, mailbox, rest[1], actor or 'root')
+            db.commit()
+            mr.write_hold_list(db)
+            d.note('legal hold %d placed on %s: %s' % (hid, mailbox, rest[1]), account=parts(mailbox)[0], mailbox=mailbox, actor=actor)
+            out = {'HOLD': hid, 'MAILBOX': mailbox, 'COPIED': copy_holds(db)}
+        elif what == 'release' and len(rest) == 1 and rest[0].isdigit():
+            who.admin()
+            mailbox = mr.release_hold(db, int(rest[0]), actor or 'root')
+            db.commit()
+            mr.write_hold_list(db)
+            d.note('legal hold %s released on %s' % (rest[0], mailbox), account=parts(mailbox)[0], mailbox=mailbox, actor=actor)
+            out = {'HOLD': int(rest[0]), 'MAILBOX': mailbox, 'STILL_HELD': 'yes' if mailbox in mr.held(db) else 'no'}
+        elif what == 'export' and len(rest) == 1 and rest[0].isdigit():
+            who.admin()
+            copy_holds(db)
+            path = export(db, int(rest[0]))
+            d.note('legal hold %s exported' % rest[0], actor=actor)
+            out = {'FILE': path}
+        elif what == 'enable' and not rest:
+            who.admin()
+            out = enable(db, actor)
+        elif what == 'disable' and not rest:
+            who.admin()
+            if mr.held(db):
+                fail('a mailbox is on legal hold: release it first, or its mail stops being kept', E_EXISTS)
+            out = disable(actor)
+        elif what == 'apply' and not rest:
+            who.admin()
+            out = apply(db)
+        elif what == 'run' and not rest:
+            who.admin()
+            out = {'AWAY': run_away(db, actor), 'COPIED': copy_holds(db)}
+            mr.write_hold_list(db)
+        elif what == 'daily' and not rest:
+            who.admin()
+            everyone = people()
+            out = {'AWAY': run_away(db, actor), 'COPIED': copy_holds(db), 'APPLY': apply(db, everyone), 'RETENTION': run_retention(db)}
+        else:
+            fail(USAGE, sec.E_ARGS)
+        db.commit()
+    except mr.Refused as e:
+        fail(str(e))
+    if as_json:
+        print(json.dumps(out))
+    elif isinstance(out, list):
+        for r in out:
+            print('  '.join('%s=%s' % (k, v) for k, v in r.items()))
+    else:
+        for k, v in (out or {}).items():
+            print('%-14s %s' % (k, v if not isinstance(v, (list, dict)) else json.dumps(v)))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    main()
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

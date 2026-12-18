@@ -3462,7 +3462,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			main.innerHTML = block("<h2>Who can see what</h2>", wait());
 			const d = await get("roles");
 			if (mine !== state.token) return;
-			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices", connected: "Connected sites",
+			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices", connected: "Connected sites", mailrules: "Mail rules",
 				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", hold_release: "Release held sign-ins", mailbox_act: "Act on a mailbox", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
 			const ME = d.ME, MAIN = d.ME === d.ROOT_USER, MINE = d.MY_CAPS || [], ADMIN_ONLY = d.ADMIN_ONLY || [];
 			// who this account may change: not itself, not the main administrator; another administrator only as the main one
@@ -4174,6 +4174,108 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (await siteAct("grant", f.dataset.site, f.elements.kind.value, f.elements.who.value.trim(), f.elements.role.value, "guest=" + f.dataset.inv)) route(); else b.disabled = false;
 			}; });
 		},
+		async mailrules() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Mail rules</h2>", wait());
+			const r = await get("mailrules", state.mrorg || "");
+			if (mine !== state.token) return;
+			const o = r.ORG;
+			const err = r.ERROR ? `<p class="empty"><b>The mail rules could not be read.</b>${esc(r.ERROR)}</p>` : "";
+			if (!o) { main.innerHTML = `<p class="lede">Rules for your organization's mail.</p>${err || `<p class="empty"><b>No organization.</b>Mail rules are set for an organization (a mail domain) of the directory.</p>`}`; return; }
+			state.mrorg = o.ORGANIZATION;
+			const s = o.SETTINGS;
+			const day = (ts) => ts ? new Date(ts * 1000).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" }) : "";
+			const pick = r.ORGS.length > 1 ? `<p><label>Organization <select id="mr-org">${r.ORGS.map((x) => `<option${x === o.ORGANIZATION ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label></p>` : "";
+			const fields = "{name} {title} {department} {phone} {email} {organization}";
+			const footer = `<div class="body"><form id="mr-sig"><label><b>Signature</b><br><textarea name="v" rows="5" style="width:100%" maxlength="4000" placeholder="{name}&#10;{title}, {department}&#10;{phone}">${esc(s.signature)}</textarea></label>
+				<p class="note" style="margin:4px 0 8px">Filled in for each person from the directory: ${esc(fields)}. A line whose fields are all empty for someone is left out.</p><button class="btn">Save the signature</button></form></div>
+				<div class="body"><form id="mr-disc"><label><b>Disclaimer</b><br><textarea name="v" rows="3" style="width:100%" maxlength="4000">${esc(s.disclaimer)}</textarea></label><p style="margin:8px 0 0"><button class="btn">Save the disclaimer</button></p></form></div>
+				<div class="body"><form id="mr-prev" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><label>See it for<br><input name="who" placeholder="name@${esc(o.ORGANIZATION)}" required></label><button class="btn">Preview</button></form><div id="mr-shown"></div>
+				<p class="note" style="margin:8px 0 0">Added to mail sent to other servers, below the message, once. Signed or encrypted mail is left as it is.</p></div>`;
+			const ret = `<div class="body"><form id="mr-ret" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+				<label>Delete mail older than<br><input name="days" type="number" min="0" max="36500" value="${esc(s.retention_days)}" style="width:7em"> days</label>
+				<label>From<br><select name="folders">${[["all", "Every folder"], ["trash", "Trash only"], ["trash+junk", "Trash and Junk"]].map(([v, t]) => `<option value="${v}"${s.retention_folders === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+				<button class="btn">Save</button></form><p class="note" style="margin:8px 0 0">0 turns it off. At least 30 days. Runs every night. Mailboxes on legal hold are never cleaned.</p></div>`;
+			const aways = o.AWAY.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Mailbox</th><th>Reply</th><th>From</th><th>Until</th><th>State</th><th></th></tr></thead><tbody>${o.AWAY.map((x) => `<tr><td class="mono">${esc(x.mailbox)}</td><td>${esc(x.message.length > 80 ? x.message.slice(0, 80) + "…" : x.message)}</td><td>${x.starts ? day(x.starts) : "Now"}</td><td>${x.ends ? day(x.ends - 86400) : "Until turned off"}</td><td>${x.state === "on" ? pill("good", "ok", "On") : pill("warn", "off", "Waiting")}</td><td><button class="btn" data-off="${esc(x.mailbox)}">Turn off</button></td></tr>`).join("")}</tbody></table></div></div>` : "";
+			const awayForm = `<div class="body"><form id="mr-away" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+				<label>Mailbox<br><input name="who" placeholder="name@${esc(o.ORGANIZATION)}" required></label>
+				<label>From<br><input name="starts" type="date"></label><label>Until<br><input name="ends" type="date"></label>
+				<label style="flex-basis:100%">Reply<br><textarea name="msg" rows="3" style="width:100%" maxlength="4000" required></textarea></label>
+				<button class="btn">Set the reply</button></form><p class="note" style="margin:8px 0 0">Starts and ends on its own. A reply the person set themself comes back after.</p></div>`;
+			const holds = o.HOLDS ? `<div class="grid">${block("<h2>Legal hold</h2><p>Administrators only</p>", (o.HOLDS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>#</th><th>Mailbox</th><th>Matter</th><th>Placed</th><th>Kept</th><th>State</th><th></th></tr></thead><tbody>${o.HOLDS.map((h) => `<tr><td>${h.id}</td><td class="mono">${esc(h.mailbox)}</td><td>${esc(h.matter)}</td><td>${day(h.started)} by ${esc(h.by)}</td><td>${num(h.files)}</td><td>${h.released ? pill("warn", "off", "Released " + day(h.released)) : pill("good", "ok", "Held")}</td><td><button class="btn" data-export="${h.id}">Export</button>${h.released ? "" : ` <button class="btn danger" data-release="${h.id}">Release</button>`}</td></tr>`).join("")}</tbody></table></div></div>` : "")
+				+ `<div class="body"><form id="mr-hold" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><label>Mailbox<br><input name="who" placeholder="name@${esc(o.ORGANIZATION)}" required></label><label>Matter<br><input name="matter" maxlength="200" placeholder="Case 2027-03" required></label><button class="btn">Place a hold</button></form>
+				<p class="note" style="margin:8px 0 0">Everything in the mailbox now, and every message to or from it while held, is kept where its owner can't reach or delete it. The person is not told. Every hold, release and export is in the paper trail.</p><div id="mr-file"></div></div>`)}</div>` : "";
+			const cals = r.CALENDARS;
+			const kindName = (k) => k === "equipment" ? "Equipment" : "Room";
+			const roomRows = cals && cals.RESOURCES.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Name</th><th>Address</th><th>Kind</th><th>Seats</th><th>Bookings</th><th>State</th><th></th></tr></thead><tbody>${cals.RESOURCES.map((x) => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.address)}</td><td>${kindName(x.kind)}</td><td>${x.capacity ? num(x.capacity) : ""}</td><td style="white-space:nowrap">${x.longest_hours} h max · ${x.ahead_days} days ahead<br><span class="note">${x.outside ? "Anyone may book" : "Own people only"}</span></td><td>${x.state === "active" ? pill("good", "ok", "Taking bookings") : pill("warn", "off", "Paused")}</td><td><button class="btn" data-pause="${esc(x.address)}" data-to="${x.state === "active" ? "paused" : "active"}">${x.state === "active" ? "Pause" : "Resume"}</button> <button class="btn" data-outside="${esc(x.address)}" data-to="${x.outside ? 0 : 1}">${x.outside ? "Own people only" : "Let anyone book"}</button> <button class="btn danger" data-rmres="${esc(x.address)}">Remove</button></td></tr>`).join("")}</tbody></table></div></div>` : "";
+			const roomForm = `<div class="body"><form id="cal-room" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+				<label>Kind<br><select name="kind"><option value="room">Room</option><option value="equipment">Equipment</option></select></label>
+				<label>Name<br><input name="title" maxlength="80" placeholder="Boardroom" required></label>
+				<label>Address<br><input name="local" maxlength="63" placeholder="boardroom" required style="width:9em">@${esc(o.ORGANIZATION)}</label>
+				<label>Seats<br><input name="seats" type="number" min="0" max="100000" style="width:6em"></label><button class="btn">Add</button></form>
+				<p class="note" style="margin:8px 0 0">Invite its address to a meeting: it accepts when the time is free and declines (saying why) when it isn't. People of ${esc(o.ORGANIZATION)} see its calendar beside their own.${o.ON === "yes" ? "" : " It answers once mail rules are turned on."}</p></div>`;
+			const sharedRows = cals && cals.SHARED.length ? cals.SHARED.map((c) => `<div class="body"><p style="margin:0 0 6px"><b>${esc(c.name)}</b> <button class="btn danger" data-unshare="${c.id}">Remove</button></p>
+				${c.grants.length ? `<p style="margin:0 0 6px">${c.grants.map((g) => `<span class="pill">${g.kind === "group" ? "Group" : ""} ${esc(g.who)}: ${g.access === "edit" ? "can change" : "can read"} <button class="btn" data-revoke="${c.id}" data-kind="${g.kind}" data-who="${esc(g.who)}" title="Take away">×</button></span>`).join(" ")}</p>` : `<p class="note" style="margin:0 0 6px">Nobody may use it yet.</p>`}
+				<form class="cal-grant" data-id="${c.id}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><label>Give<br><select name="kind"><option value="group">a group</option><option value="person">a person</option></select></label>
+				<label>Who<br><input name="who" placeholder="Support, or name@${esc(o.ORGANIZATION)}" required></label><label>May<br><select name="access"><option value="read">read</option><option value="edit">change</option></select></label><button class="btn">Give</button></form></div>`).join("") : "";
+			const sharedForm = `<div class="body"><form id="cal-shared" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end"><label>New shared calendar<br><input name="title" maxlength="80" placeholder="Holidays" required></label><button class="btn">Add</button></form>
+				<p class="note" style="margin:8px 0 0">It shows beside their own calendar for those it's given to, in their mail app and on their phone. Colleagues see only when each other is busy, never what the meetings are.</p></div>`;
+			const calBlocks = cals ? `<div class="grid">${block(`<h2>Rooms and equipment</h2><p>${plural(cals.RESOURCES.length, "one", "of them")}</p>`, roomRows + roomForm)}</div>
+				<div class="grid">${block("<h2>Shared calendars</h2>", sharedRows + sharedForm)}</div>` : "";
+			main.innerHTML = `<p class="lede">Rules for ${esc(o.ORGANIZATION)}'s mail and calendars: the signature and disclaimer on mail going out, out-of-office replies, how long mail is kept, rooms and shared calendars.</p>${err}${pick}${o.ON === "yes" ? "" : `<p class="empty"><b>Mail rules are off on this server.</b>What you set here is kept, and takes effect when an administrator turns mail rules on.</p>`}
+				<div class="grid">${block("<h2>Signature and disclaimer</h2>", footer)}</div>
+				<div class="grid">${block(`<h2>Out-of-office replies</h2><p>${plural(o.AWAY.length, "reply", "replies")}</p>`, aways + awayForm)}</div>
+				<div class="grid">${block("<h2>Retention</h2>", ret)}</div>${calBlocks}${holds}`;
+			const mr = async (what, ...a) => act(Object.fromEntries([["action", "mailrule"], ["what", what], ...a.map((v, i) => ["a" + i, v ?? ""])]));
+			const form = (id, fn) => { const f = $(id); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector("button"); b.disabled = true; if (await fn(f.elements)) route(); else b.disabled = false; }; };
+			const org = o.ORGANIZATION;
+			const sel = $("#mr-org");
+			if (sel) sel.onchange = () => { state.mrorg = sel.value; route(); };
+			form("#mr-sig", (el) => mr("set", org, "signature", el.v.value.trim() || "-"));
+			form("#mr-disc", (el) => mr("set", org, "disclaimer", el.v.value.trim() || "-"));
+			form("#mr-ret", async (el) => await mr("set", org, "retention_days", el.days.value || "0") && mr("set", org, "retention_folders", el.folders.value));
+			form("#mr-away", (el) => mr("away", el.who.value.trim().toLowerCase(), el.msg.value.trim(), el.starts.value ? "starts=" + el.starts.value : "", el.ends.value ? "ends=" + el.ends.value : ""));
+			form("#mr-hold", (el) => mr("hold", el.who.value.trim().toLowerCase(), el.matter.value.trim()));
+			const cal = async (what, ...a) => act(Object.fromEntries([["action", "calendar"], ["what", what], ...a.map((v, i) => ["a" + i, v ?? ""])]));
+			form("#cal-room", (el) => el.kind.value === "equipment" ? cal("equipment", org, el.local.value.trim().toLowerCase(), el.title.value.trim())
+				: cal("room", org, el.local.value.trim().toLowerCase(), el.title.value.trim(), el.seats.value || ""));
+			form("#cal-shared", (el) => cal("shared", org, el.title.value.trim()));
+			main.querySelectorAll(".cal-grant").forEach((f) => { f.onsubmit = async (e) => {
+				e.preventDefault();
+				const b = f.querySelector("button");
+				b.disabled = true;
+				if (await cal("grant", f.dataset.id, f.elements.kind.value, f.elements.who.value.trim(), f.elements.access.value)) route(); else b.disabled = false;
+			}; });
+			const prev = $("#mr-prev");
+			prev.onsubmit = async (e) => {
+				e.preventDefault();
+				const got = await mr("preview", org, prev.elements.who.value.trim().toLowerCase());
+				if (got && got.result) $("#mr-shown").innerHTML = got.result.TEXT ? `<pre class="mono" style="white-space:pre-wrap;margin:10px 0 0">${esc(got.result.TEXT.replace(/^\n+/, ""))}</pre>` : `<p class="note" style="margin:10px 0 0">No footer: there is no signature or disclaimer yet.</p>`;
+			};
+			main.onclick = async (e) => {
+				const t = e.target.closest("button");
+				if (!t || t.form) return;
+				const ds = t.dataset;
+				if (ds.release && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, release it"; return; }
+				if ((ds.rmres || ds.unshare) && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, remove it"; return; }
+				t.disabled = true;
+				let got = false;
+				if (ds.off) got = await mr("away-off", ds.off);
+				else if (ds.pause) got = await cal("set", ds.pause, "state", ds.to);
+				else if (ds.outside) got = await cal("set", ds.outside, "outside", ds.to);
+				else if (ds.rmres) got = await cal("remove", ds.rmres);
+				else if (ds.unshare) got = await cal("unshare", ds.unshare);
+				else if (ds.revoke) got = await cal("revoke", ds.revoke, ds.kind, ds.who);
+				else if (ds.release) got = await mr("release", ds.release);
+				else if (ds.export) {
+					got = await mr("export", ds.export);
+					t.disabled = false;
+					if (got && got.result) $("#mr-file").innerHTML = `<p class="note" style="margin:8px 0 0">Saved on the server as <span class="mono" style="user-select:all">${esc(got.result.FILE)}</span> (root only).</p>`;
+					return;
+				}
+				if (got) route(); else t.disabled = false;
+			};
+		},
 		async directory() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Directory</h2>", wait());
@@ -4591,9 +4693,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
