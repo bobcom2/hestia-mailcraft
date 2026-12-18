@@ -149,6 +149,8 @@ STEPS = [
     ('25-mail-from.py', 'web/inc/mail-wrapper.php', 'data["config"]["FROM_EMAIL"]',
      ['web/inc/mail-wrapper.php'],
      "the server's FROM_EMAIL as the sender of mail sent from the command line", None),
+    ('37-mail-theme.py', 'web/inc/main.php', 'hcp_mail_theme_page(', ['web/inc/main.php'],
+     "Hestia's own mail (backups, password resets, Let's Encrypt) in the server's one look", None),
     ('36-mail-ses-button.py', 'web/templates/pages/list_mail.php', '/list/ses/',
      ['web/templates/pages/list_mail.php'],
      'the Amazon SES button of the mail domains list', None),

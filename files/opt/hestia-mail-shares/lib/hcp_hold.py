@@ -596,10 +596,6 @@ def _row(db, hid):
     return dict(zip(cols, row)) if row else None
 
 
-BUTTON = ('display:inline-block;padding:11px 20px;margin:4px 8px 4px 0;border-radius:6px;font:600 15px system-ui,sans-serif;'
-          'text-decoration:none;')
-
-
 def _notify(db, hid, reminder=False):
     """The owner asked about hold HID at their personal email, with both answers; with no
     personal email, the organization's administrator told instead. Never the mailbox alone, and
@@ -630,19 +626,15 @@ def _notify(db, hid, reminder=False):
                 'The links work once, for %d hours, and ask you to sign in. If the app asks for your password again, '
                 "don't change it: answer here and the app connects by itself.\n\nIf it was not you, someone has your password."
                 % (what, ' (a reminder)' if reminder else '', '\n'.join('  %-8s %s' % (k + ':', v) for k, v in facts), rest, me, no, hours))
-        e = html.escape
-        page = ('<div style="font:15px/1.5 system-ui,sans-serif;color:#1c2430;max-width:560px">'
-                '<p style="font-size:17px;font-weight:600;margin:0 0 12px">%s%s.</p>'
-                '<table style="border-collapse:collapse;margin:0 0 14px">%s</table><p>%s</p>'
-                '<p><a href="%s" style="%sbackground:#1f6f43;color:#fff">This was me</a>'
-                '<a href="%s" style="%sbackground:#b3261e;color:#fff">Not me</a></p>'
-                '<p style="color:#5b6573;font-size:13px">The buttons work once, for %d hours, and ask you to sign in. '
-                "If the app asks for your password again, don't change it: answer here and the app connects by itself. "
-                'If it was not you, someone has your password.</p></div>'
-                % (e(what), ' (a reminder)' if reminder else '',
-                   ''.join('<tr><td style="padding:2px 14px 2px 0;color:#5b6573">%s</td><td style="padding:2px 0">%s</td></tr>' % (e(k), e(v))
-                           for k, v in facts),
-                   e(rest), e(me), BUTTON, e(no), BUTTON, hours))
+        import hcp_mailtheme as mt
+        page = mt.page(what + (' (a reminder)' if reminder else ''), [
+            mt.facts(facts, label_width=90),
+            mt.text(rest),
+            mt.buttons([('This was me', me, 'ok'), ('Not me', no, 'danger')]),
+            mt.text('The buttons work once, for %d hours, and ask you to sign in. If the app asks for your password again, '
+                    "don't change it: answer here and the app connects by itself." % hours, size=13, muted=True),
+            mt.notice('warn', 'someone has your password.', title='If it was not you,'),
+        ], tone='warn', preheader='%s: was it you?' % what)
         try:
             _send_html(row[0], 'postmaster@' + mailbox.rpartition('@')[2], what, text, page)
             told.append('personal email')

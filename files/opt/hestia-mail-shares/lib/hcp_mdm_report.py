@@ -172,51 +172,32 @@ def text_of(r):
 
 
 def html_of(r, url):
-    """The report as an email-safe page, in the look of the email alerts."""
-    font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
-    out = ['''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta name="color-scheme" content="light"><title>Device report</title></head>
-<body style="margin:0;padding:0;background:#f1f5f9;font-family:%s;color:#0f172a">
-<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#f1f5f9"><tr><td align="center" style="padding:24px 12px">
-<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0">
-<tr><td style="background:#0f172a;padding:22px 28px">
-<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#cbd5e1">%s</div>
-<h1 style="margin:4px 0 0;font-size:22px;line-height:1.25;font-weight:600;color:#ffffff">Device report, the last %d days</h1>
-</td></tr>''' % (font, _e(r['HOST']), r['DAYS'])]
+    """The report in the server's one look (hcp_mailtheme)."""
+    import hcp_mailtheme as mt
     tiles = [(r['TOTAL'], 'devices')] + [(s['COUNT'], s['LABEL'].lower()) for s in r['BY_STATE'] if s['KEY'] != 'ok'][:2] + [(r['MANAGED'], 'under management')]
-    out.append('<tr><td style="padding:20px 28px 4px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' + ''.join(
-        '<td style="padding:0 6px 0 0" valign="top"><div style="font-size:26px;font-weight:700;color:#0f172a">%d</div>'
-        '<div style="font-size:12px;color:#64748b">%s</div></td>' % (n, _e(t)) for n, t in tiles) + '</tr></table></td></tr>')
-
-    def head(t):
-        out.append('<tr><td style="padding:18px 28px 6px;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#64748b">%s</td></tr>' % _e(t))
-
-    def card(edge, tint, title, rest):
-        out.append('''<tr><td style="padding:4px 28px"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:%s;border-left:4px solid %s;border-radius:8px">
-<tr><td style="padding:12px 16px"><div style="font-size:15px;font-weight:600;color:#0f172a;line-height:1.4">%s</div>%s</td></tr></table></td></tr>''' % (
-            tint, edge, _e(title), '<div style="font-size:14px;color:#475569;margin-top:4px;line-height:1.5">%s</div>' % _e(rest) if rest else ''))
+    blocks = [mt.tiles(tiles)]
     if r['FAILS']:
-        head('What fails')
+        blocks.append(mt.heading('What fails'))
         for g in r['FAILS']:
-            card('#dc2626', '#fef2f2', '%s (%d)' % (g['WHAT'], len(g['DEVICES'])), ', '.join('%s (%s)' % (x['NAME'], x['USER']) for x in g['DEVICES']))
+            blocks.append(mt.item('danger', '%s (%d)' % (g['WHAT'], len(g['DEVICES'])), ', '.join('%s (%s)' % (x['NAME'], x['USER']) for x in g['DEVICES'])))
     if r['STALE']:
-        head('Not seen for over %d days' % r['STALE_DAYS'])
+        blocks.append(mt.heading('Not seen for over %d days' % r['STALE_DAYS']))
         for x in r['STALE']:
-            card('#d97706', '#fffbeb', '%s (%s)' % (x['NAME'], x['USER']), 'Last seen %s, %d days ago.' % (_day(x['LAST_SEEN']), x['DAYS']))
+            blocks.append(mt.item('warn', '%s (%s)' % (x['NAME'], x['USER']), 'Last seen %s, %d days ago.' % (_day(x['LAST_SEEN']), x['DAYS'])))
     if r['UNWATCHED']:
-        head('Computers checked by hand only')
-        card('#d97706', '#fffbeb', ', '.join('%s (%s)' % (x['NAME'], x['USER']) for x in r['UNWATCHED']),
-             'They report only when somebody runs the computer check. Run it again and answer yes to "check in by itself every day".')
+        blocks.append(mt.heading('Computers checked by hand only'))
+        blocks.append(mt.item('warn', ', '.join('%s (%s)' % (x['NAME'], x['USER']) for x in r['UNWATCHED']),
+                              'They report only when somebody runs the computer check. Run it again and answer yes to "check in by itself every day".'))
     if r['HAPPENED']:
-        head('In the period')
-        card('#2563eb', '#eff6ff', ', '.join('%s: %d' % (h['LABEL'], h['COUNT']) for h in r['HAPPENED']), '')
-    if not (r['FAILS'] or r['STALE'] or r['UNWATCHED']):
-        card('#16a34a', '#f0fdf4', 'Nothing needs doing.', 'Every device keeps to the policy or is being checked.')
-    out.append('''<tr><td style="padding:22px 28px 8px">
-<a href="%s" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;line-height:16px;font-weight:600;padding:14px 20px;border-radius:8px">Open the report</a></td></tr>
-<tr><td style="padding:12px 28px 24px;font-size:12px;color:#64748b;line-height:1.5">Sent to the main administrator. How often, or whether at all, is set on the Report tab of Devices in the security dashboard.</td></tr>
-</table></td></tr></table></body></html>''' % _e(url))
-    return ''.join(out)
+        blocks.append(mt.heading('In the period'))
+        blocks.append(mt.item('info', ', '.join('%s: %d' % (h['LABEL'], h['COUNT']) for h in r['HAPPENED'])))
+    clean = not (r['FAILS'] or r['STALE'] or r['UNWATCHED'])
+    if clean:
+        blocks.append(mt.item('ok', 'Nothing needs doing.', 'Every device keeps to the policy or is being checked.'))
+    blocks.append(mt.button('Open the report', url))
+    return mt.page('Device report, the last %d days' % r['DAYS'], blocks, tone='ok' if clean else ('danger' if r['FAILS'] else 'warn'),
+                   foot='Sent to the main administrator. How often, or whether at all, is set on the Report tab of Devices in the security dashboard.',
+                   server=r['HOST'])
 
 
 def _url():

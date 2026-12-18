@@ -7,6 +7,28 @@
 
 use PHPMailer\PHPMailer\PHPMailer;
 
+// The mail as a themed HTML page, or null when the theme can't run
+function hcp_mail_theme($subject, $text, $html) {
+	$theme = "/opt/hestia-mail-shares/lib/hcp_mailtheme.py";
+	if (!is_file($theme)) {
+		return null;
+	}
+	$p = proc_open(["/usr/bin/python3", "-I", $theme, "json"], [0 => ["pipe", "r"], 1 => ["pipe", "w"], 2 => ["pipe", "w"]], $pipes);
+	if (!is_resource($p)) {
+		return null;
+	}
+	fwrite($pipes[0], json_encode(["subject" => $subject, "text" => $text, "html" => $html]));
+	fclose($pipes[0]);
+	$out = stream_get_contents($pipes[1]);
+	fclose($pipes[1]);
+	fclose($pipes[2]);
+	if (proc_close($p) !== 0) {
+		return null;
+	}
+	$done = json_decode($out, true);
+	return is_array($done) && is_string($done["html"] ?? null) ? $done["html"] : null;
+}
+
 if (PHP_SAPI !== "cli" || count($argv) < 3) {
 	fwrite(STDERR, "usage: alert-mail.php TO SUBJECT < BODY\n");
 	exit(2);
@@ -52,6 +74,14 @@ if (str_starts_with(ltrim($body), "{")) {
 	if (is_array($parts) && is_string($parts["text"] ?? null)) {
 		$body = $parts["text"];
 		$html = is_string($parts["html"] ?? null) ? $parts["html"] : null;
+	}
+}
+// Every mail in the server's one look (lib/hcp_mailtheme.py): a plain text or a fragment goes in
+// the card; a finished page is sent as it is. If the theme can't run, the mail still goes out.
+if ($html === null || !preg_match('/<html[\s>]/i', $html)) {
+	$themed = hcp_mail_theme($subject, $body, $html);
+	if ($themed !== null) {
+		$html = $themed;
 	}
 }
 $mail->IsHTML(true);

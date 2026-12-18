@@ -242,9 +242,9 @@ def _check_code(db, mailbox, purpose, code):
 
 def _send(to, sender, subject, body):
     """(Replaced in tests.)"""
-    text = ('From: Mail security <%s>\nTo: <%s>\nSubject: %s\nAuto-Submitted: auto-generated\n'
-            'Content-Type: text/plain; charset=UTF-8\n\n%s\n' % (sender, to, subject, body))
-    subprocess.run(['/usr/sbin/sendmail', '-f', sender, to], input=text.encode(), timeout=30, check=False)
+    import hcp_mailtheme as mt  # the text part as it is, the HTML part in the server's one look
+    msg = mt.mime(sender, to, subject, body, sender_name='Mail security')
+    subprocess.run(['/usr/sbin/sendmail', '-f', sender, to], input=msg.as_bytes(), timeout=30, check=False)
 
 
 def _mail(to, mailbox, subject, body):
@@ -542,7 +542,7 @@ def set_email(mailbox, email, ip='', agent=''):
         db.execute('UPDATE recovery SET pending = ? WHERE mailbox = ?', (email, mailbox))
         db.commit()
         _mail(email, mailbox, 'Your code: %s' % code,
-              'Someone is adding this address as the personal email for the mailbox %s.\n\nThe code is: %s\n\n'
+              'Someone is adding this address as the personal email for the mailbox %s. The code:\n\n    %s\n\n'
               'It works for 10 minutes. If this was not you, ignore this message.' % (mailbox, code))
     finally:
         db.close()
