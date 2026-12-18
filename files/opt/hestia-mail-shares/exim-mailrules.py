@@ -93,9 +93,15 @@ GROUP_SENDERS = BEGIN + '''
           !condition    = ${if and{{!eq{$acl_m_hcpwho}{}}{forany{<, ${lookup{${lc:$local_part@$domain}}lsearch{%s}}}{or{{eq{$item}{$acl_m_hcpwho}}{eq{$item}{@${domain:$acl_m_hcpwho}}}}}}}}
 ''' % (SENDERS_LIST, SENDERS_LIST) + END + '\n'
 
+# Exim splits a transport filter into words at each space before it expands each word, so a word
+# can't hold an ${if ...}. And it won't run a command with a word made from the message (the
+# sender's address is "tainted"): it bounces the mail. So the word handed to mail-footer.py comes
+# from a directory lookup, which Exim trusts: the footer file's own name when the sender has one,
+# "none" when not (mail-footer.py then passes the message on as it is). A slash, which the lookup
+# refuses, is made an underscore first.
 FOOTER = BEGIN + '''
-  transport_filter = ${if exists{%s/${lc:$sender_address}.txt}{%s/mail-footer.py ${lc:$sender_address}}{}}
-''' % (FOOTERS, HERE) + END + '\n'
+  transport_filter = %s/mail-footer.py ${lookup{${sg{${lc:$sender_address}}{/}{_}}.txt}dsearch,ret=key{%s}{$value}{none}}
+''' % (HERE, FOOTERS) + END + '\n'
 
 FILTER_BLOCK = FBEGIN + '''
 if first_delivery and
