@@ -501,6 +501,10 @@ def check(force=False):
             out['FORK'] = {'BEHIND': r.get('behind_by', 0), 'AHEAD': r.get('ahead_by', 0),
                            'NEW_UPSTREAM': [{'SHA': x['sha'][:12], 'TEXT': x['commit']['message'].splitlines()[0][:140]}
                                             for x in _api('repos/%s/commits?sha=main&per_page=8' % UPSTREAM)][:8] if r.get('behind_by') else []}
+            # against HestiaCP's release branch, what servers install: main is the next release, still in work
+            rel = _api('repos/%s/compare/release...%s:%s' % (UPSTREAM, owner, c['FORK_BRANCH']))
+            out['FORK']['RELEASE_BEHIND'] = rel.get('behind_by', 0)
+            out['FORK']['RELEASE_AHEAD'] = rel.get('ahead_by', 0)
         except Limited as e:
             out['LIMITED'] = str(e) or '?'
             if old.get('FORK'):
@@ -529,6 +533,15 @@ def check(force=False):
             kit['DIFF']['COUNT'] = sum(len(v) for v in d.values())
             kit['CORE'] = core_state(core_md5, version)
             kit['SAME'] = 'yes' if kit['DIFF']['COUNT'] == 0 and (kit['CORE']['DIFF_COUNT'] == 0 or kit['CORE']['HELD']) else 'no'
+            # The kit here is file for file this commit (copied by hand, or put in from an earlier
+            # commit and brought up to it by hand): this commit is what is here. Not with HestiaCP
+            # files of the fork's own, whose record comes only from putting a commit in.
+            if kit['SAME'] == 'yes' and kit['INSTALLED'] != sha and not kit['CORE']['COUNT'] and not st.get('CORE'):
+                st.update({'COMMIT': sha, 'REPO': c['REPO'], 'AT': int(time.time()), 'MANIFEST': manifest_here(),
+                           'BY': 'the kit check: the files here were already this commit', 'MATCHED': 'yes'})
+                _save(STAMP, st)
+                kit['INSTALLED'], kit['INSTALLED_AT'] = sha, st['AT']
+            kit['INSTALLED_MATCHED'] = 'yes' if st.get('MATCHED') and st.get('COMMIT') == kit['INSTALLED'] else 'no'
             news = []
             if kit['INSTALLED'] and kit['INSTALLED'] != sha:
                 try:
