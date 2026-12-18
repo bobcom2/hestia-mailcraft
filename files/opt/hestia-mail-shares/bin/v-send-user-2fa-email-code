@@ -1,14 +1,19 @@
 #!/bin/bash
 # info: email a one-time login code to a user
-# options: USER [IP]
+# options: USER [IP] [MODE]
 #
 # example: v-send-user-2fa-email-code alice 203.0.113.7
+# example: v-send-user-2fa-email-code alice '' preview
 #
 # This function sends a new 6-digit login code to the contact email address of a user who
 # has two-factor authentication by email on (v-change-user-2fa-email). The code replaces
 # any earlier one, is valid for 10 minutes, for one login, and for 5 tries. Only its hash
 # is kept. A new code can be sent once a minute, and 5 times an hour (exit code 8 when
 # asked too soon). The control panel's login page calls it after a correct password.
+# The mail has a designed HTML part and a plain text one. A send that fails (exit code 15)
+# leaves no new code and doesn't count against the limits.
+# MODE preview sends the same mail to test how it looks: "[Test]" in the subject, a code that
+# is not kept and doesn't work, no limits, and the user's waiting code (if any) stays as it is.
 
 #----------------------------------------------------------#
 #                Variables & Functions                     #
@@ -17,6 +22,7 @@
 # Argument definition
 user=$1
 ip=$2
+mode=$3
 
 # Includes
 # shellcheck source=/etc/hestiacp/hestia.conf
@@ -35,7 +41,10 @@ PER_HOUR=5
 #                    Verifications                         #
 #----------------------------------------------------------#
 
-check_args '1' "$#" 'USER [IP]'
+check_args '1' "$#" 'USER [IP] [MODE]'
+if [ -n "$mode" ] && [ "$mode" != 'preview' ]; then
+	check_result "$E_INVALID" "MODE must be preview"
+fi
 is_format_valid 'user'
 is_object_valid 'user' 'USER' "$user"
 is_object_unsuspended 'user' 'USER' "$user"
@@ -73,7 +82,9 @@ if [ -f "$state" ]; then
 		esac
 	done < "$state"
 fi
-if [ $((now - sent)) -lt "$GAP" ]; then
+if [ "$mode" = 'preview' ]; then
+	:
+elif [ $((now - sent)) -lt "$GAP" ]; then
 	echo "Error: a code was sent less than a minute ago"
 	exit "$E_LIMIT"
 fi
@@ -81,34 +92,140 @@ if [ $((now - window)) -ge 3600 ]; then
 	window=$now
 	count=0
 fi
-if [ "$count" -ge "$PER_HOUR" ]; then
+if [ "$mode" != 'preview' ] && [ "$count" -ge "$PER_HOUR" ]; then
 	echo "Error: too many codes sent in the last hour"
 	exit "$E_LIMIT"
 fi
 
-code=$(printf '%06d' $(($(od -An -N4 -tu4 /dev/urandom | tr -d ' ') % 1000000)))
+# 32 random bits from the kernel's CSPRNG, drawn again when above 4,294,000,000 (a multiple of
+# 1,000,000), so each of the million codes is exactly as likely as any other: no modulo bias
+while :; do
+	n=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
+	[[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -lt 4294000000 ] && break
+done
+code=$(printf '%06d' $((n % 1000000)))
 salt=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 hash=$(printf '%s:%s' "$salt" "$code" | sha256sum | cut -d' ' -f1)
 
 umask 077
-printf 'SALT=%s\nHASH=%s\nEXPIRES=%s\nTRIES=0\nSENT=%s\nWINDOW=%s\nCOUNT=%s\n' \
-	"$salt" "$hash" "$((now + VALID))" "$now" "$window" "$((count + 1))" > "$state.new"
-mv -f "$state.new" "$state"
+if [ "$mode" != 'preview' ]; then
+	[ -f "$state" ] && cp -p "$state" "$state.old"
+	printf 'SALT=%s\nHASH=%s\nEXPIRES=%s\nTRIES=0\nSENT=%s\nWINDOW=%s\nCOUNT=%s\n' \
+		"$salt" "$hash" "$((now + VALID))" "$now" "$window" "$((count + 1))" > "$state.new"
+	mv -f "$state.new" "$state"
+fi
 
 app=${APP_NAME:-Control Panel}
 host=$(hostname -f 2> /dev/null || hostname)
-when=$(date '+%Y-%m-%d %H:%M %Z')
-subject="$app login code: $code"
-{
-	echo "Your login code for $app ($host) is:"
-	echo
-	echo "$code"
-	echo
-	echo "It is valid for 10 minutes, for one login."
-	echo "Requested for the user $user at $when${ip:+ from $ip}."
-	echo
-	echo "If this wasn't you, someone knows your password: change it now."
-} | $SENDMAIL -s "$subject" "$contact" 'yes'
+when=$(date -d "@$now" '+%A %-d %B %Y at %H:%M %Z')
+until_time=$(date -d "@$((now + VALID))" '+%H:%M %Z')
+minutes=$((VALID / 60))
+# The code first, so it shows in the notification without opening the mail
+subject="$code is your $app login code"
+test_note=''
+if [ "$mode" = 'preview' ]; then
+	subject="[Test] $subject"
+	test_note=' This was a test of how this mail looks: its code does not work.'
+fi
+
+esc() {
+	local s=$1
+	s=${s//&/&amp;}
+	s=${s//</&lt;}
+	s=${s//>/&gt;}
+	s=${s//\"/&quot;}
+	s=${s//\'/&#39;}
+	printf '%s' "$s"
+}
+
+text="Your login code for $app ($host):
+
+    $code
+
+It expires at $until_time ($minutes minutes) and works for one sign-in.
+
+Account:   $user
+Requested: $when${ip:+
+From IP:   $ip}
+
+Didn't try to sign in? Someone has your password. Sign in and change it now, and don't use this code.
+Nobody from $host will ever ask you for this code.$test_note"
+
+h_app=$(esc "$app")
+h_host=$(esc "$host")
+h_user=$(esc "$user")
+h_when=$(esc "$when")
+h_until=$(esc "$until_time")
+h_ip=$(esc "$ip")
+fact() {
+	printf '<tr><td class="m-label" style="padding:9px 16px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:#52525b;width:110px;vertical-align:top">%s</td><td class="m-value" style="padding:9px 16px;font-size:14px;color:#18181b;line-height:1.45">%s</td></tr>' "$1" "$2"
+}
+facts="$(fact Account "$h_user")$(fact Requested "$h_when")"
+[ -n "$ip" ] && facts="$facts$(fact 'From IP' "<span style=\"font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace\">$h_ip</span>")"
+
+# Dark mode follows the reader's setting. Measured in new Outlook (Windows) on 2026-12-17:
+# - it honors @media (prefers-color-scheme: dark), but by the Windows setting, not Outlook's
+#   own, so the dark rules would show in light Outlook too
+# - in its dark mode it recolors everything: white becomes its own background, dark colors are
+#   lightened to a muddy grey (only #000000 is kept), text is lightened
+# - it never honors [data-ogsb] / [data-ogsc] rules
+# - it renames classes (m-card becomes x_m-card)
+# So the dark rules match the class attribute as written ([class~="m-card"]): Outlook's renamed
+# classes don't match and it recolors the light design itself, while Apple Mail, iOS, Android
+# and Thunderbird take them. The light design is made to darken well there: white and neutral
+# greys, no dark band, fills rather than light borders, no tinted fills, one blue stripe.
+# Around the card there is no background: the mail app's own shows through.
+dark_css='@media (prefers-color-scheme: dark){[class~="m-card"]{background-color:#1c1c1f!important;border-color:#2e2e33!important}[class~="m-code"]{background-color:#27272a!important;border-color:#3f3f46!important;color:#fafafa!important}[class~="m-facts"]{background-color:#232326!important}[class~="m-rule"]{background-color:#2e2e33!important}[class~="m-h1"]{color:#fafafa!important}[class~="m-host"]{color:#a1a1aa!important}[class~="m-text"]{color:#d4d4d8!important}[class~="m-label"]{color:#a1a1aa!important}[class~="m-value"]{color:#f4f4f5!important}[class~="m-warn-t"]{color:#fcd34d!important}[class~="m-foot"]{color:#a1a1aa!important}}'
+
+html=$(
+	cat << EOF
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>Your login code</title>
+<style>$dark_css</style></head>
+<body style="margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#18181b">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">$code is your login code. It expires at $h_until.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
+<table class="m-card" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e4e4e7">
+<tr><td style="height:4px;line-height:4px;font-size:1px;background-color:#2563eb">&nbsp;</td></tr>
+<tr><td style="padding:26px 32px 4px">
+<div class="m-host" style="font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#52525b">$h_host</div>
+<h1 class="m-h1" style="margin:6px 0 0;font-size:24px;line-height:1.25;font-weight:700;color:#18181b">Your login code</h1>
+</td></tr>
+<tr><td class="m-text" style="padding:10px 32px 8px;font-size:15px;line-height:1.55;color:#3f3f46">Enter this code to finish signing in to $h_app.</td></tr>
+<tr><td align="center" style="padding:12px 32px 6px">
+<div class="m-code" style="display:inline-block;padding:16px 26px;background-color:#f4f4f5;border:1px solid #e4e4e7;border-radius:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:36px;line-height:40px;font-weight:700;letter-spacing:.32em;color:#18181b">$code</div>
+</td></tr>
+<tr><td class="m-text" align="center" style="padding:6px 32px 20px;font-size:13px;line-height:1.5;color:#52525b">Expires at <b>$h_until</b> ($minutes minutes) &middot; works for one sign-in</td></tr>
+<tr><td style="padding:0 32px 8px"><table class="m-facts" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;border-radius:10px">$facts</table></td></tr>
+<tr><td style="padding:12px 32px 8px"><table class="m-warn" role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="width:4px;background-color:#f59e0b;font-size:1px;border-radius:2px">&nbsp;</td><td class="m-warn-t" style="padding:4px 0 4px 14px;font-size:14px;line-height:1.5;color:#92400e"><b>Didn&#39;t try to sign in?</b> Someone has your password. Don&#39;t use this code: sign in yourself and change your password now.</td></tr></table></td></tr>
+<tr><td style="padding:16px 32px 0"><div class="m-rule" style="height:1px;line-height:1px;font-size:1px;background-color:#e4e4e7">&nbsp;</div></td></tr>
+<tr><td class="m-foot" style="padding:14px 32px 26px;font-size:12px;line-height:1.5;color:#52525b">Nobody from $h_host will ever ask you for this code, by phone, chat or email. You get this because two-factor sign-in by email is on for the account $h_user.$test_note</td></tr>
+</table></td></tr></table></body></html>
+EOF
+)
+
+body=$(TEXT="$text" HTML="$html" python3 -c 'import json, os; print(json.dumps({"text": os.environ["TEXT"], "html": os.environ["HTML"]}))')
+mailer=/opt/hestia-mail-shares/alert-mail.php
+if [ -f "$mailer" ]; then
+	printf '%s' "$body" | "$HESTIA/php/bin/php" "$mailer" "$contact" "$subject" > /dev/null 2>&1
+	sent_ok=$?
+else
+	printf '%s\n' "$text" | $SENDMAIL -s "$subject" "$contact" 'yes'
+	sent_ok=$?
+fi
+if [ "$sent_ok" -ne 0 ] && [ "$mode" = 'preview' ]; then
+	check_result "$E_CONNECT" "the test mail could not be sent to the contact address"
+fi
+if [ "$sent_ok" -ne 0 ]; then
+	# Not sent: put the earlier state back, so a failed send costs no code and no limit
+	if [ -f "$state.old" ]; then
+		mv -f "$state.old" "$state"
+	else
+		rm -f "$state"
+	fi
+	check_result "$E_CONNECT" "the login code could not be sent to the contact address"
+fi
+rm -f "$state.old"
 
 #----------------------------------------------------------#
 #                       Hestia                             #
