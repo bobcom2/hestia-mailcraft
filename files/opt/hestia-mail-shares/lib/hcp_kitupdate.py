@@ -92,13 +92,12 @@ def ubuntu_version():
 
 
 def wrong_branch(c):
-    """Why the kit's branch doesn't fit this server, or ''. The kit for Ubuntu 26.04 is kept on
-    branches of its own (bobcom2/hestiacp mailcraft-sharing-26.04, bobcom2/hestia-mailcraft
-    main-26.04): from another branch, an update would put the 22.04 kit back on a 26.04 server."""
-    v = ubuntu_version()
-    if v and v >= (26, 4) and '26.04' not in (c.get('BRANCH') or ''):
-        return ('this server runs Ubuntu %d.%02d: the kit comes from a 26.04 branch (such as mailcraft-sharing-26.04), '
-                'not %s; set it with v-change-sys-patches kit-source' % (v[0], v[1], c.get('BRANCH') or 'main'))
+    """Why the kit's branch doesn't fit, or ''. One branch serves Ubuntu 22.04 and 26.04 alike
+    (bobcom2/hestiacp mailcraft-sharing, bobcom2/hestia-mailcraft main): the 26.04 branches were
+    merged into them on 2026-12-18 and are no longer updated."""
+    if '26.04' in (c.get('BRANCH') or ''):
+        return ('the kit comes from %s, a 26.04 branch that is no longer updated: mailcraft-sharing and main '
+                'serve Ubuntu 22.04 and 26.04 alike; set it with v-change-sys-patches kit-source' % c.get('BRANCH'))
     return ''
 
 
