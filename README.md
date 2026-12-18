@@ -84,10 +84,12 @@ Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client ›
 ### 3. The fork's own HestiaCP changes
 
 The fork also changes some of HestiaCP's own commands and pages beyond the kit. They come with
-the kit's updates, from the fork itself. Set their source once:
+the kit's updates, from the fork itself. Their source is this fork's one branch by
+default (bobcom2/hestia-mailcraft `main`, compared with bobcom2/hestiacp `mailcraft-sharing`):
+nothing to set. Only for another fork, set it once, for example:
 
 ```
-v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing install/common/jmap-proxy
+v-change-sys-patches kit-source OWNER/hestia-mailcraft main files/opt/hestia-mail-shares OWNER/hestiacp mailcraft-sharing
 ```
 
 Then, in the security dashboard: *Patches*, and install the newest commit. From then on the
