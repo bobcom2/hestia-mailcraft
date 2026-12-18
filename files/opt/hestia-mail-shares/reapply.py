@@ -2062,6 +2062,50 @@ def exim():
         once('exim' + text, 'the rules that mark internal mail could not be put back into Exim: ' + text[:300])
 
 
+PORT_HOOK = '/etc/hestiacp/hooks/php/pre_install.sh'
+PORT_HOOK_MARK = '# hestia-mail-shares: the panel port hook'
+PORT_HOOK_TEXT = r"""#!/bin/bash
+# hestia-mail-shares: the panel port hook (reapply.py panel_port_hook; written again when changed)
+#
+# Runs in hestia-php's package script just before it restarts the panel. A new hestia-nginx
+# ships its nginx.conf with Hestia's default port 8083 and puts the panel's own port back only
+# in its own script; when dpkg sets up hestia-php first, that restart finds 8083 (taken here by
+# the decoy login) and fails, and with it the whole package run. This puts BACKEND_PORT back
+# in nginx.conf first, the way v-change-sys-port does it, and never fails an update itself.
+conf=/usr/local/hestia/nginx/conf/nginx.conf
+port=$(sed -n "s/^BACKEND_PORT='\([0-9][0-9]*\)'.*/\1/p" /usr/local/hestia/conf/hestia.conf 2> /dev/null)
+if [ -n "$port" ] && [ -f "$conf" ] \
+	&& ! grep -qE "^[^#]*listen[^;]*[: 	]$port[^0-9;]*ssl;" "$conf"; then
+	sed -i "s/\(listen[ \t]*.*[: \t]\)[0-9][0-9]*\([^0-9]*ssl\;$\)/\1$port\2/" "$conf"
+fi
+exit 0
+"""
+
+
+def panel_port_hook():
+    """Hestia's php pre_install hook: the panel's own port back in nginx.conf before hestia-php
+    restarts the panel in a package run (see PORT_HOOK_TEXT). An administrator's own hook there
+    is left as it is."""
+    try:
+        have = read(PORT_HOOK)
+    except OSError:
+        have = None
+    if have == PORT_HOOK_TEXT:
+        return
+    if have is not None and PORT_HOOK_MARK not in have:
+        once('porthook-own', 'the panel port hook was not put in: %s is an administrator\'s own' % PORT_HOOK)
+        return
+    if STATUS:
+        say('MISSING  the panel port hook (%s): a Hestia update can fail where port 8083 is taken' % PORT_HOOK)
+        return
+    os.makedirs(os.path.dirname(PORT_HOOK), mode=0o755, exist_ok=True)
+    with open(PORT_HOOK + '.new', 'w', encoding='utf-8', newline='') as f:
+        f.write(PORT_HOOK_TEXT)
+    os.chmod(PORT_HOOK + '.new', 0o755)
+    os.replace(PORT_HOOK + '.new', PORT_HOOK)
+    say('put in the panel port hook (%s)' % PORT_HOOK)
+
+
 def system_mail():
     """This host's own mail stays here (exim-system-mail.py): the routers for root@/noreply@ the
     server's name, and their aliases. Without them a refused alert's bounce goes round in a loop
@@ -2089,7 +2133,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
