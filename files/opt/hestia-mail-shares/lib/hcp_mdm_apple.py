@@ -868,8 +868,9 @@ MAILBOX = re.compile(r'[a-z0-9._%+-]{1,64}@(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61
 
 
 def account_profile(mailbox, name=''):
-    """A profile with MAILBOX's mail (IMAP and SMTP at mail.<domain>) and calendar (CalDAV through
-    webmail.<domain>/jmap/dav/), with no password in it: the person types theirs once on the device."""
+    """A profile with MAILBOX's mail (IMAP and SMTP at mail.<domain>), calendar (CalDAV) and the
+    organization's address book (CardDAV), both through webmail.<domain>/jmap/dav/, with no password
+    in it: the person types theirs once on the device."""
     domain = mailbox.split('@')[1]
     ident = PROFILE_ID + '.account'
     stable = lambda part: str(uuid.uuid5(uuid.NAMESPACE_DNS, ident + part + mailbox)).upper()
@@ -886,9 +887,14 @@ def account_profile(mailbox, name=''):
            'PayloadUUID': stable('calendar'), 'PayloadDisplayName': 'Calendar',
            'CalDAVAccountDescription': mailbox, 'CalDAVHostName': 'webmail.' + domain, 'CalDAVPort': 443, 'CalDAVUseSSL': True,
            'CalDAVUsername': mailbox, 'CalDAVPrincipalURL': 'https://webmail.%s/jmap/dav/%s/' % (domain, mailbox)}
+    book = {'PayloadType': 'com.apple.carddav.account', 'PayloadVersion': 1, 'PayloadIdentifier': ident + '.contacts',
+            'PayloadUUID': stable('contacts'), 'PayloadDisplayName': 'Contacts',
+            'CardDAVAccountDescription': domain + ' directory', 'CardDAVHostName': 'webmail.' + domain, 'CardDAVPort': 443,
+            'CardDAVUseSSL': True, 'CardDAVUsername': mailbox,
+            'CardDAVPrincipalURL': 'https://webmail.%s/jmap/dav/%s/' % (domain, mailbox)}
     return {'PayloadType': 'Configuration', 'PayloadVersion': 1, 'PayloadIdentifier': ident, 'PayloadUUID': stable('profile'),
-            'PayloadDisplayName': 'Mail and calendar: ' + mailbox, 'PayloadRemovalDisallowed': False,
-            'PayloadContent': [mail, cal]}
+            'PayloadDisplayName': 'Mail, calendar and contacts: ' + mailbox, 'PayloadRemovalDisallowed': False,
+            'PayloadContent': [mail, cal, book]}
 
 
 def assigned_mailbox(db, dev):

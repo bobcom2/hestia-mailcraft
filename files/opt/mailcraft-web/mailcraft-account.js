@@ -902,7 +902,13 @@
 					people: (Array.isArray(list.people) ? list.people : []).filter(function (p) {
 						return p && typeof p.email === "string";
 					}).map(function (p) {
-						return { name: String(p.name || "").trim() || p.email, email: p.email, kind: "mailbox" };
+						// (with the organization's address book: title, department and phone; groups as lists)
+						var out = { name: String(p.name || "").trim() || p.email, email: p.email,
+							kind: ["mailbox", "list", "other"].indexOf(p.kind) >= 0 ? p.kind : "mailbox" };
+						["company", "department", "title", "phone"].forEach(function (k) {
+							if (typeof p[k] === "string" && p[k]) out[k] = p[k].slice(0, 200);
+						});
+						return out;
 					}),
 				};
 				at = Date.now();

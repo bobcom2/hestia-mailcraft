@@ -20,7 +20,13 @@
 # grant ID person|group WHO read|edit
 # revoke ID person|group WHO
 # unshare ID                           a shared calendar taken away (its events stay in Radicale)
-# apply                                Radicale's rights, the rooms for Exim and room-book.py, written out
+# enable                               (administrators) calendars and address books on: Radicale's rights
+#                                      switched to the file, and kept up to date every 15 minutes
+# disable                              the timer stopped (Radicale keeps the rights it has)
+# apply                                Radicale's rights, the rooms for Exim and room-book.py, written out,
+#                                      and each organization's address book (its people, groups with an
+#                                      address, rooms and equipment) brought up to date, read-only for its
+#                                      own people (CardDAV, and MailCraft through the JMAP proxy)
 #
 # Rooms answer only while mail rules are on (v-manage-mail-rules enable): Exim hands them their mail.
 # With actor=USER (BezearOps): an administrator may do anything; an account owner only for the
@@ -33,10 +39,12 @@ sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_security as sec
 import hcp_directory as d
 import hcp_calendars as hc
+import hcp_addressbook as ab
 
 USAGE = 'usage: v-manage-calendars WHAT [ARGS...] [json] [actor=USER] (see the header)'
 HESTIA = sec.HESTIA
 E_EXISTS = 4
+MARK = '/var/lib/hestia-mail-shares/calendars'
 
 
 def fail(text, code=sec.E_INVALID):
@@ -83,22 +91,54 @@ def taken(user, domain, local):
 
 
 def directory_view():
-    """({org: [mailbox]}, {(org, group): [mailbox]}) from the directory, or empty ones when its sync is off."""
+    """({org: [mailbox]}, {(org, group): [mailbox]}, people, groups) from the directory, or empty
+    ones when its sync is off."""
     conf = d.settings()
     if conf.get('SYNC') != 'on':
-        return {}, {}
+        return {}, {}, [], []
     have = d.open_backend(conf).read(d.base_dn(conf))
+    people, glist = d.people(have), d.groups(have)
     by_org, groups = {}, {}
-    for p in d.people(have):
+    for p in people:
         if p['STATE'] == 'active':
             by_org.setdefault(p['ORGANIZATION'], []).append(p['EMAIL'].lower())
-    for g in d.groups(have):
+    for g in glist:
         groups[(g['ORGANIZATION'], g['NAME'])] = [m.lower() for m in g['MEMBERS']]
-    return by_org, groups
+    try:
+        import hcp_groups        # (E2: distribution groups, with an address of their own)
+        glist = glist + hcp_groups.for_address_book()
+    except ImportError:
+        pass
+    return by_org, groups, people, glist
+
+
+def address_books(db, people, glist):
+    """Each organization's address book, in Radicale and for the JMAP proxy (hcp_addressbook)."""
+    ab.ready(db)
+    by = ab.cards(people, glist, hc.resources(db), ab.hidden())
+    done = {'BOOKS': len(by), 'PUT': 0, 'DELETED': 0, 'FAILED': 0}
+    for org, cs in sorted(by.items()):
+        try:
+            r = ab.sync_radicale(db, org, cs)
+        except (OSError, RuntimeError) as e:
+            done['FAILED'] += 1
+            done.setdefault('ERRORS', []).append('%s: %s' % (org, str(e)[:120]))
+            continue
+        for k in ('PUT', 'DELETED', 'FAILED'):
+            done[k] += r[k]
+    # (an organization gone from the directory: its cards are taken out of Radicale too)
+    for (org,) in db.execute('SELECT DISTINCT org FROM ab_items').fetchall():
+        if org not in by:
+            try:
+                ab.sync_radicale(db, org, [])
+            except (OSError, RuntimeError):
+                done['FAILED'] += 1
+    ab.write_proxy(by)
+    return done
 
 
 def apply(db):
-    by_org, groups = directory_view()
+    by_org, groups, people, glist = directory_view()
     changed = hc.write_rights(hc.rights_text(db, by_org, groups))
     hc.write_settings(db)
     hc.write_resources_list(db)
@@ -125,7 +165,9 @@ def apply(db):
             hc.ensure_calendar(c['owner'], c['slug'], c['name'])
         except (OSError, RuntimeError):
             pass
-    return {'RIGHTS': 'changed' if changed else 'same', 'ROOMS': len(hc.resources(db)), 'SHARED': len(hc.shared(db))}
+    books = address_books(db, people, glist)
+    return {'RIGHTS': 'changed' if changed else 'same', 'ROOMS': len(hc.resources(db)), 'SHARED': len(hc.shared(db)),
+            'ADDRESS_BOOKS': books}
 
 
 def main():
@@ -200,15 +242,32 @@ def main():
             hc.remove_shared(db, c['id'])
             d.note('shared calendar %s removed' % c['name'], account=who.owners[c['org']], actor=actor)
             out, changed = {'REMOVED': c['id']}, True
+        elif what in ('enable', 'disable') and not rest:
+            if not who.all:
+                fail('only an administrator may do that', sec.E_FORBIDEN)
+            if what == 'enable':
+                os.makedirs(os.path.dirname(MARK), exist_ok=True)
+                with open(MARK, 'w', encoding='utf-8') as f:
+                    f.write('on\n')
+                done = subprocess.run(['/opt/hestia-mail-shares/reapply.py'], capture_output=True, text=True, timeout=900)
+                d.note('calendars and address books turned on', actor=actor)
+                out = {'ON': 'yes', 'TIMER': 'on' if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-calendars.timer']).returncode == 0
+                       else 'not started: ' + (done.stdout + done.stderr).strip()[-200:]}
+            else:
+                if os.path.exists(MARK):
+                    os.unlink(MARK)
+                subprocess.run(['systemctl', 'disable', '--now', 'hestia-calendars.timer'], capture_output=True)
+                d.note('calendars and address books turned off', actor=actor)
+                out = {'ON': 'no'}
         elif what == 'apply' and not rest:
             if not who.all:
                 fail('only an administrator may do that', sec.E_FORBIDEN)
         else:
             fail(USAGE, sec.E_ARGS)
         db.commit()
-        if changed or what == 'apply':
+        if changed or what in ('apply', 'enable'):
             done = apply(db)
-            out = done if what == 'apply' else out
+            out = done if what == 'apply' else dict(out, **done) if what == 'enable' else out
     except hc.Refused as e:
         fail(str(e))
     if as_json:

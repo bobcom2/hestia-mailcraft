@@ -1757,6 +1757,57 @@ def mail_rules():
                 once('mail-rules' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
 
 
+CALENDARS_UNITS = {
+    '/etc/systemd/system/hestia-calendars.service': f"""# HestiaCP kit (hcp_calendars, hcp_addressbook): Radicale's rights and each organization's address book
+[Unit]
+Description=HestiaCP kit: calendars and address books
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-manage-calendars apply
+Nice=10
+IOSchedulingClass=idle
+""",
+    '/etc/systemd/system/hestia-calendars.timer': """[Unit]
+Description=HestiaCP kit: calendars and address books every 15 minutes
+
+[Timer]
+OnCalendar=*:7/15:20
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def calendars():
+    """Calendars and address books (v-manage-calendars), once an administrator turned them on
+    (v-manage-calendars enable): a timer brings Radicale's rights and the address books up to date
+    with the directory."""
+    if not os.path.exists(os.path.join(STATE, 'calendars')):
+        return
+    stale = [path for path, text in CALENDARS_UNITS.items() if not (os.path.exists(path) and read(path) == text)]
+    if STATUS:
+        for path in stale:
+            say('MISSING  ' + path)
+        return
+    for path in stale:
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(CALENDARS_UNITS[path])
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    if stale:
+        subprocess.run(['systemctl', 'daemon-reload'])
+    u = 'hestia-calendars.timer'
+    if subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode != 0:
+        done = subprocess.run(['systemctl', 'enable', '--now', u], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started ' + u)
+        else:
+            once('calendars' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
+
+
 def _directory_conf():
     conf = {}
     try:
@@ -2630,7 +2681,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

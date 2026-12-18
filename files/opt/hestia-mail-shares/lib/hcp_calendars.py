@@ -372,6 +372,9 @@ def rights_text(db, people_by_org, group_members):
         for m, access in sorted(who.items()):
             n += 1
             rule('shared %d %d' % (cid, n), _re(m), path, 'rw' if access == 'edit' else 'r')
+    # the organization's address book (hcp_addressbook), read by its own people
+    import hcp_addressbook
+    sec.extend(hcp_addressbook.rights(people_by_org))
     # one's own home and calendars
     rule('principal', '.+', '{user}', 'RW')
     rule('calendars', '.+', '{user}/[^/]+', 'rw')
@@ -409,12 +412,12 @@ PROXY_LIST = '/etc/jmap-proxy/calendars.json'
 def shared_map(db, people_by_org, group_members):
     """{mailbox: ['/owner/slug/', ...]}: the calendars the JMAP proxy shows each person besides
     their own (the rooms and equipment of their organization, the shared calendars granted to them)."""
+    import hcp_addressbook
     out = {}
     for org, people in people_by_org.items():
         rooms = [calendar_path(r['address']) for r in resources(db, org) if r['state'] == 'active']
         for m in people:
-            if rooms:
-                out[m] = list(rooms)
+            out[m] = list(rooms) + [hcp_addressbook.path(org)]
     for c in shared(db):
         for g in c['grants']:
             members = [g['who']] if g['kind'] == 'person' else group_members.get((c['org'], g['who']), [])
@@ -440,6 +443,8 @@ def add_shared(db, org, name, now=None):
     if not name or len(name) > 80 or re.search(r'[\x00-\x1f]', name):
         raise Refused('give it a name, up to 80 characters')
     slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:40] or 'calendar'
+    if slug == 'directory':
+        slug = 'directory-calendar'        # (calendars@<org>/directory is the address book)
     if not SLUG.fullmatch(slug):
         slug = 'calendar-' + uuid.uuid4().hex[:8]
     base, i = slug, 2
@@ -551,6 +556,10 @@ def test():
                 return rc.get(s, 'permissions')
         return ''
     assert perm('ana@example.com', 'ana@example.com/calendar') == 'rw'
+    assert perm('ana@example.com', 'calendars@example.com/directory') == 'r'          # the address book: read
+    assert perm('ana@example.com', 'calendars@example.com/directory/x.vcf') == 'r'
+    assert perm('x@other.org', 'calendars@example.com/directory') == ''
+    assert perm('calendars@example.com', 'calendars@example.com/directory') == 'RrWw'  # its keeper fills it
     assert perm('ana@example.com', 'calendars@example.com/on-call') == 'r'
     assert perm('bo@example.com', 'calendars@example.com/on-call') == 'rw'      # edit wins over the group's read
     assert perm('ana@example.com', 'boardroom@example.com/calendar') == 'r'
@@ -561,8 +570,8 @@ def test():
     assert perm('ana@example.com', 'calendars@example.com/on-call-2') == 'i'     # no grant there: free/busy only
     revoke(db, cid, 'person', 'bo@example.com')
     m = shared_map(db, {'example.com': ['ana@example.com', 'bo@example.com']}, {('example.com', 'Support'): ['ana@example.com']})
-    assert m['ana@example.com'] == ['/boardroom@example.com/calendar/', '/calendars@example.com/on-call/',
-                                    '/projector@example.com/calendar/'], m
+    assert m['ana@example.com'] == ['/boardroom@example.com/calendar/', '/calendars@example.com/directory/',
+                                    '/calendars@example.com/on-call/', '/projector@example.com/calendar/'], m
     assert '/calendars@example.com/on-call/' not in m['bo@example.com']           # (bo's grant was revoked)
     remove_shared(db, cid)
     remove_resource(db, 'projector@example.com')

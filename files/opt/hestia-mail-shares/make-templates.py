@@ -48,6 +48,11 @@ BODY = r'''	location ~ /\.(?!well-known\/) {
 		return 301 /jmap/dav/;
 	}
 
+	# Contacts apps (CardDAV) find the organization's address book the same way
+	location = /.well-known/carddav {
+		return 301 /jmap/dav/;
+	}
+
 	# The JMAP proxy MailCraft talks to (jmap-proxy.service)
 	location ^~ /jmap/ {
 		# Banned by fail2ban: the sign-in page says "Too many attempts"
