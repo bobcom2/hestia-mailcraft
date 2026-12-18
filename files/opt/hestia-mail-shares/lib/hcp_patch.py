@@ -622,7 +622,16 @@ def overview():
                        'REBOOT_FOR': srv.get('REBOOT_FOR', []), 'UNATTENDED': _unattended(), 'RUNNING': 'yes' if os.path.exists(JOB) else 'no',
                        'RUNS': s['runs'][:15], 'HISTORY': _history(), 'RESTARTED': s['restarted'][:30]},
             'APP': {'VERSION': latest, 'SEEN': app_first, 'EVERYONE_FROM': (_due(app_first, s, 'everyone', now) or 0) if app_first else 0},
-            'DEVICES': devices, 'LOG': s.get('log', [])[:40], 'KIT': _kit()}
+            'DEVICES': devices, 'LOG': s.get('log', [])[:40], 'KIT': _kit(), 'KEYS': _keys()}
+
+
+def _keys():
+    """The crypto inventory's counts and the keys and certificates that need a look (lib/hcp_crypto.py)."""
+    try:
+        import hcp_crypto as crypto
+        return crypto.summary()
+    except Exception as e:
+        return {'ERROR': '%s' % e}
 
 
 def _kit():

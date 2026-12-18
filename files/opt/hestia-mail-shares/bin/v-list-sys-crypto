@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# info: list every key and certificate on the server, with its algorithm, size and age
+# options: [all] [json]
+#
+# example: v-list-sys-crypto all json
+#
+# This function shows the crypto inventory (lib/hcp_crypto.py): the websites' and mail's
+# certificates, the panel's, the DKIM keys, the SSH host keys and the keys allowed to sign in over
+# SSH, the kit's certificate authorities, the tunnel's keys and the kit's stored secrets. Each one
+# is good, warn (old, or a certificate close to its end) or bad (weak, expired, or readable by
+# every user). Without "all" it lists only the ones that need a look. It never shows a key or a
+# secret: only the algorithm, the size, the dates and who can read the file.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_crypto as crypto
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a not in ('all', 'json') for a in args):
+    print('Error: usage: v-list-sys-crypto [all] [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+
+s = crypto.scan()
+items = s['ITEMS'] if 'all' in args else [i for i in s['ITEMS'] if i['STATE'] != 'good']
+if 'json' in args:
+    print(json.dumps(dict(s, ITEMS=items)))
+    sys.exit(0)
+o = s['OPENSSL']
+print('OpenSSL %s, post-quantum key exchange: %s' % (o['VERSION'] or 'unknown', o['POST_QUANTUM']))
+print('%d keys and certificates: %d good, %d to look at, %d bad' % (len(s['ITEMS']), s['COUNT']['good'], s['COUNT']['warn'], s['COUNT']['bad']))
+for i in items:
+    size = '%s %d' % (i['ALGORITHM'], i['BITS']) if i['BITS'] else i['ALGORITHM']
+    ends = time.strftime(' ends %Y-%m-%d', time.gmtime(i['EXPIRES'])) if i['EXPIRES'] else ''
+    age = ' %dd old' % i['AGE_DAYS'] if i['AGE_DAYS'] is not None else ''
+    print('  %-4s %-9s %-40s %-14s %-16s%s%s' % (i['STATE'], i['KIND'], i['NAME'][:40], i['OWNER'][:14], size, ends, age))
+    for w in i['WHY']:
+        print('                 %s' % w)
