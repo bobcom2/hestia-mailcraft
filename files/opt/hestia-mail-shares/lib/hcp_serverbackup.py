@@ -913,6 +913,17 @@ def recovery():
         cfg = os.environ.get('RCLONE_CONFIG') or '/root/.config/rclone/rclone.conf'
         lines += ['The repository is reached through rclone. Keep a copy of its settings file as well:', '    %s' % cfg,
                   '(it holds the sign-in to the backup host; without it, the host\'s own sign-in is needed to set rclone up again).', '']
+    if os.path.exists('/var/lib/hestia-vault/on') and os.path.exists('/var/lib/systemd/credential.secret'):
+        import hcp_vault
+        master = ('(left out: the panel never sees it. Write this sheet as root on the server itself.)' if hcp_vault.from_panel()
+                  else hcp_vault.master_for_sheet())
+        lines += ["The server's secrets (Cloudflare, Amazon SES, MDM and the kit's keys) are in the backup only locked, in",
+                  '/etc/hestia-vault. The master key that opens them is not in any backup. It is:', '',
+                  '    Vault master key:  %s' % master, '',
+                  'To open them on a new server: put it back as the master key, then start the vault:',
+                  "    echo 'KEY' | base64 -d > /var/lib/systemd/credential.secret; chmod 400 /var/lib/systemd/credential.secret",
+                  '    v-manage-vault boot', '',
+                  'A new master key (v-manage-vault rekey) makes this sheet old: write it again then.', '']
     lines += ['A passphrase of your own can open the backups as well; restic asks for it twice:',
               '    restic -r %s --password-file %s key add' % (r, KEY), '',
               'To bring the newest backup back on any computer with restic (and rclone, if used):',

@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+# info: lock the server's secrets in the vault, or take them out
+# options: status [json] | on | lock PATH | unlock PATH [CODE] | off [CODE] | rekey [CODE] | audit-rules | audit | boot | sync
+#
+# example: v-manage-vault status
+#
+# This function keeps the kit's secrets, the Cloudflare tokens, the Amazon SES sign-ins and the
+# MDM keys locked on disk with systemd's credentials (lib/hcp_vault.py). Each secret's path
+# becomes a link to an open copy in /run/hestia-vault (memory only), filled at start-up, so
+# everything reads it as before; the disk and the backups hold only locked copies.
+#
+#   status [json]      what is in the vault and what is still a plain file
+#   on                 locks every secret in scope, and keeps doing so every minute
+#   lock PATH          locks one secret now
+#   unlock PATH [CODE] writes one secret back as a plain file
+#   off [CODE]         writes every secret back and stops the vault
+#   rekey [CODE]       a new master key, every secret locked again under it
+#   audit-rules        writes and loads auditd's rules for the master key and the vault
+#   audit              reports to the owner who touched them since the last check
+#   boot, sync         for the system's own units
+#
+# Without CODE, unlock, off and rekey email a code to the owner (ROOT_USER's address) and stop;
+# run them again with the code. This command is not in the panel's command folder, and refuses
+# to change anything when it was started through the panel: only a person with root on the
+# server can use it.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_vault as v
+
+
+def fail(text, code):
+    print('Error: %s' % text, file=sys.stderr)
+    sys.exit(code)
+
+
+args = sys.argv[1:]
+if not args:
+    fail('usage: v-manage-vault status [json] | on | lock PATH | unlock PATH [CODE] | off [CODE] | rekey [CODE] | '
+         'audit-rules | audit | boot | sync', v.E_ARGS)
+if os.geteuid() != 0:
+    fail('run as root', v.E_FORBIDEN)
+what = args[0]
+if what != 'status' and v.from_panel():
+    fail('the vault is changed only by a person with root on the server, never through the panel', v.E_FORBIDEN)
+who = os.environ.get('SUDO_USER') or os.environ.get('USER') or 'root'
+
+
+def needs_code(action, code, target=''):
+    if not code:
+        to = v.ask_code(action, who)
+        print('A code was emailed to %s. Run this again with it at the end, within %d minutes.' % (to, v.CODE_MINUTES))
+        sys.exit(0)
+    v.check_code(action, code)
+
+
+try:
+    if what == 'status':
+        s = v.status()
+        if 'json' in args[1:]:
+            print(json.dumps(s))
+        else:
+            print('Vault: %s   master key: %s   memory for open copies: %s   audit: %s' % (s['ON'], s['MASTER'], s['RAMFS'], s['AUDIT']))
+            for r in s['SECRETS']:
+                print('  %-7s %-13s %s' % (r['STATE'], r['WHAT'], r['PATH']))
+    elif what == 'on':
+        r = v.turn_on()
+        print('Locked %d, locked again %d, failed %d' % (len(r['LOCKED']), len(r['RELOCKED']), len(r['FAILED'])))
+        for f in r['FAILED']:
+            print('  failed: %s' % f)
+        sys.exit(v.E_UPDATE if r['FAILED'] else 0)
+    elif what == 'lock':
+        if len(args) < 2 or args[1] not in v.wanted():
+            fail('name a secret the vault keeps (v-manage-vault status lists them)', v.E_INVALID)
+        v.lock(args[1], what=v.wanted()[args[1]])
+        print('%s is locked.' % args[1])
+    elif what == 'unlock':
+        if len(args) < 2:
+            fail('name the secret', v.E_ARGS)
+        needs_code('off', args[2] if len(args) > 2 else '', args[1])
+        v.unlock(args[1])
+        print('%s is a plain file again.' % args[1])
+    elif what == 'off':
+        needs_code('off', args[1] if len(args) > 1 else '')
+        r = v.turn_off()
+        print('Unlocked %d, failed %d. The vault is off.' % (len(r['UNLOCKED']), len(r['FAILED'])))
+        for f in r['FAILED']:
+            print('  failed: %s' % f)
+        sys.exit(v.E_UPDATE if r['FAILED'] else 0)
+    elif what == 'rekey':
+        needs_code('rekey', args[1] if len(args) > 1 else '')
+        r = v.rekey()
+        print('A new master key; %d secrets locked again under it. Write the new key on the recovery sheet: '
+              'v-list-sys-server-backups recovery' % r['SECRETS'])
+    elif what == 'audit-rules':
+        print('Audit rules loaded.' if v.audit_rules() else 'Audit rules written; loading them failed (augenrules --load).')
+    elif what == 'audit':
+        found = v.audit_check()
+        print('%d touches by a person since the last check.' % len(found))
+    elif what == 'boot':
+        r = v.boot()
+        print('Opened %d.' % r['OPENED'])
+        for f in r['FAILED']:
+            print('  failed: %s' % f, file=sys.stderr)
+        sys.exit(v.E_UPDATE if r['FAILED'] else 0)
+    elif what == 'sync':
+        r = v.sync()
+        if r['LOCKED'] or r['RELOCKED'] or r['DROPPED'] or r['FAILED']:
+            print('%s locked %d, locked again %d, dropped %d, failed %d' % (time.strftime('%H:%M'), len(r['LOCKED']), len(r['RELOCKED']),
+                                                                            len(r['DROPPED']), len(r['FAILED'])))
+        for f in r['FAILED']:
+            print('  failed: %s' % f, file=sys.stderr)
+        sys.exit(v.E_UPDATE if r['FAILED'] else 0)
+    else:
+        fail('unknown: %s' % what, v.E_ARGS)
+except v.Fail as e:
+    fail(str(e), e.code)
+except OSError as e:
+    fail(str(e), v.E_UPDATE)

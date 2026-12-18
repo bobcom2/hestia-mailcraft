@@ -293,6 +293,22 @@ def scan(now=None, roots=None):
     for path, name in secrets:
         if os.path.exists(path):
             items.append(_secret(path, name, now))
+    # the vault (lib/hcp_vault.py): a secret kept there is a link to its open copy in memory
+    vault_on = os.path.exists(os.path.join(r['other'], 'var', 'lib', 'hestia-vault', 'on'))
+    in_scope = set()
+    if vault_on:
+        try:
+            import hcp_vault
+            in_scope = set(hcp_vault.wanted())
+        except Exception:
+            pass
+    for it in items:
+        locked = os.path.islink(it['PATH']) and os.readlink(it['PATH']).startswith('/run/hestia-vault/')
+        it['VAULT'] = 'locked' if locked else 'no'
+        if locked:
+            it['WHY'].append('locked in the vault')
+        elif vault_on and it['PATH'] in in_scope:
+            _grade(it, 'the vault is on, but this is still a plain file')
     order = {'bad': 0, 'warn': 1, 'good': 2}
     items.sort(key=lambda i: (order[i['STATE']], i['KIND'], i['OWNER'], i['NAME']))
     count = {s: sum(i['STATE'] == s for i in items) for s in order}

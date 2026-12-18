@@ -1867,6 +1867,34 @@ def mail_setup():
         else:
             once('mailsetup' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
 
+
+def vault():
+    """The vault (lib/hcp_vault.py): its command in /usr/local/sbin, out of the panel's reach (never in
+    Hestia's bin), and, once an administrator turned it on (v-manage-vault on), its start-up unit and
+    the minute's sync."""
+    source = os.path.join(HERE, 'sbin', 'v-manage-vault')
+    target = '/usr/local/sbin/v-manage-vault'
+    if os.path.exists(source) and not (os.path.exists(target) and filecmp.cmp(source, target, shallow=False)):
+        if STATUS:
+            say('MISSING  ' + target)
+        else:
+            shutil.copyfile(source, target + '.new')
+            os.chmod(target + '.new', 0o750)
+            os.replace(target + '.new', target)
+            say('restored ' + target)
+    stray = os.path.join(HESTIA, 'bin', 'v-manage-vault')
+    if os.path.exists(stray) and not STATUS:
+        os.unlink(stray)          # never where the panel can run it
+        say('removed ' + stray)
+    if not os.path.exists('/var/lib/hestia-vault/on'):
+        return
+    if os.path.join(HERE, 'lib') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, 'lib'))
+    import hcp_vault
+    stale = hcp_vault.units(check=STATUS)
+    for path in stale:
+        say(('MISSING  ' if STATUS else 'restored ') + path)
+
 def _directory_conf():
     conf = {}
     try:
@@ -2740,7 +2768,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
