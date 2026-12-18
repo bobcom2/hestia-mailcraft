@@ -17,10 +17,9 @@
 # proxy falls back to when a request names none. Every mail domain can use MailCraft afterwards
 # (Mail, edit the domain, Webmail Client).
 #
-# This branch, main-26.04, is for Ubuntu 26.04: HestiaCP 1.10.10, Dovecot 2.4, Exim 4.99, Python 3.14,
-# PHP 8.5, nginx in front of Apache; not yet tried on a real 26.04 server. It still installs on
-# Ubuntu 22.04 (Dovecot 2.3, tested there), whose branch is main.
-# Clone it with: git clone --branch main-26.04 https://github.com/bobcom2/hestia-mailcraft
+# For Ubuntu 22.04 and 26.04 alike (HestiaCP 1.10.11, Dovecot 2.3 or 2.4, nginx in front of Apache):
+# what differs is found on the server.
+# Clone it with: git clone https://github.com/bobcom2/hestia-mailcraft
 # README.md says what each step puts where.
 
 set -u

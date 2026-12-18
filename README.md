@@ -22,23 +22,24 @@ Everything needed to put this on a HestiaCP mail server, ready to copy over and 
 
 ## Install
 
-This is the **Ubuntu 26.04** branch, `main-26.04` (Dovecot 2.4, Python 3.14, PHP 8.5). It installs
-on Ubuntu 22.04 too, but a 22.04 server belongs on `main`. The matching branches of the sources:
-bobcom2/hestiacp `mailcraft-sharing-26.04` and bobcom2/mailcraft `hestia-26.04`.
+This branch, `main`, installs on **Ubuntu 22.04 and 26.04** alike: what differs (Dovecot 2.3 or 2.4,
+Python, PHP) is found on the server. The matching branches of the sources: bobcom2/hestiacp
+`mailcraft-sharing` and bobcom2/mailcraft `hestia`. (Until 18 December 2026 Ubuntu 26.04 had branches
+of its own, `main-26.04`, `mailcraft-sharing-26.04` and `hestia-26.04`; they were merged into these.)
 
-A new server takes three steps, all as root on it. **Not yet tried on a real 26.04 server**: do it
-first on a test server (see *A test server in WSL* below) and keep a backup.
+A new server takes three steps, all as root on it. Do it first on a test server (see *A test
+server in WSL* below) and keep a backup.
 
 ### 1. HestiaCP
 
 HestiaCP's own package, installed with the fork's copy of HestiaCP's Ubuntu installer. Start that
 script directly: HestiaCP's usual `hst-install.sh` downloads the official one, which leaves out the
 fork's one change (the host's system mail stays on the server, and postmaster, webmaster and abuse
-get mailboxes on the server's mail domain once it is added). HestiaCP 1.10.10's installer takes
-Ubuntu 26.04, and every package source it uses serves it.
+get mailboxes on the server's mail domain once it is added). HestiaCP 1.10.11's installer takes
+Ubuntu 22.04 and 26.04, and every package source it uses serves them.
 
 ```
-wget https://raw.githubusercontent.com/bobcom2/hestiacp/mailcraft-sharing-26.04/install/hst-install-ubuntu.sh
+wget https://raw.githubusercontent.com/bobcom2/hestiacp/mailcraft-sharing/install/hst-install-ubuntu.sh
 bash hst-install-ubuntu.sh --apache yes --phpfpm yes --named yes --exim yes --dovecot yes \
     --mysql yes --postgresql yes --vsftpd yes --iptables yes --fail2ban yes
 ```
@@ -62,7 +63,7 @@ MailCraft, the mail proxy, shared mailboxes and folders, the contact list, the s
 and the rest:
 
 ```
-git clone --branch main-26.04 https://github.com/bobcom2/hestia-mailcraft
+git clone https://github.com/bobcom2/hestia-mailcraft
 cd hestia-mailcraft
 ./install.sh --check            # says whether the server can take it; changes nothing
 ./install.sh example.com        # example.com: the mail domain added in step 1
@@ -83,11 +84,10 @@ Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client ›
 ### 3. The fork's own HestiaCP changes
 
 The fork also changes some of HestiaCP's own commands and pages beyond the kit. They come with
-the kit's updates, from the fork itself. On Ubuntu 26.04 those updates take only a branch with
-26.04 in its name, so that an update can't put the 22.04 kit back. Set their source once:
+the kit's updates, from the fork itself. Set their source once:
 
 ```
-v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing-26.04 install/common/jmap-proxy
+v-change-sys-patches kit-source bobcom2/hestiacp mailcraft-sharing install/common/jmap-proxy
 ```
 
 Then, in the security dashboard: *Patches*, and install the newest commit. From then on the
@@ -95,22 +95,22 @@ dashboard shows each new commit on that branch, and installs it when asked.
 
 ### What it was made for, and what it was tested on
 
-| | Ubuntu 26.04 (this branch) | Ubuntu 22.04 (`main`) |
+| | Ubuntu 26.04 | Ubuntu 22.04 |
 | --- | --- | --- |
-| HestiaCP | 1.10.10 (its installer takes 26.04) | 1.10.10 |
+| HestiaCP | 1.10.11 (its installer takes 26.04) | 1.10.11 |
 | Dovecot | 2.4: settings from `files/opt/hestia-mail-shares/dovecot-2.4/` | 2.3: settings from `files/etc/dovecot/conf.d/` |
 | Exim | 4.99 | 4.95 |
 | Python, PHP | 3.14, 8.5 | 3.10, 8.x |
 | Radicale | 3.6 | 3.0 |
 | nginx in front of Apache | yes | yes |
-| Tested | **not yet on a real 26.04 server** | one server, where it was built, with the installer run again over it |
+| Tested | one server, moved from 22.04 (the installer not yet run on a fresh 26.04 server) | one server, where it was built, with the installer run again over it |
 
 `install.sh` picks the Dovecot settings by the Dovecot it finds; both sets carry the same file
 names, so one never stands beside the other. `--check` refuses a server it wasn't made for
 (another mail server, a Dovecot other than 2.3 or 2.4, no nginx). **Neither has been installed on a
 fresh second server yet**; treat the first one as a test, and keep a backup.
 
-Made for 26.04 on this branch: Dovecot 2.4's settings for shared mailboxes, the proxy's views, the
+Made for 26.04: Dovecot 2.4's settings for shared mailboxes, the proxy's views, the
 admin mailbox sign-in and the mail app check; Dovecot 2.4's and newer OpenSSH's log wording;
 Radicale 3.6's sign-in; a Python app's venv made again when the system's Python changed; Python 3.14
 and PHP 8.5. To check on the first 26.04 server:
@@ -1006,7 +1006,7 @@ The source user is never deleted. The rules, stages and commands are in
 | `files/opt/hestia-mail-shares` (Assets) | Check-out, acceptance, depreciation, audits, repairs and labels, after [Snipe-IT](https://github.com/grokability/snipe-it): its behaviour, written anew, no code copied | GPL-3.0, as this kit; Snipe-IT itself is AGPL-3.0 |
 | `patches/hestiacp-1.10.10.patch` | The same HestiaCP changes as a patch against 1.10.10, for reading | GPL-3.0 |
 
-The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing-26.04) (HestiaCP, branch `mailcraft-sharing-26.04`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia-26.04) (MailCraft, branch `hestia-26.04`); for Ubuntu 22.04, `mailcraft-sharing`, `main` and `hestia`. The asset management follows [bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops) (Snipe-IT, branch `bezearops`), kept as the reference.
+The same changes as source: [bobcom2/hestiacp](https://github.com/bobcom2/hestiacp/tree/mailcraft-sharing) (HestiaCP, branch `mailcraft-sharing`) and [bobcom2/mailcraft](https://github.com/bobcom2/mailcraft/tree/hestia) (MailCraft, branch `hestia`), for Ubuntu 22.04 and 26.04 alike. The asset management follows [bobcom2/snipe-it](https://github.com/bobcom2/snipe-it/tree/bezearops) (Snipe-IT, branch `bezearops`), kept as the reference.
 
 To build MailCraft yourself: apply `patches/mailcraft-hestia.patch` to MailCraft at that commit,
 run `trunk build --release` in `apps/mailcraft-web`, and put `mailcraft-account.js` before the
