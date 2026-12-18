@@ -1,0 +1,157 @@
+#!/usr/bin/python3
+# info: test the directory's sync against the lab domain controller
+# options: [keep]
+#
+# example: v-test-directory-lab
+#
+# Runs the sync's rules against the real Samba in the lab container lab-dc (v-setup-directory
+# lab), realm LAB.TEST, with made-up organizations and people: nothing of Hestia's is read and
+# nothing of the real directory is touched. The names it gives out are kept in memory only.
+# It checks: what is made, that a second run has nothing to do, a suspension, a removal and a
+# return, a short name that a built-in account holds, a mail domain that changes hands, groups,
+# the profile fields, the role groups (the contact mailbox, a pick), a unit made, filled and
+# deleted, a domain moved to another account (kept) and one deleted and added again by another
+# (a new person), and that the sync cannot write outside its two folders.
+# At the end what it made is deleted again, unless KEEP.
+import copy
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+LAB_KEY = os.path.join(sec.HESTIA, 'conf', 'directory-lab.key')
+LAB_CA = os.path.join(sec.HESTIA, 'conf', 'directory-lab-ca.pem')
+CONF = dict(d.DEFAULTS, MAIN_DOMAIN='test', WINDOWS_NAME='lab', SYNC='on', DC_ADDRESS='10.77.77.2',
+            DC_HOST='dc1.lab.test', DC_CA=LAB_CA, GRACE_DAYS='30')
+results = []
+
+
+def check(name, ok, detail=''):
+    results.append(ok)
+    print('%s  %s%s' % ('ok  ' if ok else 'FAIL', name, ('  (%s)' % detail) if detail and not ok else ''), flush=True)
+
+
+def mb(name='', suspended=False, aliases=()):
+    return {'suspended': suspended, 'aliases': sorted(aliases), 'name': name, 'listed': True}
+
+
+def model():
+    return {'acme': {'suspended': False, 'contact': 'alice@acme.example', 'domains': {'acme.example': {'suspended': False,
+             'shares': [('support', 'alice@acme.example')],
+             'mailboxes': {'alice': mb('Alice Doe', aliases=['sales']), 'bob': mb('Bob'), 'support': mb('Support'),
+                           'administrator': mb('Not the built-in one'), 'postmaster': mb()}}}},
+            'beta': {'suspended': False, 'domains': {'beta.example': {'suspended': False, 'shares': [],
+             'mailboxes': {'carol': mb('Carol')}}}}}
+
+
+def backend():
+    with open(LAB_KEY) as f:
+        return d.LdapBackend(CONF, f.read().strip())
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if not os.path.exists(LAB_KEY):
+        raise sec.Fail(sec.E_NOTEXIST, 'no lab: v-setup-directory lab first')
+    db = d.connect(':memory:')
+    t = int(time.time())
+    m = model()
+    b = backend()
+    out = d.run('now', CONF, b, db, copy.deepcopy(m), t, False)
+    check('first run: no failures', not out['FAILED'], out['FAILED'][:3])
+    check('first run: 5 people, 1 service entry', out['PEOPLE'] == 5 and out['SERVICES'] == 1, (out['PEOPLE'], out['SERVICES']))
+    out = d.run('plan', CONF, backend(), db, copy.deepcopy(m), t + 1, False)
+    check('second look: nothing to do', out['ACTIONS'] == [], out['ACTIONS'][:3])
+    have = backend().read(d.base_dn(CONF))
+    sams = {k: e['attrs'].get('sAMAccountName') for k, e in have.items() if k.startswith('person:')}
+    check('the built-in Administrator name is not given', sams.get('person:administrator@acme.example') not in ('administrator', 'Administrator'), sams)
+    g = have.get('group:acme.example:shared:support@acme.example') or {}
+    check('shared mailbox group holds its delegate', g.get('members') == ['alice@acme.example'], g.get('members'))
+    g = have.get('group:acme.example:alias:sales@acme.example') or {}
+    check('alias group holds its mailbox', g.get('members') == ['alice@acme.example'], g.get('members'))
+
+    m['acme']['domains']['acme.example']['mailboxes']['bob']['suspended'] = True
+    d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 60, False)
+    check('suspended: disabled', backend().read(d.base_dn(CONF))['person:bob@acme.example']['disabled'])
+    m['acme']['domains']['acme.example']['mailboxes']['bob']['suspended'] = False
+    del m['acme']['domains']['acme.example']['mailboxes']['bob']
+    d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 120, False)
+    e = backend().read(d.base_dn(CONF))['person:bob@acme.example']
+    check('deleted mailbox: disabled, in Removed', e['disabled'] and ',OU=Removed,' in e['dn'], e['dn'])
+    m['acme']['domains']['acme.example']['mailboxes']['bob'] = mb('Bob')
+    d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 180, False)
+    e = backend().read(d.base_dn(CONF))['person:bob@acme.example']
+    check('back in time: the same person, enabled', not e['disabled'] and ',OU=acme.example,' in e['dn'], e['dn'])
+
+    # role groups and units, then a live move of the domain to another account: kept as it is
+    d.set_role(db, 'beta.example', 'helpdesk', 'carol@beta.example', model=m)
+    d.add_unit(db, 'beta.example', 'Sales', model=m)
+    d.set_unit(db, 'beta.example', 'carol@beta.example', 'Sales', model=m)
+    out = d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 210, False)
+    have = backend().read(d.base_dn(CONF))
+    carol = have['person:carol@beta.example']
+    check('one organization per mail domain', 'ou:org:acme.example' in have and 'ou:org:beta.example' in have and 'ou:org:acme' not in have)
+    check('unit made, person moved into it', carol['dn'].startswith('CN=carol@beta.example,OU=Sales,OU=beta.example,') and not out['FAILED'], carol['dn'])
+    check('Help desk pick in the directory', (have.get('group:beta.example:helpdesk') or {}).get('members') == ['carol@beta.example'])
+    check('the contact mailbox is an Organization admin of its own domain', (have.get('group:acme.example:org-admins') or {}).get('members') == ['alice@acme.example'])
+    m['acme']['domains']['beta.example'] = m['beta']['domains'].pop('beta.example')
+    out = d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 240, False)
+    have = backend().read(d.base_dn(CONF))
+    check('live move to another account: same person, place and picks',
+          have['person:carol@beta.example']['dn'] == carol['dn'] and have['person:carol@beta.example']['attrs']['sAMAccountName'] == carol['attrs']['sAMAccountName']
+          and (have.get('group:beta.example:helpdesk') or {}).get('members') == ['carol@beta.example'] and not out['FAILED'], out['FAILED'][:3])
+    d.delete_unit(db, 'beta.example', 'Sales')
+    d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 270, False)
+    have = backend().read(d.base_dn(CONF))
+    check('unit deleted: person back, folder gone', have['person:carol@beta.example']['dn'].startswith('CN=carol@beta.example,OU=beta.example,') and 'ou:unit:beta.example:Sales' not in have)
+
+    # a domain deleted, then added again by another account: a new person, nothing carried over
+    d.set_role(db, 'acme.example', 'auditors', 'bob@acme.example', model=m)
+    d.run('now', CONF, backend(), db, copy.deepcopy(m), t + 300, False)
+    old_sam = backend().read(d.base_dn(CONF))['person:alice@acme.example']['attrs']['sAMAccountName']
+    m2 = copy.deepcopy(m)
+    del m2['acme']['domains']['acme.example']
+    d.run('now', CONF, backend(), db, copy.deepcopy(m2), t + 330, False)
+    m2['beta']['domains']['acme.example'] = {'suspended': False, 'shares': [], 'mailboxes': {'alice': mb('Someone else')}}
+    out = d.run('now', CONF, backend(), db, copy.deepcopy(m2), t + 360, False)
+    have = backend().read(d.base_dn(CONF))
+    new = have.get('person:alice@acme.example') or {}
+    check('added again by another account: a new person', new.get('dn', '').startswith('CN=alice@acme.example,OU=acme.example,') and new['attrs']['sAMAccountName'] != old_sam, new.get('dn'))
+    check('added again by another account: no old picks, no admin by itself',
+          (have.get('group:acme.example:org-admins') or {}).get('members') == [] and (have.get('group:acme.example:auditors') or {}).get('members') == [])
+    check('added again by another account: no failures', not out['FAILED'], out['FAILED'][:3])
+
+    d.change_person(backend(), 'carol@beta.example', 'title', 'Head of Sales')
+    d.change_person(backend(), 'carol@beta.example', 'phone', '+1 555 0100')
+    check('profile fields written', True)
+    try:
+        d.change_person(backend(), 'carol@beta.example', 'manager', 'alice@acme.example')
+        check('manager in another organization refused', False)
+    except d.Fail:
+        check('manager in another organization refused', True)
+
+    bb = backend()
+    try:
+        bb.create_group('CN=hcp-test,CN=Users,DC=lab,DC=test', None, 'hcp-test-outside', '')
+        check('the sync cannot write outside its folders', False, 'it made CN=hcp-test,CN=Users')
+        bb.delete('CN=hcp-test,CN=Users,DC=lab,DC=test')
+    except Exception:
+        check('the sync cannot write outside its folders', True)
+
+    if 'keep' not in sys.argv[1:]:
+        d.run('now', CONF, backend(), db, {}, t + 400, False, force=True)
+        d.run('now', dict(CONF, GRACE_DAYS='1'), backend(), db, {}, t + 400 + 2 * 86400, False, force=True)
+        left = [k for k in backend().read(d.base_dn(CONF)) if not k.startswith('ou:') or k.startswith('ou:org:')]
+        check('cleaned up', not left, left[:5])
+    ok = all(results)
+    print('%d of %d checks passed' % (sum(results), len(results)))
+    sys.exit(0 if ok else 1)
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

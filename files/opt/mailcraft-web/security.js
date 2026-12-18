@@ -15,6 +15,7 @@
 	var setup = null;   // a setup of the app under way: {SECRET, URI}
 	var mine = "";      // this browser's trusted-device id, when it is one
 	var H = null;       // the holds' side (op holds); null on a server without them
+	var P = null;       // the mailbox's entry in the directory (op profile); null without one
 	var link = null;    // the notice's link the page was opened with: {id, token, answer}
 	var log = null;     // the mailbox's own log, once asked for (op signins)
 	var logAsk = { days: 30, kind: "" };
@@ -122,7 +123,7 @@
 	}
 
 	function signedOut(text) {
-		me = S = setup = null;
+		me = S = setup = P = null;
 		$("#page").hidden = true;
 		$("#signin").hidden = false;
 		var f = $("#signin form");
@@ -164,11 +165,17 @@
 		return api("holds", link ? { id: link.id, token: link.token } : {}).catch(function () { return null; });
 	}
 
+	// (a server without the directory, or a mailbox not in it, answers nothing: no card)
+	function profile() {
+		return api("profile").then(function (p) { return p && p.ON === "yes" ? p : null; }, function () { return null; });
+	}
+
 	function load() {
-		return Promise.all([api("status"), window.hcpMfa.held(me.email), holds()]).then(function (got) {
+		return Promise.all([api("status"), window.hcpMfa.held(me.email), holds(), profile()]).then(function (got) {
 			S = got[0];
 			mine = got[1] && got[1].id ? got[1].id : "";
 			H = got[2];
+			P = got[3];
 			log = null;
 			$("#signin").hidden = true;
 			$("#page").hidden = false;
@@ -229,6 +236,40 @@
 
 	var HOW = { seen: "used before", seeded: "used before", noted: "new, let in", owner: "approved by you", trip: "approved for a trip", staff: "approved by your administrator" };
 	var KIND = { signin: "Signed in", signin_failed: "Sign-in failed", verify: "Code checked", hold: "Hold", mfa: "Security change", mailbox_open: "Opened by an administrator" };
+
+	// The mailbox's entry in the organization's directory: what colleagues see in the address
+	// book and on Windows. The owner changes the work phone and the photo; the rest is the
+	// administrator's.
+	function profileCard() {
+		if (!P) return "";
+		var facts = [["Name", P.NAME], ["Title", P.TITLE], ["Department", P.DEPARTMENT], ["Manager", P.MANAGER]].filter(function (x) { return x[1]; });
+		return card("profile", "Your entry in the directory",
+			"<p>What your colleagues see in the address book and on the organization’s Windows computers. Your administrator keeps the name, title, department and manager; the phone and the photo are yours to change.</p>" +
+			'<div class="who-card">' + (P.PHOTO ? '<img class="face" alt="Your photo" src="data:image/jpeg;base64,' + esc(P.PHOTO) + '">' : '<span class="face none" aria-hidden="true"></span>') +
+			(facts.length ? '<dl class="facts">' + facts.map(function (x) { return "<dt>" + x[0] + "</dt><dd>" + esc(x[1]) + "</dd>"; }).join("") + "</dl>" : "") + "</div>" +
+			'<form data-form="work-phone" novalidate><label>Work phone<input name="phone" type="tel" autocomplete="tel" maxlength="32" placeholder="+1 555 010 0142" value="' + esc(P.PHONE) + '"></label>' +
+			'<div class="row"><button type="submit">Save</button>' + (P.PHONE ? '<button type="button" class="danger" data-act="work-phone-remove">Remove</button>' : "") + "</div></form>" +
+			'<form data-form="photo-set" novalidate style="margin-top:16px"><label>Photo: a JPEG file of at most 100 KB<input name="photo" type="file" accept="image/jpeg"></label>' +
+			'<div class="row"><button type="submit">Upload</button>' + (P.PHOTO ? '<button type="button" class="danger" data-act="photo-remove">Take it off</button>' : "") + "</div></form>");
+	}
+
+	// A JPEG file as base64, after a look at it here (the server looks again)
+	function jpeg(file) {
+		return new Promise(function (ok, no) {
+			if (!file) return no(new Error("Pick a JPEG file first."));
+			if (file.size > 100 * 1024) return no(new Error("The photo is larger than 100 KB. Make it smaller first."));
+			var r = new FileReader();
+			r.onload = function () {
+				var b = new Uint8Array(r.result);
+				if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return no(new Error("That is not a JPEG file."));
+				var s = "";
+				for (var i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
+				ok(btoa(s));
+			};
+			r.onerror = function () { no(new Error("The file could not be read.")); };
+			r.readAsArrayBuffer(file);
+		});
+	}
 
 	// The rest of the holds' side, lower on the page: approved networks, the password, the log.
 	function moreCards() {
@@ -343,6 +384,7 @@
 				return "<li><span><b>" + esc(d.LABEL || "A browser") + "</b>" + (d.ID === mine ? " (this one)" : "") + "<small>last used " + esc(when(d.LAST)) + (d.IP ? " from " + esc(d.IP) : "") +
 					", trusted until " + esc(when(d.EXPIRES)) + '</small></span><button type="button" data-act="device-remove" data-id="' + esc(d.ID) + '">Remove</button></li>';
 			}).join("") + "</ul>" : '<p><span class="state off">None</span></p>'));
+		out += profileCard();
 		out += moreCards();
 		// not me
 		out += card("notme", "Something wasn’t you?",
@@ -406,10 +448,11 @@
 	function run(sectionId, work, done) {
 		note(sectionId, "");
 		return work().then(function () {
-			return Promise.all([api("status"), holds()]);
+			return Promise.all([api("status"), holds(), P ? profile() : null]);
 		}).then(function (got) {
 			S = got[0];
 			H = got[1];
+			P = got[2];
 			draw();
 			if (done) note(sectionId, done, true);
 		}, function (e) {
@@ -445,6 +488,10 @@
 			run("email", function () { return api("set_email", { email: "" }); }, "Removed.").then(again);
 		} else if (act === "phone-remove") {
 			run("phone", function () { return api("set_phone", { phone: "" }); }, "Removed.").then(again);
+		} else if (act === "work-phone-remove") {
+			run("profile", function () { return api("set_profile", { kind: "phone", phone: "" }); }, "Removed.").then(again);
+		} else if (act === "photo-remove") {
+			run("profile", function () { return api("set_profile", { kind: "photo", photo: "" }); }, "The photo is taken off.").then(again);
 		} else if (act === "questions-remove") {
 			run("questions", function () { return api("set_questions", { items: [] }); }, "Removed.").then(again);
 		} else if (act === "device-remove") {
@@ -527,6 +574,14 @@
 			var phone = f.elements.phone.value.trim();
 			if (!phone) { again(); note(sec, "Type the phone number."); return; }
 			run("phone", function () { return api("set_phone", { phone: phone }); }, "Saved.").then(again);
+		} else if (kind === "work-phone") {
+			var work = f.elements.phone.value.trim();
+			if (!/^[0-9+() .x-]{3,32}$/.test(work)) { again(); note(sec, "Type the phone number: digits, spaces, + ( ) - . and x."); f.elements.phone.focus(); return; }
+			run("profile", function () { return api("set_profile", { kind: "phone", phone: work }); }, "Saved. Colleagues see it in the address book.").then(again);
+		} else if (kind === "photo-set") {
+			jpeg(f.elements.photo.files[0]).then(function (data) {
+				return run("profile", function () { return api("set_profile", { kind: "photo", photo: data }); }, "The photo is saved.");
+			}, function (err) { note(sec, err.message); }).then(again);
 		} else if (kind === "questions-set") {
 			var items = [];
 			for (var i = 0; i < 3; i++) {

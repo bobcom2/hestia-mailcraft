@@ -1,0 +1,61 @@
+#!/usr/bin/python3
+# info: show how the directory and its sync are doing
+# options: [json]
+#
+# example: v-list-directory-status
+#
+# The directory's settings (directory.conf), whether the domain controller answers, and the
+# sync's last run with what failed in it (see v-sync-directory).
+import glob
+import socket
+import subprocess
+import time
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if [x for x in sys.argv[1:] if x != 'json']:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-directory-status [json]')
+    conf = d.read_conf()
+    out = d.status(d.connect(), conf)
+    out['ANSWERS'] = 'no'
+    if conf.get('DC_ADDRESS'):
+        try:
+            socket.create_connection((conf['DC_ADDRESS'], 636), timeout=3).close()
+            out['ANSWERS'] = 'yes'
+        except OSError:
+            pass
+    out['SYNC_KEY'] = 'yes' if os.path.exists(d.KEY) else 'no'
+    out['WINDOWS_NAME'], out['MAIN_DOMAIN'] = conf.get('WINDOWS_NAME', ''), conf.get('MAIN_DOMAIN', '')
+    out['GRACE_DAYS'] = d.grace_days(conf)
+    # the newest backup of the directory (v-backup-directory), and whether one is being made
+    files = sorted(glob.glob(os.path.join(d.BACKUPS, '*.tar.bz2')), key=os.path.getmtime)
+    out['BACKUP_LAST'] = int(os.path.getmtime(files[-1])) if files else 0
+    out['BACKUP_SIZE'] = os.path.getsize(files[-1]) if files else 0
+    out['BACKUP_COUNT'] = len(files)
+    out['BACKUP_RUNNING'] = 'yes' if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-directory-backup.service']).returncode == 0 else 'no'
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(out))
+    else:
+        when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'never'
+        print('Sync:               %s' % out['SYNC'])
+        print('Windows domain:     %s' % (out['REALM'] or 'not set'))
+        print('Domain controller:  %s (%s)' % (out['DC_ADDRESS'] or 'not set', 'answers' if out['ANSWERS'] == 'yes' else 'no answer'))
+        print('Sign-in of the sync: %s' % ('in place' if out['SYNC_KEY'] == 'yes' else 'not made yet'))
+        print('Last run:           %s, %d change(s), %d failed' % (when(out['LAST_RUN']), out['LAST_DONE'], out['LAST_FAILED']))
+        print('Removed, waiting:   %d' % out['REMOVED'])
+        print('Last backup:        %s' % when(out['BACKUP_LAST']))
+        for f in out['LAST_ERRORS'] if out['LAST_FAILED'] else []:
+            print('  FAILED %s %s: %s' % (f['ACTION'], f['MARK'], f['ERROR']))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

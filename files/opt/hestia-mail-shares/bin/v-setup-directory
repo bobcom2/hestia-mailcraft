@@ -1,0 +1,374 @@
+#!/usr/bin/python3
+# info: set up the directory's host and its domain controller, one stage at a time
+# options: bridge [write-only] | incus | dc ADDRESS/PREFIX GATEWAY | lab | lab-remove | status
+#
+# example: v-setup-directory status
+# example: v-setup-directory bridge
+# example: v-setup-directory incus
+# example: v-setup-directory dc 10.10.10.14/27 10.10.10.10
+# example: v-setup-directory lab
+#
+# The stages of the directory's Phase 1, each run on its own, after its own OK:
+#
+# bridge   The LAN card (the one the default route uses) becomes part of a bridge br0 that takes
+#          the card's hardware address, so the router still gives this server the same address.
+#          /etc/netplan and NetworkManager's connections are copied to /root/backup-directory-
+#          bridge-TIME first. Then "netplan try": the new setting is taken back by itself after
+#          120 seconds unless Enter is pressed. Run it at the machine, in a terminal.
+#          write-only: the files are written and nothing is applied.
+# incus    Incus from Ubuntu's repository: a storage pool on the system disk, a profile "lan"
+#          whose network card is on br0, and nothing else (no network of Incus's own).
+# dc       The container DC_CONTAINER (dc): Ubuntu 26.04, 1.5 GB and 2 CPUs at most, at ADDRESS
+#          on the LAN. Samba as the domain controller of WINDOWS_NAME.MAIN_DOMAIN
+#          (directory.conf), its DNS passing other names to GATEWAY (this server's BIND answers
+#          only itself). LAN PCs that use the domain ask it directly; this server finds it
+#          through the forward that reapply puts into BIND. It answers only the LAN
+#          (LAN in directory.conf). Then the two folders the sync keeps, the sync's own account
+#          hcp-sync with rights on those two folders only, and the settings the sync needs:
+#          DC_ADDRESS, DC_HOST, the certificate (directory-ca.pem). The domain's administrator
+#          password goes to $HESTIA/conf/directory-admin.key, the sync's to directory-sync.key
+#          (both 0600, root; neither is ever printed). The sync stays off.
+# lab      The test container lab-dc (1 GB), realm LAB.TEST, on a network of its own (hcplab,
+#          10.77.77.0/24) with no way to the LAN: for v-test-directory-lab. It runs only while
+#          testing: incus stop lab-dc.
+# lab-remove  The test container and its network are deleted.
+# status   What is set up so far.
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import string
+import subprocess
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+HESTIA = sec.HESTIA
+ADMIN_KEY = os.path.join(HESTIA, 'conf', 'directory-admin.key')
+CA = os.path.join(HESTIA, 'conf', 'directory-ca.pem')
+BRIDGE_FILE = '/etc/netplan/60-hcp-bridge.yaml'
+IMAGE = 'images:ubuntu/26.04'
+LAB = {'name': 'lab-dc', 'net': 'hcplab', 'host': '10.77.77.1/24', 'address': '10.77.77.2/24', 'realm': 'LAB.TEST',
+       'short': 'LAB', 'memory': '1GiB', 'key': os.path.join(HESTIA, 'conf', 'directory-lab.key'),
+       'admin_key': os.path.join(HESTIA, 'conf', 'directory-lab-admin.key'), 'ca': os.path.join(HESTIA, 'conf', 'directory-lab-ca.pem')}
+
+
+def sh(cmd, check=True, timeout=1800, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    if check and p.returncode != 0:
+        raise sec.Fail(sec.E_INVALID, '%s failed: %s' % (' '.join(cmd[:3]), (p.stderr or p.stdout).strip()[-400:]))
+    return p
+
+
+def inside(name, script, check=True, timeout=1800):
+    """A shell script run as root in container NAME."""
+    return sh(['incus', 'exec', name, '--', 'bash', '-euo', 'pipefail', '-c', script], check, timeout)
+
+
+def password():
+    alphabet = string.ascii_letters + string.digits + '-_.+='
+    while True:
+        p = ''.join(secrets.choice(alphabet) for _ in range(40))
+        if any(c.islower() for c in p) and any(c.isupper() for c in p) and any(c.isdigit() for c in p) and any(not c.isalnum() for c in p):
+            return p
+
+
+def keep_secret(path, value):
+    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(value + '\n')
+    os.replace(path + '.new', path)
+
+
+def say(text):
+    print(text, flush=True)
+
+
+# --- the bridge --------------------------------------------------------------------------------
+
+def lan_card():
+    routes = json.loads(sh(['ip', '-j', 'route', 'show', 'default']).stdout or '[]')
+    if not routes:
+        raise sec.Fail(sec.E_NOTEXIST, 'no default route: which card is the LAN is not known')
+    return routes[0]['dev']
+
+
+def bridge(write_only):
+    if os.path.exists('/sys/class/net/br0'):
+        say('br0 is there already: nothing to do.')
+        return
+    card = lan_card()
+    with open('/sys/class/net/%s/address' % card) as f:
+        mac = f.read().strip()
+    keep = '/root/backup-directory-bridge-%s' % time.strftime('%Y%m%d%H%M%S')
+    os.makedirs(keep, mode=0o700)
+    shutil.copytree('/etc/netplan', os.path.join(keep, 'netplan'))
+    if os.path.isdir('/etc/NetworkManager/system-connections'):
+        shutil.copytree('/etc/NetworkManager/system-connections', os.path.join(keep, 'system-connections'))
+    # NetworkManager keeps its connections as netplan files: the one for the card moves aside
+    moved = []
+    for name in sorted(os.listdir('/etc/netplan')):
+        path = os.path.join('/etc/netplan', name)
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        if re.search(r'^\s+%s:\s*$|name:\s*"?%s"?\s*$' % (re.escape(card), re.escape(card)), text, re.M):
+            shutil.move(path, os.path.join(keep, name + '.moved'))
+            moved.append(name)
+    text = ('# HestiaCP kit (v-setup-directory bridge): the LAN card %s in a bridge br0, so that\n'
+            '# containers get LAN addresses. br0 takes the card\'s hardware address: the router still\n'
+            '# gives this server the same address. The way back: %s/undo.sh\n'
+            'network:\n  version: 2\n  renderer: NetworkManager\n  ethernets:\n    %s:\n      dhcp4: false\n      dhcp6: false\n'
+            '  bridges:\n    br0:\n      interfaces: [%s]\n      macaddress: "%s"\n      dhcp4: true\n      dhcp6: true\n'
+            % (card, keep, card, card, mac))
+    fd = os.open(BRIDGE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(text)
+    with open(os.path.join(keep, 'undo.sh'), 'w') as f:
+        f.write('#!/bin/sh\n# puts the network back as it was before v-setup-directory bridge\nset -e\n'
+                'rm -f %s\n' % BRIDGE_FILE + ''.join('cp %s/%s.moved /etc/netplan/%s\n' % (keep, n, n) for n in moved)
+                + 'netplan apply\n')
+    os.chmod(os.path.join(keep, 'undo.sh'), 0o700)
+    say('Copied first: %s' % keep)
+    say('Set aside: %s' % (', '.join(moved) or 'nothing'))
+    say('Written: %s (%s in br0, hardware address %s)' % (BRIDGE_FILE, card, mac))
+    if write_only:
+        say('Nothing applied (write-only). To try it at the machine: netplan try --timeout 120')
+        return
+    if not sys.stdin.isatty():
+        raise sec.Fail(sec.E_INVALID, 'netplan try asks for Enter: run this in a terminal at the machine '
+                                      '(or use write-only, then netplan try --timeout 120)')
+    say('Now netplan try: press Enter within 120 seconds if the network still works, or wait and it goes back.')
+    code = subprocess.run(['netplan', 'try', '--timeout', '120']).returncode
+    if code != 0 or not os.path.exists('/sys/class/net/br0'):
+        say('Not kept. The files are as before netplan try; to remove the bridge file too: %s/undo.sh' % keep)
+        sys.exit(sec.E_INVALID)
+    say('Kept: br0 is up. Check: ip -br addr show br0')
+    d.note('bridge br0 set up on %s (%s)' % (card, mac))
+
+
+# --- Incus -------------------------------------------------------------------------------------
+
+def incus():
+    if not os.path.exists('/sys/class/net/br0'):
+        raise sec.Fail(sec.E_NOTEXIST, 'no br0 yet: v-setup-directory bridge first')
+    if not shutil.which('incus'):
+        sh(['apt-get', 'install', '-y', 'incus'], env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'), timeout=3600)
+    if sh(['incus', 'storage', 'show', 'default'], check=False).returncode != 0:
+        preseed = 'storage_pools:\n- name: default\n  driver: dir\nprofiles:\n- name: default\n  devices:\n    root:\n      path: /\n      pool: default\n      type: disk\n'
+        sh(['incus', 'admin', 'init', '--preseed'], input=preseed)
+        say('Incus set up: storage pool "default" on the system disk, no network of its own.')
+    if sh(['incus', 'profile', 'show', 'lan'], check=False).returncode != 0:
+        sh(['incus', 'profile', 'create', 'lan'])
+        sh(['incus', 'profile', 'device', 'add', 'lan', 'eth0', 'nic', 'nictype=bridged', 'parent=br0', 'name=eth0'])
+        say('Profile "lan": a network card on br0.')
+    say('Incus is ready: %s' % sh(['incus', 'version']).stdout.strip().replace('\n', ', '))
+    d.note('Incus set up for the directory')
+
+
+# --- the domain controller -----------------------------------------------------------------------
+
+def make_dc(name, address, gateway, realm_name, short, memory, lan, admin_key, sync_key, ca_file, dns_forward, profile, network=None):
+    """One container with Samba as a domain controller. Returns DC_HOST."""
+    if sh(['incus', 'info', name], check=False).returncode == 0:
+        raise sec.Fail(sec.E_INVALID, 'container %s is there already: nothing was changed' % name)
+    ip = address.split('/')[0]
+    host = 'dc1.' + realm_name.lower()
+    base = ','.join('DC=' + p for p in realm_name.lower().split('.'))
+    args = ['incus', 'launch', IMAGE, name, '--profile', 'default', '--profile', 'lan',
+            '-c', 'limits.memory=%s' % memory, '-c', 'limits.cpu=2', '-c', 'boot.autostart=%s' % ('true' if profile == 'real' else 'false'),
+            # Ubuntu 26.04's systemd gives services such as systemd-networkd a user namespace of their
+            # own; without nesting that hangs in an unprivileged container and the network never comes up
+            '-c', 'security.nesting=true']
+    sh(args, timeout=1800)
+    say('Container %s started; installing Samba (its network is the LAN while it installs).' % name)
+    for _ in range(60):
+        if inside(name, 'getent hosts archive.ubuntu.com >/dev/null', check=False).returncode == 0:
+            break
+        time.sleep(2)
+    inside(name, 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q; '
+                 'apt-get install -y -q samba-ad-dc krb5-user winbind smbclient ldb-tools nftables', timeout=3600)
+    if network:
+        # the lab: off the LAN for good, on its own network only
+        sh(['incus', 'config', 'device', 'override', name, 'eth0', 'nictype=bridged', 'parent=%s' % network])
+    adminpass, syncpass = password(), password()
+    keep_secret(admin_key, adminpass)
+    keep_secret(sync_key, syncpass)
+    # the passwords go in as files, removed at the end, never on a command line of the host
+    for path, value in (('/root/.a', adminpass), ('/root/.s', syncpass)):
+        sh(['incus', 'exec', name, '--', 'sh', '-c', 'umask 077; cat > %s' % path], input=value)
+    gw = 'routes: [{to: default, via: %s}]' % gateway if gateway else ''
+    inside(name, r'''
+hostnamectl set-hostname dc1
+rm -f /etc/netplan/*.yaml
+cat > /etc/netplan/10-hcp.yaml <<EOF
+network:
+  version: 2
+  ethernets:
+    eth0:
+      addresses: [%(address)s]
+      %(gw)s
+      nameservers: {addresses: [%(fwd)s]}
+EOF
+chmod 600 /etc/netplan/10-hcp.yaml
+netplan apply
+systemctl disable --now systemd-resolved || true
+rm -f /etc/resolv.conf
+printf 'search %(lower)s\nnameserver 127.0.0.1\n' > /etc/resolv.conf
+printf '%(ip)s %(host)s dc1\n' >> /etc/hosts
+systemctl disable --now smbd nmbd winbind || true
+rm -f /etc/samba/smb.conf
+# (an unprivileged container may not write security.* attributes: Samba keeps the files' Windows
+# permissions in user.NTACL instead; the container is not made privileged)
+samba-tool domain provision --realm=%(realm)s --domain=%(short)s --server-role=dc --dns-backend=SAMBA_INTERNAL \
+  --use-rfc2307 --host-ip=%(ip)s --adminpass="$(cat /root/.a)" --option="dns forwarder = %(fwd)s" \
+  --option="acl_xattr:security_acl_name = user.NTACL" >/dev/null
+cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
+systemctl unmask samba-ad-dc
+systemctl enable --now samba-ad-dc
+''' % {'address': address, 'gw': gw, 'fwd': dns_forward, 'lower': realm_name.lower(), 'ip': ip, 'host': host,
+       'realm': realm_name, 'short': short}, timeout=1800)
+    for _ in range(60):
+        if inside(name, 'ldbsearch -H ldap://127.0.0.1 -s base -b "" defaultNamingContext >/dev/null 2>&1', check=False).returncode == 0:
+            break
+        time.sleep(2)
+    say('The domain controller answers: %s, %s.' % (realm_name, host))
+    inside(name, r'''
+H=/var/lib/samba/private/sam.ldb
+for OU in Organizations Removed; do
+  samba-tool ou add "OU=$OU" -H $H >/dev/null 2>&1 || samba-tool ou create "OU=$OU" -H $H >/dev/null
+  printf 'dn: OU=%%s,%(base)s\nchangetype: modify\nreplace: adminDescription\nadminDescription: hcp-directory:ou:%%s\n' "$OU" "$OU" | ldbmodify -H $H >/dev/null
+done
+samba-tool user add hcp-sync "$(cat /root/.s)" --description="HestiaCP kit: the directory's sync. Rights on OU=Organizations and OU=Removed only." -H $H >/dev/null
+samba-tool user setexpiry hcp-sync --noexpiry -H $H >/dev/null
+SID=$(samba-tool user show hcp-sync --attributes=objectSid -H $H | sed -n 's/^objectSid: //p')
+for OU in Organizations Removed; do
+  samba-tool dsacl set --objectdn="OU=$OU,%(base)s" --sddl="(A;CI;GA;;;$SID)" -H $H >/dev/null
+done
+shred -u /root/.a /root/.s
+''' % {'base': base}, timeout=600)
+    say('Made: OU=Organizations and OU=Removed (with the sync\'s mark), and hcp-sync with rights on those two only.')
+    if lan:
+        inside(name, r'''
+cat > /etc/nftables.conf <<'EOF'
+#!/usr/sbin/nft -f
+# HestiaCP kit: the domain controller answers its LAN only
+flush ruleset
+table inet hcp {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ip saddr %s accept
+    icmp type echo-request accept
+  }
+}
+EOF
+systemctl enable --now nftables
+nft -f /etc/nftables.conf
+''' % lan, timeout=300)
+        say('Firewall in the container: it answers %s only.' % lan)
+    ca = sh(['incus', 'exec', name, '--', 'cat', '/var/lib/samba/private/tls/ca.pem']).stdout
+    if 'BEGIN CERTIFICATE' not in ca:
+        raise sec.Fail(sec.E_INVALID, 'the domain controller has no certificate yet (/var/lib/samba/private/tls/ca.pem)')
+    with open(ca_file + '.new', 'w') as f:
+        f.write(ca)
+    os.chmod(ca_file + '.new', 0o644)
+    os.replace(ca_file + '.new', ca_file)
+    return host
+
+
+def dc(address, gateway):
+    conf = d.read_conf()
+    if not conf.get('MAIN_DOMAIN'):
+        raise sec.Fail(sec.E_NOTEXIST, 'set MAIN_DOMAIN and WINDOWS_NAME first (v-change-directory-setting)')
+    if sh(['incus', 'profile', 'show', 'lan'], check=False).returncode != 0:
+        raise sec.Fail(sec.E_NOTEXIST, 'Incus is not set up yet: v-setup-directory incus first')
+    try:
+        net = ipaddress.ip_interface(address)
+        ipaddress.ip_address(gateway)
+    except ValueError:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-setup-directory dc ADDRESS/PREFIX GATEWAY (10.10.10.14/27 10.10.10.10)')
+    if not d.CHECKS['DC_ADDRESS'](str(net.ip)) or ipaddress.ip_address(gateway) not in net.network:
+        raise sec.Fail(sec.E_ARGS, 'the address is on the LAN (10.x, 172.16-31.x, 192.168.x) and the gateway in its network')
+    if sh(['ping', '-c', '2', '-W', '1', str(net.ip)], check=False).returncode == 0:
+        raise sec.Fail(sec.E_INVALID, '%s answers already: something else has it' % net.ip)
+    realm_name = d.realm(conf).upper()
+    short = conf['WINDOWS_NAME'].upper()[:15]
+    lan = str(net.network)
+    dc_host = make_dc(conf.get('DC_CONTAINER') or 'dc', address, gateway, realm_name, short, '1536MiB', lan,
+                      ADMIN_KEY, d.KEY, CA, gateway, 'real')
+    db = d.connect()
+    for k, v in (('DC_ADDRESS', str(net.ip)), ('DC_HOST', dc_host), ('DC_CA', CA), ('LAN', lan)):
+        d.set_setting(k, v, db)
+    say('Settings: DC_ADDRESS %s, DC_HOST %s, DC_CA %s, LAN %s. The sync is still %s.' % (net.ip, dc_host, CA, lan, d.read_conf()['SYNC']))
+    say('Next: the DNS forward (reapply puts it in), then v-change-directory-setting SYNC plan and v-sync-directory plan.')
+    d.note('domain controller set up: %s at %s' % (realm_name, net.ip))
+
+
+def lab():
+    if sh(['incus', 'profile', 'show', 'lan'], check=False).returncode != 0:
+        raise sec.Fail(sec.E_NOTEXIST, 'Incus is not set up yet: v-setup-directory incus first')
+    if sh(['incus', 'network', 'show', LAB['net']], check=False).returncode != 0:
+        sh(['incus', 'network', 'create', LAB['net'], 'ipv4.address=' + LAB['host'], 'ipv4.nat=false',
+            'ipv4.dhcp=false', 'ipv6.address=none', 'dns.mode=none'])
+        say('Network %s (%s): no NAT, no route out.' % (LAB['net'], LAB['host']))
+    make_dc(LAB['name'], LAB['address'], '', LAB['realm'], LAB['short'], LAB['memory'], '10.77.77.0/24',
+            LAB['admin_key'], LAB['key'], LAB['ca'], LAB['host'].split('/')[0], 'lab', network=LAB['net'])
+    say('The lab is ready: v-test-directory-lab. Stop it after: incus stop %s' % LAB['name'])
+
+
+def lab_remove():
+    sh(['incus', 'delete', '--force', LAB['name']], check=False)
+    sh(['incus', 'network', 'delete', LAB['net']], check=False)
+    for path in (LAB['key'], LAB['admin_key'], LAB['ca']):
+        if os.path.exists(path):
+            os.remove(path)
+    say('The lab is gone.')
+
+
+def status():
+    conf = d.read_conf()
+    rows = [('bridge br0', os.path.exists('/sys/class/net/br0')),
+            ('Incus', bool(shutil.which('incus'))),
+            ('profile lan', bool(shutil.which('incus')) and sh(['incus', 'profile', 'show', 'lan'], check=False).returncode == 0),
+            ('container %s' % (conf.get('DC_CONTAINER') or 'dc'), bool(shutil.which('incus')) and
+             sh(['incus', 'info', conf.get('DC_CONTAINER') or 'dc'], check=False).returncode == 0),
+            ('the sync\'s sign-in', os.path.exists(d.KEY)),
+            ('the certificate', os.path.exists(CA)),
+            ('lab-dc', bool(shutil.which('incus')) and sh(['incus', 'info', LAB['name']], check=False).returncode == 0)]
+    for what, ok in rows:
+        say('%-22s %s' % (what, 'yes' if ok else 'no'))
+    say('%-22s %s' % ('sync', conf.get('SYNC')))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    if a[:1] == ['bridge'] and a[1:] in ([], ['write-only']):
+        bridge(a[1:] == ['write-only'])
+    elif a == ['incus']:
+        incus()
+    elif a[:1] == ['dc'] and len(a) == 3:
+        dc(a[1], a[2])
+    elif a == ['lab']:
+        lab()
+    elif a == ['lab-remove']:
+        lab_remove()
+    elif a == ['status'] or not a:
+        status()
+    else:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-setup-directory bridge [write-only] | incus | dc ADDRESS/PREFIX GATEWAY | lab | lab-remove | status')
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except subprocess.TimeoutExpired as e:
+    print('Error: %s took too long' % ' '.join(e.cmd[:3]), file=sys.stderr)
+    sys.exit(sec.E_INVALID)

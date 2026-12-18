@@ -1081,6 +1081,94 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-change-sys-server-backup " . $key . " " . $to . " " . quoteshellarg((string) $_SESSION["user"]), $code);
 		$done = "Saved.";
+	} elseif ($action === "directory-set") {
+		// the directory's settings (v-change-directory-setting); administrators only
+		$key = (string) ($_POST["key"] ?? "");
+		$to = trim((string) ($_POST["to"] ?? ""));
+		$ok = ["SYNC" => '/^(off|plan|on)$/', "GRACE_DAYS" => '/^\d{1,3}$/', "MAIN_DOMAIN" => '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/', "WINDOWS_NAME" => '/^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$/'];
+		if (!isset($ok[$key]) || !preg_match($ok[$key], $to) || strlen($to) > 253) {
+			sd_out(["error" => "Unknown setting, or not a value it takes."], 400);
+		}
+		$text = sd_run("v-change-directory-setting " . $key . " " . quoteshellarg($to) . " " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+		$done = "Saved.";
+	} elseif ($action === "directory-sync") {
+		// one run of the sync now; "force" goes past the brake, after the plan was read
+		$force = ($_POST["to"] ?? "") === "force" ? " force" : "";
+		$text = sd_run("v-sync-directory now" . $force . " json", $code);
+		$r = $code === 0 ? json_decode($text, true) : null;
+		if (is_array($r)) {
+			$done = $r["DONE"] . " change(s) made.";
+		} elseif ($code === 1 && is_array($r = json_decode(substr($text, (int) strpos($text, "{")), true))) {
+			// the run went through, with failures: shown on the page from the status
+			$code = 0;
+			$done = $r["DONE"] . " change(s) made, " . count($r["FAILED"]) . " failed. The failures are listed on this page.";
+		}
+	} elseif ($action === "directory-backup") {
+		$text = sd_run("v-backup-directory start", $code);
+		$done = "The backup started. It takes a minute or two; this page shows it when it is done.";
+	} elseif ($action === "directory-person") {
+		// a profile field: title, department, phone, manager (an email address in the same organization)
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		$what = (string) ($_POST["what"] ?? "");
+		$value = trim((string) ($_POST["value"] ?? ""));
+		if (!preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box) || !in_array($what, ["title", "department", "phone", "manager"], true) || mb_strlen($value) > 128 || preg_match('/[\x00-\x1f]/', $value)) {
+			sd_out(["error" => "Unknown person or field, or a value that is too long."], 400);
+		}
+		$text = sd_run("v-change-directory-person " . quoteshellarg($box) . " " . $what . " " . quoteshellarg($value) . " " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+		$done = $value === "" ? "Cleared." : "Saved.";
+	} elseif ($action === "directory-role") {
+		// a mailbox picked for an organization's role group, or taken out (v-change-directory-role);
+		// an organization is a mail domain ("user" names it)
+		$acc = (string) ($_POST["user"] ?? "");
+		$role = (string) ($_POST["role"] ?? "");
+		$to = (string) ($_POST["to"] ?? "");
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		if (!preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/', $acc) || !in_array($role, ["org-admins", "helpdesk", "auditors"], true) || !in_array($to, ["add", "remove"], true) || !preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box)) {
+			sd_out(["error" => "Unknown organization, role group or person."], 400);
+		}
+		$text = sd_run("v-change-directory-role " . quoteshellarg($acc) . " " . $role . " " . $to . " " . quoteshellarg($box) . " " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+		$done = $to === "add" ? "Added. The directory follows within a minute." : "Taken out. The directory follows within a minute.";
+	} elseif ($action === "directory-unit") {
+		// an organization's units (OU): add, delete, or put a person in one (empty: out of any)
+		$acc = (string) ($_POST["user"] ?? "");
+		$what = (string) ($_POST["what"] ?? "");
+		$name = trim((string) ($_POST["value"] ?? ""));
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		if (!preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/', $acc) || !in_array($what, ["add", "delete", "put"], true)
+			|| ($name !== "" && !preg_match('/^[A-Za-z0-9][A-Za-z0-9 ._&()-]{0,63}$/', $name)) || ($what !== "put" && $name === "")
+			|| ($what === "put" && !preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box))) {
+			sd_out(["error" => "A unit name is letters, digits, spaces and . _ & ( ) -, at most 64."], 400);
+		}
+		$actor = " " . quoteshellarg("actor=" . $_SESSION["user"]);
+		if ($what === "add") {
+			$text = sd_run("v-add-directory-unit " . quoteshellarg($acc) . " " . quoteshellarg($name) . $actor, $code);
+			$done = "The unit " . $name . " is added.";
+		} elseif ($what === "delete") {
+			$text = sd_run("v-delete-directory-unit " . quoteshellarg($acc) . " " . quoteshellarg($name) . $actor, $code);
+			$done = "The unit " . $name . " is deleted; its people go back to the organization.";
+		} else {
+			$text = sd_run("v-change-directory-unit " . quoteshellarg($acc) . " " . quoteshellarg($box) . ($name !== "" ? " " . quoteshellarg($name) : "") . $actor, $code);
+			$done = $name !== "" ? "Moved to " . $name . "." : "Taken out of the unit.";
+		}
+	} elseif ($action === "directory-photo") {
+		// a person's photo: a JPEG of at most 100 KB, sent to the command as base64 (no file is left behind)
+		$box = strtolower(trim((string) ($_POST["mailbox"] ?? "")));
+		if (!preg_match('/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,190}$/', $box)) {
+			sd_out(["error" => "Unknown person."], 400);
+		}
+		$up = $_FILES["photo"] ?? null;
+		if ($up === null) {
+			$text = sd_run("v-change-directory-person " . quoteshellarg($box) . " photo '' " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+			$done = "The photo is taken off.";
+		} else {
+			if (!is_array($up) || ($up["error"] ?? 1) !== UPLOAD_ERR_OK || (int) $up["size"] > 100 * 1024 || !is_uploaded_file((string) $up["tmp_name"])) {
+				sd_out(["error" => "The photo is a JPEG file of at most 100 KB."], 400);
+			}
+			$data = (string) file_get_contents((string) $up["tmp_name"]);
+			@unlink((string) $up["tmp_name"]);
+			$text = sd_run_in("v-change-directory-person " . quoteshellarg($box) . " photo - " . quoteshellarg("actor=" . $_SESSION["user"]), base64_encode($data), $code);
+			$done = "The photo is saved.";
+		}
 	} elseif ($action === "response-release") {
 		$id = (string) ($_POST["id"] ?? "");
 		if (!preg_match('/^\d{1,9}$/', $id)) {
@@ -1144,6 +1232,31 @@ if ($view === "restore") {
 		sd_out(["error" => "This part is for administrators."], 422);
 	}
 	sd_out(sd_json("v-list-restore-tests json"));
+}
+if ($view === "directory") {
+	// administrators only (not in $sd_view_needs): the directory's state, its people and groups
+	$out = ["STATUS" => sd_json("v-list-directory-status json"), "PEOPLE" => [], "GROUPS" => [], "ERROR" => "", "ORGS" => []];
+	// the role group picks and units are the sync's own records: there before the domain controller is
+	$orgs_ = json_decode(sd_run("v-list-directory-organizations json", $code), true);
+	$out["ORGS"] = $code === 0 && is_array($orgs_) ? $orgs_ : [];
+	if (($out["STATUS"]["SYNC"] ?? "off") !== "off" && ($out["STATUS"]["DC_ADDRESS"] ?? "") !== "") {
+		foreach (["PEOPLE" => "v-list-directory-people json", "GROUPS" => "v-list-directory-groups json"] as $k_ => $cmd_) {
+			$text = sd_run($cmd_, $code);
+			$rows = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($rows)) {
+				$out[$k_] = $rows;
+			} else {
+				$out["ERROR"] = trim(preg_replace('/^Error:\s*/', "", $text)) ?: "The directory could not be read.";
+			}
+		}
+	}
+	sd_out($out);
+}
+if ($view === "directoryplan") {
+	// what a run of the sync would do; nothing is changed
+	$text = sd_run("v-sync-directory plan json", $code);
+	$r = $code === 0 ? json_decode($text, true) : null;
+	sd_out(is_array($r) ? $r : ["error" => trim(preg_replace('/^Error:\s*/', "", $text)) ?: "The plan could not be made."], is_array($r) ? 200 : 422);
 }
 if ($view === "response") {
 	if (!$sd_can("response")) {

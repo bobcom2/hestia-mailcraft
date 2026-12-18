@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# info: change a setting of the directory
+# options: KEY VALUE [actor=USER]
+#
+# example: v-change-directory-setting MAIN_DOMAIN example.com
+# example: v-change-directory-setting DC_ADDRESS 10.10.10.14
+# example: v-change-directory-setting SYNC plan
+#
+# The settings are in $HESTIA/conf/directory.conf (no secrets in it):
+# MAIN_DOMAIN and WINDOWS_NAME (the Windows domain is WINDOWS_NAME.MAIN_DOMAIN: not changed here
+# once the sync has run, since a new name means every PC joined again), SIGNIN_NAME (the sign-in
+# address, Phase 2), DC_ADDRESS and DC_HOST (the domain controller's address, and its name as in
+# its certificate), DC_CA (the certificate its own is checked against), GRACE_DAYS (a removed
+# person is deleted after this many days: 30), SYNC: off (nothing runs), plan (v-sync-directory
+# plan only: nothing is changed), on (the sync runs by itself). ACTOR: the panel account asking.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    # actor= is only ever the last word, and only once: a value typed on a page cannot pose as it
+    if sum(1 for x in sys.argv[1:] if x.startswith('actor=')) > 1:
+        raise sec.Fail(sec.E_ARGS, 'actor= is given once, last')
+    args = sys.argv[1:]
+    actor = args[-1][6:] if args and args[-1].startswith('actor=') else ''
+    args = args[:-1] if actor or (args and args[-1] == 'actor=') else args
+    if len(args) != 2:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-directory-setting KEY VALUE [actor=USER]')
+    value = d.set_setting(args[0], args[1], d.connect())
+    sec._run([os.path.join(sec.HESTIA, 'bin', 'v-log-action'), 'system', 'Warning', 'Security',
+              'Directory: %s set to %s by %s' % (args[0].upper()[:40], value[:100], actor or 'root')])
+    d.note('setting %s: %s' % (args[0].upper()[:40], value[:100]), actor=actor)
+    print('%s: %s' % (args[0].upper(), value))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

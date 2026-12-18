@@ -101,7 +101,13 @@ svg { display: block; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px; color: var(--ink); text-decoration: none; font-weight: 650; }
 .brand svg { width: 26px; height: 26px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .brand small { display: block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-weight: 400; font-size: 0.8rem; }
-.nav { display: grid; gap: 2px; }
+.nav { display: grid; gap: 2px; align-content: start; }
+/* more sections than a short window holds: the list scrolls inside the rail, the name and the
+   theme, panel and sign-out buttons stay put */
+@media (min-width: 821px) {
+	.nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0 -4px; padding: 0 4px; }
+	.brand, .rail-foot { flex: none; }
+}
 .nav a, .ghost {
 	display: flex; align-items: center; gap: 10px; width: 100%;
 	padding: 8px; border: 0; border-radius: 7px; background: none;
@@ -708,3 +714,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .rt-lines li { margin: 2px 0; }
 .rt-lines li.bad b { color: var(--bad, #e5484d); }
 .rt-lines li.warn b { color: var(--warn, #f5a524); }
+/* the directory: its settings and the people filter */
+#dir-set input, #dir-set select, #dir-mode, #dir-find input, #dir-find select { padding: 8px 11px; border: 1px solid var(--field); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; min-height: 40px; }
+#dir-set input { font-family: var(--mono); }
+#dir-find input { width: min(300px, 100%); font-family: inherit; }
+#dir-edit { border-top: 1px solid var(--line, var(--sunk)); }
+/* the directory's role groups: the people inside a row are a plain list, not rows of their own */
+#dir-orgs .traps .what ul li { display: list-item; grid-template-columns: none; padding: 4px 0; border: 0; }
+#dir-orgs .traps .what ul li .btn { margin-left: 8px; }
+#dir-orgs select, #dir-org-pick { padding: 8px 11px; border: 1px solid var(--field); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; min-height: 40px; max-width: 100%; }

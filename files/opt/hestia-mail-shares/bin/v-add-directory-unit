@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+# info: add a unit (OU) to an organization in the directory
+# options: ORGANIZATION NAME [actor=USER]
+#
+# example: v-add-directory-unit acme.com Sales
+#
+# A folder of the organization's own (ORGANIZATION: a mail domain), OU=NAME, for its people
+# (v-change-directory-unit). The units are also offered as the "Organization Unit" of the owning
+# account's certificate requests. NAME: 1 to 64 letters, digits, spaces and . _ & ( ) -, not "Services".
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    # actor= is only ever the last word, and only once: a value typed on a page cannot pose as it
+    if sum(1 for x in sys.argv[1:] if x.startswith('actor=')) > 1:
+        raise sec.Fail(sec.E_ARGS, 'actor= is given once, last')
+    args = sys.argv[1:]
+    actor = args[-1][6:] if args and args[-1].startswith('actor=') else ''
+    args = args[:-1] if actor or (args and args[-1] == 'actor=') else args
+    if len(args) != 2:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-add-directory-unit ORGANIZATION NAME [actor=USER]')
+    name = d.add_unit(d.connect(), args[0], args[1])
+    d.note('unit added: %s' % name, account=d.owners().get(args[0].lower(), args[0]), actor=actor)
+    print('%s: unit %s added' % (args[0], name))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

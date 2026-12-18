@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: delete a unit (OU) of an organization in the directory
+# options: ORGANIZATION NAME [actor=USER]
+#
+# example: v-delete-directory-unit acme.com Sales
+#
+# Its people go back to the organization's own folder with the sync's next run, and the unit's
+# folder is deleted once it is empty (a computer or a group put in it by hand keeps it).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    # actor= is only ever the last word, and only once: a value typed on a page cannot pose as it
+    if sum(1 for x in sys.argv[1:] if x.startswith('actor=')) > 1:
+        raise sec.Fail(sec.E_ARGS, 'actor= is given once, last')
+    args = sys.argv[1:]
+    actor = args[-1][6:] if args and args[-1].startswith('actor=') else ''
+    args = args[:-1] if actor or (args and args[-1] == 'actor=') else args
+    if len(args) != 2:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-delete-directory-unit ORGANIZATION NAME [actor=USER]')
+    d.delete_unit(d.connect(), args[0], args[1])
+    d.note('unit deleted: %s' % args[1], account=d.owners().get(args[0].lower(), args[0]), actor=actor)
+    print('%s: unit %s deleted' % (args[0], args[1]))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+# info: list the groups the directory's sync keeps
+# options: [ORGANIZATION|ACCOUNT] [only=USER,...] [json]
+#
+# example: v-list-directory-groups acme
+#
+# The groups kept in step with Hestia: everyone at a mail domain, an alias with the mailboxes it
+# goes to, a shared mailbox with the people it is shared with, and each organization's role groups
+# (the account's contact mailbox, and those picked with v-change-directory-role). Groups made by hand (v-add-directory-group) are not the sync's
+# and are not listed here. ORGANIZATION: one mail domain's; ACCOUNT:
+# every domain of that Hestia account (OWNER). ONLY: just these accounts' groups (BezearOps).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    only = next((x[5:] for x in sys.argv[1:] if x.startswith('only=')), None)
+    args = [x for x in sys.argv[1:] if x != 'json' and not x.startswith('only=')]
+    if len(args) > 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-directory-groups [ORGANIZATION|ACCOUNT] [only=USER,...] [json]')
+    conf = d.read_conf()
+    if conf.get('SYNC') == 'off':
+        raise sec.Fail(sec.E_INVALID, 'the directory is off (v-change-directory-setting SYNC plan)')
+    rows = d.scoped(d.groups(d.open_backend(conf).read(d.base_dn(conf))), d.owners(), args[0] if args else '',
+                    None if only is None else [u for u in only.split(',') if u])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(rows))
+    else:
+        print('%-44s %-18s %-9s %s' % ('NAME', 'ORGANIZATION', 'KIND', 'MEMBERS'))
+        for r in rows:
+            print('%-44s %-18s %-9s %s' % (r['NAME'][:44], r['ORGANIZATION'][:18], r['KIND'], ', '.join(r['MEMBERS']) or '-'))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

@@ -9,7 +9,9 @@
 # Questions: gate, prove, send_code, status, begin, confirm, remove, unlock, set_email,
 # confirm_email, set_phone, set_questions, trust_delete, reset_cancel, not_me; and for the holds
 # (hcp_hold): app_check (a mail or calendar app's sign-in), ended (whose sessions were ended),
-# holds, hold_answer, network_delete, set_password, signins. The answer is
+# holds, hold_answer, network_delete, set_password, signins; and for the directory (hcp_directory):
+# profile (the owner's entry: name, title, department, work phone, manager, photo) and set_profile
+# (kind phone or photo: the owner changes their own work phone or photo). The answer is
 # {"ok": true, "data": ...} or {"ok": false, "error": "..."}.
 import json
 import os
@@ -86,6 +88,17 @@ def answer(q):
         return {'REMOVED': mfa.trust_delete(box, str(q.get('id') or ''), ip=ip, agent=agent)}
     if op == 'reset_cancel':
         return {'MAILBOX': mfa.reset_cancel(int(q.get('id') or 0), owner=box)}
+    if op in ('profile', 'set_profile'):
+        import hcp_directory as d
+        try:
+            if op == 'profile':
+                return d.own_profile(box)
+            kind = str(q.get('kind') or '')
+            value = str(q.get('photo') if kind == 'photo' else q.get('phone') or '')
+            d.set_own(box, kind, value, ip=ip)
+            return {'DONE': True}
+        except d.Fail as e:
+            raise mfa.Refused(str(e))
     if op == 'not_me':
         return {'DONE': mfa.not_me(box, ip, agent) is None}
     raise mfa.Refused('no such question')
@@ -94,7 +107,7 @@ def answer(q):
 try:
     if os.geteuid() != 0:
         raise mfa.Refused('run as root')
-    line = sys.stdin.readline(65536)
+    line = sys.stdin.readline(200000)     # (a photo of 100 KB, as base64)
     q = json.loads(line)
     if not isinstance(q, dict):
         raise ValueError

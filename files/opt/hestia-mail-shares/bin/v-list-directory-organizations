@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+# info: list the role group picks and units of the organizations in the directory
+# options: [ORGANIZATION|ACCOUNT] [json]
+#
+# example: v-list-directory-organizations acme.com json
+# example: v-list-directory-organizations acme json
+#
+# Per organization (a mail domain; ACCOUNT: every domain of that Hestia account): its owner, the
+# owner's contact mailbox when it is in this domain (an Organization admin by itself), the mailboxes picked for
+# each role group (v-change-directory-role), and its units with their people
+# (v-add-directory-unit, v-change-directory-unit). Read from the sync's own records and Hestia:
+# this works before the domain controller is there.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    if len(args) > 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-directory-organizations [ORGANIZATION|ACCOUNT] [json]')
+    # (a server without the directory has no records: nothing is made for the asking, as the
+    # panel's certificate request asks on every server)
+    rows = d.roles_and_units(d.connect(), d.read_hestia(), args[0] if args else '') if os.path.exists(d.DB) else []
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(rows))
+    else:
+        for r in rows:
+            print('%s (owner %s, contact: %s)' % (r['ORGANIZATION'], r['OWNER'], r['CONTACT'] or 'not in this domain'))
+            for role, who in r['ROLES'].items():
+                print('  %-11s %s' % (role, ', '.join(who) or '-'))
+            for u in r['UNITS']:
+                print('  unit %s: %s' % (u['NAME'], ', '.join(u['PEOPLE']) or 'nobody'))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

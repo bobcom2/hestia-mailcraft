@@ -1,0 +1,60 @@
+#!/usr/bin/python3
+# info: change a profile field of a person in the directory
+# options: EMAIL FIELD [VALUE] [actor=USER]
+#
+# example: v-change-directory-person alice@acme.com title "Head of Sales"
+# example: v-change-directory-person alice@acme.com manager bob@acme.com
+# example: v-change-directory-person alice@acme.com photo /root/alice.jpg
+# example: v-change-directory-person alice@acme.com phone
+# example: base64 alice.jpg | v-change-directory-person alice@acme.com photo -
+#
+# FIELD: title, department, phone, manager (another person's email address), photo (a JPEG file
+# of at most 100 KB; - reads it as base64 from the standard input, as BezearOps sends it). No VALUE:
+# the field is cleared. A person's name is the mailbox's own
+# (v-change-mail-account-name), kept by the sync; so are the address and whether they are active.
+import base64
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    # actor= is only ever the last word, and only once: a value typed on a page cannot pose as it
+    if sum(1 for x in sys.argv[1:] if x.startswith('actor=')) > 1:
+        raise sec.Fail(sec.E_ARGS, 'actor= is given once, last')
+    args = sys.argv[1:]
+    actor = args[-1][6:] if args and args[-1].startswith('actor=') else ''
+    args = args[:-1] if actor or (args and args[-1] == 'actor=') else args
+    if len(args) not in (2, 3):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-directory-person EMAIL FIELD [VALUE] [actor=USER]')
+    conf = d.read_conf()
+    if conf.get('SYNC') != 'on':
+        raise sec.Fail(sec.E_INVALID, 'the sync is %s: people are changed once it is on' % conf.get('SYNC'))
+    try:
+        value = args[2] if len(args) == 3 else ''
+        if args[1].lower() == 'photo' and value == '-':
+            try:
+                value = base64.b64decode(sys.stdin.read(4 * d.PHOTO_MAX // 3 + 16).strip(), validate=True)
+            except ValueError:
+                raise sec.Fail(sec.E_INVALID, 'the photo is not base64')
+            if not value:
+                raise sec.Fail(sec.E_INVALID, 'no photo was given')
+        d.change_person(d.open_backend(conf), args[0], args[1], value)
+    except OSError as e:
+        raise sec.Fail(sec.E_NOTEXIST, 'the photo could not be read: %s' % e.strerror)
+    except d.Fail:
+        raise
+    except Exception as e:
+        raise sec.Fail(sec.E_INVALID, 'the directory refused it: %s' % str(e)[:200])
+    d.note('%s %s' % (args[1].lower(), 'changed' if len(args) == 3 and args[2] else 'cleared'), mailbox=args[0].lower(), actor=actor)
+    print('%s: %s %s' % (args[0].lower(), args[1].lower(), 'changed' if len(args) == 3 and args[2] else 'cleared'))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

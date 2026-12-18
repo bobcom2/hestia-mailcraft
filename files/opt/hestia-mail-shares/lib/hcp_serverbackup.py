@@ -1003,6 +1003,10 @@ def verify(work):
     collected = [n for n in nodes if n[0].startswith(stage_prefix)]
     others = [n for n in nodes if not n[0].startswith(stage_prefix) and n[1] <= 20 * 2 ** 20]
     sample = random.sample(others, min(SAMPLE, len(others)))
+    # the directory's newest nightly backup is always restored and opened (hcp_directory)
+    dirbak = sorted(n for n in nodes if n[0].startswith('/var/lib/hestia-directory/backup/') and n[0].endswith('.tar.bz2'))
+    if dirbak and dirbak[-1] not in sample:
+        sample.append(dirbak[-1])
     need = sum(s for _, s in collected) + sum(s for _, s in sample)
     if shutil.disk_usage(work).free < 2 * need + 2 ** 30:
         problems.append('too little room to restore the collected part (%s) for the test' % _mb(need))
@@ -1025,6 +1029,16 @@ def verify(work):
     if bad:
         problems.append('%d of %d files did not come back whole from the server backup, e.g. %s' % (len(bad), len(collected) + len(sample), bad[0]))
     checks.append('%d collected files and a sample of %d others (of %d) restored and compared' % (len(collected), len(sample), len(nodes)))
+    if dirbak:
+        try:
+            import hcp_directory
+            why = hcp_directory.check_backup(os.path.join(into, dirbak[-1][0].lstrip('/')))
+        except ImportError:
+            why = None
+        if why:
+            problems.append('the directory backup %s: %s' % (os.path.basename(dirbak[-1][0]), why))
+        elif why == '':
+            checks.append('the directory backup %s opens and holds the directory' % os.path.basename(dirbak[-1][0]))
     base = os.path.join(into, STAGE.lstrip('/'))
     try:
         with open(os.path.join(base, 'manifest.json'), encoding='utf-8') as f:

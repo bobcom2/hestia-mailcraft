@@ -1,0 +1,58 @@
+#!/usr/bin/python3
+# info: back up the directory (the domain controller's database and secrets)
+# options: [start | check FILE] [json]
+#
+# example: v-backup-directory
+# example: v-backup-directory check /var/lib/hestia-directory/backup/samba-backup-son.example.com-2026-12-19T05-50-01.tar.bz2
+#
+# samba-tool domain backup offline runs in the domain controller's container (DC_CONTAINER in
+# directory.conf) and makes a whole, consistent copy of the directory with its secrets. The file
+# is brought over to /var/lib/hestia-directory/backup (0600; the newest 7 are kept), where the
+# nightly server backup takes it, encrypted, and the weekly restore test opens it again.
+# Run each night by hestia-directory-backup.timer, before the server backup.
+# start: makes one in the background, as the night does (BezearOps' "Back up now").
+# check FILE: only says whether FILE is a whole backup of the directory.
+import json
+import subprocess
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    if args[:1] == ['check'] and len(args) == 2:
+        why = d.check_backup(args[1])
+        if why:
+            raise sec.Fail(sec.E_INVALID, '%s: %s' % (args[1], why))
+        print('%s: a whole backup of the directory' % args[1])
+        sys.exit(0)
+    if args == ['start']:
+        if subprocess.run(['systemctl', 'start', '--no-block', 'hestia-directory-backup.service']).returncode != 0:
+            raise sec.Fail(sec.E_NOTEXIST, 'the backup service is not in place (the update repair puts it there)')
+        print('The backup started.')
+        sys.exit(0)
+    if args:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-backup-directory [start | check FILE] [json]')
+    conf = d.read_conf()
+    if not conf.get('DC_ADDRESS'):
+        raise sec.Fail(sec.E_NOTEXIST, 'the directory is not set up here (no DC_ADDRESS in directory.conf)')
+    path = d.backup(conf)
+    d.note('backup made: %s (%d KB)' % (os.path.basename(path), os.path.getsize(path) // 1024))
+    if 'json' in sys.argv[1:]:
+        print(json.dumps({'FILE': path, 'SIZE': os.path.getsize(path)}))
+    else:
+        print('Backed up: %s (%d KB)' % (path, os.path.getsize(path) // 1024))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    try:
+        d.note('backup failed: %s' % str(e)[:200])
+    except Exception:
+        pass
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

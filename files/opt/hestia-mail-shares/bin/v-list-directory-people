@@ -1,0 +1,45 @@
+#!/usr/bin/python3
+# info: list the people in the directory
+# options: [ORGANIZATION|ACCOUNT] [only=USER,...] [json]
+#
+# example: v-list-directory-people
+# example: v-list-directory-people acme json
+#
+# The people the sync keeps (one per mailbox), read from the domain controller: email address,
+# name, short Windows name, organization (the mail domain), its owner and state: active, disabled (the
+# mailbox, its domain or its account is suspended) or removed (the mailbox is gone: deleted for
+# good after the grace period). ORGANIZATION: one mail domain's; ACCOUNT: every domain of that Hestia
+# account (OWNER). ONLY: just these accounts' people (BezearOps).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if sum(1 for x in sys.argv[1:] if x.startswith('only=')) > 1:
+        raise sec.Fail(sec.E_ARGS, 'only= is given once')
+    only = next((x[5:] for x in sys.argv[1:] if x.startswith('only=')), None)
+    args = [x for x in sys.argv[1:] if x != 'json' and not x.startswith('only=')]
+    if len(args) > 1:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-list-directory-people [ORGANIZATION|ACCOUNT] [only=USER,...] [json]')
+    conf = d.read_conf()
+    if conf.get('SYNC') == 'off':
+        raise sec.Fail(sec.E_INVALID, 'the directory is off (v-change-directory-setting SYNC plan)')
+    rows = d.scoped(d.people(d.open_backend(conf).read(d.base_dn(conf))), d.owners(), args[0] if args else '',
+                    None if only is None else [u for u in only.split(',') if u])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(rows))
+    else:
+        print('%-36s %-20s %-18s %-9s %s' % ('EMAIL', 'SHORT', 'ORGANIZATION', 'STATE', 'NAME'))
+        for r in rows:
+            print('%-36s %-20s %-18s %-9s %s' % (r['EMAIL'][:36], r['SHORT'], r['ORGANIZATION'][:18], r['STATE'], r['NAME']))
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

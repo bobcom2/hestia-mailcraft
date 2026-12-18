@@ -4056,6 +4056,253 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			};
 			if (r.RUNNING === "yes" || (sv && sv.RUNNING === "yes")) watch();
 		},
+		async directory() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Directory</h2>", wait());
+			const r = await get("directory");
+			if (mine !== state.token) return;
+			const s = r.STATUS, mode = s.SYNC || "off", set = !!s.DC_ADDRESS;
+			const ago = (ts) => (ts ? Math.max(0, Math.round((Date.now() / 1000 - ts) / 3600)) : null);
+			const size = (n) => (n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+			const STATE = { active: pill("good", "ok", "Active"), disabled: pill("warn", "off", "Disabled"), removed: pill("off", "ban", "Removed") };
+			const KIND = { everyone: "Everyone at a domain", alias: "Alias", shared: "Shared mailbox", role: "Role group" };
+			const modePill = mode === "on" ? pill("good", "ok", "On") : mode === "plan" ? pill("warn", "off", "Plan only") : pill("off", "off", "Off");
+			const head = !set
+				? `${pill("off", "off", "Not set up")} There is no domain controller here yet. It is set up on the server with <code>v-setup-directory</code>, one stage at a time.`
+				: `${modePill} ${mode === "on" ? "The sync keeps the directory in step with the accounts and mailboxes by itself, within a minute of a change."
+					: mode === "plan" ? "Nothing is changed in the directory. Look at what the sync would do, then turn it on."
+					: "The sync does nothing, and the directory is not read from here."}`;
+			const dc = !set ? "" : `<p style="margin:12px 0 0"><b>${esc(s.REALM || "No Windows domain name yet")}</b> · domain controller ${esc(s.DC_ADDRESS)} ${s.ANSWERS === "yes" ? pill("good", "ok", "Answers") : pill("bad", "ban", "No answer")}${s.SYNC_KEY === "yes" ? "" : " · " + pill("warn", "off", "The sync's sign-in is not made yet")}</p>`;
+			const last = !s.LAST_RUN ? `<p class="note" style="margin:12px 0 0">The sync has not run yet.</p>`
+				: `<p class="note" style="margin:12px 0 0">Last run ${esc(stamp(s.LAST_RUN))}: ${plural(s.LAST_DONE, "change", "changes")}${s.LAST_FAILED ? ", " + plural(s.LAST_FAILED, "failure", "failures") : ""}. ${s.REMOVED ? plural(s.REMOVED, "removed person waits", "removed people wait") + " out their " + plural(s.GRACE_DAYS, "day", "days") + " before being deleted." : ""}</p>`;
+			const buttons = !set ? "" : `<p style="margin:12px 0 0">${mode !== "off" ? `<button class="btn" id="dir-plan-btn">See what it would do</button> ` : ""}${mode === "on" ? `<button class="btn primary" id="dir-now">Sync now</button> ` : ""}
+				<label class="sr" for="dir-mode">The sync</label><select id="dir-mode">${[["off", "Off"], ["plan", "Plan only"], ["on", "On"]].map(([v, t]) => `<option value="${v}"${v === mode ? " selected" : ""}>${t}</option>`).join("")}</select></p>`;
+			const fails = s.LAST_FAILED && s.LAST_ERRORS.length ? `<div class="grid">${block(`<h2>What failed</h2><p>${esc(stamp(s.LAST_ERROR_AT))}</p>`,
+				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Step</th><th>Object</th><th>Why</th></tr></thead><tbody>${s.LAST_ERRORS.map((f) => `<tr><td>${esc(f.ACTION)}</td><td class="mono">${esc(f.MARK)}</td><td>${esc(f.ERROR)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : "";
+			const backup = !set ? "" : `<div class="grid">${block("<h2>Backup</h2><p>each night at 05:50</p>", `<div class="body"><p style="margin:0">${s.BACKUP_LAST
+				? `${ago(s.BACKUP_LAST) > 50 ? pill("bad", "ban", "Overdue") : pill("good", "ok", "Good")} The last backup of the directory was made ${esc(stamp(s.BACKUP_LAST))} (${esc(size(s.BACKUP_SIZE))}; ${plural(s.BACKUP_COUNT, "backup is", "backups are")} kept here).`
+				: `${pill("warn", "off", "Never")} The directory has not been backed up yet.`}</p>
+				<p class="note" style="margin:8px 0 0">A whole copy of the domain controller's database, its passwords included. The server backup takes it offsite, encrypted, and the weekly restore test opens it.</p>
+				<p style="margin:12px 0 0">${s.BACKUP_RUNNING === "yes" ? `<button class="btn" disabled>A backup is being made…</button>` : `<button class="btn" id="dir-backup">Back up now</button>`}</p></div>`)}</div>`;
+			const settings = `<ul class="traps" id="dir-set">
+				<li><span class="name">Main domain</span><span class="what">The Windows domain is the Windows name in front of it. Neither can change once the sync has made something: every PC would have to join again.</span><span class="state"></span><span class="do"><input id="dir-MAIN_DOMAIN" data-key="MAIN_DOMAIN" value="${esc(s.MAIN_DOMAIN)}" placeholder="example.com" spellcheck="false" autocomplete="off" size="20"></span></li>
+				<li><span class="name">Windows name</span><span class="what">${s.REALM ? "The Windows domain: <b>" + esc(s.REALM) + "</b>." : "Short, such as <b>son</b>."}</span><span class="state"></span><span class="do"><input id="dir-WINDOWS_NAME" data-key="WINDOWS_NAME" value="${esc(s.WINDOWS_NAME)}" placeholder="son" spellcheck="false" autocomplete="off" size="12"></span></li>
+				<li><span class="name">Keep removed people</span><span class="what">A deleted mailbox's person is disabled and kept this long, then deleted. If the mailbox comes back first, so does the person.</span><span class="state"></span><span class="do"><select id="dir-GRACE_DAYS" data-key="GRACE_DAYS">${[[7, "7 days"], [14, "14 days"], [30, "30 days"], [60, "60 days"], [90, "90 days"], [180, "180 days"]].map(([v, t]) => `<option value="${v}"${Number(s.GRACE_DAYS) === v ? " selected" : ""}>${t}</option>`).join("")}</select></span></li>
+				</ul>`;
+			const people = r.PEOPLE, groups = r.GROUPS, orgRows = r.ORGS || [];
+			const unitsOf = (acc) => ((orgRows.find((o) => o.ORGANIZATION === acc) || {}).UNITS || []).map((u) => u.NAME);
+			const ROLE_NAMES = [["org-admins", "Organization admins", "Manage their organization's people and groups (from single sign-on on)."], ["helpdesk", "Help desk", "Reset passwords and unlock accounts in their organization."], ["auditors", "Auditors", "Read their organization's paper trail."]];
+			let orgPick = orgRows.some((o) => o.ORGANIZATION === state.dirOrg) ? state.dirOrg : orgRows.length ? orgRows[0].ORGANIZATION : "";
+			const drawOrg = () => {
+				const box = $("#dir-orgs");
+				if (!box) return;
+				const o = orgRows.find((x) => x.ORGANIZATION === orgPick);
+				if (!o) { box.innerHTML = ""; return; }
+				const mine = people.filter((x) => x.ORGANIZATION === o.ORGANIZATION && x.STATE !== "removed");
+				const who = (email) => { const x = people.find((y) => y.EMAIL === email); return x && x.NAME && x.NAME !== email ? `${esc(x.NAME)} <span class="note">${esc(email)}</span>` : esc(email); };
+				const adder = (role, have) => mine.length
+					? `<select data-pick="${role}" aria-label="Pick a person"><option value="">Add a person…</option>${mine.filter((x) => !have.includes(x.EMAIL)).map((x) => `<option value="${esc(x.EMAIL)}">${esc(x.NAME && x.NAME !== x.EMAIL ? x.NAME + " (" + x.EMAIL + ")" : x.EMAIL)}</option>`).join("")}</select>`
+					: `<form class="field" data-pick-form="${role}" onsubmit="return false"><input type="email" placeholder="name@domain" aria-label="Mailbox to add" autocomplete="off" spellcheck="false"><button class="btn">Add</button></form>`;
+				box.innerHTML = `<ul class="traps">${ROLE_NAMES.map(([k, name, what]) => {
+					const picked = o.ROLES[k] || [];
+					const auto = k === "org-admins" && o.CONTACT ? `<li style="max-width:none">${who(o.CONTACT)} <span class="note">· the owning account's contact email, an admin by itself</span></li>` : "";
+					return `<li><span class="name">${name}</span><span class="what">${what}<ul class="plain-list" style="margin:6px 0 0;padding-left:18px">${auto}${picked.filter((e) => e !== (k === "org-admins" ? o.CONTACT : "")).map((e) => `<li style="max-width:none">${who(e)} <button class="btn" data-unpick="${k}" data-mailbox="${esc(e)}">Take out</button></li>`).join("") || (auto ? "" : '<li class="note">Nobody yet.</li>')}</ul></span><span class="state"></span><span class="do">${adder(k, picked.concat(k === "org-admins" && o.CONTACT ? [o.CONTACT] : []))}</span></li>`;
+				}).join("")}</ul>
+				${k_note(o)}
+				<h3 style="margin:18px 0 8px">Units</h3>
+				<p class="note" style="margin:0 0 10px">Folders of the organization's own (OU) for its people, such as Sales or IT. They are also offered as the Organization Unit of its certificate requests.</p>
+				${o.UNITS.length ? `<ul class="traps">${o.UNITS.map((u) => `<li><span class="name">${esc(u.NAME)}</span><span class="what">${u.PEOPLE.length ? u.PEOPLE.map(who).join(", ") : '<span class="note">Nobody in it yet: put people in from their Edit.</span>'}</span><span class="state"></span><span class="do"><button class="btn danger" data-unit-del="${esc(u.NAME)}">Delete</button></span></li>`).join("")}</ul>` : '<p class="note">No units yet.</p>'}
+				<form class="field" id="dir-unit-add" onsubmit="return false" style="margin-top:10px"><label class="sr" for="dir-unit-name">New unit</label><input id="dir-unit-name" maxlength="64" placeholder="New unit, e.g. Sales" autocomplete="off"><button class="btn">Add the unit</button></form>`;
+			};
+			const k_note = (o) => o.CONTACT ? "" : `<p class="note" style="margin:10px 0 0">The owning account's contact email is not a mailbox of ${esc(o.ORGANIZATION)}, so nobody here is an Organization admin by itself.</p>`;
+			const orgs = [...new Set(people.map((p) => p.ORGANIZATION).concat(groups.map((g) => g.ORGANIZATION)))].sort();
+			const read = mode === "off" || !set ? "" : r.ERROR ? `<div class="grid">${block("<h2>People and groups</h2>", `<p class="empty"><b>The directory could not be read.</b>${esc(r.ERROR)}</p>`)}</div>`
+				: `<div class="grid">${block(`<h2>People</h2><p>${plural(people.length, "person", "people")}, one per mailbox</p>`,
+					`<div class="body"><form class="field" id="dir-find" onsubmit="return false"><label class="sr" for="dir-org">Organization</label><select id="dir-org"><option value="">Every organization</option>${orgs.map((o) => `<option>${esc(o)}</option>`).join("")}</select>
+					<label class="sr" for="dir-q">Find a person</label><input id="dir-q" type="search" placeholder="Find a person" autocomplete="off" spellcheck="false"></form></div>
+					<div class="body flush"><div class="scroll"><table id="dir-people"><thead><tr><th>Person</th><th>Windows name</th><th>Organization</th><th>Unit</th><th>State</th><th>Title</th><th>Department</th><th>Phone</th><th>Manager</th><th></th></tr></thead><tbody></tbody></table></div></div>
+					<div class="body" id="dir-edit" hidden></div>`)}</div>
+				<div class="grid">${block(`<h2>Groups</h2><p>${plural(groups.length, "group", "groups")} the sync keeps</p>`,
+					`<div class="body flush"><div class="scroll"><table id="dir-groups"><thead><tr><th>Group</th><th>Organization</th><th>Kind</th><th>Members</th></tr></thead><tbody></tbody></table></div></div>
+					<p class="note" style="padding:0 16px 12px;margin:0">The sync sets the members of these groups from the mailboxes, aliases and shares; anyone added by hand is taken out again. The role groups (Organization admins, Help desk, Auditors) are left as they are. Groups made by hand are not listed.</p>`)}</div>`;
+			main.innerHTML = `<p class="lede">Every mail domain is an organization in the Windows domain (its Hestia account is its owner), and every mailbox a person in it, signing in with the mailbox's address. The groups follow the mail domains, aliases and shared mailboxes. Nothing here can sign in yet: that comes with single sign-on.</p>
+				<div class="grid">${block(`<h2>The sync</h2><p>${esc(s.REALM || "")}</p>`, `<div class="body"><p style="margin:0">${head}</p>${dc}${set ? last : ""}${buttons}</div>`)}</div>
+				<div id="dir-plan"></div>
+				${fails}
+				${set ? `<div class="grid">${block("<h2>Settings</h2>", `<div class="body">${settings}</div>`)}</div>` : ""}
+				${backup}
+				${orgRows.length ? `<div class="grid">${block(`<h2>Organizations</h2><p>one per mail domain: role groups and units</p>`, `<div class="body"><p class="note" style="margin:0 0 10px">Who is in each organization's role groups, and its units. These are kept here and reach the directory with the sync's next run; a member added to a role group in the directory itself is taken out again.</p>
+					<form class="field" onsubmit="return false"><label class="sr" for="dir-org-pick">Organization</label><select id="dir-org-pick">${orgRows.map((o) => `<option value="${esc(o.ORGANIZATION)}"${o.ORGANIZATION === orgPick ? " selected" : ""}>${esc(o.ORGANIZATION)} (${esc(o.OWNER)})</option>`).join("")}</select></form>
+					<div id="dir-orgs" style="margin-top:12px"></div></div>`)}</div>` : ""}
+				${read}`;
+			/* the people and groups tables, filtered in the page */
+			const drawPeople = () => {
+				const t = $("#dir-people tbody");
+				if (!t) return;
+				const org = $("#dir-org").value, q = $("#dir-q").value.trim().toLowerCase();
+				const shown = people.filter((p) => (!org || p.ORGANIZATION === org) && (!q || (p.EMAIL + " " + p.NAME + " " + p.SHORT + " " + p.TITLE + " " + p.DEPARTMENT).toLowerCase().includes(q)));
+				t.innerHTML = shown.length ? shown.slice(0, 500).map((p) => `<tr><td>${esc(p.NAME && p.NAME !== p.EMAIL ? p.NAME : "")}${p.NAME && p.NAME !== p.EMAIL ? "<br>" : ""}<span class="note">${esc(p.EMAIL)}</span></td><td class="mono">${esc(p.SHORT)}</td><td>${esc(p.ORGANIZATION || "-")}</td><td>${esc(p.UNIT || "")}</td><td>${STATE[p.STATE] || esc(p.STATE)}</td><td>${esc(p.TITLE)}</td><td>${esc(p.DEPARTMENT)}</td><td>${esc(p.PHONE)}</td><td>${esc(p.MANAGER)}</td><td>${p.STATE === "removed" || mode !== "on" ? "" : `<button class="btn" data-edit="${esc(p.EMAIL)}">Edit</button>`}</td></tr>`).join("")
+					+ (shown.length > 500 ? `<tr><td colspan="10" class="note">${plural(shown.length - 500, "more person", "more people")}: narrow the search.</td></tr>` : "")
+					: `<tr><td colspan="10" class="note">Nobody matches.</td></tr>`;
+				const g = $("#dir-groups tbody");
+				const gs = groups.filter((x) => !org || x.ORGANIZATION === org);
+				g.innerHTML = gs.length ? gs.map((x) => `<tr><td>${esc(x.NAME)}<br><span class="note mono">${esc(x.SHORT)}</span></td><td>${esc(x.ORGANIZATION)}</td><td>${esc(KIND[x.KIND] || x.KIND)}</td><td>${x.MEMBERS.length ? x.MEMBERS.map(esc).join(", ") : '<span class="note">nobody</span>'}</td></tr>`).join("")
+					: `<tr><td colspan="4" class="note">No groups.</td></tr>`;
+			};
+			if ($("#dir-org-pick")) {
+				drawOrg();
+				$("#dir-org-pick").onchange = (e) => { orgPick = state.dirOrg = e.target.value; drawOrg(); };
+				$("#dir-orgs").onchange = async (e) => {
+					const sel = e.target.closest("[data-pick]");
+					if (!sel || !sel.value) return;
+					sel.disabled = true;
+					if (await act({ action: "directory-role", user: orgPick, role: sel.dataset.pick, to: "add", mailbox: sel.value })) { refocus = "#dir-org-pick"; route(); } else sel.disabled = false;
+				};
+				$("#dir-orgs").onsubmit = async (e) => {
+					const f = e.target;
+					if (f.id === "dir-unit-add") {
+						const name = $("#dir-unit-name").value.trim();
+						if (!name) { say("Type the unit's name.", true); return; }
+						if (await act({ action: "directory-unit", what: "add", user: orgPick, value: name })) route();
+						return;
+					}
+					if (f.dataset.pickForm) {
+						const v = f.querySelector("input").value.trim().toLowerCase();
+						if (v && await act({ action: "directory-role", user: orgPick, role: f.dataset.pickForm, to: "add", mailbox: v })) route();
+					}
+				};
+			}
+			if ($("#dir-people")) {
+				drawPeople();
+				$("#dir-org").onchange = drawPeople;
+				$("#dir-q").oninput = drawPeople;
+			}
+			/* a person's profile fields */
+			const edit = (email) => {
+				const p = people.find((x) => x.EMAIL === email), box = $("#dir-edit");
+				if (!p) return;
+				const peers = people.filter((x) => x.ORGANIZATION === p.ORGANIZATION && x.EMAIL !== p.EMAIL && x.STATE !== "removed");
+				const field = (k, t, v, extra = "") => `<label><span>${t}</span><input name="${k}" value="${esc(v)}" maxlength="${k === "phone" ? 32 : 128}" autocomplete="off"${extra}></label>`;
+				box.hidden = false;
+				box.innerHTML = `<h3 style="margin:0 0 10px">${esc(p.NAME || p.EMAIL)} <span class="note">${esc(p.EMAIL)}</span></h3>
+					<form id="dir-person" class="asset-form"><div class="asset-grid">
+					${field("title", "Title", p.TITLE)}${field("department", "Department", p.DEPARTMENT)}${field("phone", "Phone", p.PHONE, ' inputmode="tel" pattern="[0-9+() .x-]{3,32}"')}
+					${unitsOf(p.ORGANIZATION).length ? `<label><span>Unit</span><select name="unit"><option value="">None (the organization itself)</option>${unitsOf(p.ORGANIZATION).map((u) => `<option${u === p.UNIT ? " selected" : ""}>${esc(u)}</option>`).join("")}</select></label>` : ""}
+					<label><span>Manager</span><select name="manager"><option value="">Nobody</option>${peers.map((x) => `<option value="${esc(x.EMAIL)}"${x.EMAIL === p.MANAGER ? " selected" : ""}>${esc(x.NAME && x.NAME !== x.EMAIL ? x.NAME + " (" + x.EMAIL + ")" : x.EMAIL)}</option>`).join("")}</select></label></div>
+					<p class="actions"><button class="btn primary">Save</button> <button type="button" class="btn" id="dir-close">Close</button></p></form>
+					<form id="dir-photo" style="margin-top:16px"><p class="note" style="margin:0 0 6px">Photo: ${p.PHOTO === "yes" ? "there is one." : "none."} A JPEG of at most 100 KB; Windows and Outlook show it.</p>
+					<input type="file" name="photo" accept="image/jpeg" aria-label="Photo"> <button class="btn">Upload</button>${p.PHOTO === "yes" ? ` <button type="button" class="btn danger" id="dir-photo-off">Take it off</button>` : ""}</form>`;
+				box.scrollIntoView({ block: "nearest" });
+				$("#dir-close").onclick = () => { box.hidden = true; box.innerHTML = ""; };
+				$("#dir-person").onsubmit = async (e) => {
+					e.preventDefault();
+					const f = e.currentTarget, btn = f.querySelector("button.primary");
+					const was = { title: p.TITLE, department: p.DEPARTMENT, phone: p.PHONE, manager: p.MANAGER };
+					const changed = Object.keys(was).filter((k) => f.elements[k].value.trim() !== (was[k] || ""));
+					const unitTo = f.elements.unit ? f.elements.unit.value : p.UNIT || "";
+					if (!changed.length && unitTo === (p.UNIT || "")) { say("Nothing was changed."); return; }
+					btn.disabled = true;
+					if (unitTo !== (p.UNIT || "") && !(await act({ action: "directory-unit", what: "put", user: p.ORGANIZATION, mailbox: p.EMAIL, value: unitTo }))) { btn.disabled = false; return; }
+					for (const k of changed) {
+						if (!(await act({ action: "directory-person", mailbox: p.EMAIL, what: k, value: f.elements[k].value.trim() }))) { btn.disabled = false; return; }
+					}
+					route();
+				};
+				$("#dir-photo").onsubmit = async (e) => {
+					e.preventDefault();
+					const file = e.currentTarget.elements.photo.files[0];
+					if (!file) { say("Pick a JPEG file first.", true); return; }
+					if (file.size > 100 * 1024) { say("The photo is larger than 100 KB.", true); return; }
+					const fd = new FormData();
+					fd.set("action", "directory-photo");
+					fd.set("mailbox", p.EMAIL);
+					fd.set("photo", file);
+					if (await send(fd)) route();
+				};
+				const off = $("#dir-photo-off");
+				if (off) off.onclick = async () => {
+					if (!off.classList.contains("sure")) { off.classList.add("sure"); off.textContent = "Yes, take it off"; return; }
+					off.disabled = true;
+					if (await act({ action: "directory-photo", mailbox: p.EMAIL })) route(); else off.disabled = false;
+				};
+			};
+			/* what a run would do */
+			const showPlan = async () => {
+				const area = $("#dir-plan");
+				area.innerHTML = `<div class="grid">${block("<h2>What the sync would do</h2>", wait())}</div>`;
+				let p;
+				try { p = await get("directoryplan"); } catch (e) {
+					area.innerHTML = `<div class="grid">${block("<h2>What the sync would do</h2>", `<p class="empty"><b>No plan.</b>${esc(e.message)}</p>`)}</div>`;
+					return;
+				}
+				if (mine !== state.token) return;
+				const leaving = p.ACTIONS.filter((a) => a.ACTION === "remove" || a.ACTION === "retire").length;
+				const rows = p.ACTIONS.slice(0, 300).map((a) => `<tr><td>${esc(a.ACTION.replace(/_/g, " "))}</td><td class="mono">${esc(a.DN)}</td></tr>`).join("");
+				area.innerHTML = `<div class="grid">${block(`<h2>What the sync would do</h2><p>nothing is changed</p>`, `<div class="body"><p style="margin:0">${plural(p.ORGANIZATIONS, "organization", "organizations")}, ${plural(p.PEOPLE, "person", "people")}, ${plural(p.GROUPS, "group", "groups")}, ${plural(p.SERVICES, "service entry", "service entries")} wanted. ${p.ACTIONS.length ? plural(p.ACTIONS.length, "change", "changes") + " would be made." : "Nothing to do: the directory is in step."}</p>
+					${leaving ? `<p style="margin:10px 0 0">${pill("warn", "off", "People leave")} ${plural(leaving, "person would be", "people would be")} removed or retired. If that is many, the sync stops and waits; read the list before going past it.</p>` : ""}
+					${p.CONFLICTS && p.CONFLICTS.length ? `<p style="margin:10px 0 0">${pill("bad", "ban", "Left alone")} ${esc(p.CONFLICTS.join(", "))}: the sync's mark is on more than one object, or outside its folders.</p>` : ""}</div>
+					${rows ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Step</th><th>Object</th></tr></thead><tbody>${rows}${p.ACTIONS.length > 300 ? `<tr><td colspan="2" class="note">and ${plural(p.ACTIONS.length - 300, "more", "more")}</td></tr>` : ""}</tbody></table></div></div>` : ""}`)}</div>`;
+			};
+			const watch = () => {
+				const tick = setInterval(async () => {
+					if (mine !== state.token || location.hash !== "#directory") return clearInterval(tick);
+					const again = await get("directory");
+					if (again.STATUS.BACKUP_RUNNING !== "yes") { clearInterval(tick); if (location.hash === "#directory") route(); }
+				}, 10000);
+			};
+			main.onclick = async (e) => {
+				const b = e.target.closest("button");
+				if (!b) return;
+				if (b.dataset.edit) { edit(b.dataset.edit); return; }
+				if (b.dataset.unpick) {
+					b.disabled = true;
+					if (await act({ action: "directory-role", user: orgPick, role: b.dataset.unpick, to: "remove", mailbox: b.dataset.mailbox })) route(); else b.disabled = false;
+					return;
+				}
+				if (b.dataset.unitDel) {
+					if (!b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Yes, delete it"; return; }
+					b.disabled = true;
+					if (await act({ action: "directory-unit", what: "delete", user: orgPick, value: b.dataset.unitDel })) route(); else b.disabled = false;
+					return;
+				}
+				if (b.id === "dir-plan-btn") { b.disabled = true; await showPlan(); b.disabled = false; return; }
+				if (b.id === "dir-backup") {
+					b.disabled = true;
+					if (await act({ action: "directory-backup" })) { route(); watch(); } else b.disabled = false;
+					return;
+				}
+				if (b.id === "dir-now" || b.id === "dir-force") {
+					if (b.id === "dir-force" && !b.classList.contains("sure")) { b.classList.add("sure"); b.textContent = "Yes, remove them"; return; }
+					b.disabled = true;
+					const done = await act({ action: "directory-sync", to: b.id === "dir-force" ? "force" : "" });
+					if (done) { route(); return; }
+					b.disabled = false;
+					/* the brake: offer to go past it, under the plan */
+					if (b.id === "dir-now" && !$("#dir-force")) {
+						await showPlan();
+						const area = $("#dir-plan .body");
+						if (area) area.insertAdjacentHTML("beforeend", `<p style="margin:12px 0 0">If the sync stopped at its brake and this list is right, <button class="btn danger" id="dir-force">Sync, removing them</button></p>`);
+					}
+				}
+			};
+			const modeSel = $("#dir-mode");
+			if (modeSel) modeSel.onchange = async () => {
+				const to = modeSel.value;
+				if (to === "on" && !confirm("Turn the sync on? It then changes the directory by itself, within a minute of any change to an account or mailbox.")) { modeSel.value = mode; return; }
+				modeSel.disabled = true;
+				if (await act({ action: "directory-set", key: "SYNC", to })) route(); else { modeSel.disabled = false; modeSel.value = mode; }
+			};
+			const setList = $("#dir-set");
+			if (setList) setList.onchange = async (e) => {
+				const el = e.target.closest("[data-key]");
+				if (!el) return;
+				el.disabled = true;
+				const ok = await act({ action: "directory-set", key: el.dataset.key, to: el.value.trim().toLowerCase() });
+				refocus = `#dir-${el.dataset.key}`;
+				if (ok) route(); else el.disabled = false;
+			};
+			if (s.BACKUP_RUNNING === "yes") watch();
+		},
 		async response() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Automatic response</h2>", wait());
@@ -4214,9 +4461,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

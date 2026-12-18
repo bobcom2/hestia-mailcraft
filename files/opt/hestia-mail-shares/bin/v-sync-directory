@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+# info: keep the directory in step with Hestia's accounts and mailboxes
+# options: [plan | now [force] | timer] [json]
+#
+# example: v-sync-directory plan
+# example: v-sync-directory now
+# example: v-sync-directory now force
+#
+# The directory (hcp_directory): every Hestia account is an organization in the domain controller,
+# every mailbox a person in it, with groups for each mail domain, alias and shared mailbox.
+# plan (the default): what a run would do, and nothing is changed. now: does it. timer: what the
+# timer and the watcher on Hestia's command log run: does it when the sync is on and a run is due
+# (Hestia changed, the last run had failures, or 15 minutes went by), and says nothing otherwise.
+# The sync is switched with v-change-directory-setting SYNC off|plan|on.
+# The brake: a run that would remove at least 5 people and more than a quarter of them, or every
+# person, changes nothing and says so (Hestia read wrong looks like everyone gone). FORCE, after
+# reading v-sync-directory plan: it goes ahead. The timer never forces.
+import fcntl
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [x for x in sys.argv[1:] if x != 'json']
+    force = args[1:] == ['force'] and args[0] == 'now'
+    if force:
+        args = args[:1]
+    mode = args[0] if args else 'plan'
+    if len(args) > 1 or mode not in ('plan', 'now', 'timer'):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-sync-directory [plan | now [force] | timer] [json]')
+    conf = d.read_conf()
+    if mode == 'timer' and conf.get('SYNC') != 'on':
+        sys.exit(0)
+    db = d.connect()
+    fp = ''
+    if mode != 'plan':
+        lock = open(os.path.join(d.STATE, 'sync.lock'), 'w')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if mode == 'timer' else 0))
+        except OSError:
+            sys.exit(0)             # a run is going on: the next one sees what this one would have
+        fp = d.fingerprint()
+        if mode == 'timer' and not d.due(db, fp):
+            sys.exit(0)
+    try:
+        out = d.run('plan' if mode == 'plan' else 'now', conf, db=db, fp=fp, force=force)
+    except d.Fail as e:
+        if mode != 'plan':
+            d.record_failure(db, str(e))   # shown by v-list-directory-status; the next try waits
+        if mode == 'timer':
+            sys.exit(e.code)        # v-list-directory-status and the alerts say so, not the timer's log every minute
+        raise
+    if mode == 'timer':
+        sys.exit(1 if out['FAILED'] else 0)
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(out))
+    else:
+        print('%s: %d organization(s), %d people, %d group(s), %d service entr%s'
+              % (out['REALM'], out['ORGANIZATIONS'], out['PEOPLE'], out['GROUPS'], out['SERVICES'], 'y' if out['SERVICES'] == 1 else 'ies'))
+        if mode == 'plan':
+            for a in out['ACTIONS']:
+                print('  %-15s %s' % (a['ACTION'], a['DN']))
+            print('%d change(s) would be made. Nothing was changed.' % len(out['ACTIONS']) if out['ACTIONS'] else 'Nothing to do: the directory is in step.')
+        else:
+            print('%d change(s) made, %d failed.' % (out['DONE'], len(out['FAILED'])))
+            for f in out['FAILED']:
+                print('  FAILED %-15s %s: %s' % (f['ACTION'], f['MARK'], f['ERROR']))
+    sys.exit(1 if out.get('FAILED') else 0)
+except d.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

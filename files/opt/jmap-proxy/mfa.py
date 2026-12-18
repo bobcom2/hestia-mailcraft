@@ -38,9 +38,10 @@ _swept = [0.0, 0]   # when the helper was last asked (monotonic), and up to when
 OPEN = ('gate', 'prove', 'send_code')
 OPS = OPEN + ('status', 'begin', 'confirm', 'remove', 'unlock', 'set_email', 'confirm_email', 'set_phone',
               'set_questions', 'trust_delete', 'reset_cancel', 'not_me',
-              'holds', 'hold_answer', 'network_delete', 'set_password', 'signins', 'alive')
+              'holds', 'hold_answer', 'network_delete', 'set_password', 'signins', 'alive',
+              'profile', 'set_profile')
 FIELDS = ('code', 'method', 'trust', 'remember', 'purpose', 'email', 'phone', 'items', 'id',
-          'answer', 'token', 'days', 'network', 'password', 'kind')
+          'answer', 'token', 'days', 'network', 'password', 'kind', 'photo')
 SOURCES = ('roundcube', 'tachyon')
 
 
@@ -175,7 +176,9 @@ async def endpoint(request):
     if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by') \
             or getattr(request.user, 'sso', None):
         return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
-    if int(request.headers.get('content-length') or 0) > 16384:
+    # (a photo for the directory is the one large question: 100 KB as base64)
+    size = int(request.headers.get('content-length') or 0)
+    if size > 150000:
         return JSONResponse({'error': 'too large'}, status_code=413)
     try:
         body = await request.json()
@@ -184,6 +187,8 @@ async def endpoint(request):
     op = body.get('op') if isinstance(body, dict) else None
     if op not in OPS:
         return JSONResponse({'error': 'not understood'}, status_code=400)
+    if size > 16384 and not (op == 'set_profile' and body.get('kind') == 'photo'):
+        return JSONResponse({'error': 'too large'}, status_code=413)
     mailbox = request.user.username.lower()
     ip = request.client.host if request.client else '-'
     agent = request.headers.get('User-Agent', '')[:200]

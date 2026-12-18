@@ -1331,6 +1331,183 @@ def mfa_helper():
             once('mfa-socket' + done.stderr, 'the mailbox authenticator socket could not be started: ' + done.stderr.strip()[:200])
 
 
+DIRECTORY_CONF = os.path.join(HESTIA, 'conf', 'directory.conf')
+DIRECTORY_UNITS = {
+    '/etc/systemd/system/hestia-directory-sync.service': f"""# HestiaCP kit (hcp_directory): the directory kept in step with Hestia's accounts and mailboxes.
+# Started every minute by its timer and at once by its watcher on Hestia's command log; it does
+# nothing unless the sync is on (v-change-directory-setting SYNC on) and a run is due.
+[Unit]
+Description=HestiaCP kit: the directory's sync
+After=network-online.target
+# Hestia's commands can come many a second: every one may start this
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-sync-directory timer
+Nice=10
+# 1: a change failed, 15: the directory did not answer (v-list-directory-status says which)
+SuccessExitStatus=1 15
+""",
+    '/etc/systemd/system/hestia-directory-sync.timer': """# HestiaCP kit (hcp_directory): the directory's sync, every minute
+[Unit]
+Description=HestiaCP kit: the directory's sync, every minute
+
+[Timer]
+OnCalendar=*:*:20
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+""",
+    '/etc/systemd/system/hestia-directory-sync.path': f"""# HestiaCP kit (hcp_directory): every Hestia command that changed something writes a line to
+# Hestia's own log when it is done. Watching that file carries a new, suspended or deleted
+# mailbox over to the directory within seconds, without a line added to Hestia's commands.
+[Unit]
+Description=HestiaCP kit: a Hestia command ran, the directory's sync looks at once
+
+[Path]
+PathModified={HESTIA}/log/system.log
+Unit=hestia-directory-sync.service
+
+[Install]
+WantedBy=paths.target
+""",
+    '/etc/systemd/system/hestia-directory-backup.service': f"""# HestiaCP kit (hcp_directory): the directory's nightly backup (samba-tool domain backup
+# offline in the domain controller's container), into /var/lib/hestia-directory/backup, where the
+# server backup takes it.
+[Unit]
+Description=HestiaCP kit: the directory's nightly backup
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-backup-directory
+Nice=10
+""",
+    '/etc/systemd/system/hestia-directory-backup.timer': """# HestiaCP kit (hcp_directory): the directory's backup, each night before the server backup (06:20)
+[Unit]
+Description=HestiaCP kit: the directory's nightly backup
+
+[Timer]
+OnCalendar=*-*-* 05:50:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def directory_sync():
+    """The directory's sync running by itself (hcp_directory), on a server where the directory was
+    set up (directory.conf names the domain controller): its service, its timer and its watcher
+    on Hestia's command log. Whether a run does anything is the SYNC setting's, read at each run."""
+    try:
+        if not re.search(r"^DC_ADDRESS='[0-9.]+'$", read(DIRECTORY_CONF), re.M):
+            return
+    except OSError:
+        return
+    changed = False
+    for path, text in DIRECTORY_UNITS.items():
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+        changed = True
+    units = ('hestia-directory-sync.timer', 'hestia-directory-sync.path', 'hestia-directory-backup.timer')
+    idle = [u for u in units if subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode != 0]
+    if STATUS:
+        for u in idle:
+            say(f"MISSING  the directory's sync does not run by itself ({u} is not active)")
+        return
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say("put the directory sync's units in place")
+    for u in idle:
+        done = subprocess.run(['systemctl', 'enable', '--now', u], capture_output=True, text=True)
+        if done.returncode == 0:
+            say(f'started {u}')
+        else:
+            once('directory-sync' + u + done.stderr, f'{u} could not be started: ' + done.stderr.strip()[:200])
+
+
+DIRECTORY_BIND = '/etc/bind/named.conf.hcp-directory'
+DIRECTORY_INCLUDE = 'include "%s";  // HestiaCP kit: the directory (internal only)\n' % DIRECTORY_BIND
+
+
+def _directory_conf():
+    conf = {}
+    try:
+        for m in re.finditer(r"^([A-Z_]+)='([^']*)'$", read(DIRECTORY_CONF), re.M):
+            conf[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return conf
+
+
+def directory_dns():
+    """This server's BIND sends questions about the Windows domain (WINDOWS_NAME.MAIN_DOMAIN) to the
+    domain controller, so this server and the LAN's PCs find it. A file of the kit's own, put back
+    after Hestia updates; nothing about it is published (Cloudflare never sees it). The domain is
+    not signed, so BIND is told not to expect a signature for it (validate-except)."""
+    c = _directory_conf()
+    if not (c.get('DC_ADDRESS') and c.get('MAIN_DOMAIN') and c.get('WINDOWS_NAME')) or not os.path.isdir('/etc/bind'):
+        return
+    zone = '%s.%s' % (c['WINDOWS_NAME'], c['MAIN_DOMAIN'])
+    if not re.fullmatch(r'[a-z0-9.-]+', zone) or not re.fullmatch(r'[0-9.]+', c['DC_ADDRESS']):
+        return
+    try:
+        named = read('/etc/bind/named.conf')
+        options = read('/etc/bind/named.conf.options')
+    except OSError:
+        return
+    if re.search(r'zone\s+"%s"' % re.escape(c['MAIN_DOMAIN']), named):
+        # BIND answers for the main domain itself: it would answer for the Windows domain from that
+        # zone and never ask the domain controller. A delegation in that zone would be published.
+        once('directory-dns-zone', 'the Windows domain %s is not forwarded: this server holds the zone %s, '
+             'which would answer instead (see the plan, "DNS on rkrm")' % (zone, c['MAIN_DOMAIN']))
+        return
+    text = ('// HestiaCP kit (hcp_directory): the Windows domain, answered by the domain controller.\n'
+            '// Written by reapply; changes here are put back.\n'
+            'zone "%s" {\n    type forward;\n    forward only;\n    forwarders { %s; };\n};\n' % (zone, c['DC_ADDRESS']))
+    want_options = options
+    if not re.search(r'validate-except\s*\{[^}]*"%s"' % re.escape(zone), options):
+        if 'validate-except' in options:
+            once('directory-dns-validate', 'named.conf.options has a validate-except of its own: add "%s" to it by hand' % zone)
+        else:
+            want_options = re.sub(r'(options\s*\{[^\n]*\n)', r'\1\tvalidate-except { "%s"; };  // HestiaCP kit: the directory\n' % zone, options, count=1)
+    want_named = named if DIRECTORY_INCLUDE in named else named.rstrip('\n') + '\n' + DIRECTORY_INCLUDE
+    current = read(DIRECTORY_BIND) if os.path.exists(DIRECTORY_BIND) else None
+    if current == text and want_named == named and want_options == options:
+        return
+    if STATUS:
+        say('MISSING  the DNS forward of %s to the domain controller' % zone)
+        return
+    old = {DIRECTORY_BIND: current, '/etc/bind/named.conf': named, '/etc/bind/named.conf.options': options}
+    for path, value in ((DIRECTORY_BIND, text), ('/etc/bind/named.conf', want_named), ('/etc/bind/named.conf.options', want_options)):
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(value)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    check = subprocess.run(['named-checkconf'], capture_output=True, text=True)
+    if check.returncode != 0:
+        for path, value in old.items():           # BIND is never left with a setting it refuses
+            if value is None:
+                os.remove(path)
+            else:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(value)
+        once('directory-dns' + check.stdout, 'the DNS forward was refused by BIND and taken out again: ' + (check.stdout + check.stderr).strip()[:200])
+        return
+    subprocess.run(['rndc', 'reload'], capture_output=True)
+    say('put the DNS forward of %s to %s in place' % (zone, c['DC_ADDRESS']))
+
+
 OWN_UNIT = '/etc/systemd/system/hestia-mail-shares.service'
 OWN_UNIT_LINES = ('# A note handed to the mail server as the last act is delivered, not cut off when this ends\n'
                   'KillMode=process\n')
@@ -2136,7 +2313,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

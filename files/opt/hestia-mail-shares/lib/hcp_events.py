@@ -12,6 +12,7 @@ Read from (each from where it stopped the time before, across log rotation):
   response    automatic response's incidents (hcp_respond)
   device      device management's events (hcp_mdm)
   restore     restore tests (hcp_restoretest)
+  directory   what the directory's sync did, and what was changed in it by hand (hcp_directory)
 
 The same thing again (same source, kind, mailbox or account, and address) within 30 minutes
 is one row with a count, so a phone checking mail every minute is one line, not 1,440 a day.
@@ -40,7 +41,7 @@ LOGS = {
     'dovecot': '/var/log/dovecot.log',
     'exim': '/var/log/exim4/mainlog',
 }
-KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore', 'verify', 'mfa', 'hold')
+KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore', 'verify', 'mfa', 'hold', 'directory')
 LOOPBACK = ('127.0.0.1', '::1', '-', '')
 
 
