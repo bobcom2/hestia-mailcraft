@@ -66,12 +66,21 @@ class Fail(sec.Fail):
     pass
 
 
+# Where the kit and this fork of HestiaCP come from when nothing was set with kit-source: the
+# fork's one branch, for Ubuntu 22.04 and 26.04 alike. A source set by hand is used as it is
+# (none of these fill its gaps).
+DEFAULT_SOURCE = {'REPO': 'bobcom2/hestia-mailcraft', 'BRANCH': 'main', 'PATH': 'files/opt/hestia-mail-shares',
+                  'FORK': 'bobcom2/hestiacp', 'FORK_BRANCH': 'mailcraft-sharing'}
+
+
 def conf():
     try:
         with open(CONF, encoding='utf-8') as f:
             c = dict(re.findall(r"^(\w+)='([^'\n]*)'$", f.read(), re.M))
     except OSError:
         c = {}
+    if not c.get('REPO'):
+        c = dict(DEFAULT_SOURCE, DEFAULT='yes')
     c.setdefault('BRANCH', 'main')
     c.setdefault('PATH', '')
     c.setdefault('FORK_BRANCH', 'main')
@@ -480,7 +489,7 @@ def check(force=False):
     if not force and time.time() - old.get('AT', 0) < CHECK_EVERY:
         return old
     out = {'AT': int(time.time()), 'ERRORS': [], 'RUNS': old.get('RUNS', []),
-           'SOURCE': {k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}}
+           'SOURCE': dict({k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}, DEFAULT=c.get('DEFAULT', 'no'))}
     # the main HestiaCP
     out['HESTIA'] = {'INSTALLED': _hestia_installed()}
     try:
