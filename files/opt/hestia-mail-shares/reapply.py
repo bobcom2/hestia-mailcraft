@@ -1566,6 +1566,111 @@ DIRECTORY_BIND = '/etc/bind/named.conf.hcp-directory'
 DIRECTORY_INCLUDE = 'include "%s";  // HestiaCP kit: the directory (internal only)\n' % DIRECTORY_BIND
 
 
+SITES_UNITS = {
+    '/etc/systemd/system/hestia-sites.service': f"""# HestiaCP kit (hcp_sites): connected sites once a day: their TXT records looked up (a site
+# paused after 7 days without one), invitations expired or ended, people who left taken off every
+# site, the sign-in service brought in step, owners told
+[Unit]
+Description=HestiaCP kit: connected sites, daily
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-manage-sites daily
+Nice=5
+""",
+    '/etc/systemd/system/hestia-sites.timer': """[Unit]
+Description=HestiaCP kit: connected sites, daily
+
+[Timer]
+OnCalendar=*-*-* 04:17
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+    '/etc/systemd/system/hestia-sites-deliver.service': f"""# HestiaCP kit (hcp_sites): webhook notices due, sent signed (HMAC-SHA256)
+[Unit]
+Description=HestiaCP kit: connected sites, webhooks
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-manage-sites deliver
+Nice=5
+""",
+    '/etc/systemd/system/hestia-sites-deliver.timer': """[Unit]
+Description=HestiaCP kit: connected sites, webhooks every 2 minutes
+
+[Timer]
+OnCalendar=*:0/2:20
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+""",
+    '/etc/systemd/system/hestia-sites-api.service': f"""# HestiaCP kit (hcp_sites_api): the site API on 127.0.0.1:8797, behind the sign-in domain's nginx
+[Unit]
+Description=HestiaCP kit: connected sites API
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B {HERE}/lib/hcp_sites_api.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadOnlyPaths=/var/lib/hestia-directory
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
+""",
+}
+
+
+def connected_sites():
+    """Connected sites (hcp_sites): the daily run, webhook delivery and the site API, once the
+    sign-in service has its public name (SIGNIN_DOMAIN, set by v-setup-signin site); until then
+    (or when it is taken away) they are off."""
+    conf = _directory_conf()
+    on = bool(conf.get('SIGNIN_DOMAIN'))
+    units = ('hestia-sites.timer', 'hestia-sites-deliver.timer', 'hestia-sites-api.service')
+    stale = [path for path, text in SITES_UNITS.items() if on and not (os.path.exists(path) and read(path) == text)]
+    if STATUS:
+        for path in stale:
+            say('MISSING  ' + path)
+        return
+    if not on:
+        for u in units:
+            if subprocess.run(['systemctl', 'is-enabled', '--quiet', u], capture_output=True).returncode == 0:
+                subprocess.run(['systemctl', 'disable', '--now', u], capture_output=True)
+                say('stopped ' + u)
+        return
+    for path in stale:
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(SITES_UNITS[path])
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    if stale:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        if any(p.endswith('hestia-sites-api.service') for p in stale):
+            subprocess.run(['systemctl', 'try-restart', 'hestia-sites-api.service'], capture_output=True)
+    for u in units:
+        if subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode != 0:
+            done = subprocess.run(['systemctl', 'enable', '--now', u], capture_output=True, text=True)
+            if done.returncode == 0:
+                say('started ' + u)
+            else:
+                once('connected-sites' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
+
+
 def _directory_conf():
     conf = {}
     try:
@@ -2439,7 +2544,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

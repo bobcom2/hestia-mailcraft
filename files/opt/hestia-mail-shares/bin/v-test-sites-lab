@@ -1,0 +1,340 @@
+#!/usr/bin/python3
+# info: test connected sites in the lab (lab-id with lab-dc)
+# options: [keep]
+#
+# example: v-test-sites-lab
+#
+# Needs v-setup-signin lab. Made-up people (sam.lab, no name, with the site's access and editor roles;
+# max.lab with none) in example.test, and made-up sites on shop.lab.test and desk.lab.test. Checks: the
+# domain proven by its TXT record through DNS (lab-dc's), a sign-in to the site the way a website
+# does it (the code flow with PKCE and the site's secret) giving the person's roles, someone without
+# access turned away, someone already signed in turned away at a site they have no access to, a
+# return address off the site's domains refused, a paused site refused, roles taken away reaching
+# the next sign-in. Its records are kept in memory only; what it made in the lab is removed at the
+# end, and the lab stopped, unless "keep".
+import base64
+import zlib
+import hashlib
+import html
+import http.cookiejar
+import json
+import os
+import re
+import secrets
+import sqlite3
+import string
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_signin as s
+import hcp_sites as st
+import hcp_sites_api as api
+
+BASE = 'http://10.77.77.3:%s' % s.PORT
+REALM = 'lab'
+DC, ID = 'lab-dc', 'lab-id'
+DN_BASE = 'DC=lab,DC=test'
+ORG = 'example.test'
+GUEST_ORG = 'partner.test'
+PEOPLE = {'sam.lab': 'sam@' + ORG, 'max.lab': 'max@' + ORG, 'gil.lab': 'gil@' + GUEST_ORG}
+SHOP, DESK = 'shop.lab.test', 'desk.lab.test'
+CONF = {'WINDOWS_NAME': 'lab', 'MAIN_DOMAIN': 'test', 'DC_HOST': 'dc1.lab.test'}
+results = []
+
+
+def sh(cmd, check=True, timeout=600, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    if check and p.returncode != 0:
+        raise sec.Fail(sec.E_INVALID, '%s failed: %s' % (' '.join(cmd[:4]), (p.stderr or p.stdout).strip()[-400:]))
+    return p
+
+
+def inside(name, script, check=True, **kw):
+    return sh(['incus', 'exec', name, '--', 'bash', '-euo', 'pipefail', '-c', script], check, **kw)
+
+
+def check(what, ok, detail=''):
+    results.append((what, bool(ok)))
+    print('%-4s %s%s' % ('ok' if ok else 'FAIL', what, (' (%s)' % (detail,)) if detail and not ok else ''), flush=True)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def browser():
+    jar = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect())
+
+
+def fetch(op, url, form=None):
+    """(status, Location, body) without following redirects."""
+    try:
+        r = op.open(urllib.request.Request(url, urllib.parse.urlencode(form).encode() if form else None), timeout=20)
+        return r.status, r.headers.get('Location', ''), r.read().decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get('Location', ''), e.read().decode('utf-8', 'replace')
+
+
+def sign_in(op, client, redirect, user=None, pw=None):
+    """A website's sign-in: to Keycloak, the password if asked, back with a code. Returns
+    (code or None, verifier, what the last page said)."""
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+    q = urllib.parse.urlencode({'client_id': client, 'response_type': 'code', 'scope': 'openid', 'redirect_uri': redirect,
+                                'state': secrets.token_hex(8), 'code_challenge': challenge, 'code_challenge_method': 'S256'})
+    status, where, body = fetch(op, '%s/realms/%s/protocol/openid-connect/auth?%s' % (BASE, REALM, q))
+    for _ in range(3):
+        if where.startswith(redirect.split('?')[0]) and 'code=' in where:
+            return urllib.parse.parse_qs(urllib.parse.urlparse(where).query)['code'][0], verifier, ''
+        if where:
+            status, where, body = fetch(op, urllib.parse.urljoin(BASE, where))
+            continue
+        action = re.search(r'<form[^>]+id="kc-form-login"[^>]+action="([^"]+)"', body)
+        if not action or not user:
+            break
+        status, where, body = fetch(op, html.unescape(action.group(1)), {'username': user, 'password': pw, 'credentialId': ''})
+        user = None
+    text = re.sub(r'\s+', ' ', re.sub(r'<script.*?</script>|<style.*?</style>|<[^>]+>', ' ', body, flags=re.S)).strip()
+    title = re.search(r'id="kc-page-title"[^>]*>\s*([^<]+)', body)
+    return None, verifier, '%s: %s' % (status, ((title.group(1).strip() + ' / ') if title else '') + text[-160:])
+
+
+def saml_sign_in(op, entity, acs, user=None, pw=None):
+    """A SAML service provider's sign-in (redirect binding, as Snipe-IT does it). Returns the
+    decoded SAMLResponse, or None with what the last page said."""
+    req = ('<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" '
+           'ID="_%s" Version="2.0" IssueInstant="%s" AssertionConsumerServiceURL="%s" '
+           'ProtocolBinding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"><saml:Issuer>%s</saml:Issuer></samlp:AuthnRequest>'
+           % (secrets.token_hex(16), time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), html.escape(acs), html.escape(entity)))
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    q = urllib.parse.urlencode({'SAMLRequest': base64.b64encode(c.compress(req.encode()) + c.flush()).decode()})
+    status, where, body = fetch(op, '%s/realms/%s/protocol/saml?%s' % (BASE, REALM, q))
+    for _ in range(4):
+        got = re.search(r'name="SAMLResponse"\s+value="([^"]+)"', body)
+        if got:
+            return base64.b64decode(html.unescape(got.group(1))).decode('utf-8', 'replace'), ''
+        if where:
+            status, where, body = fetch(op, urllib.parse.urljoin(BASE, where))
+            continue
+        action = re.search(r'<form[^>]+id="kc-form-login"[^>]+action="([^"]+)"', body)
+        if not action or not user:
+            break
+        status, where, body = fetch(op, html.unescape(action.group(1)), {'username': user, 'password': pw, 'credentialId': ''})
+        user = None
+    text = re.sub(r'\s+', ' ', re.sub(r'<script.*?</script>|<style.*?</style>|<[^>]+>', ' ', body, flags=re.S)).strip()
+    return None, '%s: %s' % (status, text[-160:])
+
+
+def claims(client, secret, code, verifier, redirect):
+    form = {'grant_type': 'authorization_code', 'code': code, 'redirect_uri': redirect, 'code_verifier': verifier,
+            'client_id': client, 'client_secret': secret}
+    req = urllib.request.Request('%s/realms/%s/protocol/openid-connect/token' % (BASE, REALM), urllib.parse.urlencode(form).encode())
+    with urllib.request.urlopen(req, timeout=20) as r:
+        tok = json.load(r)
+    part = tok['id_token'].split('.')[1]
+    return json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))
+
+
+def make_people(pw):
+    sh(['incus', 'exec', DC, '--', 'sh', '-c', 'umask 077; cat > /root/.p'], input=pw)
+    inside(DC, r'''
+H=/var/lib/samba/private/sam.ldb
+for o in %(org)s %(guest)s; do
+  samba-tool ou add "OU=$o,OU=Organizations,%(base)s" -H $H >/dev/null 2>&1 || samba-tool ou create "OU=$o,OU=Organizations,%(base)s" -H $H >/dev/null 2>&1 || true
+done
+for pair in %(pairs)s; do
+  sam=${pair%%%%:*}; who=${pair#*:}
+  samba-tool user add $sam "$(cat /root/.p)" --userou="OU=${who#*@},OU=Organizations" --mail-address=$who $([ $sam = max.lab ] && echo --given-name=Max --surname=Lab) -H $H >/dev/null
+  DN=$(ldbsearch -H $H "(sAMAccountName=$sam)" dn | sed -n 's/^dn: //p')
+  printf 'dn: %%s\nchangetype: modify\nreplace: userPrincipalName\nuserPrincipalName: %%s\n-\nreplace: adminDescription\nadminDescription: hcp-directory:person:%%s\n' "$DN" "$who" "$who" | ldbmodify -H $H >/dev/null
+done
+shred -u /root/.p
+''' % {'org': ORG, 'guest': GUEST_ORG, 'base': DN_BASE, 'pairs': ' '.join('%s:%s' % kv for kv in PEOPLE.items())})
+
+
+def remove_people():
+    inside(DC, 'H=/var/lib/samba/private/sam.ldb; for u in %s; do samba-tool user delete $u -H $H >/dev/null 2>&1 || true; done; '
+               'for o in %s %s; do samba-tool ou delete "OU=$o,OU=Organizations,%s" -H $H >/dev/null 2>&1 || true; done'
+           % (' '.join(PEOPLE), ORG, GUEST_ORG, DN_BASE), check=False)
+
+
+def txt(name, value, add=True):
+    """A TXT record in lab-dc's DNS (zone lab.test)."""
+    inside(DC, 'samba-tool dns %s 127.0.0.1 lab.test %s TXT %s -P >/dev/null 2>&1 %s' % (
+        'add' if add else 'delete', name[:-len('.lab.test')], "'\"%s\"'" % value, '' if add else '|| true'), check=add)
+
+
+def main():
+    keep = sys.argv[1:] == ['keep']
+    for n in (DC, ID):
+        if sh(['incus', 'list', n, '-c', 's', '-f', 'csv'], check=False).stdout.strip().upper() != 'RUNNING':
+            sh(['incus', 'start', n])
+            time.sleep(20 if n == ID else 8)
+    for _ in range(40):
+        if inside(ID, 'curl -fsS -o /dev/null http://127.0.0.1:9000/health/ready', check=False).returncode == 0:
+            break
+        time.sleep(5)
+    kc = s.Admin(BASE, s.read_secret(os.path.join(sec.HESTIA, 'conf', 'signin-lab-admin.key')))
+    s.ensure_realm(kc, CONF)       # (names optional: sam.lab has none)
+    kc.call('DELETE', '/realms/%s/events' % REALM, ok=(204, 404))   # (earlier runs' failures in the lab only)
+    pid = s.ensure_ldap(kc, CONF, s.read_secret(os.path.join(sec.HESTIA, 'conf', 'signin-lab-ldap.key')))
+    db = st.ready(sqlite3.connect(':memory:'))
+    pw = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20)) + 'a1-B'
+    remove_people()
+    shop = desk = None
+    try:
+        make_people(pw)
+        s.sync_people(kc, CONF, pid, full=False)
+        shop = st.add(db, ORG, 'lab', 'Lab shop', SHOP)
+        desk = st.add(db, ORG, 'lab', 'Lab desk', DESK)
+        dns = lambda name: st.lookup_txt(name, ('10.77.77.2',))
+        check('a site is not proven before its record', st.check(db, shop, dns) == [] and st._site(db, shop)['state'] == 'new')
+        for site, dom in ((shop, SHOP), (desk, DESK)):
+            name, value = st.txt_record(db, site, dom)
+            txt(name, value)
+        got = st.check(db, None, dns)
+        check('both sites proven by their TXT records', sorted(w for _, _, w in got) == ['verified', 'verified'], got)
+        st.set_roles(db, shop, ['editor', 'admin'])
+        st.grant(db, shop, 'person', PEOPLE['sam.lab'], 'editor')
+        cids, secs = {}, {}
+        for site in (shop, desk):
+            cids[site] = st.ensure_client(kc, REALM, db, site)
+            secs[site] = st.new_secret(kc, REALM, cids[site])
+            st.apply_roles(kc, REALM, cids[site], st.wanted_roles(db, site, {}))
+        back = 'https://%s/callback' % SHOP
+        op = browser()
+        code, ver, said = sign_in(op, st.client_id(shop), back, PEOPLE['sam.lab'], pw)
+        check('a person with access signs in to the site', code, said)
+        if code:
+            c = claims(st.client_id(shop), secs[shop], code, ver, back)
+            check('the site gets their roles', sorted(c.get('roles') or []) == ['access', 'editor'], c.get('roles'))
+            check('and their organization and address', c.get('site_organization') == ORG and c.get('email') == PEOPLE['sam.lab'],
+                  (c.get('site_organization'), c.get('email')))
+        code, _, said = sign_in(browser(), st.client_id(shop), back, PEOPLE['max.lab'], pw)
+        check('someone without access is turned away', not code and 'denied' in said.lower(), said)
+        code, _, said = sign_in(op, st.client_id(desk), 'https://%s/callback' % DESK)
+        check('already signed in, still turned away at a site without access', not code, said)
+        code, _, said = sign_in(browser(), st.client_id(shop), 'https://evil.example/callback', PEOPLE['sam.lab'], pw)
+        check('a return address off the site\'s domains is refused', not code, said)
+        # roles taken away: the next sign-in carries the new ones; access taken: signed out and refused
+        st.set_roles(db, shop, ['admin'])
+        st.ensure_client(kc, REALM, db, shop)
+        st.apply_roles(kc, REALM, cids[shop], st.wanted_roles(db, shop, {}))
+        code, ver, said = sign_in(op, st.client_id(shop), back)
+        c = claims(st.client_id(shop), secs[shop], code, ver, back) if code else {}
+        check('a role taken away is gone at the next sign-in', sorted(c.get('roles') or []) == ['access'], c.get('roles') or said)
+        st.revoke(db, shop, 'person', PEOPLE['sam.lab'])
+        st.apply_roles(kc, REALM, cids[shop], st.wanted_roles(db, shop, {}))
+        code, _, said = sign_in(op, st.client_id(shop), back, PEOPLE['sam.lab'], pw)
+        check('access taken away: turned away', not code, said)
+        # a shared site: a guest organization's person, only once its admin let them in, marked guest
+        st.grant(db, shop, 'person', PEOPLE['sam.lab'])
+        inv = st.send_invite(db, shop, GUEST_ORG, [])
+        st.answer_invite(db, inv, True, 'boss@' + GUEST_ORG)
+        code, _, said = sign_in(browser(), st.client_id(shop), back, PEOPLE['gil.lab'], pw)
+        check('a guest not yet let in by their own admin is turned away', not code, said)
+        st.grant(db, shop, 'person', PEOPLE['gil.lab'], guest_of=inv)
+        mfa = st.has_authenticator(kc, REALM)
+        st.apply_roles(kc, REALM, cids[shop], st.wanted_roles(db, shop, {}, mfa_ok=mfa))
+        code, ver, said = sign_in(browser(), st.client_id(shop), back, PEOPLE['gil.lab'], pw)
+        c = claims(st.client_id(shop), secs[shop], code, ver, back) if code else {}
+        check('let in, the guest signs in marked guest', sorted(c.get('roles') or []) == ['access', 'guest'], c.get('roles') or said)
+        db.execute('UPDATE site_invites SET need_mfa = 1 WHERE id = ?', (inv,))
+        st.apply_roles(kc, REALM, cids[shop], st.wanted_roles(db, shop, {}, mfa_ok=st.has_authenticator(kc, REALM)))
+        code, _, said = sign_in(browser(), st.client_id(shop), back, PEOPLE['gil.lab'], pw)
+        check('an invitation asking for an authenticator keeps out a guest without one', not code, said)
+        st.end_invite(db, inv)
+        # the site API: the site's own id and secret, checked by the sign-in service
+        wanted = st.wanted_roles(db, shop, {})
+        st.save_members(db, shop, wanted)
+        st.ready_hooks(db)
+        st.enqueue(db, shop, 'person.left', mailbox=PEOPLE['max.lab'])
+        ok_pair = api._token_ok(BASE, REALM, st.client_id(shop), secs[shop])
+        bad_pair = api._token_ok(BASE, REALM, st.client_id(shop), secs[shop] + 'x')
+        other = api._token_ok(BASE, REALM, st.client_id(desk), secs[shop])
+        check('the API takes the site\'s own secret only', ok_pair and not bad_pair and not other, (ok_pair, bad_pair, other))
+        hdr = 'Basic ' + base64.b64encode(('%s:%s' % (st.client_id(shop), secs[shop])).encode()).decode()
+        who_ = api.authorized(hdr, '10.0.0.1', lambda c, x: api._token_ok(BASE, REALM, c, x))
+        got = api.answer(db, who_, '/api/v1/members', {})[1] if who_ else {}
+        check('the API lists who may sign in, with roles', who_ == shop and got.get('members') == [
+            {'mailbox': PEOPLE['sam.lab'], 'roles': ['access'], 'guest': False, 'organization': ORG}], got)
+        ev = api.answer(db, shop, '/api/v1/events', {'after': ['0']})[1]['events']
+        check('and what changed', [e['event'] for e in ev] == ['person.left'], ev)
+        # a webhook: signed, and checked by the receiver
+        import hmac as _hmac
+        sealed = {}
+        secret = st.set_hook(db, shop, 'https://%s/hook' % SHOP, seal=lambda i, b: (sealed.__setitem__(i, b), b'-')[1])
+        st.enqueue(db, shop, 'roles.changed', mailbox=PEOPLE['sam.lab'])
+        got = []
+        st.deliver(db, post=lambda url, h, body: (got.append((h, body)), 204)[1], unseal=lambda i, b: sealed[i], public=lambda h: True)
+        ok = False
+        if got:
+            sig = dict(x.split('=', 1) for x in got[0][0]['X-BezearOps-Signature'].split(','))
+            mac = _hmac.new(secret.encode(), ('%s.' % sig['t']).encode() + got[0][1].encode(), hashlib.sha256).hexdigest()
+            ok = _hmac.compare_digest(mac, sig['v1']) and json.loads(got[0][1])['event'] == 'roles.changed'
+        check('a webhook arrives signed, and the signature checks out', ok, got[:1])
+        # SAML (Snipe-IT and the like): the second site switched over, its people's roles in the assertion
+        entity, acs = 'https://%s/saml/metadata' % DESK, 'https://%s/saml/acs' % DESK
+        st.use_saml(db, desk, entity)
+        dcid = st.ensure_client(kc, REALM, db, desk)
+        gone = not kc.find('/realms/%s/clients' % REALM, clientId=st.client_id(desk))
+        sam_id = kc.find('/realms/%s/users' % REALM, username=PEOPLE['sam.lab'], exact='true')[0]['id']
+        kc.call('DELETE', '/realms/%s/attack-detection/brute-force/users/%s' % (REALM, sam_id), ok=(204, 404))
+        resp, said = saml_sign_in(browser(), entity, acs, PEOPLE['sam.lab'], pw)
+        check('SAML: the old OpenID client is gone, and someone without access is turned away', gone and not resp, said)
+        cleared = st.forgive_refusals(kc, REALM)
+        bf = kc.get('/realms/%s/attack-detection/brute-force/users/%s' % (REALM, sam_id)) or {}
+        check('being turned away by a site is not counted as a wrong password', PEOPLE['sam.lab'] in cleared and not bf.get('numFailures'), (cleared, bf))
+        sign_in(browser(), st.client_id(shop), back, PEOPLE['sam.lab'], pw + 'x')
+        st.forgive_refusals(kc, REALM)
+        bf = kc.get('/realms/%s/attack-detection/brute-force/users/%s' % (REALM, sam_id)) or {}
+        check('but a wrong password still counts', bf.get('numFailures', 0) >= 1, bf)
+        kc.call('DELETE', '/realms/%s/attack-detection/brute-force/users/%s' % (REALM, sam_id), ok=(204, 404))
+        st.grant(db, desk, 'person', PEOPLE['sam.lab'])
+        st.apply_roles(kc, REALM, dcid, st.wanted_roles(db, desk, {}))
+        resp, said = saml_sign_in(browser(), entity, acs, PEOPLE['sam.lab'], pw)
+        ok = bool(resp) and ('>%s</' % PEOPLE['sam.lab']) in resp and re.search(r'Name="Role".*?>access<', resp or '', re.S) \
+            and 'SignatureValue>' in (resp or '') and acs in (resp or '')
+        check('SAML: a person with access gets a signed assertion with their address and roles', ok, said or (resp or '')[:200])
+        # the record gone for GRACE_DAYS: paused, and its client turned off
+        st.grant(db, shop, 'person', PEOPLE['sam.lab'])
+        name, value = st.txt_record(db, shop, SHOP)
+        txt(name, value, add=False)
+        st.check(db, shop, dns)
+        st.check(db, shop, dns, now=time.time() + st.GRACE_DAYS * 86400 + 60)
+        st.ensure_client(kc, REALM, db, shop)
+        code, _, said = sign_in(browser(), st.client_id(shop), back, PEOPLE['sam.lab'], pw)
+        check('a paused site signs nobody in', st._site(db, shop)['state'] == 'paused' and not code, said)
+    finally:
+        if not keep:
+            for site, dom in ((shop, SHOP), (desk, DESK)):
+                if site:
+                    txt(st.txt_record(db, site, dom)[0], st.txt_record(db, site, dom)[1], add=False)
+                    st.remove_client(kc, REALM, site, st.kc_client_id(db, site))
+            remove_people()
+            s.sync_people(kc, CONF, pid, full=True)
+            s.drop_gone(kc, CONF)
+            for n in (ID, DC):
+                if sh(['incus', 'stop', '--timeout', '90', n], check=False, timeout=150).returncode != 0:
+                    sh(['incus', 'stop', '--force', n], check=False, timeout=120)
+    good = sum(ok for _, ok in results)
+    print('%d of %d checks passed' % (good, len(results)))
+    return 0 if good == len(results) else 1
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if sys.argv[1:] not in ([], ['keep']):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-test-sites-lab [keep]')
+    sys.exit(main())
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

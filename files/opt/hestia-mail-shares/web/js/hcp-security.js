@@ -3462,7 +3462,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			main.innerHTML = block("<h2>Who can see what</h2>", wait());
 			const d = await get("roles");
 			if (mine !== state.token) return;
-			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices",
+			const SHORT = { sites: "Their websites", visitors: "Their visitors", devices: "Their devices", sites_all: "Every website", history: "Server history", bans_view: "Bans and status", cloudflare: "Cloudflare", ban: "Ban and lift", allow: "Allowlist", visitors_all: "Every visitor", mdm: "Their devices and policy", mdm_all: "Every device", mdm_manage: "Manage devices", connected: "Connected sites",
 				traps: "Traps", response: "Automatic response", restore: "Restore tests", mail_open: "Open mailboxes (read-only)", mail_open_full: "Open mailboxes (full)", mfa_reset: "Reset authenticators", mfa_lift: "Lift reset wait", hold_release: "Release held sign-ins", mailbox_act: "Act on a mailbox", maintenance: "Maintenance notices", mail_relay: "Mail relay", server_security: "Server security tab", apps: "Every account's web apps", migrate: "Migrate accounts", access: "Give roles" };
 			const ME = d.ME, MAIN = d.ME === d.ROOT_USER, MINE = d.MY_CAPS || [], ADMIN_ONLY = d.ADMIN_ONLY || [];
 			// who this account may change: not itself, not the main administrator; another administrator only as the main one
@@ -4056,6 +4056,124 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			};
 			if (r.RUNNING === "yes" || (sv && sv.RUNNING === "yes")) watch();
 		},
+		async connected() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Connected sites</h2>", wait());
+			const r = await get("connected");
+			if (mine !== state.token) return;
+			const open = state.site && r.SITES.some((x) => String(x.ID) === String(state.site)) ? String(state.site) : "";
+			const d = open ? await get("connectedsite", open) : null;
+			if (mine !== state.token) return;
+			const statePill = (st) => st === "verified" ? pill("good", "ok", "Proven") : st === "paused" ? pill("bad", "ban", "Paused") : pill("warn", "off", "Waiting for its record");
+			const day = (ts) => ts ? new Date(ts * 1000).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" }) : "";
+			const shown = (title, value) => `<div class="body"><p style="margin:0 0 6px"><b>${esc(title)}</b> Copy it now: it is not shown again.</p><p class="mono" style="margin:0;user-select:all;word-break:break-all">${esc(value)}</p></div>`;
+			const err = r.ERROR ? `<p class="empty"><b>The sites could not be read.</b>${esc(r.ERROR)}</p>` : "";
+			// the list, and adding one
+			const list = r.SITES.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Site</th><th>Organization</th><th>Domains</th><th>Sign-in</th><th>State</th><th></th></tr></thead><tbody>${r.SITES.map((x) => `<tr${String(x.ID) === open ? ' class="on"' : ""}><td>${esc(x.NAME)}</td><td>${esc(x.ORGANIZATION)}</td><td class="mono">${x.DOMAINS.map(esc).join("<br>")}</td><td>${x.PROTOCOL === "saml" ? "SAML" : "OpenID Connect"}</td><td>${statePill(x.STATE)}</td><td><button class="btn" data-open="${x.ID}">${String(x.ID) === open ? "Close" : "Open"}</button></td></tr>`).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>No connected site yet.</b>Add a website your people should sign in to with their mail address.</p>`;
+			const add = r.ORGS.length ? `<div class="body"><form id="cs-add" class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+				<label>Organization<br><select name="org">${r.ORGS.map((o) => `<option>${esc(o)}</option>`).join("")}</select></label>
+				<label>Name<br><input name="name" maxlength="80" required placeholder="Staff wiki"></label>
+				<label>Its address<br><input name="domain" maxlength="253" required placeholder="wiki.example.com"></label>
+				<button class="btn">Add the site</button></form>
+				<p class="note" style="margin:8px 0 0">Next you add a TXT record to the site's DNS. That proves the address is yours. Until it is found, nobody can sign in to the site.</p></div>` : "";
+			// invitations to share someone else's site with an organization of yours
+			const myOrgs = new Set(r.ORGS);
+			const received = r.INVITATIONS.filter((i) => myOrgs.has(i.guest) && !myOrgs.has(i.host));
+			const inbox = received.length ? `<div class="grid">${block(`<h2>Shared with you</h2><p>sites of other organizations</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Site</th><th>From</th><th>For</th><th>Roles offered</th><th>Until</th><th>State</th><th></th></tr></thead><tbody>${received.map((i) => `<tr><td>${esc(i.site_name)}${i.message ? `<br><span class="note">${esc(i.message)}</span>` : ""}</td><td>${esc(i.host)}</td><td>${esc(i.guest)}</td><td>${i.roles.map(esc).join(", ")}${i.need_mfa ? "<br><span class=\"note\">an authenticator app is required</span>" : ""}</td><td>${i.ends ? esc(day(i.ends)) : "no end"}</td><td>${esc(i.state)}</td><td>${i.state === "waiting" ? `<button class="btn" data-answer="${i.id}" data-to="yes">Accept</button> <button class="btn" data-answer="${i.id}" data-to="no">Decline</button>` : i.state === "accepted" ? `<form class="cs-guest" data-site="${i.site}" data-inv="${i.id}" style="display:flex;gap:6px;flex-wrap:wrap"><select name="kind"><option value="person">Person</option><option value="group">Group</option></select><input name="who" maxlength="120" placeholder="name@${esc(i.guest)}" required><select name="role">${i.roles.map((x) => `<option>${esc(x)}</option>`).join("")}</select><button class="btn">Let in</button></form> <button class="btn danger" data-end="${i.id}">End</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : "";
+			let detail = "";
+			if (d) {
+				const recs = d.RECORDS.map((x) => {
+					const st = x.VERIFIED && !x.MISSING_SINCE ? pill("good", "ok", "Proven " + day(x.VERIFIED)) : x.MISSING_SINCE ? pill("bad", "ban", "Gone; paused on " + day(x.PAUSE_AT)) : pill("warn", "off", x.CHECKED ? "Not found yet" : "Not checked yet");
+					return `<tr><td class="mono">${esc(x.DOMAIN)}</td><td class="mono" style="word-break:break-all">${esc(x.NAME)}<br>TXT <span style="user-select:all">${esc(x.VALUE)}</span></td><td>${st}</td><td><button class="btn" data-addrec="${esc(x.DOMAIN)}">Add it for me</button>${d.DOMAINS.length > 1 ? ` <button class="btn" data-deldom="${esc(x.DOMAIN)}">Remove</button>` : ""}</td></tr>`;
+				}).join("");
+				const records = `<div class="body flush"><div class="scroll"><table><thead><tr><th>Domain</th><th>Record to add</th><th>State</th><th></th></tr></thead><tbody>${recs}</tbody></table></div></div>
+					<div class="body"><p class="note" style="margin:0 0 8px">Records are looked up through public DNS (1.1.1.1 and 9.9.9.9) when you press "Check now", and again every day. A record that is gone is warned about at once; after ${7} days without it, the site is paused. "Add it for me" works when this server keeps the domain's DNS.</p>
+					<form id="cs-dom" style="display:flex;gap:8px;flex-wrap:wrap"><input name="domain" maxlength="253" placeholder="another.example.com" required><button class="btn">Add a domain</button></form>
+					<p style="margin:10px 0 0"><button class="btn" id="cs-check">Check now</button></p></div>`;
+				const oidc = d.PROTOCOL !== "saml";
+				const settings = `<div class="body"><ul class="traps">
+					<li><span class="name">Sign-in</span><span class="what">${oidc ? "OpenID Connect (most apps, WordPress, Nextcloud)" : "SAML (Snipe-IT and other apps that only speak SAML)"}</span><span class="state"></span><span class="do">${oidc ? `<form id="cs-saml" style="display:flex;gap:6px"><input name="entity" maxlength="300" placeholder="https://${esc(d.DOMAINS[0])}/saml/metadata" required><button class="btn">Use SAML</button></form>` : `<button class="btn" id="cs-oidc">Use OpenID Connect</button>`}</span></li>
+					${d.ISSUER ? oidc ? `<li><span class="name">Issuer</span><span class="what mono" style="user-select:all">${esc(d.ISSUER)}</span></li>
+					<li><span class="name">Client id</span><span class="what mono" style="user-select:all">${esc(d.CLIENT)}</span><span class="state"></span><span class="do"><button class="btn" id="cs-secret">New client secret</button></span></li>`
+						: `<li><span class="name">IdP metadata</span><span class="what mono" style="user-select:all">${esc(d.SAML_METADATA)}</span></li><li><span class="name">Entity id</span><span class="what mono">${esc(d.CLIENT)}</span></li>`
+						: `<li><span class="name">Not yet</span><span class="what">The sign-in service has no public address yet; the settings for the site appear here once it has.</span></li>`}
+					<li><span class="name">Set it up for me</span><span class="what">A WordPress or Nextcloud site on this server is set up for you (this makes a new client secret). For one elsewhere, or Snipe-IT, you get what to enter there.</span><span class="state"></span><span class="do"><button class="btn" data-connect="wordpress">WordPress</button> <button class="btn" data-connect="nextcloud">Nextcloud</button> <button class="btn" data-connect="snipeit">Snipe-IT</button></span></li>
+					<li><span class="name">Webhook</span><span class="what">Where the site is told, signed, when someone it lets in is suspended, leaves or changes role. ${d.WEBHOOK ? "Now: <span class=\"mono\">" + esc(d.WEBHOOK) + "</span>" : "None: the site can also ask the API."}</span><span class="state"></span><span class="do"><form id="cs-hook" style="display:flex;gap:6px"><input name="url" maxlength="500" placeholder="https://${esc(d.DOMAINS[0])}/hooks/bezearops" required><button class="btn">Save</button></form>${d.WEBHOOK ? ` <button class="btn" id="cs-hook-off">Turn off</button>` : ""}</span></li>
+					</ul><div id="cs-shown"></div></div>`;
+				const roleOpts = d.ROLES.map((x) => `<option>${esc(x)}</option>`).join("");
+				const grants = `<div class="body flush"><div class="scroll"><table><thead><tr><th>Who</th><th>Role</th><th></th></tr></thead><tbody>${d.GRANTS.length ? d.GRANTS.map((g) => `<tr><td>${g.kind === "group" ? "Group " : ""}${esc(g.who)}${g.guest_of ? ' <span class="note">guest</span>' : ""}</td><td>${esc(g.role)}</td><td>${g.guest_of ? "" : `<button class="btn" data-revoke="${esc(g.who)}" data-kind="${g.kind}" data-role="${esc(g.role)}">Take away</button>`}</td></tr>`).join("") : `<tr><td colspan="3" class="note">Nobody yet: give the access role to people or groups below.</td></tr>`}</tbody></table></div></div>
+					<div class="body"><form id="cs-grant" style="display:flex;gap:8px;flex-wrap:wrap"><select name="kind"><option value="person">Person</option><option value="group">Group</option></select><input name="who" maxlength="120" required placeholder="name@${esc(d.ORGANIZATION)} or Everyone at ${esc(d.ORGANIZATION)}"><select name="role">${roleOpts}</select><button class="btn">Give</button></form>
+					<form id="cs-roles" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><input name="roles" maxlength="400" value="${esc(d.ROLES.filter((x) => x !== "access").join(","))}" placeholder="editor,admin"><button class="btn">Save the site's roles</button></form>
+					<p class="note" style="margin:6px 0 0">Everyone given a role may also sign in. The site gets the roles in the sign-in (the <span class="mono">roles</span> claim, or the SAML <span class="mono">Role</span> attribute).</p></div>`;
+				const invs = d.INVITATIONS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Organization</th><th>Roles offered</th><th>Until</th><th>State</th><th></th></tr></thead><tbody>${d.INVITATIONS.map((i) => `<tr><td>${esc(i.guest)}</td><td>${i.roles.map(esc).join(", ")}</td><td>${i.ends ? esc(day(i.ends)) : "no end"}</td><td>${esc(i.state)}</td><td>${["waiting", "accepted"].includes(i.state) ? `<button class="btn danger" data-end="${i.id}">${i.state === "waiting" ? "Withdraw" : "End"}</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>` : "";
+				const share = d.STATE === "verified" ? `<div class="body"><form id="cs-invite" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+					<label>Organization<br><input name="guest" maxlength="253" required placeholder="partner.com"></label>
+					<label>Roles offered<br><select name="roles" multiple size="${Math.min(4, d.ROLES.length)}">${d.ROLES.filter((x) => x !== "access").map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
+					<label>Until<br><input name="ends" type="date"></label>
+					<label><input name="mfa" type="checkbox"> Authenticator app required</label>
+					<label>Message<br><input name="message" maxlength="500"></label>
+					<button class="btn">Invite</button></form>
+					<p class="note" style="margin:8px 0 0">Their administrator accepts it and picks who of theirs may sign in. Those people are marked as guests. They lose access when you end it, when it reaches its end date, or when their own organization suspends them.</p></div>` : `<div class="body"><p class="note" style="margin:0">A site can be shared once its domain is proven.</p></div>`;
+				detail = `<div class="grid">${block(`<h2>${esc(d.NAME)}</h2><p>${statePill(d.STATE)}</p>`, `${records}`)}</div>
+					<div class="grid">${block("<h2>For the site's developers</h2>", settings)}</div>
+					<div class="grid">${block("<h2>Who may sign in</h2>", grants)}</div>
+					<div class="grid">${block("<h2>Shared with other organizations</h2>", invs + share)}</div>
+					<p><button class="btn danger" id="cs-delete">Delete this site</button></p>`;
+			}
+			main.innerHTML = `<p class="lede">Websites your people sign in to with their mail address and password (and their authenticator app, when they have one). Each site gets in only the people you let in, with the roles you give them. Nobody can sign in until the site's domain is proven yours.</p>
+				${err}<div class="grid">${block(`<h2>Sites</h2><p>${plural(r.SITES.length, "site", "sites")}</p>`, list + add)}</div>${inbox}${detail}`;
+			const siteAct = async (what, ...a) => act(Object.fromEntries([["action", "site"], ["what", what], ...a.map((v, i) => ["a" + i, v ?? ""])]));
+			const form = (id, fn) => { const f = $(id); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector("button"); b.disabled = true; if (await fn(f.elements)) route(); else b.disabled = false; }; };
+			form("#cs-add", async (el) => { const got = await siteAct("add", el.org.value, el.name.value.trim(), el.domain.value.trim().toLowerCase()); if (got) state.site = got.result.ID; return got; });
+			if (d) {
+				form("#cs-dom", (el) => siteAct("domain", open, "add", el.domain.value.trim().toLowerCase()));
+				form("#cs-grant", (el) => siteAct("grant", open, el.kind.value, el.who.value.trim(), el.role.value));
+				form("#cs-roles", (el) => siteAct("roles", open, el.roles.value.trim() || "-"));
+				form("#cs-saml", (el) => siteAct("saml", open, el.entity.value.trim()));
+				form("#cs-invite", (el) => siteAct("invite", open, el.guest.value.trim().toLowerCase(), [...el.roles.selectedOptions].map((o) => o.value).join(",") || "-",
+					el.ends.value ? "ends=" + el.ends.value : "", el.mfa.checked ? "mfa=yes" : "", el.message.value.trim() ? "message=" + el.message.value.trim() : ""));
+				const hook = $("#cs-hook");
+				if (hook) hook.onsubmit = async (e) => {
+					e.preventDefault();
+					const got = await siteAct("hook", open, hook.elements.url.value.trim());
+					if (got && got.result && got.result.SECRET) $("#cs-shown").innerHTML = shown("Webhook signing secret", got.result.SECRET) + `<div class="body"><p class="note" style="margin:0">Each notice is a JSON POST with the header <span class="mono">X-BezearOps-Signature: t=TIME,v1=HMAC</span>: the HMAC-SHA256, with this secret, of TIME, a dot, then the body.</p></div>`;
+				};
+			}
+			main.onclick = async (e) => {
+				const t = e.target.closest("button");
+				if (!t || t.form) return;
+				const ds = t.dataset;
+				if (ds.open) { state.site = String(state.site) === ds.open ? "" : ds.open; return route(); }
+				if (t.id === "cs-delete" && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, delete it: nobody can sign in to it any more"; return; }
+				if (ds.end && !t.classList.contains("sure")) { t.classList.add("sure"); t.textContent = "Yes, end it"; return; }
+				t.disabled = true;
+				let got = false;
+				if (ds.addrec) got = await siteAct("add-record", open, ds.addrec);
+				else if (ds.deldom) got = await siteAct("domain", open, "remove", ds.deldom);
+				else if (ds.revoke) got = await siteAct("revoke", open, ds.kind, ds.revoke, ds.role === "access" ? "" : ds.role);
+				else if (ds.answer) got = await siteAct("answer", ds.answer, ds.to);
+				else if (ds.end) got = await siteAct("end", ds.end);
+				else if (ds.connect) { got = await siteAct("connect", open, ds.connect); if (got) { t.disabled = false; return; } }
+				else if (t.id === "cs-check") got = await siteAct("check", open);
+				else if (t.id === "cs-oidc") got = await siteAct("saml", open, "off");
+				else if (t.id === "cs-hook-off") got = await siteAct("hook", open, "off");
+				else if (t.id === "cs-delete") { got = await siteAct("delete", open); if (got) state.site = ""; }
+				else if (t.id === "cs-secret") {
+					got = await siteAct("secret", open);
+					t.disabled = false;
+					if (got && got.result) $("#cs-shown").innerHTML = shown("Client secret", got.result.SECRET);
+					return;
+				}
+				if (got) route(); else t.disabled = false;
+			};
+			main.querySelectorAll(".cs-guest").forEach((f) => { f.onsubmit = async (e) => {
+				e.preventDefault();
+				const b = f.querySelector("button");
+				b.disabled = true;
+				if (await siteAct("grant", f.dataset.site, f.elements.kind.value, f.elements.who.value.trim(), f.elements.role.value, "guest=" + f.dataset.inv)) route(); else b.disabled = false;
+			}; });
+		},
 		async directory() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Directory</h2>", wait());
@@ -4473,9 +4591,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

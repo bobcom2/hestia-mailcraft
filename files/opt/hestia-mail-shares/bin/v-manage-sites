@@ -1,0 +1,600 @@
+#!/usr/bin/python3
+# info: connected sites: websites people sign in to with their mail address
+# options: WHAT [ARGS...] [json] [actor=USER]
+#
+# example: v-manage-sites add example.com "Shop" shop.example.com actor=alice
+# example: v-manage-sites record 3 shop.example.com
+# example: v-manage-sites grant 3 group "Everyone at example.com"
+# example: v-manage-sites invite 3 partner.org editor ends=2027-06-30 mfa=yes
+#
+# list [ORGANIZATION|ACCOUNT]          the sites (of one organization or Hestia account)
+# show ID                              one site: domains and their records, roles, grants, invitations
+# add ORGANIZATION NAME DOMAIN         a new site; prints the TXT record that proves DOMAIN
+# domain ID add|remove DOMAIN          another domain, or one taken away
+# record ID DOMAIN                     the TXT record to add for DOMAIN
+# add-record ID DOMAIN                 that record added to this server's DNS zone of DOMAIN, when it has one
+# check [ID]                           the records looked up now
+# roles ID ROLE,ROLE|-                 the site's roles besides access
+# grant ID person|group WHO [ROLE] [guest=INVITATION]
+# revoke ID person|group WHO [ROLE]
+# hook ID URL|off                      where the site is told of changes; prints the signing secret once
+# secret ID                            a new client secret, printed once (the old one stops working)
+# delete ID
+# saml ID ENTITY|off                   the site signs people in with SAML (Snipe-IT): ENTITY is its entity id
+# connect ID wordpress|nextcloud|snipeit
+#                                      a site on this server set up to sign people in here (WordPress: OpenID
+#                                      Connect Generic, by wp-cli; Nextcloud: user_oidc, by occ); for one
+#                                      elsewhere, or Snipe-IT, what to enter there
+# orgs                                 the organizations one may add sites for
+# invite ID ORGANIZATION ROLE,ROLE|- [ends=YYYY-MM-DD] [mfa=yes] [message=TEXT]
+# invitations [ORGANIZATION|ACCOUNT]   sent and received
+# answer INVITATION yes|no
+# offer INVITATION ROLE,ROLE|-         the roles offered changed
+# end INVITATION                       withdrawn or ended (either side)
+# daily                                records, invitations, people, the sign-in service and notices
+# sync [ID]                            the sign-in service made what the records say
+# deliver                              webhook notices due sent; people turned away by a site (no access)
+#                                      not counted toward the password lock
+#
+# With actor=USER (BezearOps): an administrator may do anything; anyone else only for organizations
+# (mail domains) their Hestia account owns, and as a guest for the organization invited.
+import datetime
+import json
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_sites as st
+
+USAGE = 'usage: v-manage-sites WHAT [ARGS...] [json] [actor=USER] (see the header)'
+HESTIA = sec.HESTIA
+
+
+def fail(text, code=sec.E_INVALID):
+    raise sec.Fail(code, text)
+
+
+def administrators():
+    import hcp_respond as rs
+    return rs.admins()
+
+
+class Who:
+    def __init__(self, actor):
+        self.actor = actor
+        self.all = not actor or actor in administrators()
+        self.owners = d.owners()
+
+    def owns(self, org):
+        return self.all or self.owners.get(org) == self.actor
+
+    def host(self, db, site):
+        s = st._site(db, site)
+        if not self.owns(s['org']):
+            fail('site %s is not yours' % site, sec.E_FORBIDEN)
+        return s
+
+    def scope(self, rows, which, key='org'):
+        out = []
+        for r in rows:
+            owner = self.owners.get(r[key], '')
+            if not self.all and owner != self.actor:
+                continue
+            if which and which not in (r[key], owner):
+                continue
+            out.append(r)
+        return out
+
+
+def open_db():
+    return st.ready_hooks(st.ready(d.connect()))
+
+
+def site_id(v):
+    if not v.isdigit() or len(v) > 9:
+        fail('a site is given by its number')
+    return int(v)
+
+
+def role_list(v):
+    return [] if v == '-' else [r for r in v.split(',') if r]
+
+
+def summary(db, s):
+    return {'ID': s['id'], 'ORGANIZATION': s['org'], 'NAME': s['name'], 'STATE': s['state'], 'CLIENT': st.kc_client_id(db, s['id']),
+            'PROTOCOL': s['protocol'],
+            'DOMAINS': st.domains(db, s['id']), 'PROVEN': st.domains(db, s['id'], proven_only=True),
+            'OWNER': d.owners().get(s['org'], '')}
+
+
+def details(db, sid):
+    s = st._site(db, sid)
+    out = summary(db, s)
+    out['RECORDS'] = []
+    for dom, verified, checked, missing in db.execute('SELECT domain, verified_at, checked_at, missing_since FROM site_domains '
+                                                      'WHERE site = ? ORDER BY domain', (sid,)):
+        name, value = st.txt_record(db, sid, dom)
+        out['RECORDS'].append({'DOMAIN': dom, 'NAME': name, 'VALUE': value, 'VERIFIED': verified, 'CHECKED': checked,
+                               'MISSING_SINCE': missing, 'PAUSE_AT': missing + st.GRACE_DAYS * 86400 if missing else 0})
+    out['ROLES'] = st.roles(db, sid)
+    out['GRANTS'] = st.grants(db, sid)
+    out['INVITATIONS'] = [st.invite(db, i) for (i,) in db.execute('SELECT id FROM site_invites WHERE site = ? ORDER BY id DESC', (sid,))]
+    hook = db.execute('SELECT url FROM site_hooks WHERE site = ?', (sid,)).fetchone()
+    out['WEBHOOK'] = hook[0] if hook else ''
+    out['ISSUER'] = issuer()
+    out['SAML_METADATA'] = (out['ISSUER'] + '/protocol/saml/descriptor') if out['ISSUER'] else ''
+    return out
+
+
+def web_domain(domain):
+    """(Hestia account, document root) of DOMAIN when it is a web domain of this server, or None."""
+    base = os.path.join(HESTIA, 'data', 'users')
+    for user in sorted(os.listdir(base)):
+        try:
+            with open(os.path.join(base, user, 'web.conf'), encoding='utf-8', errors='replace') as f:
+                if any("DOMAIN='%s'" % domain in line for line in f):
+                    return user, '/home/%s/web/%s/public_html' % (user, domain)
+        except OSError:
+            continue
+    return None
+
+
+def run_as(user, cmd, stdin=None, cwd=None):
+    p = subprocess.run(['runuser', '-u', user, '--'] + cmd, input=stdin, capture_output=True, text=True, timeout=300, cwd=cwd)
+    if p.returncode != 0:
+        fail('%s: %s' % (os.path.basename(cmd[0]), (p.stderr or p.stdout).strip()[-300:]))
+    return p.stdout
+
+
+def connect(who, db, sid, app):
+    """WordPress or Nextcloud on this server set up to sign people in here; otherwise what to enter."""
+    s = who.host(db, sid)
+    iss = issuer()
+    if not iss:
+        fail('the sign-in service has no public address yet (v-setup-signin site DOMAIN)', sec.E_NOTEXIST)
+    proven = st.domains(db, sid, proven_only=True)
+    if not proven:
+        fail('prove the site\'s domain first')
+    dom = proven[0]
+    if app == 'snipeit':
+        entity = 'https://%s/saml/metadata' % dom
+        if s['protocol'] != 'saml':
+            st.use_saml(db, sid, entity)
+            after_change(db, sid)
+        return {'NOTE': 'In Snipe-IT, Settings, SAML: turn SAML on, paste the IdP metadata from %s/protocol/saml/descriptor, '
+                        'and set the username attribute to email. Snipe-IT\'s own entity id is %s.' % (iss, entity),
+                'METADATA': iss + '/protocol/saml/descriptor', 'ENTITY': entity}
+    conf = d.read_conf()
+    kc = st.service(conf)
+    if kc is None:
+        fail('the sign-in service is not set up (v-setup-signin id)', sec.E_NOTEXIST)
+    import hcp_signin as si
+    if s['protocol'] != 'oidc':
+        st.use_oidc(db, sid)
+    db.commit()
+    cid = st.ensure_client(kc, si.realm_name(conf), db, sid)
+    here = web_domain(dom)
+    callback = {'wordpress': 'https://%s/wp-admin/admin-ajax.php?action=openid-connect-authorize' % dom,
+                'nextcloud': 'https://%s/apps/user_oidc/code' % dom}[app]
+    if not here:
+        return {'NOTE': '%s is not a website of this server. In the site, use OpenID Connect with issuer %s, client id %s and '
+                        'a client secret from "New client secret"; its return address is %s.' % (dom, iss, st.client_id(sid), callback),
+                'ISSUER': iss, 'CLIENT': st.client_id(sid), 'CALLBACK': callback}
+    user, root = here
+    if not who.all and user != who.actor:
+        fail('the website %s is not yours' % dom, sec.E_FORBIDEN)
+    secret = st.new_secret(kc, si.realm_name(conf), cid)
+    oidc = iss + '/protocol/openid-connect'
+    if app == 'wordpress':
+        if not os.path.exists(os.path.join(root, 'wp-config.php')):
+            fail('no WordPress at %s' % root, sec.E_NOTEXIST)
+        # Hestia's own wp-cli for the account (v-add-user-wp-cli puts it in ~/.wp-cli)
+        wp_bin = '/home/%s/.wp-cli/wp' % user
+        if not os.path.exists(wp_bin):
+            got = subprocess.run([os.path.join(HESTIA, 'bin', 'v-add-user-wp-cli'), user], capture_output=True, text=True, timeout=300)
+            if got.returncode != 0 or not os.path.exists(wp_bin):
+                fail('wp-cli could not be added for %s: %s' % (user, (got.stderr or got.stdout).strip()[-200:]), sec.E_NOTEXIST)
+        wp = '/usr/bin/php'
+        run_as(user, [wp, wp_bin, '--path=' + root, 'plugin', 'install', 'daggerhart-openid-connect-generic', '--activate', '--quiet'])
+        settings = {'login_type': 'button', 'client_id': st.client_id(sid), 'client_secret': secret, 'scope': 'openid email profile',
+                    'endpoint_login': oidc + '/auth', 'endpoint_userinfo': oidc + '/userinfo', 'endpoint_token': oidc + '/token',
+                    'endpoint_end_session': oidc + '/logout', 'acr_values': '', 'identity_key': 'email', 'no_sslverify': '0',
+                    'http_request_timeout': '10', 'enforce_privacy': '0', 'alternate_redirect_uri': '0', 'nickname_key': 'email',
+                    'email_format': '{email}', 'displayname_format': '{name}', 'identify_with_username': '0', 'state_time_limit': '180',
+                    'token_refresh_enable': '1', 'link_existing_users': '1', 'create_if_does_not_exist': '1', 'redirect_user_back': '1',
+                    'redirect_on_logout': '1', 'enable_logging': '0', 'log_limit': '1000'}
+        # the settings (with the secret) go in on standard input, never on a command line
+        run_as(user, [wp, wp_bin, '--path=' + root, 'option', 'update', 'openid_connect_generic_settings', '--format=json', '--quiet'],
+               stdin=json.dumps(settings))
+        note = 'WordPress at %s now has a "Login with OpenID Connect" button; people let in on this site sign in with their mail address.' % dom
+    else:
+        occ = os.path.join(root, 'occ')
+        if not os.path.exists(occ):
+            fail('no Nextcloud at %s' % root, sec.E_NOTEXIST)
+        php = '/usr/bin/php'
+        listed = run_as(user, [php, occ, 'app:list', '--output=json'], cwd=root)
+        if '"user_oidc"' not in listed:
+            run_as(user, [php, occ, 'app:install', 'user_oidc'], cwd=root)
+        else:
+            run_as(user, [php, occ, 'app:enable', 'user_oidc'], cwd=root)
+        # (occ takes the secret only as an argument: it is on the command line for that moment)
+        run_as(user, [php, occ, 'user_oidc:provider', 'BezearOps', '--clientid=' + st.client_id(sid), '--clientsecret=' + secret,
+                      '--discoveryuri=' + iss + '/.well-known/openid-configuration', '--unique-uid=0', '--mapping-uid=email',
+                      '--mapping-email=email', '--mapping-display-name=name', '--scope=openid email profile'], cwd=root)
+        note = 'Nextcloud at %s now offers "Log in with BezearOps"; people let in on this site sign in with their mail address.' % dom
+    d.note('site %s: %s connected' % (sid, app), account=s['owner'], actor=who.actor)
+    return {'NOTE': note, 'ISSUER': iss, 'CLIENT': st.client_id(sid)}
+
+
+def issuer():
+    conf = d.read_conf()
+    import hcp_signin as s
+    host = conf.get('SIGNIN_DOMAIN') or ''
+    return ('https://%s/realms/%s' % (host, s.realm_name(conf))) if host else ''
+
+
+def zone_of(domain):
+    """(Hestia account, zone) of this server's DNS zone holding DOMAIN, or None."""
+    base = os.path.join(HESTIA, 'data', 'users')
+    labels = domain.split('.')
+    for i in range(len(labels) - 1):
+        zone = '.'.join(labels[i:])
+        for user in sorted(os.listdir(base)):
+            if os.path.exists(os.path.join(base, user, 'dns', zone + '.conf')):
+                return user, zone
+    return None
+
+
+def add_record(who, db, sid, domain):
+    name, value = st.txt_record(db, sid, domain)
+    if domain not in st.domains(db, sid):
+        fail('%s is not a domain of site %s' % (domain, sid))
+    z = zone_of(domain)
+    if not z:
+        fail('this server has no DNS zone for %s: add the record where its DNS is kept' % domain, sec.E_NOTEXIST)
+    user, zone = z
+    if not who.all and user != who.actor:
+        fail('the DNS zone %s is not yours' % zone, sec.E_FORBIDEN)
+    rec = name[:-len(zone) - 1] if name != zone else '@'
+    p = subprocess.run([os.path.join(HESTIA, 'bin', 'v-add-dns-record'), user, zone, rec, 'TXT', '"%s"' % value],
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        fail('DNS refused the record: %s' % (p.stderr or p.stdout).strip()[-200:])
+    return {'ZONE': zone, 'RECORD': rec, 'ACCOUNT': user}
+
+
+# --- the sign-in service --------------------------------------------------------------------------
+
+def directory(conf):
+    have = d.open_backend(conf).read(d.base_dn(conf))
+    return st.directory_view(d.people(have), d.groups(have))
+
+
+def sync(db, only=None, view=None):
+    """The sign-in service made what the records say. Returns {site: (given, taken, unknown)} or
+    None when the service is not set up."""
+    conf = d.read_conf()
+    kc = st.service(conf)
+    if kc is None:
+        return None
+    import hcp_signin as s
+    realm = s.realm_name(conf)
+    by_org, states = view or directory(conf)
+    active = {}
+    for m, state in states.items():
+        if state == 'active':
+            active.setdefault(m.split('@', 1)[1], set()).add(m)
+    mfa = st.has_authenticator(kc, realm)
+    out = {}
+    for sid, state, entity in db.execute('SELECT id, state, entity FROM sites' + (' WHERE id = ?' if only else ''),
+                                         (only,) if only else ()).fetchall():
+        if state == 'deleted':
+            st.remove_client(kc, realm, sid, entity or None)
+            continue
+        cid = st.ensure_client(kc, realm, db, sid)
+        wanted = st.wanted_roles(db, sid, by_org, lambda o: active.get(o, set()), mfa)
+        out[sid] = st.apply_roles(kc, realm, cid, wanted)
+        st.save_members(db, sid, wanted)
+    return out
+
+
+def after_change(db, sid):
+    """Best effort: the site's client brought in step at once (the daily run catches up otherwise)."""
+    db.commit()
+    try:
+        sync(db, sid)
+    except Exception as e:  # noqa: BLE001
+        d.note('site %s: the sign-in service was not updated now (%s)' % (sid, str(e)[:120]))
+
+
+# --- the daily run --------------------------------------------------------------------------------
+
+def notify_owner(org, title, text):
+    st.tell(d.owners().get(org, ''), title, text)
+
+
+def daily(db):
+    report = {'RECORDS': [], 'INVITATIONS': [], 'PEOPLE': [], 'SYNC': 'not set up', 'HOOKS': None}
+    for sid, dom, what in st.check(db):
+        s = st._site(db, sid)
+        report['RECORDS'].append({'SITE': sid, 'DOMAIN': dom, 'WHAT': what})
+        if what == 'missing':
+            notify_owner(s['org'], 'Site record missing: %s' % dom,
+                         'The TXT record that proves %s for the site "%s" is gone. Put it back within %d days or the site is paused '
+                         'and nobody can sign in to it.' % (dom, s['name'], st.GRACE_DAYS))
+        elif what == 'paused':
+            st.enqueue(db, sid, 'site.paused')
+            notify_owner(s['org'], 'Site paused: %s' % s['name'],
+                         'The site "%s" has had no proven domain for %d days, so nobody can sign in to it. It comes back when '
+                         'its TXT record is found again.' % (s['name'], st.GRACE_DAYS))
+        elif what == 'back':
+            st.enqueue(db, sid, 'site.back')
+            notify_owner(s['org'], 'Site back: %s' % s['name'], 'The site "%s" is proven again: people can sign in.' % s['name'])
+    for inv_id, what in st.expire_invites(db):
+        inv = st.invite(db, inv_id)
+        s = st._site(db, inv['site'])
+        report['INVITATIONS'].append({'INVITATION': inv_id, 'WHAT': what})
+        if what == 'ended':
+            st.enqueue(db, s['id'], 'access.ended', organization=inv['guest'])
+        text = {'expired': 'The invitation for %s to the site "%s" was not answered in %d days and has expired.' % (inv['guest'], s['name'], st.INVITE_DAYS),
+                'ended': 'The access of %s to the site "%s" reached its end date and has ended.' % (inv['guest'], s['name']),
+                'ends-soon': 'The access of %s to the site "%s" ends on %s.' % (inv['guest'], s['name'],
+                                                                         datetime.date.fromtimestamp(inv['ends']).isoformat())}[what]
+        for org in (s['org'], inv['guest']):
+            notify_owner(org, 'Shared site: %s' % s['name'], text)
+    db.commit()
+    conf = d.read_conf()
+    view = None
+    if conf.get('SYNC') == 'on':
+        view = directory(conf)
+        report['PEOPLE'] = [{'MAILBOX': m, 'WHAT': w} for m, w in st.people_changes(db, view[1])]
+        db.commit()
+    got = sync(db, view=view) if view else None
+    if got is not None:
+        report['SYNC'] = {str(k): {'GIVEN': v[0], 'TAKEN': v[1], 'UNKNOWN': len(v[2])} for k, v in got.items()}
+    report['HOOKS'] = dict(zip(('SENT', 'FAILED', 'DROPPED'), st.deliver(db)))
+    db.commit()
+    return report
+
+
+def main():
+    a = sys.argv[1:]
+    if sum(1 for x in a if x.startswith('actor=')) > 1:
+        fail('actor= is given once, last', sec.E_ARGS)
+    actor = a[-1][6:] if a and a[-1].startswith('actor=') else ''
+    a = a[:-1] if actor or (a and a[-1] == 'actor=') else a
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a:
+        fail(USAGE, sec.E_ARGS)
+    who = Who(actor)
+    db = open_db()
+    what, rest = a[0], a[1:]
+    opts = {}
+    while rest and '=' in rest[-1] and rest[-1].split('=', 1)[0] in ('ends', 'mfa', 'message', 'guest'):
+        k, v = rest.pop().split('=', 1)
+        opts[k] = v
+    out = None
+    try:
+        if what == 'list' and len(rest) <= 1:
+            rows = [summary(db, st._site(db, i)) for (i,) in db.execute("SELECT id FROM sites WHERE state != 'deleted' ORDER BY id")]
+            out = who.scope([dict(r, org=r['ORGANIZATION']) for r in rows], rest[0] if rest else '')
+            for r in out:
+                r.pop('org')
+        elif what == 'show' and len(rest) == 1:
+            sid = site_id(rest[0])
+            who.host(db, sid)
+            out = details(db, sid)
+        elif what == 'add' and len(rest) == 3:
+            org = rest[0].lower()
+            if not who.owns(org):
+                fail('%s is not your organization' % org, sec.E_FORBIDEN)
+            owner = d.owners().get(org)
+            if not owner:
+                fail('%s is not an organization of the directory' % org, sec.E_NOTEXIST)
+            sid = st.add(db, org, owner, rest[1], rest[2])
+            name, value = st.txt_record(db, sid, rest[2].lower())
+            d.note('site %s added: %s' % (sid, rest[2].lower()), account=owner, actor=actor)
+            out = {'ID': sid, 'RECORD': name, 'VALUE': value}
+        elif what == 'domain' and len(rest) == 3 and rest[1] in ('add', 'remove'):
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            (st.add_domain if rest[1] == 'add' else st.remove_domain)(db, sid, rest[2])
+            d.note('site %s: domain %s %s' % (sid, rest[2].lower(), 'added' if rest[1] == 'add' else 'removed'), account=s['owner'], actor=actor)
+            after_change(db, sid)
+            out = {'ID': sid, 'DOMAINS': st.domains(db, sid)}
+        elif what == 'record' and len(rest) == 2:
+            sid = site_id(rest[0])
+            who.host(db, sid)
+            if rest[1].lower() not in st.domains(db, sid):
+                fail('%s is not a domain of site %s' % (rest[1], sid))
+            name, value = st.txt_record(db, sid, rest[1])
+            out = {'NAME': name, 'TYPE': 'TXT', 'VALUE': value}
+        elif what == 'add-record' and len(rest) == 2:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            out = add_record(who, db, sid, rest[1].lower())
+            d.note('site %s: proof record added in zone %s' % (sid, out['ZONE']), account=s['owner'], actor=actor)
+        elif what == 'check' and len(rest) <= 1:
+            sid = site_id(rest[0]) if rest else None
+            if sid:
+                who.host(db, sid)
+            elif not who.all:
+                fail('only an administrator checks every site', sec.E_FORBIDEN)
+            out = [{'SITE': i, 'DOMAIN': dm, 'WHAT': w} for i, dm, w in st.check(db, sid)]
+            for i in sorted({r['SITE'] for r in out}):
+                after_change(db, i)
+        elif what == 'roles' and len(rest) == 2:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            st.set_roles(db, sid, role_list(rest[1]))
+            d.note('site %s: roles %s' % (sid, ','.join(st.roles(db, sid))), account=s['owner'], actor=actor)
+            after_change(db, sid)
+            out = {'ID': sid, 'ROLES': st.roles(db, sid)}
+        elif what in ('grant', 'revoke') and len(rest) in (3, 4):
+            sid = site_id(rest[0])
+            s = st._site(db, sid)
+            guest = int(opts['guest']) if opts.get('guest', '').isdigit() else 0
+            if guest:
+                inv = st.invite(db, guest)
+                if inv['site'] != sid or not who.owns(inv['guest']):
+                    fail('that invitation is not yours to use', sec.E_FORBIDEN)
+            elif what == 'revoke' and rest[1] == 'person' and not who.owns(s['org']) and who.owns(rest[2].lower().split('@')[-1]):
+                pass  # a guest organization takes its own person away
+            else:
+                who.host(db, sid)
+            role = rest[3] if len(rest) == 4 else None
+            if what == 'grant':
+                st.grant(db, sid, rest[1], rest[2], role or st.ACCESS, guest)
+            else:
+                st.revoke(db, sid, rest[1], rest[2], role)
+                if rest[1] == 'person':
+                    st.enqueue(db, sid, 'roles.changed' if role not in (None, st.ACCESS) else 'access.ended', mailbox=rest[2].lower())
+            d.note('site %s: %s %s %s %s' % (sid, what, rest[1], rest[2], role or 'access'), account=s['owner'], actor=actor)
+            after_change(db, sid)
+            out = {'ID': sid, 'GRANTS': st.grants(db, sid)}
+        elif what == 'hook' and len(rest) == 2:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            if rest[1] == 'off':
+                st.drop_hook(db, sid)
+                out = {'ID': sid, 'WEBHOOK': ''}
+            else:
+                out = {'ID': sid, 'WEBHOOK': rest[1], 'SECRET': st.set_hook(db, sid, rest[1])}
+            d.note('site %s: webhook %s' % (sid, 'off' if rest[1] == 'off' else 'set'), account=s['owner'], actor=actor)
+        elif what == 'secret' and len(rest) == 1:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            conf = d.read_conf()
+            kc = st.service(conf)
+            if kc is None:
+                fail('the sign-in service is not set up (v-setup-signin id)', sec.E_NOTEXIST)
+            import hcp_signin as si
+            if s['protocol'] == 'saml':
+                fail('a SAML site has no client secret: it trusts the sign-in service\'s signing key (its metadata)')
+            cid = st.ensure_client(kc, si.realm_name(conf), db, sid)
+            out = {'ID': sid, 'CLIENT': st.client_id(sid), 'SECRET': st.new_secret(kc, si.realm_name(conf), cid), 'ISSUER': issuer()}
+            d.note('site %s: new client secret' % sid, account=s['owner'], actor=actor)
+        elif what == 'orgs' and not rest:
+            out = sorted(o for o, owner in who.owners.items() if who.all or owner == who.actor)
+        elif what == 'saml' and len(rest) == 2:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            if rest[1] == 'off':
+                st.use_oidc(db, sid)
+            else:
+                st.use_saml(db, sid, rest[1])
+            d.note('site %s: %s' % (sid, 'OpenID Connect' if rest[1] == 'off' else 'SAML'), account=s['owner'], actor=actor)
+            after_change(db, sid)
+            out = {'ID': sid, 'PROTOCOL': st._site(db, sid)['protocol'], 'CLIENT': st.kc_client_id(db, sid)}
+        elif what == 'connect' and len(rest) == 2 and rest[1] in ('wordpress', 'nextcloud', 'snipeit'):
+            out = connect(who, db, site_id(rest[0]), rest[1])
+        elif what == 'delete' and len(rest) == 1:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            st.delete(db, sid)
+            d.note('site %s deleted' % sid, account=s['owner'], actor=actor)
+            after_change(db, sid)
+            out = {'ID': sid, 'STATE': 'deleted'}
+        elif what == 'invite' and len(rest) == 3:
+            sid = site_id(rest[0])
+            s = who.host(db, sid)
+            guest = rest[1].lower()
+            if guest not in d.owners():
+                fail('%s is not an organization on this server' % guest, sec.E_NOTEXIST)
+            ends = 0
+            if opts.get('ends'):
+                try:
+                    ends = int(datetime.datetime.strptime(opts['ends'], '%Y-%m-%d').timestamp()) + 86399
+                except ValueError:
+                    fail('ends= is a date, YYYY-MM-DD')
+            inv = st.send_invite(db, sid, guest, role_list(rest[2]), ends, opts.get('mfa') == 'yes', opts.get('message', ''))
+            d.note('site %s: %s invited' % (sid, guest), account=s['owner'], actor=actor)
+            db.commit()
+            notify_owner(guest, 'Invitation to a shared site: %s' % s['name'],
+                         '%s invites %s to the site "%s". Accept or decline it in BezearOps, Sites. It expires in %d days.'
+                         % (s['org'], guest, s['name'], st.INVITE_DAYS))
+            out = st.invite(db, inv)
+        elif what == 'invitations' and len(rest) <= 1:
+            rows = []
+            for (i,) in db.execute("SELECT i.id FROM site_invites i JOIN sites s ON s.id = i.site WHERE s.state != 'deleted' ORDER BY i.id DESC"):
+                inv = st.invite(db, i)
+                s = st._site(db, inv['site'])
+                inv.update(host=s['org'], site_name=s['name'])
+                if who.all or who.owns(s['org']) or who.owns(inv['guest']):
+                    if not rest or rest[0] in (s['org'], inv['guest'], who.owners.get(s['org']), who.owners.get(inv['guest'])):
+                        rows.append(inv)
+            out = rows
+        elif what in ('answer', 'offer', 'end') and len(rest) == (1 if what == 'end' else 2):
+            if not rest[0].isdigit():
+                fail('an invitation is given by its number')
+            inv = st.invite(db, int(rest[0]))
+            s = st._site(db, inv['site'])
+            if what == 'answer':
+                if rest[1] not in ('yes', 'no'):
+                    fail('answer yes or no')
+                if not who.owns(inv['guest']):
+                    fail('only %s answers this invitation' % inv['guest'], sec.E_FORBIDEN)
+                st.answer_invite(db, inv['id'], rest[1] == 'yes', actor or 'root')
+                notify_owner(s['org'], 'Shared site: %s' % s['name'],
+                             '%s %s the invitation to the site "%s".' % (inv['guest'], 'accepted' if rest[1] == 'yes' else 'declined', s['name']))
+            elif what == 'offer':
+                who.host(db, s['id'])
+                st.set_offer(db, inv['id'], role_list(rest[1]))
+            else:
+                if not (who.owns(s['org']) or who.owns(inv['guest'])):
+                    fail('the invitation is not yours', sec.E_FORBIDEN)
+                was = inv['state']
+                st.end_invite(db, inv['id'])
+                if was == 'accepted':
+                    st.enqueue(db, s['id'], 'access.ended', organization=inv['guest'])
+                for org in (s['org'], inv['guest']):
+                    notify_owner(org, 'Shared site: %s' % s['name'], 'The sharing of the site "%s" with %s has ended.' % (s['name'], inv['guest']))
+            d.note('site %s: invitation %s %s' % (s['id'], inv['id'], what), account=s['owner'], actor=actor)
+            after_change(db, s['id'])
+            out = st.invite(db, inv['id'])
+        elif what == 'daily' and not rest:
+            if actor:
+                fail('the daily run is the server\'s own', sec.E_FORBIDEN)
+            out = daily(db)
+        elif what == 'sync' and len(rest) <= 1:
+            if not who.all:
+                fail('only an administrator runs this', sec.E_FORBIDEN)
+            got = sync(db, site_id(rest[0]) if rest else None)
+            out = {'SYNC': 'not set up'} if got is None else {str(k): {'GIVEN': v[0], 'TAKEN': v[1], 'UNKNOWN': v[2]} for k, v in got.items()}
+        elif what == 'deliver' and not rest:
+            if actor:
+                fail('delivery is the server\'s own', sec.E_FORBIDEN)
+            out = dict(zip(('SENT', 'FAILED', 'DROPPED'), st.deliver(db)))
+            conf = d.read_conf()
+            kc = st.service(conf)
+            if kc is not None:
+                import hcp_signin as si
+                try:
+                    out['FORGIVEN'] = len(st.forgive_refusals(kc, si.realm_name(conf)))
+                except Exception as e:  # noqa: BLE001 (the service down: next time)
+                    out['FORGIVEN'] = 'not now: %s' % str(e)[:80]
+        else:
+            fail(USAGE, sec.E_ARGS)
+        db.commit()
+    except st.Refused as e:
+        fail(str(e))
+    if as_json:
+        print(json.dumps(out))
+    elif isinstance(out, list):
+        for r in out:
+            print('  '.join('%s=%s' % (k, v) for k, v in r.items()))
+    else:
+        for k, v in (out or {}).items():
+            print('%-14s %s' % (k, v if not isinstance(v, (list, dict)) else json.dumps(v)))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    main()
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

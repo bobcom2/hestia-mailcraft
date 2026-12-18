@@ -34,6 +34,7 @@ $sd_needs = [
 	"patterns" => ["history", "patterns_own"], "bans" => ["bans_view", "bans_own"], "allowlist" => ["bans_view"],
 	"blocklists" => ["bans_view"], "cloudflare" => ["cloudflare"], "status" => ["bans_view"], "mdm" => ["mdm", "mdm_all"], "events" => ["history", "sites"], "traps" => ["traps"], "response" => ["response"], "restore" => ["restore"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "access" => ["access"],
 	"directory" => [],
+	"connected" => ["connected"],
 	"profile" => ["*"],
 ];
 // the profile is everybody's; "Your domains" is a user's (administrators have Cloudflare and Websites)
@@ -137,6 +138,7 @@ header("Referrer-Policy: " . (preg_match("/^KEY='/m", (string) @file_get_content
 			<?php if ($sd_shows("mfa")): ?><li><a href="#mfa" data-view="mfa"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 8h4M10 12h4M11.500 17h1"/></svg>Authenticators</a></li><?php endif; ?>
 			<?php if ($sd_shows("holds")): ?><li><a href="#holds" data-view="holds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.500c0 4.300-2.900 7.600-7 9-4.100-1.400-7-4.700-7-9V6z"/><path d="M10 9.500v5M14 9.500v5"/></svg>Held sign-ins</a></li><?php endif; ?>
 			<?php if ($sd_shows("directory")): ?><li><a href="#directory" data-view="directory"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.500" width="6" height="4.500" rx="1"/><rect x="3.500" y="16" width="6" height="4.500" rx="1"/><rect x="14.500" y="16" width="6" height="4.500" rx="1"/><path d="M12 8v4M6.500 16v-4h11v4"/></svg>Directory</a></li><?php endif; ?>
+			<?php if ($sd_shows("connected")): ?><li><a href="#connected" data-view="connected"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.500" cy="12" r="3"/><circle cx="17.500" cy="6.500" r="3"/><circle cx="17.500" cy="17.500" r="3"/><path d="M9.200 10.600l5.600-2.700M9.200 13.400l5.600 2.700"/></svg>Connected sites</a></li><?php endif; ?>
 			<?php if ($sd_shows("access")): ?><li><a href="#access" data-view="access"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200 1.200 0 2.300.400 3.200 1"/><rect x="14" y="13" width="7" height="6" rx="1.200"/><path d="M15.700 13v-1.600a1.800 1.800 0 013.600 0V13"/></svg>Access</a></li><?php endif; ?>
 			<li><a href="#profile" data-view="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.500" r="3.500"/><path d="M5 20c.800-3.800 3.500-6 7-6s6.200 2.200 7 6"/></svg>Profile</a></li>
 		</ul>

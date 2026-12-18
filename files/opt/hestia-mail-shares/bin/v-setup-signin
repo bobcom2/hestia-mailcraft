@@ -400,6 +400,7 @@ def site(domain):
         has_ssl = hv('v-add-letsencrypt-domain', root, domain)[0] == 0
     # Keycloak's public name: the links and cookies it makes are for this address
     inside(name, "sed -i 's|^hostname=.*|hostname=https://%s|' /opt/keycloak/conf/keycloak.conf && systemctl restart keycloak" % domain)
+    d.set_setting('SIGNIN_DOMAIN', domain)
     say('The sign-in service is at https://%s/ (web domain of %s).' % (domain, root))
     if not has_ssl:
         say('It has no certificate yet: the address has to point at this server first (tried again every 5 minutes).')

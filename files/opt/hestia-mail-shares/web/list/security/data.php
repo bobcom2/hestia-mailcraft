@@ -203,7 +203,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
 			"hold-answer" => "hold_release", "hold-unlock" => "hold_release", "hold-ban-lift" => "hold_release",
 			"hold-mode" => "hold_release", "hold-time" => "hold_release",
-			"mailbox-act" => "mailbox_act", "response-release-one" => "response",
+			"mailbox-act" => "mailbox_act", "response-release-one" => "response", "site" => "connected",
 		][$action] ?? "";
 		if ($need === "" || !$sd_can($need)) {
 			sd_out(["error" => "Your role doesn't let you do that. An administrator can change it."], 422);
@@ -1185,6 +1185,39 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run("v-change-sys-response release-one " . $id . " " . quoteshellarg($box) . " " . quoteshellarg((string) $_SESSION["user"]), $code);
 		$done = trim($text) ?: "Released.";
+	} elseif ($action === "site") {
+		// connected sites (v-manage-sites): the command checks that the organization is the actor's
+		$what = (string) ($_POST["what"] ?? "");
+		$args = [];
+		$takes = ["add" => 3, "domain" => 3, "add-record" => 2, "check" => 1, "roles" => 2, "grant" => 5, "revoke" => 4, "hook" => 2, "secret" => 1, "delete" => 1,
+			"invite" => 6, "answer" => 2, "offer" => 2, "end" => 1, "connect" => 2, "saml" => 2];
+		if (!isset($takes[$what])) {
+			sd_out(["error" => "Unknown action."], 400);
+		}
+		for ($i_ = 0; $i_ < $takes[$what]; $i_++) {
+			$v_ = trim((string) ($_POST["a" . $i_] ?? ""));
+			if ($v_ === "") {
+				continue;
+			}
+			if (mb_strlen($v_) > 500 || preg_match('/[\x00-\x1f]/', $v_) || str_starts_with($v_, "actor=")) {
+				sd_out(["error" => "A value is too long or has characters it can't have."], 400);
+			}
+			$args[] = quoteshellarg($v_);
+		}
+		$text = sd_run("v-manage-sites " . $what . " " . implode(" ", $args) . " json " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+		$r_ = $code === 0 ? json_decode($text, true) : null;
+		if ($code === 0 && in_array($what, ["secret", "hook", "add"], true) && is_array($r_)) {
+			// a secret is shown once, on this page only, and kept out of the logs
+			hcp_audit("connected", "BezearOps site " . $what . " (id=" . mb_substr((string) ($_POST["a0"] ?? ""), 0, 60) . ")");
+			sd_out(["ok" => $what === "add" ? "The site was added. Prove its domain with the record below." : ($what === "hook" && empty($r_["SECRET"]) ? "The webhook is off." : "Saved. Copy the secret now: it is not shown again."), "result" => $r_]);
+		}
+		$done = ["domain" => "Saved.", "add-record" => "The record was added to this server's DNS. It is checked again in a few minutes.", "check" => "Checked.",
+			"roles" => "Saved.", "grant" => "Given. The sign-in service follows at once.", "revoke" => "Taken away. Their next sign-in is refused.",
+			"delete" => "The site was deleted.", "invite" => "Sent. Their administrator is told.", "answer" => "Answered.",
+			"offer" => "Saved.", "end" => "Ended.", "connect" => "Connected.", "saml" => "Saved."][$what];
+		if ($code === 0 && $what === "connect" && is_array($r_) && !empty($r_["NOTE"])) {
+			$done = (string) $r_["NOTE"];
+		}
 	} else {
 		sd_out(["error" => "Unknown action."], 400);
 	}
@@ -1221,6 +1254,7 @@ $sd_view_needs = [
 	"patches" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
 	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
+	"connected" => ["connected"], "connectedsite" => ["connected"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
@@ -1256,6 +1290,29 @@ if ($view === "directory") {
 		}
 	}
 	sd_out($out);
+}
+if ($view === "connected") {
+	// connected sites: the actor's (every one for an administrator), the invitations sent and received
+	$me_ = quoteshellarg("actor=" . $_SESSION["user"]);
+	$out = ["SITES" => [], "INVITATIONS" => [], "ORGS" => [], "ISSUER" => "", "ERROR" => ""];
+	foreach (["SITES" => "list", "INVITATIONS" => "invitations", "ORGS" => "orgs"] as $k_ => $w_) {
+		$text = sd_run("v-manage-sites " . $w_ . " json " . $me_, $code);
+		$got_ = $code === 0 ? json_decode($text, true) : null;
+		if (is_array($got_)) {
+			$out[$k_] = $got_;
+		} else {
+			$out["ERROR"] = trim(preg_replace('/^Error:\s*/', "", $text)) ?: "The sites could not be read.";
+		}
+	}
+	sd_out($out);
+}
+if ($view === "connectedsite") {
+	if (!preg_match('/^\d{1,9}$/', $arg)) {
+		sd_out(["error" => "Unknown site."], 400);
+	}
+	$text = sd_run("v-manage-sites show " . $arg . " json " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+	$r = $code === 0 ? json_decode($text, true) : null;
+	sd_out(is_array($r) ? $r : ["error" => trim(preg_replace('/^Error:\s*/', "", $text)) ?: "The site could not be read."], is_array($r) ? 200 : 422);
 }
 if ($view === "directoryplan") {
 	// what a run of the sync would do; nothing is changed

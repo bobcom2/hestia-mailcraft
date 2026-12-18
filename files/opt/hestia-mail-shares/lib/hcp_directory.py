@@ -95,6 +95,7 @@ DEFAULTS = {
     'PASSWORDS': 'off',
     'SIGNIN_CONTAINER': 'id',  # the Incus container the sign-in service (Keycloak) runs in
     'SIGNIN_ADDRESS': '',      # its private address, where nginx and the kit reach it
+    'SIGNIN_DOMAIN': '',       # its public name (v-setup-signin site DOMAIN): sites are given it
 }
 
 UAC_ENABLED = 512            # NORMAL_ACCOUNT
@@ -165,6 +166,7 @@ CHECKS = {
     'PASSWORDS': lambda v: v in ('off', 'copy', 'switch'),
     'SIGNIN_CONTAINER': lambda v: re.fullmatch(LABEL, v),
     'SIGNIN_ADDRESS': lambda v: v == '' or bool(re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}', v)) and _private_ip(v),
+    'SIGNIN_DOMAIN': lambda v: v == '' or bool(re.fullmatch(r'(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', v)),
 }
 
 

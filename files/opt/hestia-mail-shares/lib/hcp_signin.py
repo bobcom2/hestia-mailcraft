@@ -34,6 +34,7 @@ KEYCLOAK_VERSION = '26.8.3'
 KEYCLOAK_SHA256 = '93c1f35fe34d210332c54f16ce7feb6e01b4da456baa5d6700d18125b98e2641'
 KEYCLOAK_URL = 'https://github.com/keycloak/keycloak/releases/download/%s/keycloak-%s.tar.gz' % (KEYCLOAK_VERSION, KEYCLOAK_VERSION)
 PORT = 8080
+SITES_API_PORT = 8797      # hcp_sites_api, on 127.0.0.1
 ADMIN_USER = 'hcp-admin'
 LDAP_ACCOUNT = 'hcp-id'
 PROVIDER = 'hcp-directory'              # the LDAP provider's name in the realm
@@ -99,11 +100,24 @@ def ensure_realm(kc, conf):
             'adminEventsDetailsEnabled': False, 'sslRequired': 'external',
             # the sign-in page in BezearOps' look, when the theme is in the container (put_theme)
             'loginTheme': THEME if conf.get('_THEME') != 'no' else ''}
-    if any(r['realm'] == name for r in kc.get('/realms')):
-        kc.call('PUT', '/realms/' + name, want)
-        return name, False
-    kc.call('POST', '/realms', want)
-    return name, True
+    made = not any(r['realm'] == name for r in kc.get('/realms'))
+    kc.call('POST' if made else 'PUT', '/realms' if made else '/realms/' + name, want)
+    optional_names(kc, name)
+    return name, made
+
+
+def optional_names(kc, realm):
+    """First and last name optional: many mailboxes have no name, and Keycloak would otherwise stop
+    each of those people at a form asking for one before letting them through."""
+    prof = kc.get('/realms/%s/users/profile' % realm) or {}
+    changed = False
+    for a in prof.get('attributes', []):
+        if a.get('name') in ('firstName', 'lastName') and a.get('required'):
+            a.pop('required')
+            changed = True
+    if changed:
+        kc.call('PUT', '/realms/%s/users/profile' % realm, prof)
+    return changed
 
 
 def ldap_config(conf, ca_ready=True):
@@ -377,4 +391,6 @@ def nginx_rules(conf, address, domain):
             '\tlocation = / {\n\t\treturn 302 /realms/%(realm)s/account/;\n\t}\n'
             '\tlocation /realms/%(realm)s/ {\n%(proxy)s\t}\n'
             '\tlocation /resources/ {\n%(proxy)s\t}\n'
-            '\tlocation / {\n\t\treturn 404;\n\t}\n') % {'realm': realm, 'proxy': proxy, 'domain': domain}
+            '\tlocation /api/v1/ {\n\t\tproxy_pass http://127.0.0.1:%(api)d;\n\t\tproxy_set_header X-Real-IP $remote_addr;\n'
+            '\t\tlimit_except GET { deny all; }\n\t}\n'
+            '\tlocation / {\n\t\treturn 404;\n\t}\n') % {'realm': realm, 'proxy': proxy, 'domain': domain, 'api': SITES_API_PORT}
