@@ -4282,6 +4282,30 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const r = await get("directory");
 			if (mine !== state.token) return;
 			const s = r.STATUS, mode = s.SYNC || "off", set = !!s.DC_ADDRESS;
+			/* the tunnel joined PCs reach the domain controller through (v-manage-tunnel) */
+			const tunnelBlock = () => {
+				const t = r.TUNNEL;
+				if (!t || !set) return "";
+				const KIND = { wireguard: "WireGuard", ikev2: "IKEv2 (Windows VPN)" };
+				const ends = `${t.WIREGUARD === "on" ? pill("good", "ok", "WireGuard") + " " + esc(t.ENDPOINT) : pill("off", "off", "WireGuard not set up")}
+					${t.IKEV2 === "on" ? pill("good", "ok", "IKEv2") + " " + esc(t.SERVER_NAME) : pill("off", "off", "IKEv2 not set up")}`;
+				const inTunnel = new Set(t.PCS.map((p) => p.DEVICE));
+				const free = (r.PCS || []).filter((p) => !inTunnel.has(p.ID));
+				const rows = t.PCS.map((p) => `<tr><td><b>${esc(p.NAME)}</b><br><span class="note">${esc(p.DEVICE)}</span></td><td>${esc(KIND[p.KIND] || p.KIND)}</td><td>${esc(p.ADDRESS)}</td>
+					<td>${p.STATE === "active" ? pill("good", "ok", "Set up") : pill("warn", "off", "Waits for its setup")}</td>
+					<td>${p.KIND === "wireguard" && p.KEY_AGE_DAYS !== null ? plural(p.KEY_AGE_DAYS, "day", "days") + " old" : '<span class="note">—</span>'}</td>
+					<td>${p.KIND !== "wireguard" ? '<span class="note">—</span>' : p.SEEN ? esc(stamp(p.SEEN)) : '<span class="note">Never</span>'}</td>
+					<td><button class="btn" data-tn-remove="${esc(p.DEVICE)}" data-name="${esc(p.NAME)}">Remove</button></td></tr>`).join("");
+				const form = !free.length ? `<p class="note" style="margin:12px 0 0">Every Windows PC in Devices has a place in the tunnel already.</p>`
+					: `<form class="field" id="tn-add" style="margin-top:12px"><label class="sr" for="tn-dev">PC</label><select id="tn-dev" name="device">${free.map((p) => `<option value="${esc(p.ID)}">${esc(p.NAME || p.ID)} (${esc(p.USER)})</option>`).join("")}</select>
+						<label class="sr" for="tn-name">Windows name</label><input id="tn-name" name="name" placeholder="Windows name" maxlength="15" required pattern="[A-Za-z0-9-]{1,15}" autocomplete="off" spellcheck="false">
+						<label class="sr" for="tn-kind">Tunnel</label><select id="tn-kind" name="kind"><option value="wireguard">WireGuard</option><option value="ikev2">IKEv2 (Windows VPN)</option></select>
+						<button class="btn primary">Add</button></form><div id="tn-code"></div>`;
+				return `<div class="grid">${block(`<h2>Tunnel</h2><p>${plural(t.PCS.length, "PC", "PCs")}, always on, to the domain controller only</p>`,
+					`<div class="body"><p style="margin:0 0 8px">${ends}</p>
+					<p class="note" style="margin:0">Joined PCs reach the domain controller through it from anywhere, and nothing else goes through it. WireGuard: a one-time setup on the PC, then a new pre-shared key every 7 days by itself. IKEv2: handed to the PC by device management, nothing to run on it (before sign-in on Windows Enterprise and Education, after it on Pro). The server's ends are set up with <code>v-manage-tunnel setup</code>.</p>${form}</div>
+					${t.PCS.length ? `<div class="body flush"><div class="scroll"><table id="tn-list"><thead><tr><th>PC</th><th>Tunnel</th><th>Address</th><th>State</th><th>Key</th><th>Last fetched</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}`)}</div>`;
+			};
 			const ago = (ts) => (ts ? Math.max(0, Math.round((Date.now() / 1000 - ts) / 3600)) : null);
 			const size = (n) => (n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
 			const STATE = { active: pill("good", "ok", "Active"), disabled: pill("warn", "off", "Disabled"), removed: pill("off", "ban", "Removed") };
@@ -4354,7 +4378,8 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				${orgRows.length ? `<div class="grid">${block(`<h2>Organizations</h2><p>one per mail domain: role groups and units</p>`, `<div class="body"><p class="note" style="margin:0 0 10px">Who is in each organization's role groups, and its units. These are kept here and reach the directory with the sync's next run; a member added to a role group in the directory itself is taken out again.</p>
 					<form class="field" onsubmit="return false"><label class="sr" for="dir-org-pick">Organization</label><select id="dir-org-pick">${orgRows.map((o) => `<option value="${esc(o.ORGANIZATION)}"${o.ORGANIZATION === orgPick ? " selected" : ""}>${esc(o.ORGANIZATION)} (${esc(o.OWNER)})</option>`).join("")}</select></form>
 					<div id="dir-orgs" style="margin-top:12px"></div></div>`)}</div>` : ""}
-				${read}`;
+				${read}
+				${tunnelBlock()}`;
 			/* the people and groups tables, filtered in the page */
 			const moved = new Map((r.MOVED || []).map((m) => [m.MAILBOX, m]));
 			const pwCell = (email) => {
@@ -4523,6 +4548,30 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (to === "on" && !confirm("Turn the sync on? It then changes the directory by itself, within a minute of any change to an account or mailbox.")) { modeSel.value = mode; return; }
 				modeSel.disabled = true;
 				if (await act({ action: "directory-set", key: "SYNC", to })) route(); else { modeSel.disabled = false; modeSel.value = mode; }
+			};
+			const tn = $("#tn-add");
+			if (tn) tn.onsubmit = async (e) => {
+				e.preventDefault();
+				const btn = tn.querySelector("button");
+				btn.disabled = true;
+				const got = await act({ action: "tunnel", what: "add", device: tn.elements.device.value, name: tn.elements.name.value.trim(), kind: tn.elements.kind.value });
+				btn.disabled = false;
+				if (!got) return;
+				const res = got.result || {};
+				if (res.CODE) {
+					const line = `irm "${location.origin}/tunnel/?script=windows&code=${res.CODE}" -OutFile "$env:TEMP\\hestia-tunnel-setup.ps1"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\hestia-tunnel-setup.ps1"`;
+					$("#tn-code").innerHTML = `<p style="margin:12px 0 4px"><b>Setup code:</b> <code>${esc(res.CODE)}</code> (good for 72 hours, once)</p>
+						<p class="note" style="margin:0 0 4px">On the PC, in PowerShell run as administrator:</p><pre style="white-space:pre-wrap;word-break:break-all;margin:0">${esc(line)}</pre>
+						<p class="note" style="margin:8px 0 0"><button class="btn" id="tn-done">Done</button></p>`;
+					$("#tn-done").onclick = () => route();
+				} else route();
+			};
+			const tnList = $("#tn-list");
+			if (tnList) tnList.onclick = async (e) => {
+				const b = e.target.closest("[data-tn-remove]");
+				if (!b || !confirm(`Take ${b.dataset.name}'s place in the tunnel away? It can't reach the domain controller after.`)) return;
+				b.disabled = true;
+				if (await act({ action: "tunnel", what: "remove", device: b.dataset.tnRemove })) route(); else b.disabled = false;
 			};
 			const setList = $("#dir-set");
 			if (setList) setList.onchange = async (e) => {

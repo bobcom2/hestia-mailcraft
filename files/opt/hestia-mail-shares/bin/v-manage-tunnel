@@ -1,0 +1,298 @@
+#!/usr/bin/python3
+# info: the always-on tunnel joined PCs reach the domain controller through (WireGuard and IKEv2)
+# options: WHAT [ARGS...] [json] [actor=USER]
+#
+# example: v-manage-tunnel setup wireguard vpn.example.com
+# example: v-manage-tunnel add 3f2a9c1d0b8e7a65 PC-SALES1 wireguard actor=alice
+# example: v-manage-tunnel add 3f2a9c1d0b8e7a65 PC-SALES2 ikev2
+#
+# show                                 how the tunnels are set up, and each PC with its address
+# setup wireguard ENDPOINT [PORT]      this server's WireGuard end: ENDPOINT is the name PCs reach it
+#                                      at from outside (port 51821/udp by default, opened in the router)
+# setup ikev2 SERVER_NAME              this server's IKEv2 end (strongSwan), with a certificate from the
+#                                      Windows device management authority, for SERVER_NAME
+# add DEVICE NAME wireguard|ikev2      a PC (by its device number in Devices, and its Windows name) given
+#                                      a place in the tunnel; for WireGuard, answers its one-time setup
+#                                      code for hestia-tunnel-setup.ps1 (good for 72 hours)
+# remove DEVICE                        a PC's place taken away (it cannot reach the controller after)
+# apply                                the tunnels' files written again from the PC list
+# pc-setup CODE PUBLIC_KEY             (the setup script) a PC's first call: answers its configuration
+#                                      and the secret it fetches it with from then on
+# pc-conf DEVICE SECRET                (the PC's daily task) its configuration, with a new pre-shared key
+#                                      when the one in use is 7 days old
+#
+# Only the domain controller is reached through the tunnels, and only on its ports (DNS, Kerberos,
+# LDAP, SMB, RPC, time); the domain controller is DC_ADDRESS in the directory's settings.
+# With actor=USER (BezearOps) only an administrator may use it.
+import json
+import re
+import os
+import shutil
+import subprocess
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_tunnel as t
+
+USAGE = 'usage: v-manage-tunnel WHAT [ARGS...] [json] [actor=USER] (see the header)'
+E_EXISTS, E_UPDATE = 4, 19
+HOST = re.compile(r'(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}')
+WG_KEY = '/etc/wireguard/%s.key' % t.WG_IF
+NFT = '/etc/nftables.d/hcp-tunnel.nft'
+NFT_UNIT = '/etc/systemd/system/hcp-tunnel-firewall.service'
+SWAN = '/etc/swanctl/conf.d/hcp-dc.conf'
+SWAN_CERT = '/etc/swanctl/x509/hcp-dc-server.crt'
+SWAN_KEY = '/etc/swanctl/private/hcp-dc-server.key'
+SWAN_CA = '/etc/swanctl/x509ca/hcp-mdm-ca.crt'
+
+
+def fail(text, code=sec.E_INVALID):
+    raise sec.Fail(code, text)
+
+
+def administrators():
+    import hcp_respond as rs
+    return rs.admins()
+
+
+def put(path, text, mode):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+
+
+def run(*cmd, check=True, stdin=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, input=stdin, timeout=60)
+    if check and r.returncode:
+        fail('%s: %s' % (cmd[0], (r.stderr or r.stdout).strip()[:300]), E_UPDATE)
+    return r
+
+
+def dc():
+    conf = d.read_conf()
+    if not conf.get('DC_ADDRESS'):
+        fail('the directory has no DC_ADDRESS (the domain controller) yet', sec.E_NOTEXIST)
+    return conf['DC_ADDRESS'], d.realm(conf)
+
+
+def out_interface(address):
+    r = run('ip', '-o', 'route', 'get', address)
+    words = r.stdout.split()
+    return words[words.index('dev') + 1] if 'dev' in words else ''
+
+
+def write_firewall():
+    address, _ = dc()
+    put(NFT, t.firewall_rules(address, out_interface(address)), 0o600)
+    put(NFT_UNIT, '''[Unit]
+Description=HestiaCP: the tunnels to the domain controller reach only its ports
+After=network-pre.target
+Before=wg-quick@%s.service strongswan.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'nft delete table inet hcp_tunnel 2>/dev/null; nft -f %s'
+ExecStop=/bin/sh -c 'nft delete table inet hcp_tunnel 2>/dev/null; true'
+
+[Install]
+WantedBy=multi-user.target
+''' % (t.WG_IF, NFT), 0o644)
+    run('systemctl', 'daemon-reload')
+    run('nft', '-c', '-f', NFT)
+    run('systemctl', 'enable', '--now', 'hcp-tunnel-firewall.service')
+    run('systemctl', 'restart', 'hcp-tunnel-firewall.service')
+    put('/etc/sysctl.d/60-hcp-tunnel.conf', 'net.ipv4.ip_forward = 1\n', 0o644)
+    run('sysctl', '-q', '-w', 'net.ipv4.ip_forward=1')
+
+
+def wg_ready():
+    return os.path.exists(WG_KEY)
+
+
+def wg_write(db):
+    """The server's WireGuard file again, taken in without dropping the PCs that are connected."""
+    if not wg_ready():
+        return False
+    with open(WG_KEY, encoding='utf-8') as f:
+        private = f.read().strip()
+    put(t.WG_CONF, t.server_conf(db, private, int(t.setting(db, 'wg_port', str(t.WG_PORT)))), 0o600)
+    if run('systemctl', 'is-active', '--quiet', 'wg-quick@' + t.WG_IF, check=False).returncode == 0:
+        # (AppArmor lets wg read only under /etc/wireguard: not a pipe, not /tmp)
+        stripped = '/etc/wireguard/%s.sync' % t.WG_IF
+        put(stripped, run('wg-quick', 'strip', t.WG_IF).stdout, 0o600)
+        try:
+            run('wg', 'syncconf', t.WG_IF, stripped)
+        finally:
+            os.unlink(stripped)
+    return True
+
+
+def setup_wireguard(db, endpoint, port):
+    if not shutil.which('wg') or not shutil.which('wg-quick'):
+        fail('WireGuard is not installed: apt install wireguard-tools', sec.E_NOTEXIST)
+    if not HOST.fullmatch(endpoint):
+        fail('the endpoint is a host name')
+    if not port.isdigit() or not 1024 <= int(port) <= 65535:
+        fail('the port is a number from 1024 to 65535')
+    dc()
+    if not wg_ready():
+        private, _ = t.keypair()
+        put(WG_KEY, private + '\n', 0o600)
+    t.set_setting(db, 'wg_endpoint', endpoint)
+    t.set_setting(db, 'wg_port', port)
+    db.commit()
+    write_firewall()
+    wg_write(db)
+    run('systemctl', 'enable', '--now', 'wg-quick@' + t.WG_IF)
+    return {'WIREGUARD': 'on', 'ENDPOINT': '%s:%s' % (endpoint, port), 'PUBLIC_KEY': server_public()}
+
+
+def server_public():
+    with open(WG_KEY, encoding='utf-8') as f:
+        return t.public_of(f.read().strip())
+
+
+def setup_ikev2(db, name):
+    if not os.path.isdir('/etc/swanctl'):
+        fail('strongSwan is not installed: apt install charon-systemd', sec.E_NOTEXIST)
+    if not HOST.fullmatch(name):
+        fail('the server name is a host name')
+    import hcp_mdm_windows as w
+    address, realm = dc()
+    key_pem, cert_pem, ca_pem = w.tunnel_server_cert(name)
+    put(SWAN_KEY, key_pem, 0o600)
+    put(SWAN_CERT, cert_pem, 0o644)
+    put(SWAN_CA, ca_pem, 0o644)
+    t.set_setting(db, 'ike_name', name)
+    db.commit()
+    put(SWAN, '', 0o600)
+    ike_write(db)
+    write_firewall()
+    run('systemctl', 'enable', '--now', 'strongswan.service')
+    run('swanctl', '--load-all')
+    return {'IKEV2': 'on', 'SERVER_NAME': name}
+
+
+def ike_write(db):
+    """strongSwan's file again from the IKEv2 PCs on the list (each by its MDM certificate's name)."""
+    if not os.path.exists(SWAN):
+        return False
+    import hcp_mdm_windows as w
+    address, realm = dc()
+    wdb = w.connect()
+    pcs = []
+    for p in t.peers(db):
+        if p['kind'] == 'ikev2' and p['state'] == 'active':
+            r = wdb.execute('SELECT device_id FROM win_devices WHERE mdm = ?', (p['device'],)).fetchone()
+            if r:
+                pcs.append((r[0], p['address']))
+    name = t.setting(db, 'ike_name')
+    put(SWAN, t.swanctl_conf(name, SWAN_CA, address, realm, pcs) + t.swanctl_pools(address, pcs), 0o600)
+    run('swanctl', '--load-all', check=False)
+    return True
+
+
+def pc_conf(db, p):
+    address, realm = dc()
+    endpoint = t.setting(db, 'wg_endpoint')
+    if not endpoint or not wg_ready():
+        fail('the WireGuard end of the tunnel is not set up', sec.E_NOTEXIST)
+    return t.client_conf(p, server_public(), endpoint, address, realm, int(t.setting(db, 'wg_port', str(t.WG_PORT))))
+
+
+def main():
+    a = sys.argv[1:]
+    if sum(1 for x in a if x.startswith('actor=')) > 1:
+        fail('actor= is given once, last', sec.E_ARGS)
+    actor = a[-1][6:] if a and a[-1].startswith('actor=') else ''
+    a = a[:-1] if actor or (a and a[-1] == 'actor=') else a
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a:
+        fail(USAGE, sec.E_ARGS)
+    what, rest = a[0], a[1:]
+    if what.startswith('pc-'):
+        if actor:
+            fail('that is for the PCs themselves', sec.E_FORBIDEN)
+    elif actor and actor not in administrators():
+        fail('only an administrator may manage the tunnel', sec.E_FORBIDEN)
+    db = t.ready(d.connect())
+    out = None
+    try:
+        if what == 'show' and not rest:
+            out = {'WIREGUARD': 'on' if wg_ready() else 'off', 'ENDPOINT': t.setting(db, 'wg_endpoint'),
+                   'IKEV2': 'on' if os.path.exists(SWAN) else 'off', 'SERVER_NAME': t.setting(db, 'ike_name'),
+                   'PCS': [{k.upper(): p[k] for k in ('device', 'name', 'kind', 'address', 'state', 'added', 'seen')}
+                           | {'KEY_AGE_DAYS': (int(time.time()) - p['psk_at']) // 86400 if p['psk_at'] else None}
+                           for p in t.peers(db)]}
+        elif what == 'setup' and rest[:1] == ['wireguard'] and len(rest) in (2, 3):
+            out = setup_wireguard(db, rest[1].lower(), rest[2] if len(rest) == 3 else str(t.WG_PORT))
+            d.note('tunnel: WireGuard set up at %s' % rest[1], actor=actor)
+        elif what == 'setup' and rest[:1] == ['ikev2'] and len(rest) == 2:
+            out = setup_ikev2(db, rest[1].lower())
+            d.note('tunnel: IKEv2 set up as %s' % rest[1], actor=actor)
+        elif what == 'add' and len(rest) == 3:
+            try:
+                out = t.add_peer(db, rest[0], rest[1], rest[2], by=actor or 'root')
+            except t.Refused as e:
+                fail(str(e), E_EXISTS if 'already' in str(e) else sec.E_INVALID)
+            db.commit()
+            ike_write(db)
+            d.note('tunnel: %s added (%s)' % (rest[1].upper(), rest[2]), actor=actor)
+        elif what == 'remove' and len(rest) == 1:
+            p = t.peer(db, rest[0])
+            if not p:
+                fail('that PC has no tunnel', sec.E_NOTEXIST)
+            t.remove_peer(db, rest[0])
+            db.commit()
+            wg_write(db)
+            ike_write(db)
+            d.note('tunnel: %s removed' % p['name'], actor=actor)
+            out = {'REMOVED': p['name']}
+        elif what == 'apply' and not rest:
+            write_firewall()
+            out = {'WIREGUARD': 'written' if wg_write(db) else 'off', 'IKEV2': 'written' if ike_write(db) else 'off'}
+        elif what == 'pc-setup' and len(rest) == 2:
+            if not t.setting(db, 'wg_endpoint') or not wg_ready():
+                fail('the WireGuard end of the tunnel is not set up', sec.E_NOTEXIST)     # (before the code is used)
+            device, secret = t.setup(db, rest[0], rest[1])
+            db.commit()
+            wg_write(db)
+            p = t.peer(db, device)
+            out = {'DEVICE': device, 'SECRET': secret, 'NAME': p['name'], 'CONF': pc_conf(db, p)}
+            d.note('tunnel: %s set up its WireGuard end' % p['name'])
+        elif what == 'pc-conf' and len(rest) == 2:
+            p = t.by_secret(db, rest[0], rest[1])
+            if not p:
+                time.sleep(1)
+                fail('this PC has no place in the tunnel (or was removed): set it up again', sec.E_FORBIDEN)
+            changed = t.rotate_if_due(db, p['device'])
+            db.execute('UPDATE tunnel_peers SET seen = ? WHERE device = ?', (int(time.time()), p['device']))
+            db.commit()
+            if changed:
+                wg_write(db)
+            out = {'CONF': pc_conf(db, t.peer(db, p['device'])), 'NEW_KEY': 'yes' if changed else 'no'}
+        else:
+            fail(USAGE, sec.E_ARGS)
+    except t.Refused as e:
+        fail(str(e))
+    if as_json:
+        print(json.dumps(out))
+    else:
+        for k, v in (out or {}).items():
+            print('%-12s %s' % (k, v if not isinstance(v, (list, dict)) else json.dumps(v)))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    main()
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

@@ -149,6 +149,53 @@ def _ca(make=False):
     return key, cert
 
 
+def tunnel_server_cert(name):
+    """A certificate for this server's IKEv2 end (strongSwan), from the same authority as the
+    PCs' (so each trusts the other): (key, certificate, the authority's certificate), PEM."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+    ca_key, ca = _ca()
+    key = ec.generate_private_key(ec.SECP384R1())
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    cert = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+            .issuer_name(ca.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=825))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+            # Windows wants "server authentication" and "IP security IKE intermediate" on a VPN server's
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, x509.ObjectIdentifier('1.3.6.1.5.5.8.2.2')]),
+                           critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    pem = serialization.Encoding.PEM
+    return (key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode(),
+            cert.public_bytes(pem).decode(), ca.public_bytes(pem).decode())
+
+
+def tunnel_rule(db, row):
+    """The always-on VPN profile for a PC on the tunnel list as IKEv2 (hcp_tunnel), as a rule:
+    a device tunnel (up before sign-in) on Enterprise and Education, after sign-in on others."""
+    try:
+        import hcp_tunnel as t
+        t.ready(db)
+        p = t.peer(db, row['mdm'])
+        name = t.setting(db, 'ike_name')
+        if not p or p['kind'] != 'ikev2' or p['state'] != 'active' or not name:
+            return []
+        import hcp_directory as d
+        conf = d.read_conf()
+        if not conf.get('DC_ADDRESS'):
+            return []
+        os_name = (db.execute('SELECT os FROM devices WHERE id = ?', (row['mdm'],)).fetchone() or [''])[0] or ''
+        device = bool(re.search(r'Enterprise|Education', os_name))
+        xml = t.vpnv2_profile(name, conf['DC_ADDRESS'], d.realm(conf), device)
+        return [('tunnel', 'Always-on VPN to the domain controller%s' % (' (before sign-in)' if device else ''),
+                 './Device/Vendor/MSFT/VPNv2/HestiaDC/ProfileXML', 'chr', xml, True)]
+    except Exception:
+        return []
+
+
 def status():
     db = connect()
     c = conf()
@@ -227,6 +274,7 @@ def _rules(db, row, now):
     # the update rings (hcp_patch) apply whoever else gets rules, a retired PC aside
     if db.execute("SELECT 1 FROM devices WHERE id = ? AND state != 'retired'", (row['mdm'],)).fetchone():
         wanted = wanted + patch.windows_rules(row['mdm'])
+        wanted = wanted + tunnel_rule(db, row)
     parts, keys = [], set()
     for key, label, uri, fmt, data, _ in wanted:
         keys.add(key)

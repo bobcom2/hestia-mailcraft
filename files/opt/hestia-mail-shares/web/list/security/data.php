@@ -1103,6 +1103,30 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$code = 0;
 			$done = $r["DONE"] . " change(s) made, " . count($r["FAILED"]) . " failed. The failures are listed on this page.";
 		}
+	} elseif ($action === "tunnel") {
+		// the tunnel to the domain controller (v-manage-tunnel); administrators only, like the rest of the directory
+		$what = (string) ($_POST["what"] ?? "");
+		$device = (string) ($_POST["device"] ?? "");
+		if (!preg_match('/^[A-Za-z0-9_.:-]{1,80}$/', $device)) {
+			sd_out(["error" => "Pick a PC."], 400);
+		}
+		if ($what === "add") {
+			$name = strtoupper(trim((string) ($_POST["name"] ?? "")));
+			$kind = (string) ($_POST["kind"] ?? "");
+			if (!preg_match('/^[A-Z0-9-]{1,15}$/', $name) || !in_array($kind, ["wireguard", "ikev2"], true)) {
+				sd_out(["error" => "A PC's Windows name is up to 15 letters, digits and dashes; the tunnel is WireGuard or IKEv2."], 400);
+			}
+			$text = sd_run("v-manage-tunnel add " . quoteshellarg($device) . " " . quoteshellarg($name) . " " . $kind . " json " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+			$r_ = $code === 0 ? json_decode($text, true) : null;
+			if (is_array($r_)) {
+				sd_out(["ok" => $name . " has a place in the tunnel (" . $r_["ADDRESS"] . ").", "result" => $r_]);
+			}
+		} elseif ($what === "remove") {
+			$text = sd_run("v-manage-tunnel remove " . quoteshellarg($device) . " json " . quoteshellarg("actor=" . $_SESSION["user"]), $code);
+			$done = "Its place in the tunnel is taken away.";
+		} else {
+			sd_out(["error" => "Unknown action."], 400);
+		}
 	} elseif ($action === "directory-backup") {
 		$text = sd_run("v-backup-directory start", $code);
 		$done = "The backup started. It takes a minute or two; this page shows it when it is done.";
@@ -1317,6 +1341,18 @@ if ($view === "restore") {
 if ($view === "directory") {
 	// administrators only (not in $sd_view_needs): the directory's state, its people and groups
 	$out = ["STATUS" => sd_json("v-list-directory-status json"), "PEOPLE" => [], "GROUPS" => [], "ERROR" => "", "ORGS" => []];
+	// the tunnel joined PCs reach the domain controller through, and the Windows PCs in Devices that could join it
+	$got_ = json_decode(sd_run("v-manage-tunnel show json", $code), true);
+	$out["TUNNEL"] = $code === 0 && is_array($got_) ? $got_ : null;
+	$got_ = json_decode(sd_run("v-list-mdm-devices all json", $code), true);
+	$out["PCS"] = [];
+	foreach ($code === 0 && is_array($got_["USERS"] ?? null) ? $got_["USERS"] : [] as $u_) {
+		foreach (is_array($u_["DEVICES"] ?? null) ? $u_["DEVICES"] : [] as $d_) {
+			if (is_array($d_) && ($d_["PLATFORM"] ?? "") === "windows" && ($d_["STATE"] ?? "") !== "retired") {
+				$out["PCS"][] = ["ID" => (string) ($d_["ID"] ?? ""), "NAME" => (string) ($d_["NAME"] ?? ""), "USER" => (string) ($u_["USER"] ?? ""), "OS" => (string) ($d_["OS"] ?? "")];
+			}
+		}
+	}
 	// the role group picks and units are the sync's own records: there before the domain controller is
 	$orgs_ = json_decode(sd_run("v-list-directory-organizations json", $code), true);
 	$out["ORGS"] = $code === 0 && is_array($orgs_) ? $orgs_ : [];

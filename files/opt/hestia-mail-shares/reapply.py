@@ -154,6 +154,9 @@ STEPS = [
     ('36-mail-ses-button.py', 'web/templates/pages/list_mail.php', '/list/ses/',
      ['web/templates/pages/list_mail.php'],
      'the Amazon SES button of the mail domains list', None),
+    ('38-tunnel.py', 'web/inc/prevent_csrf.php', '"/tunnel/index.php"',
+     ['web/inc/prevent_csrf.php'],
+     "the page joined PCs' tunnel setup calls, as one of the panel's ways in", '27-device-check.py'),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it
