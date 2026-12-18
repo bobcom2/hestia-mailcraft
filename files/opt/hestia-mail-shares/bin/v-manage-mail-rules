@@ -115,7 +115,7 @@ def day(v, end=False):
 
 
 def people():
-    conf = d.settings()
+    conf = d.read_conf()
     if conf.get('SYNC') != 'on':
         return []
     have = d.open_backend(conf).read(d.base_dn(conf))

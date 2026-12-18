@@ -14,6 +14,9 @@ every name of a mail domain's webmail; this keeps the names the apps ask at in p
                  DNS sends where mail.<domain> goes (the fork's v-add-letsencrypt-domain); asked for
                  again at most once a day while one is missing from it
 
+Only mail domains whose webmail is MailCraft (CLIENT): its template is the one that answers the
+apps. Others (Roundcube, a client of their own) are left as they are, their DNS zones untouched.
+
 What it added to DNS is kept in STATE_FILE: disable takes away only those records.
 """
 import glob
@@ -28,6 +31,7 @@ HOME = '/home'
 MARK = '/var/lib/hestia-mail-shares/mail-setup'
 STATE_FILE = '/var/lib/hestia-mail-shares/mail-setup.json'
 NAMES = ('autoconfig', 'autodiscover')
+CLIENT = 'mailcraft'
 # name, weight port (target: mail.<domain>), as Hestia keeps SRV values (the priority apart: 0)
 SRV = (('_autodiscover._tcp', '0 443'), ('_imaps._tcp', '1 993'), ('_submission._tcp', '1 587'))
 RETRY = 86400
@@ -96,7 +100,7 @@ def mail_domains():
         user = os.path.basename(os.path.dirname(path))
         for d in rows(path):
             domain = (d.get('DOMAIN') or '').lower()
-            if domain and d.get('SUSPENDED') != 'yes':
+            if domain and d.get('SUSPENDED') != 'yes' and d.get('WEBMAIL') == CLIENT:
                 out.append({'user': user, 'domain': domain, 'webmail': d.get('WEBMAIL', ''),
                             'ssl': d.get('SSL') == 'yes', 'le': d.get('LETSENCRYPT') == 'yes'})
     return out
@@ -356,7 +360,8 @@ def test():
     with open(HESTIA + '/data/users/alice/mail.conf', 'w') as f:
         f.write("DOMAIN='example.com' WEBMAIL='mailcraft' SSL='yes' LETSENCRYPT='yes' SUSPENDED='no'\n"
                 "DOMAIN='sub.example.com' WEBMAIL='mailcraft' SSL='no' LETSENCRYPT='no' SUSPENDED='no'\n"
-                "DOMAIN='other.org' WEBMAIL='' SUSPENDED='no'\n")
+                "DOMAIN='other.org' WEBMAIL='mailcraft' SUSPENDED='no'\n"
+                "DOMAIN='customer.net' WEBMAIL='roundcube' SSL='yes' LETSENCRYPT='yes' SUSPENDED='no'\n")
     with open(HESTIA + '/data/users/alice/dns/example.com.conf', 'w') as f:
         f.write("ID='1' RECORD='mail' TYPE='A' VALUE='203.0.113.5'\n"
                 "ID='2' RECORD='autodiscover' TYPE='CNAME' VALUE='elsewhere.net.'\n"
@@ -384,6 +389,7 @@ def test():
     s = status(look=lambda n: set())
     assert s['ON'] == 'no' and {r['DOMAIN']: r['DNS'] for r in s['DOMAINS']} == {'example.com': 'here', 'sub.example.com': 'here', 'other.org': 'elsewhere'}
     assert 'autoconfig A' in s['DOMAINS'][0]['MISSING']
+    assert 'customer.net' not in [m['domain'] for m in mail_domains()], 'other webmail clients are left alone'
     print('hcp_mailsetup test passed')
 
 

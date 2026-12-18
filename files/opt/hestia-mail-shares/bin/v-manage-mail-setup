@@ -17,6 +17,8 @@
 #                   webmail rebuilt to answer on the names, and the certificate asked for again when DNS
 #                   sends a name here that it doesn't have yet (at most once a day for each domain)
 #
+# Only mail domains whose webmail is MailCraft: its template answers the apps. Domains with another
+# webmail client are left as they are, their DNS zones and certificates untouched.
 # The apps' questions are answered by the JMAP proxy (mailsetup.py) on every name of the webmail:
 # /mail/config-v1.1.xml (autoconfig), /autodiscover/autodiscover.xml (Outlook), and /setup/, a page
 # with the settings and the profile for an iPhone, iPad or Mac. None says whether a mailbox exists.
