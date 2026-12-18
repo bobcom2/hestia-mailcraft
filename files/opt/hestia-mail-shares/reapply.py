@@ -1973,12 +1973,14 @@ def exim():
         once('exim' + text, 'the rules that mark internal mail could not be put back into Exim: ' + text[:300])
 
 
-PORT_HOOK = '/etc/hestiacp/hooks/php/pre_install.sh'
+# Hestia's hooks that run before a package script restarts the panel: hestia-php's (which fails
+# the package run when that restart fails) and hestia's own (its upgrade restarts the panel too)
+PORT_HOOKS = ('/etc/hestiacp/hooks/php/pre_install.sh', '/etc/hestiacp/hooks/pre_install.sh')
 PORT_HOOK_MARK = '# hestia-mail-shares: the panel port hook'
 PORT_HOOK_TEXT = r"""#!/bin/bash
 # hestia-mail-shares: the panel port hook (reapply.py panel_port_hook; written again when changed)
 #
-# Runs in hestia-php's package script just before it restarts the panel. A new hestia-nginx
+# Runs in hestia-php's and hestia's package scripts before they restart the panel. A new hestia-nginx
 # ships its nginx.conf with Hestia's default port 8083 and puts the panel's own port back only
 # in its own script; when dpkg sets up hestia-php first, that restart finds 8083 (taken here by
 # the decoy login) and fails, and with it the whole package run. This puts BACKEND_PORT back
@@ -1994,27 +1996,28 @@ exit 0
 
 
 def panel_port_hook():
-    """Hestia's php pre_install hook: the panel's own port back in nginx.conf before hestia-php
-    restarts the panel in a package run (see PORT_HOOK_TEXT). An administrator's own hook there
-    is left as it is."""
-    try:
-        have = read(PORT_HOOK)
-    except OSError:
-        have = None
-    if have == PORT_HOOK_TEXT:
-        return
-    if have is not None and PORT_HOOK_MARK not in have:
-        once('porthook-own', 'the panel port hook was not put in: %s is an administrator\'s own' % PORT_HOOK)
-        return
-    if STATUS:
-        say('MISSING  the panel port hook (%s): a Hestia update can fail where port 8083 is taken' % PORT_HOOK)
-        return
-    os.makedirs(os.path.dirname(PORT_HOOK), mode=0o755, exist_ok=True)
-    with open(PORT_HOOK + '.new', 'w', encoding='utf-8', newline='') as f:
-        f.write(PORT_HOOK_TEXT)
-    os.chmod(PORT_HOOK + '.new', 0o755)
-    os.replace(PORT_HOOK + '.new', PORT_HOOK)
-    say('put in the panel port hook (%s)' % PORT_HOOK)
+    """Hestia's pre_install hooks of hestia-php and hestia: the panel's own port back in
+    nginx.conf before their package scripts restart the panel (see PORT_HOOK_TEXT). An
+    administrator's own hook there is left as it is."""
+    for hook in PORT_HOOKS:
+        try:
+            have = read(hook)
+        except OSError:
+            have = None
+        if have == PORT_HOOK_TEXT:
+            continue
+        if have is not None and PORT_HOOK_MARK not in have:
+            once('porthook-own' + hook, 'the panel port hook was not put in: %s is an administrator\'s own' % hook)
+            continue
+        if STATUS:
+            say('MISSING  the panel port hook (%s): a Hestia update can fail where port 8083 is taken' % hook)
+            continue
+        os.makedirs(os.path.dirname(hook), mode=0o755, exist_ok=True)
+        with open(hook + '.new', 'w', encoding='utf-8', newline='') as f:
+            f.write(PORT_HOOK_TEXT)
+        os.chmod(hook + '.new', 0o755)
+        os.replace(hook + '.new', hook)
+        say('put in the panel port hook (%s)' % hook)
 
 
 def system_mail():
