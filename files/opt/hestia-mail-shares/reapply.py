@@ -2060,34 +2060,13 @@ def exim():
         once('exim' + text, 'the rules that mark internal mail could not be put back into Exim: ' + text[:300])
 
 
-def system_mail():
-    """This host's own mail stays here (exim-system-mail.py): the routers for root@/noreply@ the
-    server's name, and their aliases. Without them a refused alert's bounce goes round in a loop
-    and freezes in the queue. Put back when an update of HestiaCP writes its own Exim template."""
-    tool = os.path.join(HERE, 'exim-system-mail.py')
-    if not os.path.exists(tool) or not os.path.exists('/etc/exim4/exim4.conf.template'):
-        return
-    state = subprocess.run([sys.executable, tool, '--status'], capture_output=True, text=True)
-    if 'MISSING' not in state.stdout:
-        return
-    if STATUS:
-        say('MISSING  this host\'s own mail (%s)' % state.stdout.strip()[len('MISSING '):])
-        return
-    done = subprocess.run([sys.executable, tool], capture_output=True, text=True)
-    text = (done.stdout + done.stderr).strip()
-    if done.returncode == 0:
-        say('this host\'s own mail stays here again: ' + text.replace('\n', '; ')[:300])
-    else:
-        once('systemmail' + text, 'this host\'s own mail could not be kept here: ' + text[:300])
-
-
 def main():
     if os.geteuid() != 0:
         sys.exit('run as root')
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
