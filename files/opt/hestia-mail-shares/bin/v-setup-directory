@@ -222,10 +222,12 @@ printf '%(ip)s %(host)s dc1\n' >> /etc/hosts
 systemctl disable --now smbd nmbd winbind || true
 rm -f /etc/samba/smb.conf
 # (an unprivileged container may not write security.* attributes: Samba keeps the files' Windows
-# permissions in user.NTACL instead; the container is not made privileged)
+# permissions in user.NTACL instead; the container is not made privileged. A changed password stops
+# working at once: Samba's default lets the previous one in for another hour, mail included)
 samba-tool domain provision --realm=%(realm)s --domain=%(short)s --server-role=dc --dns-backend=SAMBA_INTERNAL \
   --use-rfc2307 --host-ip=%(ip)s --adminpass="$(cat /root/.a)" --option="dns forwarder = %(fwd)s" \
-  --option="acl_xattr:security_acl_name = user.NTACL" >/dev/null
+  --option="acl_xattr:security_acl_name = user.NTACL" \
+  --option="old password allowed period = 0" >/dev/null
 cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
 systemctl unmask samba-ad-dc
 systemctl enable --now samba-ad-dc

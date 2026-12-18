@@ -4120,7 +4120,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block(`<h2>People</h2><p>${plural(people.length, "person", "people")}, one per mailbox</p>`,
 					`<div class="body"><form class="field" id="dir-find" onsubmit="return false"><label class="sr" for="dir-org">Organization</label><select id="dir-org"><option value="">Every organization</option>${orgs.map((o) => `<option>${esc(o)}</option>`).join("")}</select>
 					<label class="sr" for="dir-q">Find a person</label><input id="dir-q" type="search" placeholder="Find a person" autocomplete="off" spellcheck="false"></form></div>
-					<div class="body flush"><div class="scroll"><table id="dir-people"><thead><tr><th>Person</th><th>Windows name</th><th>Organization</th><th>Unit</th><th>State</th><th>Title</th><th>Department</th><th>Phone</th><th>Manager</th><th></th></tr></thead><tbody></tbody></table></div></div>
+					<div class="body flush"><div class="scroll"><table id="dir-people"><thead><tr><th>Person</th><th>Windows name</th><th>Organization</th><th>Unit</th><th>State</th><th>Password</th><th>Title</th><th>Department</th><th>Phone</th><th>Manager</th><th></th></tr></thead><tbody></tbody></table></div></div>
 					<div class="body" id="dir-edit" hidden></div>`)}</div>
 				<div class="grid">${block(`<h2>Groups</h2><p>${plural(groups.length, "group", "groups")} the sync keeps</p>`,
 					`<div class="body flush"><div class="scroll"><table id="dir-groups"><thead><tr><th>Group</th><th>Organization</th><th>Kind</th><th>Members</th></tr></thead><tbody></tbody></table></div></div>
@@ -4136,13 +4136,25 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					<div id="dir-orgs" style="margin-top:12px"></div></div>`)}</div>` : ""}
 				${read}`;
 			/* the people and groups tables, filtered in the page */
+			const moved = new Map((r.MOVED || []).map((m) => [m.MAILBOX, m]));
+			const pwCell = (email) => {
+				const m = moved.get((email || "").toLowerCase());
+				if (!m) return r.PASSWORDS && r.PASSWORDS.PASSWORDS !== "off" ? '<span class="note" title="Moves at the next mail sign-in">In Hestia</span>' : '<span class="note">In Hestia</span>';
+				return m.SWITCHED === "yes" ? `<span title="Moved ${esc(stamp(m.MOVED))}; mail checks the directory">Directory</span>` : `<span title="Moved ${esc(stamp(m.MOVED))}; mail still checks Hestia">Moved</span>`;
+			};
+			const sg = r.SIGNIN, pw = r.PASSWORDS;
+			const signin = sg || pw ? `<div class="grid">${block("<h2>Single sign-on</h2><p>the sign-in service and passwords</p>", `<div class="body"><ul class="traps">
+				<li><span class="name">Sign-in service</span><span class="what">${sg && sg.ANSWERS === "yes" ? "Keycloak answers. " + plural(Number(sg.CARRIED) || 0, "authenticator app was", "authenticator apps were") + " carried over from mail." : "Not set up on this server yet (it waits for the memory)."}</span><span class="state">${sg && sg.ANSWERS === "yes" ? pill("good", "ok", "Up") : pill("off", "off", "Not yet")}</span><span class="do"></span></li>
+				<li><span class="name">Mail passwords</span><span class="what">${!pw || pw.PASSWORDS === "off" ? "Mail checks Hestia's passwords only; nothing moves into the directory." : pw.PASSWORDS === "copy" ? "Each password mail accepts is copied into the directory; mail still checks Hestia." : "Copied into the directory, and mail checks the directory for a mailbox once its password has moved."} ${pw ? plural(Number(pw.MOVED) || 0, "password has", "passwords have") + " moved, " + plural(Number(pw.SWITCHED) || 0, "mailbox checks", "mailboxes check") + " the directory." : ""}</span><span class="state">${pill(pw && pw.PASSWORDS !== "off" ? "good" : "off", pw && pw.PASSWORDS !== "off" ? "ok" : "off", pw ? ({ off: "Off", copy: "Copy", "switch": "Switch" })[pw.PASSWORDS] || esc(pw.PASSWORDS) : "Off")}</span><span class="do"></span></li>
+				</ul></div>`)}</div>` : "";
+			if (signin) $("#dir-plan").insertAdjacentHTML("beforebegin", signin);
 			const drawPeople = () => {
 				const t = $("#dir-people tbody");
 				if (!t) return;
 				const org = $("#dir-org").value, q = $("#dir-q").value.trim().toLowerCase();
 				const shown = people.filter((p) => (!org || p.ORGANIZATION === org) && (!q || (p.EMAIL + " " + p.NAME + " " + p.SHORT + " " + p.TITLE + " " + p.DEPARTMENT).toLowerCase().includes(q)));
-				t.innerHTML = shown.length ? shown.slice(0, 500).map((p) => `<tr><td>${esc(p.NAME && p.NAME !== p.EMAIL ? p.NAME : "")}${p.NAME && p.NAME !== p.EMAIL ? "<br>" : ""}<span class="note">${esc(p.EMAIL)}</span></td><td class="mono">${esc(p.SHORT)}</td><td>${esc(p.ORGANIZATION || "-")}</td><td>${esc(p.UNIT || "")}</td><td>${STATE[p.STATE] || esc(p.STATE)}</td><td>${esc(p.TITLE)}</td><td>${esc(p.DEPARTMENT)}</td><td>${esc(p.PHONE)}</td><td>${esc(p.MANAGER)}</td><td>${p.STATE === "removed" || mode !== "on" ? "" : `<button class="btn" data-edit="${esc(p.EMAIL)}">Edit</button>`}</td></tr>`).join("")
-					+ (shown.length > 500 ? `<tr><td colspan="10" class="note">${plural(shown.length - 500, "more person", "more people")}: narrow the search.</td></tr>` : "")
+				t.innerHTML = shown.length ? shown.slice(0, 500).map((p) => `<tr><td>${esc(p.NAME && p.NAME !== p.EMAIL ? p.NAME : "")}${p.NAME && p.NAME !== p.EMAIL ? "<br>" : ""}<span class="note">${esc(p.EMAIL)}</span></td><td class="mono">${esc(p.SHORT)}</td><td>${esc(p.ORGANIZATION || "-")}</td><td>${esc(p.UNIT || "")}</td><td>${STATE[p.STATE] || esc(p.STATE)}</td><td>${pwCell(p.EMAIL)}</td><td>${esc(p.TITLE)}</td><td>${esc(p.DEPARTMENT)}</td><td>${esc(p.PHONE)}</td><td>${esc(p.MANAGER)}</td><td>${p.STATE === "removed" || mode !== "on" ? "" : `<button class="btn" data-edit="${esc(p.EMAIL)}">Edit</button>`}</td></tr>`).join("")
+					+ (shown.length > 500 ? `<tr><td colspan="11" class="note">${plural(shown.length - 500, "more person", "more people")}: narrow the search.</td></tr>` : "")
 					: `<tr><td colspan="10" class="note">Nobody matches.</td></tr>`;
 				const g = $("#dir-groups tbody");
 				const gs = groups.filter((x) => !org || x.ORGANIZATION === org);

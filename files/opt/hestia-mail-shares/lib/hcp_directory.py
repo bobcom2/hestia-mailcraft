@@ -89,6 +89,12 @@ DEFAULTS = {
     'GRACE_DAYS': str(GRACE_DAYS),
     'DC_CONTAINER': 'dc',    # the Incus container the domain controller runs in (its nightly backup)
     'LAN': '',               # the LAN the domain controller answers (10.10.10.0/27): its firewall
+    # mail passwords moving into the directory (hcp_pwmove): off | copy (each password Dovecot
+    # accepts is set in the directory too, mail still checks Hestia) | switch (and once a mailbox's
+    # password has moved, mail checks the directory for it)
+    'PASSWORDS': 'off',
+    'SIGNIN_CONTAINER': 'id',  # the Incus container the sign-in service (Keycloak) runs in
+    'SIGNIN_ADDRESS': '',      # its private address, where nginx and the kit reach it
 }
 
 UAC_ENABLED = 512            # NORMAL_ACCOUNT
@@ -156,6 +162,9 @@ CHECKS = {
     'GRACE_DAYS': lambda v: v.isdigit() and 1 <= int(v) <= 3650,
     'DC_CONTAINER': lambda v: re.fullmatch(LABEL, v),
     'LAN': lambda v: v == '' or _private_net(v),
+    'PASSWORDS': lambda v: v in ('off', 'copy', 'switch'),
+    'SIGNIN_CONTAINER': lambda v: re.fullmatch(LABEL, v),
+    'SIGNIN_ADDRESS': lambda v: v == '' or bool(re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}', v)) and _private_ip(v),
 }
 
 

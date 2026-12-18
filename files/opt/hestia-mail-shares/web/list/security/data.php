@@ -1239,6 +1239,11 @@ if ($view === "directory") {
 	// the role group picks and units are the sync's own records: there before the domain controller is
 	$orgs_ = json_decode(sd_run("v-list-directory-organizations json", $code), true);
 	$out["ORGS"] = $code === 0 && is_array($orgs_) ? $orgs_ : [];
+	// the sign-in service (Keycloak) and mail passwords moving into the directory: not there on every server
+	foreach (["SIGNIN" => "v-sync-signin status json", "PASSWORDS" => "v-move-directory-passwords status json", "MOVED" => "v-move-directory-passwords list json"] as $k_ => $cmd_) {
+		$got_ = json_decode(sd_run($cmd_, $code), true);
+		$out[$k_] = $code === 0 && is_array($got_) ? $got_ : null;
+	}
 	if (($out["STATUS"]["SYNC"] ?? "off") !== "off" && ($out["STATUS"]["DC_ADDRESS"] ?? "") !== "") {
 		foreach (["PEOPLE" => "v-list-directory-people json", "GROUPS" => "v-list-directory-groups json"] as $k_ => $cmd_) {
 			$text = sd_run($cmd_, $code);

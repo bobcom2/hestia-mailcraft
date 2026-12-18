@@ -1,0 +1,206 @@
+#!/usr/bin/python3
+# info: test the sign-in service in the lab (lab-id with lab-dc), made-up people only
+# options: [keep]
+#
+# example: v-test-signin-lab
+#
+# Needs v-setup-signin lab. Makes a person in a made-up organization on lab-dc, then checks:
+# signing in with the directory's password, a wrong one refused, a password set in Keycloak
+# landing on the domain controller, the person in their domain's organization, an authenticator
+# code carried over (a sign-in without it refused, with it let in), and a person turned off in the
+# directory refused. Everything it made is removed at the end unless "keep".
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_signin as s
+
+BASE = 'http://10.77.77.3:%s' % s.PORT
+REALM = 'lab'
+DC = 'lab-dc'
+ID = 'lab-id'
+DN_BASE = 'DC=lab,DC=test'
+DOMAIN = 'example.test'
+WHO = 'alice@' + DOMAIN
+CLIENT = 'hcp-test'
+CONF = {'WINDOWS_NAME': 'lab', 'MAIN_DOMAIN': 'test', 'DC_HOST': 'dc1.lab.test'}
+results = []
+
+
+def sh(cmd, check=True, timeout=600, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    if check and p.returncode != 0:
+        raise sec.Fail(sec.E_INVALID, '%s failed: %s' % (' '.join(cmd[:4]), (p.stderr or p.stdout).strip()[-400:]))
+    return p
+
+
+def inside(name, script, check=True, **kw):
+    return sh(['incus', 'exec', name, '--', 'bash', '-euo', 'pipefail', '-c', script], check, **kw)
+
+
+def check(what, ok, detail=''):
+    results.append((what, bool(ok)))
+    print('%-4s %s%s' % ('ok' if ok else 'FAIL', what, (' (%s)' % detail) if detail and not ok else ''), flush=True)
+
+
+def token(username, pw, totp=None):
+    form = {'grant_type': 'password', 'client_id': CLIENT, 'username': username, 'password': pw, 'scope': 'openid'}
+    if totp:
+        form['totp'] = totp
+    req = urllib.request.Request('%s/realms/%s/protocol/openid-connect/token' % (BASE, REALM), urllib.parse.urlencode(form).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b'{}')
+
+
+def samba_accepts(username, pw):
+    """The domain controller itself takes the password (a bind as the person)."""
+    sh(['incus', 'exec', DC, '--', 'sh', '-c', 'umask 077; cat > /root/.t'], input=pw)
+    p = inside(DC, 'ldbsearch -H ldap://127.0.0.1 -U "%s%%$(cat /root/.t)" -s base -b "" dnsHostName >/dev/null 2>&1; r=$?; shred -u /root/.t; exit $r' % username, check=False)
+    return p.returncode == 0
+
+
+def code_at(secret, step):
+    mac = hmac.new(secret, struct.pack('>Q', step), hashlib.sha1).digest()
+    o = mac[-1] & 15
+    return '%06d' % ((struct.unpack('>I', mac[o:o + 4])[0] & 0x7fffffff) % 1000000)
+
+
+def make_person(pw):
+    sh(['incus', 'exec', DC, '--', 'sh', '-c', 'umask 077; cat > /root/.p'], input=pw)
+    inside(DC, r'''
+H=/var/lib/samba/private/sam.ldb
+O="OU=%(dom)s,OU=Organizations,%(base)s"
+samba-tool ou add "$O" -H $H >/dev/null 2>&1 || samba-tool ou create "$O" -H $H >/dev/null 2>&1 || true
+samba-tool user add alice.lab "$(cat /root/.p)" --userou="OU=%(dom)s,OU=Organizations" --given-name=Alice --surname=Lab \
+  --mail-address=%(who)s -H $H >/dev/null
+shred -u /root/.p
+DN=$(ldbsearch -H $H "(sAMAccountName=alice.lab)" dn | sed -n 's/^dn: //p')
+printf 'dn: %%s\nchangetype: modify\nreplace: userPrincipalName\nuserPrincipalName: %(who)s\n-\nreplace: adminDescription\nadminDescription: hcp-directory:person:%(who)s\n' "$DN" | ldbmodify -H $H >/dev/null
+''' % {'dom': DOMAIN, 'base': DN_BASE, 'who': WHO})
+
+
+def remove_person():
+    inside(DC, r'''
+H=/var/lib/samba/private/sam.ldb
+samba-tool user delete alice.lab -H $H >/dev/null 2>&1 || true
+samba-tool ou delete "OU=%s,OU=Organizations,%s" -H $H >/dev/null 2>&1 || true
+''' % (DOMAIN, DN_BASE), check=False)
+
+
+def main():
+    keep = sys.argv[1:] == ['keep']
+    for n in (DC, ID):
+        if sh(['incus', 'list', n, '-c', 's', '-f', 'csv'], check=False).stdout.strip().upper() != 'RUNNING':
+            sh(['incus', 'start', n])
+            time.sleep(20 if n == ID else 8)
+    kc = s.Admin(BASE, s.read_secret(os.path.join(sec.HESTIA, 'conf', 'signin-lab-admin.key')))
+    pid = s.ensure_ldap(kc, CONF, s.read_secret(os.path.join(sec.HESTIA, 'conf', 'signin-lab-ldap.key')))
+    # a public client for the test only, that may take a password directly
+    if not kc.find('/realms/%s/clients' % REALM, clientId=CLIENT):
+        kc.call('POST', '/realms/%s/clients' % REALM, {'clientId': CLIENT, 'publicClient': True, 'directAccessGrantsEnabled': True,
+                                                        'standardFlowEnabled': False, 'enabled': True})
+    import string
+    mk = lambda: ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20)) + 'a1-B'
+    pw1, pw2 = mk(), mk()
+    remove_person()
+    try:
+        make_person(pw1)
+        s.sync_people(kc, CONF, pid, full=False)
+        users = kc.find('/realms/%s/users' % REALM, username=WHO, exact='true')
+        check('the person comes from the directory', users, 'not found after the sync')
+        code, got = token(WHO, pw1)
+        check('signs in with the directory password', code == 200, '%s %s' % (code, got.get('error_description')))
+        code, got = token(WHO, pw1 + 'x')
+        check('a wrong password is refused', code in (400, 401) and got.get('error') == 'invalid_grant', code)
+        uid = users[0]['id'] if users else ''
+        if uid:
+            kc.call('PUT', '/realms/%s/users/%s/reset-password' % (REALM, uid), {'type': 'password', 'value': pw2, 'temporary': False})
+        check('a password set in Keycloak reaches the domain controller', samba_accepts('alice.lab@LAB.TEST', pw2), 'Samba refused it')
+        check('the old password stops working', not samba_accepts('alice.lab@LAB.TEST', pw1))
+        made, added = s.ensure_organizations(kc, CONF, {DOMAIN: [WHO]})
+        orgs = kc.find('/realms/%s/organizations' % REALM, search=DOMAIN, exact='true')
+        members = kc.find('/realms/%s/organizations/%s/members' % (REALM, orgs[0]['id'])) if orgs else []
+        check('the person is in their domain\'s organization', any(m.get('username') == WHO for m in members), (made, added))
+        # an authenticator set up in step B, carried over as the kit does it (into Keycloak's database)
+        import sqlite3
+        mem = sqlite3.connect(':memory:')
+        secret = secrets.token_bytes(20)
+        given, taken = s.carry_over(kc, CONF, mem, ID, inside, lambda: {WHO: secret})
+        check('the step B authenticator is carried over', (given, taken) == (1, 0), (given, taken))
+        again = s.carry_over(kc, CONF, mem, ID, inside, lambda: {WHO: secret})
+        check('carried over once only', again == (0, 0), again)
+        creds = kc.get('/realms/%s/users/%s/credentials' % (REALM, uid)) or []
+        check('the authenticator shows on the person', any(c.get('type') == 'otp' for c in creds), [c.get('type') for c in creds])
+        code, got = token(WHO, pw2)
+        check('without the code the sign-in is refused', code != 200, code)
+        # two failures within a second lock the person for a minute (brute-force protection):
+        # the lock is seen, then lifted as an administrator would
+        token(WHO, pw2 + 'x')
+        token(WHO, pw2 + 'x')
+        locked = kc.get('/realms/%s/attack-detection/brute-force/users/%s' % (REALM, uid))
+        check('quick failed tries lock the person', (locked or {}).get('disabled') is True, locked)
+        kc.call('DELETE', '/realms/%s/attack-detection/brute-force/users/%s' % (REALM, uid))
+        now = int(time.time()) // 30
+        code, got = token(WHO, pw2, code_at(secret, now))
+        check('with the carried-over code it is let in', code == 200, '%s %s' % (code, got.get('error_description')))
+        seen = []
+        s.events(kc, CONF, mem, lambda *a: seen.append(a))
+        kinds = {(a[1], a[2]) for a in seen}
+        check('its sign-ins reach the event log', ('signin', WHO) in kinds and ('signin_failed', WHO) in kinds, sorted(kinds))
+        before = len(kc.get('/realms/%s/users/%s/sessions' % (REALM, uid)) or [])
+        ended = s.end_sessions(kc, CONF, WHO)
+        after = len(kc.get('/realms/%s/users/%s/sessions' % (REALM, uid)) or [])
+        check('a hold ends its sessions in the sign-in service', ended and before >= 1 and after == 0, (before, after))
+        # removed in step B: taken away in Keycloak too
+        given, taken = s.carry_over(kc, CONF, mem, ID, inside, lambda: {})
+        creds = kc.get('/realms/%s/users/%s/credentials' % (REALM, uid)) or []
+        check('an authenticator removed in step B is taken away', taken == 1 and not any(c.get('type') == 'otp' for c in creds), (taken, [c.get('type') for c in creds]))
+        code, got = token(WHO, pw2)
+        check('then the password alone is let in', code == 200, '%s %s' % (code, got.get('error_description')))
+        # turned off in the directory (as the sync does for a suspended mailbox)
+        inside(DC, 'samba-tool user disable alice.lab -H /var/lib/samba/private/sam.ldb >/dev/null')
+        s.sync_people(kc, CONF, pid, full=True)
+        code, got = token(WHO, pw2, code_at(secret, int(time.time()) // 30))
+        check('a person turned off in the directory is refused', code != 200, code)
+    finally:
+        if not keep:
+            remove_person()
+            # gone from the directory: the next full sync drops the person from Keycloak too
+            s.sync_people(kc, CONF, pid, full=True)
+            s.drop_gone(kc, CONF)
+            if kc.find('/realms/%s/users' % REALM, username=WHO, exact='true'):
+                check('a person gone from the directory is dropped at the next sync', False)
+            for o in kc.find('/realms/%s/organizations' % REALM, search=DOMAIN, exact='true'):
+                kc.call('DELETE', '/realms/%s/organizations/%s' % (REALM, o['id']), ok=(204, 404))
+            for c in kc.find('/realms/%s/clients' % REALM, clientId=CLIENT):
+                kc.call('DELETE', '/realms/%s/clients/%s' % (REALM, c['id']), ok=(204, 404))
+    good = sum(ok for _, ok in results)
+    print('%d of %d checks passed' % (good, len(results)))
+    return 0 if good == len(results) else 1
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if sys.argv[1:] not in ([], ['keep']):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-test-signin-lab [keep]')
+    sys.exit(main())
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

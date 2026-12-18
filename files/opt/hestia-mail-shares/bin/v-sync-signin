@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+# info: keep the sign-in service (Keycloak) in step with the kit
+# options: [now|end MAILBOX|status] [json]
+#
+# example: v-sync-signin now
+# example: v-sync-signin end alice@example.com
+#
+# now           Authenticator apps people set up for mail (step B) carried over to the sign-in
+#               service as their own (one set up again replaces the old one, one removed is taken
+#               away; one a person set up in the sign-in service themselves stays theirs), and the
+#               sign-in service's sign-ins and failures since the last look added to the event log.
+# end MAILBOX   Every sign-in service session of MAILBOX's person ended (a hold, "Not me", a
+#               suspension call it).
+# status        Whether the sign-in service answers and how many authenticators are carried over.
+#
+# Nothing happens until the sign-in container is set up (v-setup-signin id). No secret is printed.
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_signin as s
+
+STATE = '/var/lib/hestia-directory/signin.db'
+
+
+def admin(conf):
+    key = os.path.join(sec.HESTIA, 'conf', s.ADMIN_KEY)
+    if not os.path.exists(key):
+        raise sec.Fail(sec.E_NOTEXIST, 'the sign-in service is not set up (v-setup-signin id)')
+    return s.Admin('http://%s:%d' % (conf.get('SIGNIN_ADDRESS') or '127.0.0.1', s.PORT), s.read_secret(key))
+
+
+def inside(name, script, check=True, **kw):
+    p = subprocess.run(['incus', 'exec', name, '--', 'bash', '-euo', 'pipefail', '-c', script],
+                       capture_output=True, text=True, timeout=300, **kw)
+    if check and p.returncode != 0:
+        raise sec.Fail(sec.E_INVALID, 'the sign-in container refused: %s' % (p.stderr.strip()[-300:],))
+    return p
+
+
+def step_b_secrets():
+    import hcp_mfa as m
+    db = m.connect()
+    out = {}
+    for mailbox, blob in db.execute("SELECT mailbox, secret FROM mfa WHERE state = 'on'"):
+        try:
+            out[mailbox.lower()] = m._open(mailbox, blob)
+        except m.Refused:
+            continue
+    return out
+
+
+def own_db():
+    os.makedirs(os.path.dirname(STATE), mode=0o700, exist_ok=True)
+    db = sqlite3.connect(STATE, timeout=30)
+    os.chmod(STATE, 0o600)
+    return db
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    as_json = a[-1:] == ['json']
+    if as_json:
+        a = a[:-1]
+    conf = d.read_conf()
+    if a == ['now']:
+        kc = admin(conf)
+        db = own_db()
+        given, taken = s.carry_over(kc, conf, db, conf.get('SIGNIN_CONTAINER') or 'id', inside, step_b_secrets)
+        import hcp_events as ev
+        edb = ev.connect()
+        n = s.events(kc, conf, db, lambda ts, kind, who, ip, agent, detail:
+                     ev.add(edb, ts, 'signin-service', kind, mailbox=who, ip=ip, agent=agent, detail=detail))
+        edb.commit()
+        out = {'CARRIED': given, 'TAKEN_AWAY': taken, 'EVENTS': n}
+    elif len(a) == 2 and a[0] == 'end' and a[1].count('@') == 1 and len(a[1]) <= 254 and not set(a[1]) & set(' \t\r\n\\"\'/'):
+        out = {'MAILBOX': a[1].lower(), 'ENDED': 'yes' if s.end_sessions(admin(conf), conf, a[1]) else 'no person'}
+    elif a in ([], ['status']):
+        try:
+            admin(conf).get('/realms/%s' % s.realm_name(conf))
+            up = 'yes'
+        except (sec.Fail, d.Fail, OSError):
+            up = 'no'
+        carried = 0
+        if os.path.exists(STATE):
+            try:
+                carried = sqlite3.connect(STATE).execute('SELECT COUNT(*) FROM signin_carried').fetchone()[0]
+            except sqlite3.Error:
+                pass
+        out = {'ANSWERS': up, 'CARRIED': carried}
+    else:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-sync-signin [now|end MAILBOX|status] [json]')
+    if as_json:
+        print(json.dumps(out))
+    else:
+        for k, v in out.items():
+            print('%-11s %s' % (k, v))
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

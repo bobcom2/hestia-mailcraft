@@ -1,0 +1,447 @@
+#!/usr/bin/python3
+# info: set up the directory's sign-in service (Keycloak), one stage at a time
+# options: lab | lab-mail | lab-remove | id | site DOMAIN | status
+#
+# example: v-setup-signin status
+# example: v-setup-signin lab
+#
+# lab      The test container lab-id (Keycloak, 1.5 GB at most) next to lab-dc, on the lab network
+#          (hcplab, 10.77.77.3) with no way out once installed. It needs lab-dc (v-setup-directory
+#          lab), which it starts. On lab-dc: the account hcp-id, allowed to reset passwords under
+#          OU=Organizations and nothing else. In lab-id: the realm "lab" reading people from lab-dc.
+#          For v-test-signin-lab. It runs only while testing: incus stop lab-id lab-dc.
+# lab-mail The test container lab-mail (512 MB) at 10.77.77.4: Dovecot 2.4 as on this server, with
+#          Hestia's password files and the admin master sign-in, the kit's library and the lab's
+#          sync account: for v-test-passwords-lab (passwords moving from mail into the directory).
+# lab-remove  lab-id, lab-mail and the lab's sign-in keys are deleted (lab-dc stays).
+# site DOMAIN  The sign-in service at https://DOMAIN/ through nginx (template hestia-signin): only
+#          the realm's pages and Keycloak's shared files get through, never its administration
+#          console or master realm. Needs the real container (id) running.
+# id       The real container (SIGNIN_CONTAINER, id). Refused while this server has less than
+#          24 GB of memory: the decision of 18 Dec 2026 was to wait for the 32 GB.
+# status   What is set up so far.
+#
+# Keycloak is KEYCLOAK_VERSION from its release page, checked against KEYCLOAK_SHA256 before it is
+# unpacked. Passwords (Keycloak's administrator, hcp-id, PostgreSQL's) are made here, go into the
+# container as files that are removed at the end, and are kept on this server only in
+# $HESTIA/conf/signin-*.key (0600, root). None is ever printed.
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_directory as d
+import hcp_signin as s
+
+HESTIA = sec.HESTIA
+IMAGE = 'images:ubuntu/26.04'
+LAB = {'name': 'lab-id', 'dc': 'lab-dc', 'net': 'hcplab', 'address': '10.77.77.3', 'prefix': 24, 'gateway': '',
+       'dc_address': '10.77.77.2', 'dc_host': 'dc1.lab.test', 'base': 'DC=lab,DC=test', 'realm': 'lab',
+       'admin_key': os.path.join(HESTIA, 'conf', 'signin-lab-admin.key'),
+       'ldap_key': os.path.join(HESTIA, 'conf', 'signin-lab-ldap.key'),
+       'ca': os.path.join(HESTIA, 'conf', 'directory-lab-ca.pem'),
+    'mail': 'lab-mail', 'mail_address': '10.77.77.4', 'sync_key': os.path.join(HESTIA, 'conf', 'directory-lab.key')}
+KIT_LIB = '/opt/hestia-mail-shares/lib'
+MIN_MEMORY_GB = 24
+
+
+def sh(cmd, check=True, timeout=1800, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    if check and p.returncode != 0:
+        raise sec.Fail(sec.E_INVALID, '%s failed: %s' % (' '.join(cmd[:3]), (p.stderr or p.stdout).strip()[-400:]))
+    return p
+
+
+def inside(name, script, check=True, timeout=1800):
+    return sh(['incus', 'exec', name, '--', 'bash', '-euo', 'pipefail', '-c', script], check, timeout)
+
+
+def put(name, path, value, mode='600'):
+    sh(['incus', 'exec', name, '--', 'sh', '-c', 'umask 077; cat > %s; chmod %s %s' % (path, mode, path)], input=value)
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def password():
+    # (the directory's own maker: a mix Samba's password rules accept)
+    import secrets
+    import string
+    alphabet = string.ascii_letters + string.digits + '-_.+='
+    while True:
+        p = ''.join(secrets.choice(alphabet) for _ in range(40))
+        if any(c.islower() for c in p) and any(c.isupper() for c in p) and any(c.isdigit() for c in p) and any(not c.isalnum() for c in p):
+            return p
+
+
+def keep_secret(path, value):
+    fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(value + '\n')
+    os.replace(path + '.new', path)
+
+
+def running(name):
+    p = sh(['incus', 'list', name, '-c', 's', '-f', 'csv'], check=False)
+    return p.returncode == 0 and p.stdout.strip().upper() == 'RUNNING'
+
+
+# --- on the domain controller: hcp-id ------------------------------------------------------------
+
+def ldap_account(dc, base, key):
+    """hcp-id on DC: may reset passwords of people under OU=Organizations, nothing else."""
+    if inside(dc, 'samba-tool user show %s -H /var/lib/samba/private/sam.ldb >/dev/null 2>&1' % s.LDAP_ACCOUNT, check=False).returncode == 0:
+        if not os.path.exists(key):
+            raise sec.Fail(sec.E_INVALID, '%s is on %s but its password is not in %s: nothing was changed' % (s.LDAP_ACCOUNT, dc, key))
+        say('%s is there already on %s.' % (s.LDAP_ACCOUNT, dc))
+        return
+    pw = password()
+    keep_secret(key, pw)
+    put(dc, '/root/.i', pw)
+    inside(dc, r'''
+H=/var/lib/samba/private/sam.ldb
+samba-tool user add %(acct)s "$(cat /root/.i)" --description="HestiaCP kit: the sign-in service. May reset passwords under OU=Organizations only." -H $H >/dev/null
+samba-tool user setexpiry %(acct)s --noexpiry -H $H >/dev/null
+SID=$(samba-tool user show %(acct)s --attributes=objectSid -H $H | sed -n 's/^objectSid: //p')
+samba-tool dsacl set --objectdn="OU=Organizations,%(base)s" --sddl="(OA;CI;CR;%(reset)s;%(cls)s;$SID)" -H $H >/dev/null
+samba-tool dsacl set --objectdn="OU=Organizations,%(base)s" --sddl="(OA;CI;WP;bf967a0a-0de6-11d0-a285-00aa003049e2;%(cls)s;$SID)" -H $H >/dev/null
+shred -u /root/.i
+''' % {'acct': s.LDAP_ACCOUNT, 'base': base, 'reset': s.RESET_PASSWORD, 'cls': s.USER_CLASS}, timeout=300)
+    say('Made on %s: %s, which may reset passwords (and set pwdLastSet) under OU=Organizations only.' % (dc, s.LDAP_ACCOUNT))
+
+
+# --- the Keycloak container ---------------------------------------------------------------------------
+
+def make_id(name, network, address, prefix, gateway, dns, hostname_url, dc_ip, dc_host, ca_file, admin_key, autostart):
+    if sh(['incus', 'info', name], check=False).returncode == 0:
+        raise sec.Fail(sec.E_INVALID, 'container %s is there already: nothing was changed' % name)
+    sh(['incus', 'launch', IMAGE, name, '--profile', 'default', '--profile', 'lan', '-c', 'limits.memory=1536MiB',
+        '-c', 'limits.cpu=2', '-c', 'boot.autostart=%s' % ('true' if autostart else 'false'), '-c', 'security.nesting=true'])
+    say('Container %s started; installing Java 21, PostgreSQL and Keycloak %s (on the LAN while it installs).' % (name, s.KEYCLOAK_VERSION))
+    for _ in range(60):
+        if inside(name, 'getent hosts github.com >/dev/null', check=False).returncode == 0:
+            break
+        time.sleep(2)
+    inside(name, r'''
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q openjdk-21-jre-headless postgresql curl ca-certificates
+cd /tmp
+curl -fsSL -o kc.tar.gz '%(url)s'
+echo '%(sha)s  kc.tar.gz' | sha256sum -c --quiet
+useradd --system --home-dir /opt/keycloak --shell /usr/sbin/nologin keycloak
+tar -xzf kc.tar.gz -C /opt
+rm -f kc.tar.gz
+ln -sfn /opt/keycloak-%(ver)s /opt/keycloak
+chown -R keycloak:keycloak /opt/keycloak-%(ver)s
+''' % {'url': s.KEYCLOAK_URL, 'sha': s.KEYCLOAK_SHA256, 'ver': s.KEYCLOAK_VERSION}, timeout=3600)
+    say('Keycloak %s unpacked (its SHA-256 matched the release page\'s).' % s.KEYCLOAK_VERSION)
+    adminpass, dbpass = password(), password()
+    keep_secret(admin_key, adminpass)
+    put(name, '/root/.a', adminpass)
+    put(name, '/root/.d', dbpass)
+    with open(ca_file, encoding='utf-8') as f:
+        put(name, '/opt/keycloak/conf/directory-ca.pem', f.read(), mode='644')
+    inside(name, r'''
+cd /
+runuser -u postgres -- psql -q -c "CREATE ROLE keycloak LOGIN PASSWORD '$(cat /root/.d)'"
+runuser -u postgres -- createdb -O keycloak keycloak
+cat > /opt/keycloak/conf/keycloak.conf <<EOF
+# HestiaCP kit (v-setup-signin): Keycloak behind this server's nginx
+db=postgres
+db-url=jdbc:postgresql://127.0.0.1/keycloak
+db-username=keycloak
+db-password=$(cat /root/.d)
+http-enabled=true
+http-host=0.0.0.0
+http-port=%(port)s
+hostname=%(url)s
+proxy-headers=xforwarded
+health-enabled=true
+truststore-paths=/opt/keycloak/conf/directory-ca.pem
+log=file
+log-file=/var/log/keycloak/keycloak.log
+EOF
+chown keycloak:keycloak /opt/keycloak/conf/keycloak.conf /opt/keycloak/conf/directory-ca.pem
+chmod 600 /opt/keycloak/conf/keycloak.conf
+install -d -o keycloak -g keycloak -m 750 /var/log/keycloak
+runuser -u keycloak -- /opt/keycloak/bin/kc.sh build --db=postgres --health-enabled=true >/dev/null
+umask 077
+printf 'KC_BOOTSTRAP_ADMIN_USERNAME=%(admin)s\nKC_BOOTSTRAP_ADMIN_PASSWORD=%%s\n' "$(cat /root/.a)" > /etc/keycloak-first-start.env
+cat > /etc/systemd/system/keycloak.service <<'EOF'
+# HestiaCP kit (v-setup-signin): the sign-in service
+[Unit]
+Description=Keycloak (HestiaCP kit: the directory's sign-in service)
+After=network-online.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+User=keycloak
+Group=keycloak
+Environment=JAVA_OPTS_KC_HEAP="-Xms256m -Xmx768m"
+EnvironmentFile=-/etc/keycloak-first-start.env
+ExecStart=/opt/keycloak/bin/kc.sh start --optimized
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 644 /etc/systemd/system/keycloak.service
+systemctl daemon-reload
+systemctl enable postgresql keycloak >/dev/null 2>&1
+shred -u /root/.a /root/.d
+''' % {'port': s.PORT, 'url': hostname_url, 'admin': s.ADMIN_USER}, timeout=1800)
+    # its network for good
+    sh(['incus', 'config', 'device', 'override', name, 'eth0', 'nictype=bridged', 'parent=%s' % network])
+    gw = 'routes: [{to: default, via: %s}]' % gateway if gateway else ''
+    inside(name, r'''
+rm -f /etc/netplan/*.yaml
+cat > /etc/netplan/10-hcp.yaml <<EOF
+network:
+  version: 2
+  ethernets:
+    eth0:
+      addresses: [%(addr)s/%(prefix)s]
+      %(gw)s
+      nameservers: {addresses: [%(dns)s]}
+EOF
+chmod 600 /etc/netplan/10-hcp.yaml
+printf '%(dc_ip)s %(dc_host)s\n' >> /etc/hosts
+''' % {'addr': address, 'prefix': prefix, 'gw': gw, 'dns': dns, 'dc_ip': dc_ip, 'dc_host': dc_host}, timeout=300)
+    sh(['incus', 'restart', name], timeout=600)
+    say('%s is on %s at %s now; waiting for Keycloak.' % (name, network, address))
+    ready = 'http://%s:9000/health/ready' % address
+    for _ in range(90):
+        try:
+            with urllib.request.urlopen(ready, timeout=5) as r:
+                if r.status == 200:
+                    break
+        except OSError:
+            pass
+        time.sleep(4)
+    else:
+        raise sec.Fail(sec.E_INVALID, 'Keycloak did not get ready in 6 minutes: incus exec %s -- tail /var/log/keycloak/keycloak.log' % name)
+    # the administrator exists now: the start file that made it goes
+    inside(name, 'shred -u /etc/keycloak-first-start.env', timeout=60)
+    say('Keycloak answers at http://%s:%s.' % (address, s.PORT))
+
+
+def put_theme(name):
+    """The kit's sign-in page look (templates/keycloak/hestia) in the container; Keycloak picks it up
+    at its next start. False when the kit has no theme."""
+    if not os.path.isdir(s.THEME_SOURCE):
+        return False
+    inside(name, 'rm -rf /opt/keycloak/themes/%s && mkdir -p /opt/keycloak/themes' % s.THEME)
+    sh(['incus', 'file', 'push', '-r', '-q', s.THEME_SOURCE, '%s/opt/keycloak/themes/' % name])
+    inside(name, 'chown -R root:keycloak /opt/keycloak/themes/%s && chmod -R u=rwX,g=rX,o= /opt/keycloak/themes/%s && '
+                 # (Keycloak keeps gzipped copies of its files across restarts: the old look would stay)
+                 'rm -rf /opt/keycloak/data/tmp/kc-gzip-cache && '
+                 'systemctl restart keycloak' % (s.THEME, s.THEME))
+    for _ in range(60):
+        if inside(name, 'curl -fsS -o /dev/null http://127.0.0.1:9000/health/ready', check=False).returncode == 0:
+            return True
+        time.sleep(5)
+    raise sec.Fail(sec.E_INVALID, 'Keycloak did not come back after the theme was put in')
+
+
+def realm_setup(base_url, admin_key, ldap_key, conf, name=None):
+    if name and not put_theme(name):
+        conf = dict(conf, _THEME='no')
+    kc = s.Admin(base_url, s.read_secret(admin_key))
+    name, made = s.ensure_realm(kc, conf)
+    pid = s.ensure_ldap(kc, conf, s.read_secret(ldap_key))
+    got = s.sync_people(kc, conf, pid, full=True)
+    say('Realm %s %s; people from the directory: %s.' % (name, 'made' if made else 'brought up to date',
+                                                          ', '.join('%s %s' % (v, k) for k, v in sorted(got.items()) if k in ('added', 'updated', 'removed', 'failed')) or 'none yet'))
+
+
+def lab():
+    if sh(['incus', 'info', LAB['dc']], check=False).returncode != 0:
+        raise sec.Fail(sec.E_NOTEXIST, 'no %s yet: v-setup-directory lab first' % LAB['dc'])
+    if not running(LAB['dc']):
+        sh(['incus', 'start', LAB['dc']])
+        say('%s started.' % LAB['dc'])
+        time.sleep(10)
+    ldap_account(LAB['dc'], LAB['base'], LAB['ldap_key'])
+    make_id(LAB['name'], LAB['net'], LAB['address'], LAB['prefix'], LAB['gateway'], LAB['dc_address'],
+            'http://%s:%s' % (LAB['address'], s.PORT), LAB['dc_address'], LAB['dc_host'], LAB['ca'], LAB['admin_key'], False)
+    conf = {'WINDOWS_NAME': 'lab', 'MAIN_DOMAIN': 'test', 'DC_HOST': LAB['dc_host'], 'SIGNIN_TITLE': 'Lab'}
+    realm_setup('http://%s:%s' % (LAB['address'], s.PORT), LAB['admin_key'], LAB['ldap_key'], conf, LAB['name'])
+    say('The lab is ready: v-test-signin-lab. Stop it after: incus stop %s %s' % (LAB['name'], LAB['dc']))
+    d.note('sign-in service lab set up (Keycloak %s)' % s.KEYCLOAK_VERSION)
+
+
+def lab_mail():
+    name = LAB['mail']
+    if sh(['incus', 'info', name], check=False).returncode == 0:
+        raise sec.Fail(sec.E_INVALID, 'container %s is there already: nothing was changed' % name)
+    if not os.path.exists(LAB['sync_key']):
+        raise sec.Fail(sec.E_NOTEXIST, 'no lab sync key (%s): v-setup-directory lab first' % LAB['sync_key'])
+    sh(['incus', 'launch', IMAGE, name, '--profile', 'default', '--profile', 'lan', '-c', 'limits.memory=512MiB',
+        '-c', 'limits.cpu=1', '-c', 'boot.autostart=false', '-c', 'security.nesting=true'])
+    say('Container %s started; installing Dovecot 2.4 (on the LAN while it installs).' % name)
+    for _ in range(60):
+        if inside(name, 'getent hosts archive.ubuntu.com >/dev/null', check=False).returncode == 0:
+            break
+        time.sleep(2)
+    inside(name, 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q; '
+                 'apt-get install -y -q dovecot-imapd dovecot-auth-lua ldap-utils python3-bcrypt python3-ldap3', timeout=3600)
+    # Dovecot's sign-in steps as Hestia and the kit set them on this server
+    with open('/etc/dovecot/conf.d/auth-passwdfile.conf.ext', encoding='utf-8') as f:
+        put(name, '/etc/dovecot/conf.d/auth-passwdfile.conf.ext', f.read(), mode='644')
+    put(name, '/etc/dovecot/conf.d/99-zz-hestia-sso.conf',
+        '# (lab) the admin master sign-in as on the real server\n'
+        'auth_master_user_separator = *\n'
+        'passdb hestia-sso {\n  driver = passwd-file\n  passwd_file_path = /etc/dovecot/master-users.%{protocol}\n'
+        '  default_password_scheme = SHA512-CRYPT\n  master = yes\n  result_success = continue\n}\n', mode='644')
+    inside(name, "sed -i -e 's/^!include auth-system.conf.ext/#!include auth-system.conf.ext/' "
+                 "-e 's/^#!include auth-passwdfile.conf.ext/!include auth-passwdfile.conf.ext/' /etc/dovecot/conf.d/10-auth.conf\n"
+                 "install -d -m 755 /etc/exim4/domains/example.test /usr/local/hestia/conf %s /var/mail/lab\n"
+                 "chown dovecot:dovecot /var/mail/lab\n" % KIT_LIB, timeout=300)
+    for mod in ('hcp_directory.py', 'hcp_pwmove.py'):
+        with open(os.path.join(KIT_LIB, mod), encoding='utf-8') as f:
+            put(name, os.path.join(KIT_LIB, mod), f.read(), mode='644')
+    with open(LAB['ca'], encoding='utf-8') as f:
+        put(name, '/usr/local/hestia/conf/directory-ca.pem', f.read(), mode='644')
+    put(name, '/usr/local/hestia/conf/directory-sync.key', s.read_secret(LAB['sync_key']) + '\n')
+    put(name, '/usr/local/hestia/conf/directory.conf',
+        "MAIN_DOMAIN='test'\nWINDOWS_NAME='lab'\nDC_ADDRESS='%s'\nDC_HOST='%s'\n"
+        "DC_CA='/usr/local/hestia/conf/directory-ca.pem'\nSYNC='off'\nPASSWORDS='copy'\n"
+        % (LAB['dc_address'], LAB['dc_host']), mode='600')
+    sh(['incus', 'config', 'device', 'override', name, 'eth0', 'nictype=bridged', 'parent=%s' % LAB['net']])
+    put(name, '/etc/netplan/10-hcp.yaml',
+        'network:\n  version: 2\n  ethernets:\n    eth0:\n      addresses: [%s/24]\n      nameservers: {addresses: [%s]}\n'
+        % (LAB['mail_address'], LAB['dc_address']))
+    inside(name, "find /etc/netplan -name '*.yaml' ! -name 10-hcp.yaml -delete\n"
+                 "printf '%s %s\\n' >> /etc/hosts\n" % (LAB['dc_address'], LAB['dc_host']), timeout=300)
+    sh(['incus', 'restart', name], timeout=600)
+    time.sleep(5)
+    got = inside(name, 'doveconf -n >/dev/null && systemctl is-active dovecot', check=False)
+    if got.returncode != 0:
+        raise sec.Fail(sec.E_INVALID, 'Dovecot in %s does not start: %s' % (name, (got.stderr or got.stdout).strip()[-300:]))
+    say('%s is ready at %s: Dovecot %s with Hestia\'s password files. For v-test-passwords-lab.'
+        % (name, LAB['mail_address'], inside(name, 'dovecot --version').stdout.split()[0]))
+
+
+def lab_remove():
+    sh(['incus', 'delete', '--force', LAB['mail']], check=False)
+    sh(['incus', 'delete', '--force', LAB['name']], check=False)
+    for path in (LAB['admin_key'],):
+        if os.path.exists(path):
+            os.remove(path)
+    say('lab-id and lab-mail are gone (lab-dc and hcp-id on it stay; its key stays in %s).' % LAB['ldap_key'])
+
+
+def memory_gb():
+    with open('/proc/meminfo') as f:
+        return int(f.readline().split()[1]) / 1024 / 1024
+
+
+def real():
+    if memory_gb() < MIN_MEMORY_GB:
+        raise sec.Fail(sec.E_INVALID, 'this server has %.0f GB of memory: the sign-in service waits for the 32 GB '
+                                      '(decided 18 Dec 2026). The lab runs meanwhile: v-setup-signin lab' % memory_gb())
+    raise sec.Fail(sec.E_INVALID, 'the real sign-in service is set up in its own stage, after the lab test passes')
+
+
+def site(domain):
+    """The sign-in service at https://DOMAIN/: a web domain of the administrator on the
+    hestia-signin template, its certificate, what nginx lets through (conf/signin.nginx), and
+    Keycloak told its public name. The container stays on its private network."""
+    import hcp_secdash as sd
+    domain = (domain or '').strip().rstrip('.').lower()
+    if not re.fullmatch(r'(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}', domain):
+        raise sec.Fail(sec.E_INVALID, 'give the whole address, such as id.example.com')
+    conf = d.read_conf()
+    name, address = conf.get('SIGNIN_CONTAINER') or 'id', conf.get('SIGNIN_ADDRESS') or ''
+    if not address or not running(name):
+        raise sec.Fail(sec.E_NOTEXIST, 'the sign-in container %s is not set up and running yet (v-setup-signin id)' % name)
+    for ext in ('.tpl', '.stpl'):
+        if not os.path.exists(os.path.join(HESTIA, 'data', 'templates', 'web', 'nginx', s.TEMPLATE + ext)):
+            raise sec.Fail(sec.E_NOTEXIST, 'the nginx template %s is not installed (run reapply.py)' % s.TEMPLATE)
+    if domain == os.uname().nodename.lower():
+        raise sec.Fail(sec.E_INVALID, '%s is the name of this server: pick another' % domain)
+    hv = lambda cmd, *args: sec._run([os.path.join(HESTIA, 'bin', cmd)] + list(args), 300)
+    admin = sd._hestia('ROOT_USER') or 'admin'
+    owner, proxy, main = sd._owner(domain)
+    if owner and (main != domain or proxy not in (s.TEMPLATE, '', 'default')):
+        raise sec.Fail(sec.E_INVALID, '%s is already a website of this server (user %s): pick a name that is not in use' % (domain, owner))
+    root = owner or admin
+    if not owner:
+        sd._room(admin, hv)
+        code, out, err = hv('v-add-web-domain', admin, domain)
+        parent = sd._parent_owner(domain)
+        if code != 0 and parent and parent != admin:
+            code, out, err = hv('v-add-web-domain', parent, domain)
+            root = parent if code == 0 else root
+        if code != 0:
+            raise sec.Fail(sec.E_INVALID, 'the web domain could not be made: ' + (out + err).strip()[:400])
+    if root != admin:
+        hv('v-change-domain-owner', domain, admin)
+        if sd._owner(domain)[0] == admin:
+            root = admin
+    with open(s.NGINX_RULES + '.new', 'w', encoding='utf-8') as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(s.nginx_rules(conf, address, domain))
+    os.replace(s.NGINX_RULES + '.new', s.NGINX_RULES)
+    code, out, err = hv('v-change-web-domain-proxy-tpl', root, domain, s.TEMPLATE, '', 'yes')
+    if code != 0:
+        raise sec.Fail(sec.E_INVALID, 'the web domain could not be put on the %s template: %s' % (s.TEMPLATE, (out + err).strip()[:300]))
+    hv('v-restart-proxy')
+    with open(os.path.join(HESTIA, 'data', 'users', root, 'web.conf'), encoding='utf-8') as f:
+        has_ssl = "SSL='yes'" in next((l for l in f if "DOMAIN='%s'" % domain in l), '')
+    if not has_ssl:
+        has_ssl = hv('v-add-letsencrypt-domain', root, domain)[0] == 0
+    # Keycloak's public name: the links and cookies it makes are for this address
+    inside(name, "sed -i 's|^hostname=.*|hostname=https://%s|' /opt/keycloak/conf/keycloak.conf && systemctl restart keycloak" % domain)
+    say('The sign-in service is at https://%s/ (web domain of %s).' % (domain, root))
+    if not has_ssl:
+        say('It has no certificate yet: the address has to point at this server first (tried again every 5 minutes).')
+        return
+    got = sh(['openssl', 's_client', '-connect', '127.0.0.1:443', '-servername', domain, '-groups', 'X25519MLKEM768'],
+             check=False, input='', timeout=30)
+    pq = 'X25519MLKEM768' in (got.stdout + got.stderr)
+    say('Key exchange X25519MLKEM768 (post-quantum): %s' % ('yes' if pq else 'NOT offered (check ssl_ecdh_curve in nginx)'))
+
+
+def status():
+    have = lambda n: sh(['incus', 'info', n], check=False).returncode == 0
+    conf = d.read_conf()
+    for what, ok in (('lab-id', have(LAB['name'])), ('lab-id running', running(LAB['name'])),
+                     (conf.get('SIGNIN_CONTAINER') or 'id', have(conf.get('SIGNIN_CONTAINER') or 'id')),
+                     ('Keycloak administrator key', os.path.exists(os.path.join(HESTIA, 'conf', s.ADMIN_KEY))),
+                     ('public address', os.path.exists(s.NGINX_RULES)),
+                     ('memory for the real one', memory_gb() >= MIN_MEMORY_GB)):
+        say('%-28s %s' % (what, 'yes' if ok else 'no'))
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:]
+    if a == ['lab']:
+        lab()
+    elif a == ['lab-mail']:
+        lab_mail()
+    elif a == ['lab-remove']:
+        lab_remove()
+    elif a == ['id']:
+        real()
+    elif len(a) == 2 and a[0] == 'site':
+        site(a[1])
+    elif a == ['status'] or not a:
+        status()
+    else:
+        raise sec.Fail(sec.E_ARGS, 'usage: v-setup-signin lab | lab-mail | lab-remove | id | site DOMAIN | status')
+except (d.Fail, sec.Fail) as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
+except subprocess.TimeoutExpired as e:
+    print('Error: %s took too long' % ' '.join(e.cmd[:3]), file=sys.stderr)
+    sys.exit(sec.E_INVALID)

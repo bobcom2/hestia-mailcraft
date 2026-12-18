@@ -679,7 +679,7 @@ def app_templates():
         return
     changed = False
     for name in ('hestia-app.tpl', 'hestia-app.stpl', 'hestia-security.tpl', 'hestia-security.stpl',
-                 'hestia-devicecheck.tpl', 'hestia-devicecheck.stpl'):
+                 'hestia-devicecheck.tpl', 'hestia-devicecheck.stpl', 'hestia-signin.tpl', 'hestia-signin.stpl'):
         source = os.path.join(HERE, 'templates', 'nginx', name)
         dest = os.path.join(target, name)
         if not os.path.exists(source) or (os.path.exists(dest) and filecmp.cmp(source, dest, shallow=False)):
@@ -1434,6 +1434,132 @@ def directory_sync():
             say(f'started {u}')
         else:
             once('directory-sync' + u + done.stderr, f'{u} could not be started: ' + done.stderr.strip()[:200])
+
+
+PASSWORD_UNITS = {
+    '/etc/systemd/system/hestia-directory-passwords.service': f"""# HestiaCP kit (hcp_pwmove): mail passwords Dovecot handed on, set in the directory; the list
+# of mailboxes whose mail checks the directory kept up to date. Nothing while PASSWORDS is off.
+[Unit]
+Description=HestiaCP kit: mail passwords moving into the directory
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-move-directory-passwords now
+Nice=5
+# 1: a password could not be set (the directory did not answer); it moves at the next sign-in
+SuccessExitStatus=1
+""",
+    '/etc/systemd/system/hestia-directory-passwords.path': """# HestiaCP kit (hcp_pwmove): a password waits in the spool (only finished .mv files count)
+[Unit]
+Description=HestiaCP kit: a mail password waits to move into the directory
+
+[Path]
+PathExistsGlob=/run/hcp-pwmove/*.mv
+Unit=hestia-directory-passwords.service
+
+[Install]
+WantedBy=paths.target
+""",
+    '/etc/systemd/system/hestia-directory-passwords.timer': """# HestiaCP kit (hcp_pwmove): every minute, a password changed in Hestia sends its mailbox back
+# to Hestia's file (until its next sign-in moves the new one)
+[Unit]
+Description=HestiaCP kit: mail passwords and the directory, every minute
+
+[Timer]
+OnCalendar=*:*:40
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def directory_passwords():
+    """Mail passwords moving into the directory (hcp_pwmove): Dovecot's two steps and the service
+    that sets the passwords, as PASSWORDS in directory.conf says (off takes them all out). Dovecot's
+    settings are checked with doveconf before Dovecot is reloaded, and put back if refused."""
+    conf = _directory_conf()
+    if not conf.get('DC_ADDRESS') or not os.path.isdir('/etc/dovecot'):
+        return
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+    try:
+        import hcp_pwmove as pm
+    except ImportError:
+        return
+    mode = conf.get('PASSWORDS') or 'off'
+    if mode not in ('off', 'copy', 'switch'):
+        once('directory-passwords-mode', 'PASSWORDS in directory.conf is not off, copy or switch: Dovecot is left as it is')
+        return
+    want = pm.files(dict(conf, PASSWORDS=mode))
+    if mode != 'off':
+        lacking = [pkg for pkg, path in (('dovecot-auth-lua', '/usr/lib/dovecot/modules/auth/libauthdb_lua.so'),
+                                         ('ldap-utils', '/usr/bin/ldapwhoami')) if not os.path.exists(path)]
+        if lacking:
+            if STATUS:
+                say('MISSING  mail passwords into the directory need: ' + ' '.join(lacking))
+            else:
+                once('directory-passwords-pkg' + ','.join(lacking), 'PASSWORDS is %s but %s is not installed: '
+                     'apt-get install %s (Dovecot is left as it is)' % (mode, ' and '.join(lacking), ' '.join(lacking)))
+            return
+    todo = [(path, want.get(path)) for path in pm.ALL
+            if (read(path) if os.path.exists(path) else None) != want.get(path)]
+    units = ('hestia-directory-passwords.path', 'hestia-directory-passwords.timer')
+    stale_units = [path for path, text in PASSWORD_UNITS.items() if mode != 'off' and not (os.path.exists(path) and read(path) == text)]
+    if STATUS:
+        for path, text in todo:
+            say(('MISSING  ' if text is not None else 'LEFT OVER  ') + path)
+        for path in stale_units:
+            say('MISSING  ' + path)
+        return
+    if todo:
+        before = [(path, read(path) if os.path.exists(path) else None) for path, text in todo]
+        for path, text in todo:
+            if text is None:
+                os.unlink(path)
+                continue
+            with open(path + '.new', 'w', encoding='utf-8') as f:
+                f.write(text)
+            os.chmod(path + '.new', 0o644)
+            os.replace(path + '.new', path)
+        if mode != 'off':
+            subprocess.run(['systemd-tmpfiles', '--create', pm.TMPFILES], capture_output=True, timeout=60)
+        try:
+            good = subprocess.run(['doveconf', '-n'], capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            good = False
+        if not good:
+            for path, text in before:
+                if text is None:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                else:
+                    with open(path, 'w', encoding='utf-8') as f:
+                        f.write(text)
+            once('directory-passwords-conf', 'mail passwords into the directory: Dovecot did not accept the settings: they were taken back')
+            return
+        subprocess.run(['doveadm', 'reload'], capture_output=True, timeout=60)
+        say('mail passwords into the directory: Dovecot set for %s' % mode)
+    if mode == 'off':
+        for u in units:
+            if subprocess.run(['systemctl', 'is-enabled', '--quiet', u]).returncode == 0:
+                subprocess.run(['systemctl', 'disable', '--now', u], capture_output=True)
+                say('stopped ' + u)
+        return
+    for path in stale_units:
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(PASSWORD_UNITS[path])
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    if stale_units:
+        subprocess.run(['systemctl', 'daemon-reload'])
+    for u in units:
+        if subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode != 0:
+            done = subprocess.run(['systemctl', 'enable', '--now', u], capture_output=True, text=True)
+            if done.returncode == 0:
+                say('started ' + u)
+            else:
+                once('directory-passwords' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
 
 
 DIRECTORY_BIND = '/etc/bind/named.conf.hcp-directory'
@@ -2313,7 +2439,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
