@@ -1,0 +1,391 @@
+"""Mail apps that set themselves up (v-manage-mail-setup).
+
+Someone types an address and a password into Thunderbird, eM Client, Outlook or an Apple device,
+and the app finds the servers by itself. The answers come from the JMAP proxy (mailsetup.py) on
+every name of a mail domain's webmail; this keeps the names the apps ask at in place:
+
+  DNS            autoconfig.<domain> and autodiscover.<domain> where mail.<domain> is (the same A,
+                 AAAA or CNAME records), when the domain's certificate comes from Let's Encrypt;
+                 and SRV records: _autodiscover._tcp (Outlook), _imaps._tcp and _submission._tcp
+                 (RFC 6186). Only in zones Hestia holds, only names that have none of their own.
+  webmail        MAIL_SETUP_NAMES='yes' in hestia.conf: the webmail's server block also answers on
+                 the two names (the fork's add_webmail_config)
+  certificate    the mail domain's Let's Encrypt certificate also names those of the two that public
+                 DNS sends where mail.<domain> goes (the fork's v-add-letsencrypt-domain); asked for
+                 again at most once a day while one is missing from it
+
+What it added to DNS is kept in STATE_FILE: disable takes away only those records.
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import time
+
+HESTIA = '/usr/local/hestia'
+HOME = '/home'
+MARK = '/var/lib/hestia-mail-shares/mail-setup'
+STATE_FILE = '/var/lib/hestia-mail-shares/mail-setup.json'
+NAMES = ('autoconfig', 'autodiscover')
+# name, weight port (target: mail.<domain>), as Hestia keeps SRV values (the priority apart: 0)
+SRV = (('_autodiscover._tcp', '0 443'), ('_imaps._tcp', '1 993'), ('_submission._tcp', '1 587'))
+RETRY = 86400
+RESOLVER = '1.1.1.1'
+ADDRESS = re.compile(r'[0-9a-fA-F.:]+')
+
+
+def kv(line):
+    return dict(re.findall(r"(\w+)='([^']*)'", line))
+
+
+def rows(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return [kv(l) for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def hestia_conf():
+    try:
+        with open(HESTIA + '/conf/hestia.conf', encoding='utf-8', errors='replace') as f:
+            return dict(re.findall(r"^([A-Z_]+)='([^']*)'", f.read(), re.M))
+    except OSError:
+        return {}
+
+
+def run(args, timeout=120):
+    done = subprocess.run([HESTIA + '/bin/' + args[0]] + [str(a) for a in args[1:]], capture_output=True, text=True, timeout=timeout)
+    if done.returncode != 0:
+        raise RuntimeError((done.stdout + done.stderr).strip()[:300] or 'exit code %d' % done.returncode)
+    return done.stdout
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, encoding='utf-8') as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE + '.new', 'w', encoding='utf-8') as f:
+        json.dump(st, f, indent=1, sort_keys=True)
+    os.chmod(STATE_FILE + '.new', 0o600)
+    os.replace(STATE_FILE + '.new', STATE_FILE)
+
+
+def zones():
+    """{zone: owner} of the DNS zones Hestia holds."""
+    out = {}
+    for path in glob.glob(HESTIA + '/data/users/*/dns.conf'):
+        owner = os.path.basename(os.path.dirname(path))
+        for z in rows(path):
+            if z.get('DOMAIN') and z.get('SUSPENDED') != 'yes':
+                out[z['DOMAIN'].lower()] = owner
+    return out
+
+
+def mail_domains():
+    out = []
+    for path in sorted(glob.glob(HESTIA + '/data/users/*/mail.conf')):
+        user = os.path.basename(os.path.dirname(path))
+        for d in rows(path):
+            domain = (d.get('DOMAIN') or '').lower()
+            if domain and d.get('SUSPENDED') != 'yes':
+                out.append({'user': user, 'domain': domain, 'webmail': d.get('WEBMAIL', ''),
+                            'ssl': d.get('SSL') == 'yes', 'le': d.get('LETSENCRYPT') == 'yes'})
+    return out
+
+
+def zone_of(domain, held):
+    return max((z for z in held if domain == z or domain.endswith('.' + z)), key=len, default=None)
+
+
+def _sub(domain, zone):
+    return domain[:-len(zone) - 1] if domain != zone else ''
+
+
+def _name(base, sub):
+    return '.'.join(x for x in (base, sub) if x) or '@'
+
+
+def wanted(domain, zone, recs, le):
+    """The records DOMAIN's zone should get: [(record, type, value, priority)]."""
+    sub = _sub(domain, zone)
+    taken = {r.get('RECORD') for r in recs}
+    out = []
+    if le:
+        mail = [r for r in recs if r.get('RECORD') == _name('mail', sub) and r.get('TYPE') in ('A', 'AAAA', 'CNAME')]
+        for n in NAMES:
+            if _name(n, sub) in taken:
+                continue
+            for r in mail:
+                out.append((_name(n, sub), r['TYPE'], r.get('VALUE', ''), ''))
+    target = 'mail.%s.' % domain
+    for n, wp in SRV:
+        rec = _name(n, sub)
+        if not any(r.get('RECORD') == rec and r.get('TYPE') == 'SRV' for r in recs):
+            out.append((rec, 'SRV', '%s %s' % (wp, target), '0'))
+    return out
+
+
+def by_hand(domain):
+    """What to add at a DNS host Hestia doesn't hold."""
+    return (['%s.%s. CNAME mail.%s.' % (n, domain, domain) for n in NAMES] +
+            ['%s.%s. SRV 0 %s mail.%s.' % (n, domain, wp, domain) for n, wp in SRV])
+
+
+def lookup(name):
+    """The addresses public DNS gives NAME (A and AAAA, after any CNAME)."""
+    found = set()
+    for t in ('A', 'AAAA'):
+        try:
+            done = subprocess.run(['dig', '+short', '+time=3', '+tries=1', t, name, '@' + RESOLVER],
+                                  capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        found |= {x.strip() for x in done.stdout.splitlines() if ADDRESS.fullmatch(x.strip() or '-') and any(c in x for c in '.:')}
+    return found
+
+
+def pointing(domain, look=lookup):
+    """Those of autoconfig. and autodiscover.DOMAIN that public DNS sends where mail.DOMAIN goes."""
+    mail = look('mail.' + domain)
+    if not mail:
+        return []
+    return ['%s.%s' % (n, domain) for n in NAMES if look('%s.%s' % (n, domain)) == mail]
+
+
+def cert_names(user, domain):
+    crt = '%s/%s/conf/mail/%s/ssl/%s.crt' % (HOME, user, domain, domain)
+    try:
+        done = subprocess.run(['openssl', 'x509', '-noout', '-ext', 'subjectAltName', '-in', crt],
+                              capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {x.lower() for x in re.findall(r'DNS:([^,\s]+)', done.stdout)}
+
+
+def served(user, domain):
+    """Whether the webmail's configuration answers on the two names."""
+    for path in glob.glob('%s/%s/conf/mail/%s/*.conf' % (HOME, user, domain)):
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f:
+                if 'autoconfig.' + domain in f.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _record_id(owner, zone, rec, rtype, value):
+    best = ''
+    for r in rows('%s/data/users/%s/dns/%s.conf' % (HESTIA, owner, zone)):
+        if r.get('RECORD') == rec and r.get('TYPE') == rtype and r.get('VALUE', '').rstrip('.') == value.rstrip('.'):
+            if r.get('ID', '').isdigit() and (not best or int(r['ID']) > int(best)):
+                best = r['ID']
+    return best
+
+
+def is_on():
+    return os.path.exists(MARK)
+
+
+def status(look=lookup, now=None):
+    on = is_on() and hestia_conf().get('MAIL_SETUP_NAMES') == 'yes'
+    held = zones()
+    st = load_state()
+    out = []
+    for m in mail_domains():
+        domain = m['domain']
+        row = {'DOMAIN': domain, 'USER': m['user'], 'WEBMAIL': 'yes' if m['webmail'] else 'no',
+               'LETSENCRYPT': 'yes' if m['le'] else 'no'}
+        zone = zone_of(domain, held)
+        if zone is None:
+            row['DNS'] = 'elsewhere'
+            row['ADD_BY_HAND'] = by_hand(domain)
+        else:
+            row['DNS'] = 'here'
+            row['MISSING'] = ['%s %s' % (r[0], r[1]) for r in wanted(domain, zone, rows('%s/data/users/%s/dns/%s.conf' % (HESTIA, held[zone], zone)), m['le'] and bool(m['webmail']))]
+        if m['webmail']:
+            row['SERVED'] = 'yes' if served(m['user'], domain) else 'no'
+        if m['le'] and m['webmail']:
+            names = cert_names(m['user'], domain)
+            row['CERTIFICATE'] = ' '.join(n for n in ('%s.%s' % (x, domain) for x in NAMES) if n in names) or 'neither name'
+        tried = (st.get('tried') or {}).get(domain)
+        if tried:
+            row['LAST_REQUEST'] = time.strftime('%Y-%m-%d %H:%M', time.localtime(tried))
+        out.append(row)
+    return {'ON': 'yes' if on else 'no', 'DOMAINS': out}
+
+
+def _reload_web(conf):
+    for cmd, key in (('v-restart-proxy', 'PROXY_SYSTEM'), ('v-restart-web', 'WEB_SYSTEM')):
+        if conf.get(key):
+            try:
+                run([cmd])
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def _rebuild_webmail(m):
+    run(['v-rebuild-mail-domain', m['user'], m['domain'], 'no'], timeout=300)
+
+
+def apply(only='', log=print, look=lookup, now=None):
+    """Bring DNS, the webmail's names and the certificates in line (a no-op while it is off)."""
+    if not is_on():
+        return {'ON': 'no'}
+    now = now or time.time()
+    conf = hestia_conf()
+    if conf.get('MAIL_SETUP_NAMES') != 'yes':
+        run(['v-change-sys-config-value', 'MAIL_SETUP_NAMES', 'yes'])
+        conf['MAIL_SETUP_NAMES'] = 'yes'
+        log('MAIL_SETUP_NAMES set in hestia.conf')
+    held = zones()
+    st = load_state()
+    st.setdefault('added', {})
+    st.setdefault('tried', {})
+    added = rebuilt = asked = 0
+    reload_needed = False
+    for m in mail_domains():
+        domain = m['domain']
+        if only and domain != only:
+            continue
+        zone = zone_of(domain, held)
+        if zone is not None:
+            owner = held[zone]
+            recs = rows('%s/data/users/%s/dns/%s.conf' % (HESTIA, owner, zone))
+            todo = wanted(domain, zone, recs, m['le'] and bool(m['webmail']))
+            for i, (rec, rtype, value, prio) in enumerate(todo):
+                last = i == len(todo) - 1
+                try:
+                    run(['v-add-dns-record', owner, zone, rec, rtype, value, prio, '', 'yes' if last else 'no'])
+                except RuntimeError as e:
+                    log('%s: %s %s could not be added: %s' % (domain, rec, rtype, e))
+                    continue
+                rid = _record_id(owner, zone, rec, rtype, value)
+                if rid:
+                    st['added'].setdefault(owner + '/' + zone, []).append([rid, rec, rtype])
+                added += 1
+                log('%s: %s %s added' % (domain, rec, rtype))
+        if m['webmail'] and not served(m['user'], domain):
+            try:
+                _rebuild_webmail(m)
+                rebuilt += 1
+                reload_needed = True
+                log('%s: the webmail answers on autoconfig. and autodiscover.' % domain)
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                log('%s: the webmail could not be rebuilt: %s' % (domain, e))
+        if m['le'] and m['ssl'] and m['webmail']:
+            here = pointing(domain, look)
+            missing = [n for n in here if n not in cert_names(m['user'], domain)]
+            if missing and now - float(st['tried'].get(domain) or 0) >= RETRY:
+                st['tried'][domain] = now
+                save_state(st)
+                try:
+                    run(['v-add-letsencrypt-domain', m['user'], domain, '', 'yes'], timeout=600)
+                    asked += 1
+                    log('%s: certificate asked for again, now with %s' % (domain, ', '.join(missing)))
+                except (RuntimeError, subprocess.TimeoutExpired) as e:
+                    log('%s: the certificate could not be renewed (tried again in a day): %s' % (domain, str(e)[:200]))
+    if reload_needed:
+        _reload_web(conf)
+    save_state(st)
+    return {'ON': 'yes', 'RECORDS_ADDED': added, 'WEBMAIL_REBUILT': rebuilt, 'CERTIFICATES_ASKED': asked}
+
+
+def enable(log=print):
+    os.makedirs(os.path.dirname(MARK), exist_ok=True)
+    with open(MARK, 'w') as f:
+        f.write('on\n')
+    return apply(log=log)
+
+
+def disable(log=print):
+    """Off: the names out of the webmail, the records it added taken away. Certificates keep the
+    names until they are renewed."""
+    if os.path.exists(MARK):
+        os.remove(MARK)
+    conf = hestia_conf()
+    if conf.get('MAIL_SETUP_NAMES') == 'yes':
+        run(['v-change-sys-config-value', 'MAIL_SETUP_NAMES', 'no'])
+    st = load_state()
+    removed = rebuilt = 0
+    for key, recs in sorted((st.get('added') or {}).items()):
+        owner, zone = key.split('/', 1)
+        now = {r.get('ID'): r for r in rows('%s/data/users/%s/dns/%s.conf' % (HESTIA, owner, zone))}
+        ids = [rid for rid, rec, rtype in recs if rid in now and now[rid].get('RECORD') == rec and now[rid].get('TYPE') == rtype]
+        for i, rid in enumerate(ids):
+            try:
+                run(['v-delete-dns-record', owner, zone, rid, 'yes' if i == len(ids) - 1 else 'no'])
+                removed += 1
+            except RuntimeError as e:
+                log('%s: record %s could not be taken away: %s' % (zone, rid, e))
+    st['added'] = {}
+    save_state(st)
+    reload_needed = False
+    for m in mail_domains():
+        if m['webmail'] and served(m['user'], m['domain']):
+            try:
+                _rebuild_webmail(m)
+                rebuilt += 1
+                reload_needed = True
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                log('%s: the webmail could not be rebuilt: %s' % (m['domain'], e))
+    if reload_needed:
+        _reload_web(conf)
+    return {'ON': 'no', 'RECORDS_REMOVED': removed, 'WEBMAIL_REBUILT': rebuilt}
+
+
+def test():
+    import tempfile
+    global HESTIA, HOME, MARK, STATE_FILE
+    t = tempfile.mkdtemp()
+    HESTIA, HOME = t + '/hestia', t + '/home'
+    MARK, STATE_FILE = t + '/state/mail-setup', t + '/state/mail-setup.json'
+    os.makedirs(HESTIA + '/data/users/alice/dns')
+    os.makedirs(HESTIA + '/conf')
+    with open(HESTIA + '/data/users/alice/dns.conf', 'w') as f:
+        f.write("DOMAIN='example.com' SUSPENDED='no'\n")
+    with open(HESTIA + '/data/users/alice/mail.conf', 'w') as f:
+        f.write("DOMAIN='example.com' WEBMAIL='mailcraft' SSL='yes' LETSENCRYPT='yes' SUSPENDED='no'\n"
+                "DOMAIN='sub.example.com' WEBMAIL='mailcraft' SSL='no' LETSENCRYPT='no' SUSPENDED='no'\n"
+                "DOMAIN='other.org' WEBMAIL='' SUSPENDED='no'\n")
+    with open(HESTIA + '/data/users/alice/dns/example.com.conf', 'w') as f:
+        f.write("ID='1' RECORD='mail' TYPE='A' VALUE='203.0.113.5'\n"
+                "ID='2' RECORD='autodiscover' TYPE='CNAME' VALUE='elsewhere.net.'\n"
+                "ID='3' RECORD='_imaps._tcp' TYPE='SRV' PRIORITY='0' VALUE='1 993 mail.example.com.'\n"
+                "ID='4' RECORD='mail.sub' TYPE='A' VALUE='203.0.113.5'\n")
+    held = zones()
+    assert zone_of('sub.example.com', held) == 'example.com' and zone_of('other.org', held) is None
+    recs = rows(HESTIA + '/data/users/alice/dns/example.com.conf')
+    w = wanted('example.com', 'example.com', recs, True)
+    assert ('autoconfig', 'A', '203.0.113.5', '') in w, w
+    assert not any(r[0] == 'autodiscover' for r in w), 'a name with a record of its own is left alone'
+    assert not any(r[0] == '_imaps._tcp' for r in w)
+    assert ('_submission._tcp', 'SRV', '1 587 mail.example.com.', '0') in w
+    assert ('_autodiscover._tcp', 'SRV', '0 443 mail.example.com.', '0') in w
+    ws = wanted('sub.example.com', 'example.com', recs, False)
+    assert not any(r[1] in ('A', 'CNAME') for r in ws), 'no names without a Let\'s Encrypt certificate'
+    assert ('_imaps._tcp.sub', 'SRV', '1 993 mail.sub.example.com.', '0') in ws
+    assert 'autoconfig.other.org. CNAME mail.other.org.' in by_hand('other.org')
+    addr = {'mail.example.com': {'203.0.113.5'}, 'autoconfig.example.com': {'203.0.113.5'},
+            'autodiscover.example.com': {'198.51.100.7'}}
+    assert pointing('example.com', lambda n: addr.get(n, set())) == ['autoconfig.example.com']
+    assert pointing('nothing.test', lambda n: set()) == []
+    assert _record_id('alice', 'example.com', '_imaps._tcp', 'SRV', '1 993 mail.example.com') == '3'
+    assert apply(log=lambda *_: None) == {'ON': 'no'}
+    s = status(look=lambda n: set())
+    assert s['ON'] == 'no' and {r['DOMAIN']: r['DNS'] for r in s['DOMAINS']} == {'example.com': 'here', 'sub.example.com': 'here', 'other.org': 'elsewhere'}
+    assert 'autoconfig A' in s['DOMAINS'][0]['MISSING']
+    print('hcp_mailsetup test passed')
+
+
+if __name__ == '__main__':
+    test()

@@ -9,6 +9,7 @@ server, nginx/mailcraft.(s)tpl where nginx is the web server, apache2/mailcraft.
 web server behind nginx (Hestia wants one; nginx answers everything itself, so it is never asked).
 """
 import os
+import re
 import sys
 
 OUT = sys.argv[1]
@@ -51,6 +52,37 @@ BODY = r'''	location ~ /\.(?!well-known\/) {
 	# Contacts apps (CardDAV) find the organization's address book the same way
 	location = /.well-known/carddav {
 		return 301 /jmap/dav/;
+	}
+
+	# Mail apps that set themselves up (v-manage-mail-setup; the proxy's mailsetup.py): Thunderbird
+	# and eM Client (autoconfig), Outlook (Autodiscover), and a page with the settings and a
+	# profile for Apple devices. Also on autoconfig. and autodiscover.<domain> when they are on.
+	location = /mail/config-v1.1.xml {
+		rewrite ^ /setup/autoconfig break;
+		include /etc/nginx/snippets/hestia-mail-setup.conf;
+	}
+
+	location = /.well-known/autoconfig/mail/config-v1.1.xml {
+		rewrite ^ /setup/autoconfig break;
+		include /etc/nginx/snippets/hestia-mail-setup.conf;
+	}
+
+	location ~* ^/autodiscover/autodiscover\.xml$ {
+		rewrite ^ /setup/autodiscover break;
+		include /etc/nginx/snippets/hestia-mail-setup.conf;
+	}
+
+	location = /setup {
+		return 301 /setup/;
+	}
+
+	location = /setup/ {
+		include /etc/nginx/snippets/hestia-mail-setup.conf;
+	}
+
+	location = /setup/apple.mobileconfig {
+		rewrite ^ /setup/apple break;
+		include /etc/nginx/snippets/hestia-mail-setup.conf;
 	}
 
 	# The JMAP proxy MailCraft talks to (jmap-proxy.service)
@@ -125,6 +157,29 @@ APACHE_SSL = r'''
     SSLCertificateFile         %home%/%user%/conf/mail/%root_domain%/ssl/%root_domain%.crt
     SSLCertificateKeyFile      %home%/%user%/conf/mail/%root_domain%/ssl/%root_domain%.key
 '''
+
+
+# What each mail setup location does: the question to the JMAP proxy (mailsetup.py). The ban
+# comes before the location's rewrite (a "rewrite ... break" ends nginx's rewrite directives, "if"
+# among them).
+SETUP_BAN = '''		if ($jmap_banned) {
+			return 429;
+		}
+'''
+SETUP = '''		limit_req zone=jmap_proxy burst=20 nodelay;
+		limit_req_status 429;
+		client_max_body_size 64k;
+		proxy_pass http://127.0.0.1:8790;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $remote_addr;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_set_header Authorization "";
+		proxy_read_timeout 30s;
+		add_header Cache-Control "no-store" always;
+'''
+BODY = re.sub(r'((?:\t\trewrite [^\n]*\n)?)\t\tinclude /etc/nginx/snippets/hestia-mail-setup\.conf;\n',
+              lambda m: SETUP_BAN + m.group(1) + SETUP, BODY)
 
 
 def write(path, text):

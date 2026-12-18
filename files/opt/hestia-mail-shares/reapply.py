@@ -1808,6 +1808,65 @@ def calendars():
             once('calendars' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
 
 
+MAILSETUP_UNITS = {
+    '/etc/systemd/system/hestia-mail-setup.service': f"""# HestiaCP kit (hcp_mailsetup): mail apps' automatic setup: DNS names, the webmail's names, certificates
+[Unit]
+Description=HestiaCP kit: mail apps' automatic setup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-manage-mail-setup apply
+Nice=10
+IOSchedulingClass=idle
+""",
+    '/etc/systemd/system/hestia-mail-setup.timer': """[Unit]
+Description=HestiaCP kit: mail apps' automatic setup every hour
+
+[Timer]
+OnCalendar=*:41:30
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def mail_setup():
+    """Mail apps that set themselves up (v-manage-mail-setup), once an administrator turned it on
+    (v-manage-mail-setup enable): MAIL_SETUP_NAMES in hestia.conf, and a timer that keeps DNS, the
+    webmail's names and the certificates up to date."""
+    if not os.path.exists(os.path.join(STATE, 'mail-setup')):
+        return
+    stale = [path for path, text in MAILSETUP_UNITS.items() if not (os.path.exists(path) and read(path) == text)]
+    named = re.search(r"^MAIL_SETUP_NAMES='yes'$", read(os.path.join(HESTIA, 'conf/hestia.conf')), re.M)
+    if STATUS:
+        for path in stale:
+            say('MISSING  ' + path)
+        if not named:
+            say("MISSING  MAIL_SETUP_NAMES='yes' in hestia.conf")
+        return
+    if not named:
+        done = subprocess.run([os.path.join(HESTIA, 'bin', 'v-change-sys-config-value'), 'MAIL_SETUP_NAMES', 'yes'], capture_output=True, text=True)
+        if done.returncode == 0:
+            say("put MAIL_SETUP_NAMES='yes' back into hestia.conf")
+    for path in stale:
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(MAILSETUP_UNITS[path])
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+    if stale:
+        subprocess.run(['systemctl', 'daemon-reload'])
+    u = 'hestia-mail-setup.timer'
+    if subprocess.run(['systemctl', 'is-active', '--quiet', u]).returncode != 0:
+        done = subprocess.run(['systemctl', 'enable', '--now', u], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started ' + u)
+        else:
+            once('mailsetup' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
+
 def _directory_conf():
     conf = {}
     try:
@@ -2681,7 +2740,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

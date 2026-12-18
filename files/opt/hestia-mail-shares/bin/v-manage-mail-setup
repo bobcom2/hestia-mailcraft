@@ -1,0 +1,76 @@
+#!/usr/bin/python3
+# info: mail apps that set themselves up: Thunderbird, eM Client, Outlook and Apple devices
+# options: WHAT [DOMAIN] [json]
+#
+# example: v-manage-mail-setup enable
+# example: v-manage-mail-setup status json
+# example: v-manage-mail-setup apply example.com
+#
+# status            whether it is on, and for each mail domain: its DNS (here or elsewhere, and what is
+#                   missing, or what to add by hand at the DNS host), whether the webmail answers on
+#                   autoconfig. and autodiscover., and which of them its certificate names
+# enable            on: MAIL_SETUP_NAMES='yes' in hestia.conf, and then apply; kept up to date every hour
+# disable           off: the records it added taken away, the webmail's names back as they were (the
+#                   certificates keep the names until they are renewed)
+# apply [DOMAIN]    DNS records added where missing (autoconfig. and autodiscover. where mail. is, when
+#                   the domain's certificate comes from Let's Encrypt; SRV for Outlook and RFC 6186), the
+#                   webmail rebuilt to answer on the names, and the certificate asked for again when DNS
+#                   sends a name here that it doesn't have yet (at most once a day for each domain)
+#
+# The apps' questions are answered by the JMAP proxy (mailsetup.py) on every name of the webmail:
+# /mail/config-v1.1.xml (autoconfig), /autodiscover/autodiscover.xml (Outlook), and /setup/, a page
+# with the settings and the profile for an iPhone, iPad or Mac. None says whether a mailbox exists.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mailsetup as ms
+
+E_ARGS, E_INVALID, E_FORBIDEN = 1, 2, 10
+USAGE = 'usage: v-manage-mail-setup status|enable|disable|apply [DOMAIN] [json]'
+
+
+def fail(text, code=E_INVALID):
+    print('Error: %s' % text, file=sys.stderr)
+    sys.exit(code)
+
+
+def show(out, as_json):
+    if as_json:
+        print(json.dumps(out))
+        return
+    for k, v in out.items():
+        if k == 'DOMAINS':
+            for r in v:
+                print('  '.join('%s=%s' % (a, b if not isinstance(b, list) else ('; '.join(b) or '-')) for a, b in r.items()))
+        else:
+            print('%-20s %s' % (k, v))
+
+
+def main():
+    a = sys.argv[1:]
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a or a[0] not in ('status', 'enable', 'disable', 'apply') or len(a) > 2 or (len(a) == 2 and a[0] != 'apply'):
+        fail(USAGE, E_ARGS)
+    log = (lambda *_: None) if as_json else print
+    if a[0] == 'status':
+        out = ms.status()
+    elif a[0] == 'enable':
+        out = ms.enable(log=log)
+    elif a[0] == 'disable':
+        out = ms.disable(log=log)
+    else:
+        only = a[1].lower() if len(a) == 2 else ''
+        if only and only not in {m['domain'] for m in ms.mail_domains()}:
+            fail('%s is not a mail domain' % only, 3)
+        out = ms.apply(only, log=log)
+    show(out, as_json)
+
+
+if os.geteuid() != 0:
+    fail('run as root', E_FORBIDEN)
+try:
+    main()
+except RuntimeError as e:
+    fail(str(e))
