@@ -1,8 +1,10 @@
 """Hestia panel: Hestia's own mail (backup reports, password resets, Let's Encrypt and every other
 mail sent with send_email, from the panel or from the command line through mail-wrapper.php) in
 the server's one look (lib/hcp_mailtheme.py), with the plain text as the text part. A finished
-HTML page is sent as it is; if the theme can't run, the mail goes out as before. Run with the
-web/ directory."""
+HTML page is sent as it is; if the theme can't run, the mail goes out as before. From HestiaCP
+1.10.11 an administrator's own layout (data/templates/email/layout.html) wins: the theme is used
+only when send_email left the text as it was. Fits 1.10.10 and 1.10.11. Run with the web/
+directory."""
 import sys
 
 WEB = sys.argv[1]
@@ -45,18 +47,17 @@ function hcp_mail_theme_page($subject, $text) {
 
 function send_email($to, $subject, $mailtext, $from, $from_name, $to_name = "") {
 '''),
-    ('''	$content = $mailtext;
-	$content = nl2br($content);
-	$mail->MsgHTML($content);
-''', '''	$themed = preg_match("/<html[\\s>]/i", $mailtext) ? null : hcp_mail_theme_page(trim($subject), $mailtext);
+    ('''	$mail->MsgHTML($content);
+	$mail->Send();
+''', '''	// the server's one look, unless the mail is a page already or HestiaCP's own layout was used
+	$themed = $content === nl2br($mailtext) && !preg_match("/<html[\\s>]/i", $mailtext) ? hcp_mail_theme_page(trim($subject), $mailtext) : null;
 	if ($themed !== null) {
 		$mail->Body = $themed;
 		$mail->AltBody = $mailtext;
 	} else {
-		$content = $mailtext;
-		$content = nl2br($content);
 		$mail->MsgHTML($content);
 	}
+	$mail->Send();
 '''),
 ])
 print('patched')
