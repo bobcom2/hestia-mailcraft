@@ -644,7 +644,9 @@ def _send(to, subject, body):
     except Exception:
         msg = ('From: Server vault <%s>\nTo: %s\nSubject: %s\nContent-Type: text/plain; charset=utf-8\n\n%s\n'
                % (sender, to, subject, body)).encode()
-    subprocess.run(['/usr/sbin/sendmail', '-f', sender, to], input=msg, timeout=30, check=False)
+    # -odi: deliver before returning. Exim's usual background delivery is killed with the rest
+    # of the minute's sync service when it ends, and the mail would wait for the next queue run
+    subprocess.run(['/usr/sbin/sendmail', '-odi', '-f', sender, to], input=msg, timeout=60, check=False)
 
 
 ACTIONS = {'rekey': 'make a new master key for the vault and lock every secret again under it',
@@ -738,8 +740,19 @@ def audit_check():
     if not shutil.which('ausearch'):
         return []
     os.makedirs(STATE, mode=0o700, exist_ok=True)
-    r = subprocess.run(['ausearch', '-k', AUDIT_KEY, '-i', '--checkpoint', os.path.join(STATE, 'audit.ckpt')],
-                       capture_output=True, text=True, timeout=120)
+    ckpt = os.path.join(STATE, 'audit.ckpt')
+    # --input-logs: without it ausearch reads its events from stdin whenever stdin isn't a
+    # terminal (a service's /dev/null), and finds nothing
+    cmd = ['ausearch', '--input-logs', '-k', AUDIT_KEY, '-i', '--checkpoint', ckpt]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    if r.returncode in (10, 11, 12):
+        # The checkpoint is no good (its event was rotated away, or the file is damaged): start
+        # again from the last ten minutes rather than report the whole log again
+        try:
+            os.unlink(ckpt)
+        except OSError:
+            pass
+        r = subprocess.run(cmd + ['--start', 'recent'], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     found = parse_audit(r.stdout)
     if found:
         host = os.uname().nodename

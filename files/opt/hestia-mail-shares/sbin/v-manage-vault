@@ -99,7 +99,8 @@ try:
         print('Audit rules loaded.' if v.audit_rules() else 'Audit rules written; loading them failed (augenrules --load).')
     elif what == 'audit':
         found = v.audit_check()
-        print('%d touches by a person since the last check.' % len(found))
+        if found or sys.stdout.isatty():      # the minute's run stays quiet when nothing happened
+            print('%d touches by a person since the last check.' % len(found))
     elif what == 'boot':
         r = v.boot()
         print('Opened %d.' % r['OPENED'])
