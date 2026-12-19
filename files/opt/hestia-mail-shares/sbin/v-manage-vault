@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: lock the server's secrets in the vault, or take them out
-# options: status [json] | on | lock PATH | unlock PATH [CODE] | off [CODE] | rekey [CODE] | audit-rules | audit | boot | sync
+# options: status [json] | on [GROUP...] | lock PATH | unlock PATH [CODE] | off [CODE] | rekey [CODE] | audit-rules | audit | boot | sync
 #
 # example: v-manage-vault status
 #
@@ -10,7 +10,8 @@
 # everything reads it as before; the disk and the backups hold only locked copies.
 #
 #   status [json]      what is in the vault and what is still a plain file
-#   on                 locks every secret in scope, and keeps doing so every minute
+#   on [GROUP...]      locks the secrets of the groups (kit, services, ses, cloudflare, mdm; none:
+#                      all), and keeps doing so every minute; a group once on stays on
 #   lock PATH          locks one secret now
 #   unlock PATH [CODE] writes one secret back as a plain file
 #   off [CODE]         writes every secret back and stops the vault
@@ -38,7 +39,7 @@ def fail(text, code):
 
 args = sys.argv[1:]
 if not args:
-    fail('usage: v-manage-vault status [json] | on | lock PATH | unlock PATH [CODE] | off [CODE] | rekey [CODE] | '
+    fail('usage: v-manage-vault status [json] | on [GROUP...] | lock PATH | unlock PATH [CODE] | off [CODE] | rekey [CODE] | '
          'audit-rules | audit | boot | sync', v.E_ARGS)
 if os.geteuid() != 0:
     fail('run as root', v.E_FORBIDEN)
@@ -62,19 +63,19 @@ try:
         if 'json' in args[1:]:
             print(json.dumps(s))
         else:
-            print('Vault: %s   master key: %s   memory for open copies: %s   audit: %s' % (s['ON'], s['MASTER'], s['RAMFS'], s['AUDIT']))
+            print('Vault: %s %s  master key: %s   memory for open copies: %s   audit: %s' % (s['ON'], ' '.join(s['GROUPS']), s['MASTER'], s['RAMFS'], s['AUDIT']))
             for r in s['SECRETS']:
                 print('  %-7s %-13s %s' % (r['STATE'], r['WHAT'], r['PATH']))
     elif what == 'on':
-        r = v.turn_on()
+        r = v.turn_on(args[1:] or None)
         print('Locked %d, locked again %d, failed %d' % (len(r['LOCKED']), len(r['RELOCKED']), len(r['FAILED'])))
         for f in r['FAILED']:
             print('  failed: %s' % f)
         sys.exit(v.E_UPDATE if r['FAILED'] else 0)
     elif what == 'lock':
-        if len(args) < 2 or args[1] not in v.wanted():
+        if len(args) < 2 or args[1] not in v.wanted([]):
             fail('name a secret the vault keeps (v-manage-vault status lists them)', v.E_INVALID)
-        v.lock(args[1], what=v.wanted()[args[1]])
+        v.lock(args[1], what=v.wanted([])[args[1]])
         print('%s is locked.' % args[1])
     elif what == 'unlock':
         if len(args) < 2:

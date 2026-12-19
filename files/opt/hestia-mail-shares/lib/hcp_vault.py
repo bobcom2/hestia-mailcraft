@@ -215,10 +215,32 @@ def _mac(data):
     return hmac.new(_mac_key(), data, hashlib.sha256).hexdigest()
 
 
-def wanted():
-    """Every path that should be in the vault now, with what it belongs to."""
+# The groups, turned on one at a time: v-manage-vault on GROUP...
+GROUPS = {'kit': ('the kit',), 'services': ('MailCraft', 'calendars'), 'ses': ('Amazon SES',),
+          'cloudflare': ('Cloudflare',), 'mdm': ('MDM',)}
+
+
+def groups_on():
+    """The groups turned on (an empty list when the vault is off)."""
+    try:
+        with open(os.path.join(STATE, 'on'), encoding='utf-8') as f:
+            words = f.read().split()
+    except OSError:
+        return []
+    if words == ['on']:
+        return sorted(GROUPS)          # turned on before there were groups: all of them
+    return [w for w in words if w in GROUPS]
+
+
+def wanted(groups=None):
+    """Every path that should be in the vault now, with what it belongs to: of the groups turned on,
+    or of GROUPS when named (None and the vault off: everything in scope, for the status)."""
+    groups = groups_on() if groups is None else groups
+    whats = {w for g in (groups or GROUPS) for w in GROUPS[g]}
     out = {}
     for pattern, what in SECRETS:
+        if what not in whats:
+            continue
         for p in sorted(glob.glob(pattern)):
             if p.endswith(('.new', '.bak', '.last')) or '.new' in os.path.basename(p) or re.search(r'\.\d+\.new$', p):
                 continue
@@ -447,14 +469,18 @@ def units(check=False):
 
 
 @_one_at_a_time
-def turn_on():
+def turn_on(groups=None):
     """Locks every secret in scope and keeps the vault in step from now on. The units come first:
     a secret is never locked without the start-up unit that opens it again."""
     if not os.path.exists(SBIN):
         raise Fail(E_NOTEXIST, '%s is missing (the kit puts it there)' % SBIN)
+    groups = sorted(set(groups_on()) | set(groups or GROUPS))
+    bad = [g for g in groups if g not in GROUPS]
+    if bad:
+        raise Fail(E_INVALID, 'no such group: %s (the groups: %s)' % (', '.join(bad), ', '.join(sorted(GROUPS))))
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     with open(os.path.join(STATE, 'on'), 'w') as f:
-        f.write('on\n')
+        f.write(' '.join(groups) + '\n')
     units()
     if subprocess.run(['systemctl', 'is-enabled', '--quiet', 'hestia-vault.service'], timeout=30).returncode != 0:
         os.unlink(os.path.join(STATE, 'on'))
@@ -520,7 +546,7 @@ def rekey():
 
 def status():
     ix = _load()
-    want = wanted()
+    want = wanted([])
     rows = []
     for path in sorted(set(want) | set(ix['SECRETS'])):
         e = ix['SECRETS'].get(path)
@@ -528,7 +554,7 @@ def status():
         if e and state == 'locked' and not os.path.exists(_open_copy(e['NAME'])):
             state = 'closed'                 # locked, but not opened since start-up
         rows.append({'PATH': path, 'WHAT': want.get(path) or (e or {}).get('WHAT', ''), 'STATE': state, 'LOCKED': (e or {}).get('LOCKED', 0)})
-    return {'ON': 'yes' if os.path.exists(os.path.join(STATE, 'on')) else 'no', 'MASTER': 'yes' if os.path.exists(MASTER) else 'no',
+    return {'ON': 'yes' if os.path.exists(os.path.join(STATE, 'on')) else 'no', 'GROUPS': groups_on(), 'MASTER': 'yes' if os.path.exists(MASTER) else 'no',
             'RAMFS': 'yes' if _ramfs_mounted() else 'no', 'REKEYED': ix.get('REKEYED', 0), 'SECRETS': rows,
             'AUDIT': 'yes' if os.path.exists(AUDIT_RULES) and shutil.which('auditctl') else 'no'}
 
