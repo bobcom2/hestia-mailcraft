@@ -55,6 +55,7 @@ SECRETS = (
     ('/etc/exim4/domains/*/smtp_relay.conf', 'Amazon SES'),
     ('/var/lib/hestia-footprint/secret', 'the kit'),
     ('/etc/jmap-proxy/policy.secret', 'MailCraft'),
+    ('/etc/dovecot/hestia-policy.conf.ext', 'MailCraft'),   # the same secret, for Dovecot
     ('/etc/radicale/hestia-secret', 'calendars'),
     ('/var/lib/hestia-mdm/apple/ca.key', 'MDM'),
     ('/var/lib/hestia-mdm/apple/push.key', 'MDM'),
