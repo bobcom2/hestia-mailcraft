@@ -37,6 +37,7 @@ $sd_needs = [
 	"connected" => ["connected"],
 	"mailrules" => ["mailrules"],
 	"lookalikes" => ["sites", "sites_all"],
+	"trapcatches" => ["traps"],
 	"profile" => ["*"],
 ];
 // the profile is everybody's; "Your domains" is a user's (administrators have Cloudflare and Websites)
@@ -136,6 +137,7 @@ header("Referrer-Policy: " . (preg_match("/^KEY='/m", (string) @file_get_content
 			<?php if ($sd_shows("mdm")): ?><li><a href="#mdm" data-view="mdm"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="11" height="9" rx="1.500"/><path d="M2 17h11"/><rect x="15.500" y="9" width="6" height="11" rx="1.500"/><path d="M18 17.500h1"/></svg>Devices</a></li><?php endif; ?>
 			<?php if ($sd_shows("events")): ?><li><a href="#events" data-view="events"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/><circle cx="18" cy="18" r="2.500"/></svg>Sign-ins &amp; events</a></li><?php endif; ?>
 			<?php if ($sd_shows("traps")): ?><li><a href="#traps" data-view="traps"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/></svg>Traps</a></li><?php endif; ?>
+			<?php if ($sd_shows("trapcatches")): ?><li><a href="#trapcatches" data-view="trapcatches"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h8"/><path d="M16 18l2 2 3.500-4"/></svg>Trap catches</a></li><?php endif; ?>
 			<?php if ($sd_shows("response")): ?><li><a href="#response" data-view="response"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5 13.500h6L10 21l8-10.500h-6z"/></svg>Response</a></li><?php endif; ?>
 			<?php if ($sd_shows("restore")): ?><li><a href="#restore" data-view="restore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.500 12a7.500 7.500 0 102.200-5.300"/><path d="M4 4.500v4h4"/><path d="M9 12.300l2 2 4-4.300"/></svg>Restore tests</a></li><?php endif; ?>
 			<?php if ($sd_shows("mfa")): ?><li><a href="#mfa" data-view="mfa"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 8h4M10 12h4M11.500 17h1"/></svg>Authenticators</a></li><?php endif; ?>

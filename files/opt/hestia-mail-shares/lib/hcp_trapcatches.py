@@ -403,6 +403,7 @@ def send(ours=None, post=_post, now=None):
 def status():
     c = conf()
     out = {'PUBLISH': 'yes' if publishing() else 'no', 'FEED': feed() or 'off', 'COUNT': 0, 'MADE': 0,
+           'AGREE': AGREE, 'MIN_AGE_DAYS': MIN_AGE_DAYS, 'STALE_HOURS': STALE_HOURS,
            'URL': '', 'LIST': '', 'LIST_COUNT': 0, 'LIST_ERROR': '', 'LIST_UPDATED': 0,
            'SHARE': 'no' if c.get('SHARE') == 'off' else 'yes', 'COLLECTOR': collector(),
            'MEMBER': 'yes' if c.get('SERVER_ID') else 'no', 'GITHUB': c.get('GITHUB', ''), 'ADDED': c.get('ADDED', '')}
@@ -410,6 +411,12 @@ def status():
         with open(OUT, encoding='utf-8') as f:
             out['COUNT'] = len(addresses(f.read()))
         out['MADE'] = int(os.path.getmtime(OUT))
+        with open(OUT, encoding='utf-8') as f:
+            top = f.read(2000)
+        m = re.search(r"^# Caught by the publisher's traps: (\d+)", top, re.M)
+        n = re.search(r"each in another network: (\d+)", top)
+        if m and n:
+            out['OWN'], out['SHARED'] = int(m.group(1)), int(n.group(1))
     except OSError:
         pass
     try:

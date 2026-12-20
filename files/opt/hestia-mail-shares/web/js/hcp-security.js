@@ -4049,6 +4049,60 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (await act({ action: "mailbox-act", mailbox: d.MAILBOX, what, reason: f.elements.reason.value })) route(); else { go.disabled = false; parts(); }
 			};
 		},
+		/* the shared list of addresses the traps caught (v-update-trap-catches, v-send-trap-catches) */
+		async trapcatches() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Trap catches</h2>", wait());
+			const r = await get("trapcatches");
+			if (mine !== state.token) return;
+			const pub = r.PUBLISH === "yes";
+			const fact = (name, what, pillHtml = "", doHtml = "") => `<li><span class="name">${name}</span><span class="what">${what}</span>${pillHtml ? `<span class="state">${pillHtml}</span>` : ""}${doHtml ? `<span class="do">${doHtml}</span>` : ""}</li>`;
+			const more = (t) => `<br><span class="note">${t}</span>`;
+			/* the repository as owner/name, however it was given (git@github.com:owner/name.git too) */
+			const repo = ((r.GITHUB || "").match(/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/) || [])[1] || "";
+			const blocked = !r.LIST ? fact("Blocked here", `<span class="note">This server doesn't block the list's addresses yet. It is added within the hour.</span>`, pill("warn", "off", "Not taken"))
+				: fact("Blocked here", `${plural(r.LIST_COUNT, "address", "addresses")}${r.LIST_UPDATED ? `, refreshed ${esc(stamp(r.LIST_UPDATED))}` : ""}${more(r.LIST === "kit copy" ? "From the copy that came with the kit, until the list answers." : pub ? "Its own list." : "From " + esc(r.LIST))}${r.LIST_ERROR ? more(esc(r.LIST_ERROR)) : ""}`,
+					r.LIST_ERROR ? pill("bad", "ban", "Failed") : pill("good", "ok", "Blocking"));
+			const facts = pub ? [
+				fact("Addresses", `<b>${num(r.COUNT)}</b>${"OWN" in r ? more(`${num(r.OWN)} caught by this server's traps, ${num(r.SHARED)} agreed on by other servers.`) : ""}`),
+				fact("Made", r.MADE ? `${esc(stamp(r.MADE))}${more("Checked every hour and written again when it changes.")}` : `<span class="note">The first one is made within the hour.</span>`,
+					!r.MADE ? pill("off", "off", "Not made yet") : (Date.now() / 1000 - r.MADE) > 2 * 86400 ? pill("warn", "off", "No change lately") : pill("good", "ok", "Up to date")),
+				fact("Where servers get it", `${repo ? `<a href="https://github.com/${esc(repo)}" rel="noopener" target="_blank">github.com/${esc(repo)}</a>` : `<span class="note">Not on GitHub.</span>`}${r.URL ? more(`<span class="mono">${esc(r.URL)}</span>`) : ""}`),
+				blocked,
+			] : [
+				blocked,
+				fact("Taken from", r.FEED === "off" ? `<span class="note">Nowhere: this server doesn't take the list.</span>` : `<span class="mono">${esc(r.FEED)}</span>`),
+				fact("This server's catches", r.SHARE === "yes" ? (r.MEMBER === "yes" ? "Sent every hour." : "It joins by itself on the first send, within the hour.") : `<span class="note">Kept to this server.</span>`,
+					r.SHARE === "yes" ? pill("good", "ok", "Sent") : pill("off", "off", "Not sent"),
+					`<button class="btn${r.SHARE === "yes" ? " danger" : ""}" data-tc="share" data-to="${r.SHARE === "yes" ? "off" : "on"}">${r.SHARE === "yes" ? "Stop sending" : "Send them"}</button>`),
+			];
+			const counts = (x) => x.STATE !== "on" ? pill("off", "off", "Taken off") : x.COUNTS === "yes" ? pill("good", "ok", "Counts")
+				: (Date.now() / 1000 - x.JOINED) < r.MIN_AGE_DAYS * 86400 ? pill("warn", "off", "Too new") : pill("off", "off", "Quiet");
+			const row = (x) => `<tr><td><b>${esc(x.HOST || "no name")}</b><span class="sub mono">${esc(x.ID)}</span></td>
+				<td class="mono">${esc(x.IP)}</td><td class="when">${esc(stamp(x.JOINED))}</td><td class="when">${x.LAST ? esc(stamp(x.LAST)) : `<span class="sub">never</span>`}</td>
+				<td>${num(x.COUNT)}</td><td>${counts(x)}</td>
+				<td><span class="actions"><button class="btn${x.STATE === "on" ? " danger" : ""}" data-tc="server" data-id="${esc(x.ID)}" data-to="${x.STATE === "on" ? "off" : "on"}">${x.STATE === "on" ? "Take off" : "Put back"}</button></span></td></tr>`;
+			const servers = !pub ? "" : `<div class="grid">${block(`<h2>Servers using the kit</h2><p>${plural(r.SERVERS.length, "server", "servers")}${r.SERVERS.length ? `, ${num(r.MEMBERS_REPORTING || 0)} reported in the last ${r.STALE_HOURS} hours` : ""}</p>`,
+				r.SERVERS.length ? `<p class="note" style="margin:12px 16px 0">A server's catches count once it has been a member for ${r.MIN_AGE_DAYS} days and while it keeps reporting. An address goes on the list when ${r.AGREE} servers in different networks caught it: ${plural(r.AGREED || 0, "address is", "addresses are")} agreed on now. Take a server off if its reports look wrong; it can be put back.</p>
+					<div class="body flush"><div class="scroll"><table><thead><tr><th>Server</th><th>Address</th><th>Joined</th><th>Last report</th><th>Sends</th><th>State</th><th></th></tr></thead><tbody>${r.SERVERS.map(row).join("")}</tbody></table></div></div>`
+				: `<p class="empty"><b>No server has joined yet.</b>Each server set up with the kit joins by itself within the hour and shows here.</p>`)}</div>`;
+			main.innerHTML = `<p class="lede">Nobody with a reason to be there touches a trap, so an address one caught is safe to block everywhere. ${pub ? `This server keeps the kit's shared list: its own catches, and the addresses that ${r.AGREE} of the kit's servers in different networks caught too. Every server set up with the kit blocks the list from its first hour.` : `This server blocks the kit's shared list and sends its own catches to it. A catch of this server goes on the list once ${r.AGREE} servers in different networks caught the same address.`}</p>
+				<div class="grid">${block(`<h2>The list</h2><p>${pub ? "kept by this server" : "kept by the kit's publisher"}</p>`, `<div class="body"><ul class="traps" id="tc-facts">${facts.join("")}</ul></div>`)}</div>
+				${servers}`;
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-tc]");
+				if (!b) return;
+				if (b.dataset.to === "off" && !b.classList.contains("sure")) {
+					const was = b.textContent;
+					b.classList.add("sure");
+					b.textContent = b.dataset.tc === "share" ? "Yes, stop sending" : "Yes, take it off";
+					setTimeout(() => { if (b.isConnected) { b.classList.remove("sure"); b.textContent = was; } }, 5000);
+					return;
+				}
+				b.disabled = true;
+				if (await act({ action: "trapcatch", key: b.dataset.tc, id: b.dataset.id || "", to: b.dataset.to })) route(); else b.disabled = false;
+			};
+		},
 		/* names registered by someone else that look like this server's domains (v-update-lookalike-domains) */
 		async lookalikes(arg) {
 			const mine = state.token;
@@ -4896,9 +4950,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

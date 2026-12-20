@@ -241,7 +241,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"patch-setting" => "mdm_manage", "patch-ring" => "mdm_manage", "patch-hold" => "mdm_manage", "patch-release" => "mdm_manage",
 			"patch-scan" => "mdm_manage", "patch-server-now" => "mdm_manage", "patch-server-hold" => "mdm_manage", "patch-server-unhold" => "mdm_manage", "patch-kit-check" => "mdm_manage", "patch-kit-install" => "mdm_manage",
 			// once administrators only; now as their role allows
-			"switch" => "traps", "response-set" => "response", "response-rooted" => "response", "response-release" => "response",
+			"switch" => "traps", "trapcatch" => "traps", "response-set" => "response", "response-rooted" => "response", "response-release" => "response",
 			"restore-set" => "restore", "restore-run" => "restore", "server-backup-run" => "restore", "server-backup-set" => "restore", "role-set" => "access", "users-access" => "access", "place-set" => "response",
 			"mfa-reset" => "mfa_reset", "mfa-reset-stop" => "mfa_reset", "mfa-trust-forget" => "mfa_reset",
 			"mfa-identity-code" => "mfa_lift", "mfa-lift" => "mfa_lift", "mfa-rule" => "mfa_lift", "mfa-lock" => "access",
@@ -1077,6 +1077,18 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$text = sd_run($commands[$key] . " " . $to, $code);
 		$done = "Turned " . $to . ".";
+	} elseif ($action === "trapcatch") {
+		// trap catches (v-change-trap-catches): this server sends its catches or not; on the
+		// publisher, a member server's reports count or not
+		$key = (string) ($_POST["key"] ?? "");
+		$to = (string) ($_POST["to"] ?? "");
+		$id = (string) ($_POST["id"] ?? "");
+		if (!in_array($to, ["on", "off"], true) || !($key === "share" || ($key === "server" && preg_match('/^[0-9a-f]{24}$/', $id)))) {
+			sd_out(["error" => "Unknown setting."], 400);
+		}
+		$text = sd_run("v-change-trap-catches " . ($key === "share" ? "share " : "server " . quoteshellarg($id) . " ") . $to, $code);
+		$done = $key === "share" ? ($to === "on" ? "This server sends its catches." : "This server no longer sends its catches.")
+			: ($to === "on" ? "Its reports count again." : "Its reports no longer count.");
 	} elseif ($action === "response-set") {
 		// the automatic response (v-change-sys-response): on/off, or what a trigger does
 		$key = (string) ($_POST["key"] ?? "");
@@ -1390,13 +1402,20 @@ $sd_view_needs = [
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
 	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
 	"connected" => ["connected"], "connectedsite" => ["connected"], "mailrules" => ["mailrules"],
-	"lookalikes" => ["sites", "sites_all"],
+	"lookalikes" => ["sites", "sites_all"], "trapcatches" => ["traps"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
 }
 // the visitors a user sees: their own websites', unless their role says every visitor
 $sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
+// the shared list of addresses the traps caught (v-list-trap-catches), and on the server that
+// publishes it, the kit's servers that send their catches
+if ($view === "trapcatches") {
+	$out = sd_json("v-list-trap-catches json");
+	$out["SERVERS"] = $out["PUBLISH"] === "yes" ? sd_json("v-list-trap-catches-servers json") : [];
+	sd_out($out);
+}
 // names registered by others that look like the server's domains (v-update-lookalike-domains)
 if ($view === "lookalikes") {
 	$who = $sd_user !== "" && !$sd_can("sites_all") ? " " . quoteshellarg($sd_user) : "";
