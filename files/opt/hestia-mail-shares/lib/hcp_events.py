@@ -41,7 +41,8 @@ LOGS = {
     'dovecot': '/var/log/dovecot.log',
     'exim': '/var/log/exim4/mainlog',
 }
-KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore', 'verify', 'mfa', 'hold', 'directory')
+KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore', 'verify', 'mfa', 'hold', 'directory',
+         'read')   # read: someone read another's events (the paper trail records it)
 LOOPBACK = ('127.0.0.1', '::1', '-', '')
 
 
@@ -398,7 +399,14 @@ def collect():
             db.rollback()
             failed['places'] = '%s: %s' % (type(e).__name__, str(e)[:200])
         if _mark(db, 'trimmed') < time.time() - 86400:
-            db.execute('DELETE FROM events WHERE last < ?', (int(time.time()) - KEEP_DAYS * 86400,))
+            # a mailbox under legal hold keeps its events past KEEP_DAYS (hcp_trail, hcp_mailrules)
+            try:
+                import hcp_trail
+                held = hcp_trail.held_mailboxes()
+            except Exception:
+                held = []
+            db.execute('DELETE FROM events WHERE last < ?' + (' AND mailbox NOT IN (%s)' % ','.join('?' * len(held)) if held else ''),
+                       [int(time.time()) - KEEP_DAYS * 86400] + held)
             _mark(db, 'trimmed', int(time.time()))
             db.commit()
         added = db.execute('SELECT COALESCE(MAX(id), 0) FROM events').fetchone()[0] - before

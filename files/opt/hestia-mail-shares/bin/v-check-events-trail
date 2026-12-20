@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+# info: check the security event log against its daily seals
+# options: [DAY] [against=FILE] [json]
+#
+# example: v-check-events-trail
+# example: v-check-events-trail 2026-12-18
+# example: v-check-events-trail against=/root/restored/var/lib/hestia-events/seals/chain.txt
+#
+# This function checks the seals of the security event log (lib/hcp_trail.py): that each seal
+# still follows the day before's and its signature matches, and that the log still holds each
+# sealed event unchanged (an event past the 400 days the log keeps may be gone). DAY: only that
+# day's events (the chain is always checked whole). AGAINST: a chain.txt from a backup, to find a
+# seal written again since. It only reads.
+import json
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trail as trail
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+
+args = sys.argv[1:]
+days = [a for a in args if re.fullmatch(r'\d{4}-\d{2}-\d{2}', a)]
+opts = dict(a.split('=', 1) for a in args if '=' in a)
+rest = [a for a in args if a not in days and '=' not in a and a != 'json']
+if rest or len(days) > 1 or any(k != 'against' for k in opts):
+    print('Error: usage: v-check-events-trail [DAY] [against=FILE] [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+if 'against' in opts and not os.path.isfile(opts['against']):
+    print('Error: %s is not a file' % opts['against'], file=sys.stderr)
+    sys.exit(E_NOTEXIST)
+problems = trail.verify(days=days or None, against=opts.get('against'))
+st = trail.status()
+if 'json' in args:
+    print(json.dumps(dict(st, PROBLEMS=problems)))
+    sys.exit(0)
+print('%d day(s) sealed%s, signed: %s%s' % (st['SEALED'], (' (%s to %s)' % (st['FIRST'], st['LAST'])) if st['SEALED'] else '',
+                                             st['SIGNED'], (' (%s)' % st['SIG_ALG']) if st['SIG_ALG'] else ''))
+if st['HELD']:
+    print('Kept past 400 days (legal hold): %s' % ', '.join(st['HELD']))
+print('Every seal fits the log.' if not problems else '%d problem(s):' % len(problems))
+for p in problems[:100]:
+    print('  %s  %-9s %s' % (p['DAY'], p['WHAT'], p['DETAIL']))
+sys.exit(0)

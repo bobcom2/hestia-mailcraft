@@ -1524,6 +1524,8 @@ if ($view === "events") {
 	if (($q["unusual"] ?? "") === "1") {
 		$args[] = "unusual";
 	}
+	// the reader, so reading events that aren't only their own is recorded (the paper trail)
+	$args[] = quoteshellarg("viewer=" . (string) $_SESSION["user"]);
 	$list = sd_json("v-list-security-events " . implode(" ", $args) . " limit=300 json");
 	// one mailbox: its usual places too (for a user, only a mailbox of their own mail domains)
 	$places = null;

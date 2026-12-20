@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: list the security event log: sign-ins and failed sign-ins everywhere, and what was done
-# options: [mailbox=ADDRESS|@DOMAIN] [account=USER] [ip=IP] [kind=KIND] [source=SOURCE] [days=N] [limit=N] [before=ID] [only=USER,...] [unusual] [summary] [json]
+# options: [mailbox=ADDRESS|@DOMAIN] [account=USER] [ip=IP] [kind=KIND] [source=SOURCE] [days=N] [limit=N] [before=ID] [only=USER,...] [viewer=USER] [unusual] [summary] [json]
 #
 # example: v-list-security-events mailbox=info@example.com days=7
 # example: v-list-security-events kind=signin_failed days=1 json
@@ -13,7 +13,8 @@
 # mailcraft, roundcube, imap, pop3, smtp, kit. ONLY: just these accounts' events (BezearOps, for
 # a user who sees only their own). UNUSUAL: only mailbox sign-ins with something unusual about them
 # (a new country, network or client, impossible travel, a VPN: hcp_places). The log is filled every
-# 5 minutes by v-update-security-history.
+# 5 minutes by v-update-security-history. VIEWER: the panel user reading it; reading events that
+# aren't only the viewer's own is recorded in the log itself (kind read), as the paper trail asks.
 import json
 import os
 import re
@@ -27,7 +28,7 @@ try:
     if os.geteuid() != 0:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
     a = dict(x.split('=', 1) for x in sys.argv[1:] if '=' in x)
-    bad = [k for k in a if k not in ('mailbox', 'account', 'ip', 'kind', 'source', 'days', 'limit', 'before', 'only')]
+    bad = [k for k in a if k not in ('mailbox', 'account', 'ip', 'kind', 'source', 'days', 'limit', 'before', 'only', 'viewer')]
     if bad:
         raise sec.Fail(sec.E_ARGS, 'unknown option: %s' % bad[0][:40])
     for k in ('days', 'limit', 'before'):
@@ -37,6 +38,20 @@ try:
         raise sec.Fail(sec.E_INVALID, 'the kind is one of: %s' % ', '.join(ev.KINDS))
     if a.get('mailbox') and not re.fullmatch(r'[A-Za-z0-9._%+*-]*@[A-Za-z0-9.-]+', a['mailbox']):
         raise sec.Fail(sec.E_INVALID, 'not a mail address or @domain')
+    viewer = a.get('viewer', '')
+    if viewer and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', viewer):
+        raise sec.Fail(sec.E_INVALID, 'not a user name')
+    only_own = 'only' in a and [u for u in a['only'].split(',') if u] == [viewer]
+    if viewer and not only_own and 'summary' not in sys.argv[1:]:
+        # someone reading events that aren't only their own: recorded (repeats within 30 minutes count on one row)
+        what = ', '.join('%s=%s' % (k, a[k]) for k in ('account', 'mailbox', 'ip', 'kind', 'source') if a.get(k)) or 'everyone'
+        db = ev.connect()
+        try:
+            ev.add(db, int(time.time()), 'kit', 'read', account=a.get('account', ''), mailbox=a.get('mailbox', '') if '@' in a.get('mailbox', '')[1:] else '',
+                   actor=viewer, detail='read the event log: %s' % what)
+            db.commit()
+        finally:
+            db.close()
     if 'summary' in sys.argv[1:]:
         out = ev.summary(int(a.get('days', 1)))
     else:

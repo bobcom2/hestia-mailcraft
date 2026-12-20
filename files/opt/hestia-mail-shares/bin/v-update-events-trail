@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: seal the security event log's finished days and check every seal
+# options: [json]
+#
+# example: v-update-events-trail
+#
+# This function seals each finished day of the security event log (lib/hcp_trail.py): a hash of
+# every event's parts that never change, chained to the day before and signed with SLH-DSA, in
+# /var/lib/hestia-events/seals (the server backup takes it offsite). Then it checks every seal
+# against the log and tells the owner (email and panel notice) about anything changed, gone or
+# added since. A timer runs it once a day. It changes no event.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trail as trail
+
+E_ARGS, E_FORBIDEN, E_UPDATE = 1, 8, 19
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-update-events-trail [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+try:
+    r = trail.daily()
+except trail.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(E_UPDATE)
+if 'json' in args:
+    print(json.dumps(r))
+    sys.exit(0)
+print('Sealed %d day(s)%s.' % (len(r['SEALED']), (': ' + ', '.join(r['SEALED'][:5]) + (' ...' if len(r['SEALED']) > 5 else '')) if r['SEALED'] else ''))
+print('Check: %s' % ('every seal fits the log' if not r['PROBLEMS'] else '%d problem(s), %d new' % (len(r['PROBLEMS']), len(r['NEW']))))
+for p in r['PROBLEMS'][:40]:
+    print('  %s  %-9s %s' % (p['DAY'], p['WHAT'], p['DETAIL']))
