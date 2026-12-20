@@ -1954,6 +1954,66 @@ def trail():
         else:
             once('trail' + done.stderr, f'{unit} could not be started: ' + done.stderr.strip()[:200])
 
+LOOKALIKE_UNITS = {
+    '/etc/systemd/system/hestia-lookalike.service': f"""# HestiaCP kit (hcp_lookalike): names registered by someone else that look like the server's
+# own domains, found through DNS and the public certificate logs, and told to their owners.
+[Unit]
+Description=HestiaCP kit: look-alike domain watch
+After=network-online.target named.service
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-lookalike-domains
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+""",
+    '/etc/systemd/system/hestia-lookalike.timer': """# HestiaCP kit (hcp_lookalike): once a day
+[Unit]
+Description=HestiaCP kit: look-alike domain watch
+
+[Timer]
+OnCalendar=*-*-* 05:41
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def lookalike():
+    """The daily look-alike domain watch (v-update-lookalike-domains) and its timer."""
+    changed = False
+    for path, text in LOOKALIKE_UNITS.items():
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+        changed = True
+    unit = 'hestia-lookalike.timer'
+    idle = subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode != 0
+    if STATUS:
+        if idle:
+            say(f'MISSING  look-alike domains are not watched ({unit} is not active)')
+        return
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say("put the look-alike watch's units in place")
+    if idle:
+        done = subprocess.run(['systemctl', 'enable', '--now', unit], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started ' + unit)
+        else:
+            once('lookalike' + done.stderr, f'{unit} could not be started: ' + done.stderr.strip()[:200])
+
+
 def crypto_pq():
     """The daily post-quantum check of the crypto inventory (v-update-sys-crypto) and its timer."""
     changed = False
@@ -2884,7 +2944,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

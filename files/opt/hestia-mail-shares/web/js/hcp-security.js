@@ -3610,7 +3610,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -4047,6 +4047,43 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				go.disabled = true;
 				refocus = "#mb-what";
 				if (await act({ action: "mailbox-act", mailbox: d.MAILBOX, what, reason: f.elements.reason.value })) route(); else { go.disabled = false; parts(); }
+			};
+		},
+		/* names registered by someone else that look like this server's domains (v-update-lookalike-domains) */
+		async lookalikes(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Look-alike domains</h2>", wait());
+			const r = await get("lookalikes", arg === "all" ? "all" : "");
+			if (mine !== state.token) return;
+			const last = r.LAST;
+			const STATE = { new: pill("warn", "off", "To look at"), seen: pill("off", "ok", "Looked at"), mine: pill("good", "ok", "Yours"), ignored: pill("off", "off", "Ignored"), gone: pill("off", "off", "Gone") };
+			const groups = [["new", "To look at", "Registered by someone and not looked at yet. The ones that take mail come first: those can send mail that seems to come from you."],
+				["seen", "Looked at", "You'll still hear if one starts taking mail or gets a website."],
+				["mine", "Yours", "Owned by you somewhere else. No alerts."], ["ignored", "Ignored", "Harmless. No alerts."], ["gone", "No longer registered", "Let go, or not found in the last check."]];
+			const buttons = (x) => [["seen", "Looked at"], ["mine", "It's mine"], ["ignored", "Ignore"], ["new", "To look at"]]
+				.filter(([s]) => s !== x.STATE && !(x.STATE === "gone" && s !== "mine" && s !== "ignored"))
+				.map(([s, t]) => `<button class="btn" data-la="${esc(x.NAME)}" data-to="${s}">${t}</button>`).join(" ");
+			const row = (x) => `<tr><td><b>${esc(x.SHOWN)}</b>${x.SHOWN !== x.NAME ? `<span class="sub mono">${esc(x.NAME)}</span>` : ""}<span class="sub">looks like ${esc(x.TARGET)}${r.ALL === "yes" && x.OWNERS.length ? " (" + esc(x.OWNERS.join(", ")) + ")" : ""}</span></td>
+				<td>${esc(x.HOW[0].toUpperCase() + x.HOW.slice(1))}</td>
+				<td>${x.MX ? pill("bad", "ban", "Takes mail") : `<span class="sub">no</span>`}${x.MX ? `<span class="sub mono">${esc(x.MX.split(" ")[0])}</span>` : ""}</td>
+				<td>${x.A ? "yes" : `<span class="sub">no</span>`}${x.CERT ? `<span class="sub">certificate ${esc(x.CERT)}</span>` : ""}${x.REGISTERED === "maybe" ? `<span class="sub">its DNS doesn't answer</span>` : ""}</td>
+				<td class="when">${esc(stamp(x.FIRST))}${x.MARKED_BY ? `<span class="sub">marked by ${esc(x.MARKED_BY)}</span>` : ""}</td>
+				<td><span class="actions">${buttons(x)}</span></td></tr>`;
+			const table = (xs) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>Name</th><th>How it looks alike</th><th>Mail</th><th>Website</th><th>First found</th><th></th></tr></thead><tbody>${xs.map(row).join("")}</tbody></table></div></div>`;
+			const head = !last ? `${pill("off", "off", "Not checked yet")} The first check runs tonight.`
+				: `${(Date.now() / 1000 - last.AT) > 3 * 86400 ? pill("bad", "ban", "Overdue") : pill("good", "ok", "Checked")} Last check ${esc(stamp(last.AT))}: ${plural(last.CHECKED, "name", "names")} for ${plural(r.WATCHED.length, "domain", "domains")}, ${plural(r.ROWS.filter((x) => x.STATE !== "gone").length, "registered by someone", "registered by someone")}.${last.CT_FAILED ? ` The certificate logs didn't answer for ${esc(last.CT_FAILED.split(",").join(", "))}; they're asked again tomorrow.` : ""}`;
+			const parts = groups.map(([s, t, about]) => {
+				const xs = r.ROWS.filter((x) => x.STATE === s);
+				return xs.length ? `<div class="grid">${block(`<h2>${t}</h2><p>${plural(xs.length, "name", "names")}</p>`, `<p class="note" style="margin:12px 16px 0">${about}</p>${table(xs)}`)}</div>` : "";
+			}).join("");
+			main.innerHTML = `<p class="lede">Every day the server makes the typing slips of ${r.ALL === "yes" ? "its domains" : "your domains"} (a letter left out or swapped, letters that look alike such as rn for m or 0 for o, a hyphen or a word like "login" added, another ending) and asks DNS which are registered. It also searches the public certificate logs for names that contain your domain's name. Someone who registers one can send mail that looks like yours or copy your sign-in page. You're told about new ones, and when one starts taking mail or gets a website.</p>
+				<div class="grid">${block(`<h2>Watch</h2><p>${esc(r.WATCHED.join(", ") || "no domains")}</p>`, `<div class="body"><p style="margin:0">${head}</p><p class="note" style="margin:8px 0 0">To have a name taken down, look it up with whois and report it to its registrar's abuse address. <a href="#lookalikes${arg === "all" ? "" : "/all"}">${arg === "all" ? "Hide names no longer registered" : "Show names no longer registered too"}</a></p></div>`)}</div>
+				${parts || `<div class="grid">${block("<h2>Nothing found</h2>", `<p class="empty"><b>No look-alike is registered.</b>${last ? "" : "The first check runs tonight."}</p>`)}</div>`}`;
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-la]");
+				if (!b) return;
+				b.disabled = true;
+				if (await act({ action: "lookalike-mark", name: b.dataset.la, state: b.dataset.to })) route(); else b.disabled = false;
 			};
 		},
 		async restore() {
@@ -4859,9 +4896,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules"];
+	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

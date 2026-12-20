@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# info: look for registered names that look like the server's own domains
+# options: [json]
+#
+# example: v-update-lookalike-domains
+#
+# This function makes typing slips of every domain on the server (a letter left out, swapped or
+# doubled, letters that look alike, a hyphen or a word added, another ending), asks DNS which of
+# them are registered, and searches the public certificate logs for names that contain the
+# domain's name (lib/hcp_lookalike.py). New look-alikes, and known ones that start taking mail or
+# get a website, are told to the owner and to the account with the domain (email, panel notice,
+# security event log). Names marked mine or ignored (v-change-lookalike-domain) stay quiet.
+# A timer runs it once a day.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_lookalike as la
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-update-lookalike-domains [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+r = la.check()
+if 'json' in args:
+    print(json.dumps(r))
+    sys.exit(0)
+print('Checked %d names for %d domains: %d registered by someone, %d to tell.' % (r['CHECKED'], r['DOMAINS'], r['FOUND'], len(r['ALERTS'])))
+if r['CT_FAILED']:
+    print('The certificate logs did not answer for: %s (tried again tomorrow)' % ', '.join(r['CT_FAILED']))
+for x in r['ALERTS'][:40]:
+    print('  ' + la._line(x))

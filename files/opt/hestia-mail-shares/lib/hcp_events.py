@@ -42,7 +42,8 @@ LOGS = {
     'exim': '/var/log/exim4/mainlog',
 }
 KINDS = ('signin', 'signin_failed', 'mailbox_open', 'action', 'response', 'device', 'restore', 'verify', 'mfa', 'hold', 'directory',
-         'read')   # read: someone read another's events (the paper trail records it)
+         'read',   # read: someone read another's events (the paper trail records it)
+         'lookalike')  # lookalike: a name registered that looks like one of the server's domains
 LOOPBACK = ('127.0.0.1', '::1', '-', '')
 
 

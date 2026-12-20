@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# info: mark a look-alike domain as yours, ignored, seen or new again
+# options: NAME STATE [by=USER] [user=USER]
+#
+# example: v-change-lookalike-domain skylinesolutions-llc.net mine
+# example: v-change-lookalike-domain gotolabs.com ignored by=alice user=alice
+#
+# STATE: mine (owned elsewhere: never told about again), ignored (harmless: never told about
+# again), seen (looked at: still told when it starts taking mail or gets a website) or new.
+# by= records who marked it; user= refuses unless NAME looks like one of USER's domains.
+import os
+import re
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_lookalike as la
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+
+opts = dict(a.split('=', 1) for a in sys.argv[1:] if '=' in a)
+pos = [a for a in sys.argv[1:] if '=' not in a]
+if len(pos) != 2 or set(opts) - {'by', 'user'}:
+    print('Error: usage: v-change-lookalike-domain NAME mine|ignored|seen|new [by=USER] [user=USER]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+name, state = pos[0].lower(), pos[1]
+for k in ('by', 'user'):
+    if k in opts and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}', opts[k]):
+        print('Error: bad %s' % k, file=sys.stderr)
+        sys.exit(E_INVALID)
+if not re.fullmatch(r'[a-z0-9.-]{3,253}', name):
+    print('Error: bad name', file=sys.stderr)
+    sys.exit(E_INVALID)
+try:
+    la.mark(name, state, by=opts.get('by', 'root'), user=opts.get('user', ''))
+except PermissionError as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+except la.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(E_NOTEXIST if 'no look-alike' in str(e) else E_INVALID)
+print('%s is now %s.' % (name, state))

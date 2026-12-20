@@ -36,6 +36,7 @@ $sd_needs = [
 	"directory" => [],
 	"connected" => ["connected"],
 	"mailrules" => ["mailrules"],
+	"lookalikes" => ["sites", "sites_all"],
 	"profile" => ["*"],
 ];
 // the profile is everybody's; "Your domains" is a user's (administrators have Cloudflare and Websites)
@@ -121,6 +122,7 @@ header("Referrer-Policy: " . (preg_match("/^KEY='/m", (string) @file_get_content
 			<?php if ($sd_shows("sources")): ?><li><a href="#sources" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/></svg>Where from</a></li><?php endif; ?>
 			<?php if ($sd_shows("usmap")): ?><li><a href="#usmap" data-view="usmap"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.500 7.500l4.500-2 3 1.500 3.500-1.500 3 1 3 3-.500 3-2 2.500-.500 3-2.500-1-2.500 1.500-3-1.500-3.500.500-1.500-3L3 11z"/><circle cx="15" cy="11" r="1.300"/></svg>US metro map</a></li><?php endif; ?>
 			<?php if ($sd_shows("sites")): ?><li><a href="#sites" data-view="sites"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M7 7.300h.01M9.500 7.300h.01"/></svg>Websites</a></li><?php endif; ?>
+			<?php if ($sd_shows("lookalikes")): ?><li><a href="#lookalikes" data-view="lookalikes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4.500"/><circle cx="16" cy="12" r="4.500"/><path d="M12 9.200v5.600"/></svg>Look-alike domains</a></li><?php endif; ?>
 			<?php if ($sd_shows("mydomains")): ?><li><a href="#mydomains" data-view="mydomains"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500"/><path d="M15 17.500h6M18 14.500v6"/></svg>Your domains</a></li><?php endif; ?>
 			<?php if ($sd_shows("address")): ?><li><a href="#address" data-view="address"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.300-4.300"/></svg>Look up an address</a></li><?php endif; ?>
 			<?php if ($sd_shows("visitors")): ?><li><a href="#visitors" data-view="visitors"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200s4.900 1.900 5.500 5.200"/><path d="M15.500 5.200a3 3 0 010 5.600M17.500 13.900c1.700.700 2.700 2.400 3 5.100"/></svg>Visitors</a></li><?php endif; ?>

@@ -193,6 +193,30 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		sd_out(["ok" => $what === "add" ? "Saved as \"" . $name . "\"." : "Deleted \"" . $name . "\"."]);
 	}
+	// a look-alike domain marked mine, ignored, seen or new: administrators, and users whose role
+	// has the websites (only names that look like their own domains, unless every website)
+	if ($action === "lookalike-mark") {
+		if ($sd_user !== "" && !$sd_can("sites") && !$sd_can("sites_all")) {
+			sd_out(["error" => "Your role doesn't include the websites."], 422);
+		}
+		$name = strtolower((string) ($_POST["name"] ?? ""));
+		$state = (string) ($_POST["state"] ?? "");
+		if (!preg_match('/^[a-z0-9.-]{3,253}$/', $name) || !in_array($state, ["mine", "ignored", "seen", "new"], true)) {
+			sd_out(["error" => "Pick a name and what it is."], 400);
+		}
+		$cmd = "v-change-lookalike-domain " . quoteshellarg($name) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]);
+		if ($sd_user !== "" && !$sd_can("sites_all")) {
+			$cmd .= " user=" . quoteshellarg($sd_user);
+		}
+		$text = sd_run($cmd, $code);
+		if ($code !== 0) {
+			sd_out(["error" => trim(preg_replace("/^Error:\\s*/", "", $text)) ?: "It could not be marked."], 400);
+		}
+		hcp_audit($sd_admin ? "admin" : "sites", "BezearOps look-alike " . $name . " marked " . $state);
+		$said = ["mine" => "Marked as yours: no more alerts about it.", "ignored" => "Ignored: no more alerts about it.",
+			"seen" => "Marked as looked at. You'll still hear if it starts taking mail or gets a website.", "new" => "Marked as new again."];
+		sd_out(["ok" => $said[$state]]);
+	}
 	if ($sd_user !== "") {
 		$need = [
 			"ban" => "ban", "lift" => "ban", "allow" => "allow", "unallow" => "allow",
@@ -1366,12 +1390,20 @@ $sd_view_needs = [
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
 	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
 	"connected" => ["connected"], "connectedsite" => ["connected"], "mailrules" => ["mailrules"],
+	"lookalikes" => ["sites", "sites_all"],
 ];
 if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] && !array_filter($sd_view_needs[$view], $sd_can)))) {
 	sd_out(["error" => "Your role doesn't include this part. An administrator can change it."], 422);
 }
 // the visitors a user sees: their own websites', unless their role says every visitor
 $sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
+// names registered by others that look like the server's domains (v-update-lookalike-domains)
+if ($view === "lookalikes") {
+	$who = $sd_user !== "" && !$sd_can("sites_all") ? " " . quoteshellarg($sd_user) : "";
+	$out = sd_json("v-list-lookalike-domains" . $who . ($arg === "all" ? " all" : "") . " json");
+	$out["ALL"] = $who === "" ? "yes" : "no";
+	sd_out($out);
+}
 if ($view === "restore") {
 	if (!$sd_can("restore")) {
 		sd_out(["error" => "This part is for administrators."], 422);

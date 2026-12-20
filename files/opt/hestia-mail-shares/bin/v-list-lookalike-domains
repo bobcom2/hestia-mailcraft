@@ -1,0 +1,52 @@
+#!/usr/bin/python3
+# info: list registered names that look like the server's own domains
+# options: [USER] [all] [json]
+#
+# example: v-list-lookalike-domains
+# example: v-list-lookalike-domains alice json
+#
+# This function lists what the daily look-alike check (v-update-lookalike-domains) found: the
+# name, the domain it looks like, how, whether it takes mail or has a website, its newest
+# certificate, and its state (new, seen, mine, ignored). With USER, only names that look like
+# USER's domains. With all, also names no longer registered (gone).
+import datetime
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_lookalike as la
+
+E_ARGS, E_NOTEXIST, E_FORBIDEN = 1, 3, 8
+
+args = sys.argv[1:]
+fmt = 'json' if 'json' in args else 'plain'
+show_all = 'all' in args
+rest = [a for a in args if a not in ('json', 'all')]
+if len(rest) > 1 or (rest and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', rest[0])):
+    print('Error: usage: v-list-lookalike-domains [USER] [all] [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+user = rest[0] if rest else ''
+if user and not os.path.isdir(os.path.join(la.HESTIA, 'data', 'users', user)):
+    print('Error: no user %s' % user, file=sys.stderr)
+    sys.exit(E_NOTEXIST)
+r = la.listing(user, show_all=show_all)
+if fmt == 'json':
+    print(json.dumps(r))
+    sys.exit(0)
+last = r['LAST']
+if last:
+    print('Last check: %s, %d names for %d domains, %d registered by someone.' % (
+        datetime.datetime.fromtimestamp(last['AT']).strftime('%Y-%m-%d %H:%M'), last['CHECKED'], last['DOMAINS'], last['FOUND']))
+else:
+    print('Not checked yet (v-update-lookalike-domains).')
+if not r['ROWS']:
+    print('Nothing found.')
+for x in r['ROWS']:
+    print('%-8s %-36s looks like %-28s %s%s%s%s' % (x['STATE'], x['SHOWN'], x['TARGET'], x['HOW'],
+          ', takes mail' if x['MX'] else '', ', has a website' if x['A'] else '',
+          ', certificate ' + x['CERT'] if x['CERT'] else ''))
