@@ -2,7 +2,8 @@
 
 Someone types an address and a password into Thunderbird, eM Client, Outlook or an Apple device,
 and the app finds the servers by itself. The answers come from the JMAP proxy (mailsetup.py) on
-every name of a mail domain's webmail; this keeps the names the apps ask at in place:
+every name of a mail domain's webmail; this keeps the names the apps ask at in place. Those two
+names answer the settings files only: no sign-in page, no /setup/ page, nothing else of the webmail.
 
   DNS            autoconfig.<domain> and autodiscover.<domain> where mail.<domain> is (the same A,
                  AAAA or CNAME records), unless the domain has a certificate that is not Let's
@@ -13,7 +14,9 @@ every name of a mail domain's webmail; this keeps the names the apps ask at in p
                  have no record of their own. Added when the mail domain or its DNS zone is added
                  (the fork's v-add-mail-domain and v-add-dns-domain), and every hour.
   webmail        MAIL_SETUP_NAMES='yes' in hestia.conf: the webmail's server block also answers on
-                 the two names (the fork's add_webmail_config)
+                 the two names (the fork's add_webmail_config), where its template lets through
+                 the settings files only (make-templates.py). A configuration written before the
+                 template did that is rebuilt.
   certificate    the mail domain's Let's Encrypt certificate also names those of the two that public
                  DNS sends where mail.<domain> goes (the fork's v-add-letsencrypt-domain); asked for
                  again at most once a day while one is missing from it
@@ -37,6 +40,7 @@ MARK = '/var/lib/hestia-mail-shares/mail-setup'
 STATE_FILE = '/var/lib/hestia-mail-shares/mail-setup.json'
 NAMES = ('autoconfig', 'autodiscover')
 CLIENT = 'mailcraft'
+GATE = '$setup_only'         # in the webmail's nginx template: the two names answer the settings files only
 # name, weight port (target: mail.<domain>), as Hestia keeps SRV values (the priority apart: 0)
 SRV = (('_autodiscover._tcp', '0 443'), ('_imaps._tcp', '1 993'), ('_submission._tcp', '1 587'))
 RETRY = 86400
@@ -306,6 +310,24 @@ def served(user, domain):
     return False
 
 
+def _has(path, text):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return text in f.read()
+    except OSError:
+        return False
+
+
+def wide_open(user, domain):
+    """Whether the two names still open all of the webmail (the sign-in page with it): an nginx
+    configuration written before the template kept them to the settings files. Only once the
+    template does: a rebuild from an older one would change nothing."""
+    if not any(_has(p, GATE) for p in glob.glob(HESTIA + '/data/templates/mail/nginx/*%s.*tpl' % CLIENT)):
+        return False
+    return any(_has(p, 'autoconfig.' + domain) and not _has(p, GATE)
+               for p in glob.glob('%s/%s/conf/mail/%s/nginx*.conf' % (HOME, user, domain)))
+
+
 def _record_id(owner, zone, rec, rtype, value):
     best = ''
     for r in rows('%s/data/users/%s/dns/%s.conf' % (HESTIA, owner, zone)):
@@ -402,12 +424,12 @@ def apply(only='', log=print, look=lookup, now=None):
                 log('%s: %s %s added' % (domain, rec, rtype))
         else:
             added += cloudflare_add(m, st, now, bool(only), log)
-        if m['webmail'] and not served(m['user'], domain):
+        if m['webmail'] and (not served(m['user'], domain) or wide_open(m['user'], domain)):
             try:
                 _rebuild_webmail(m)
                 rebuilt += 1
                 reload_needed = True
-                log('%s: the webmail answers on autoconfig. and autodiscover.' % domain)
+                log('%s: autoconfig. and autodiscover. answer the mail apps\' settings files, and nothing else' % domain)
             except (RuntimeError, subprocess.TimeoutExpired) as e:
                 log('%s: the webmail could not be rebuilt: %s' % (domain, e))
         if m['le'] and m['ssl'] and m['webmail']:
@@ -520,6 +542,21 @@ def test():
     md = {m['domain']: m for m in mail_domains()}
     assert names_ok(md['example.com']) and names_ok(md['sub.example.com']), 'Let\'s Encrypt, or no certificate yet'
     assert not names_ok(dict(md['example.com'], le=False)), 'a certificate from elsewhere would not name them'
+    conf = HOME + '/alice/conf/mail/example.com'
+    os.makedirs(conf)
+    os.makedirs(HESTIA + '/data/templates/mail/nginx')
+    with open(conf + '/nginx.ssl.conf', 'w') as f:
+        f.write('server_name webmail.example.com mail.example.com autoconfig.example.com autodiscover.example.com;\n')
+    with open(conf + '/apache2.conf', 'w') as f:
+        f.write('ServerAlias mail.example.com autoconfig.example.com\n')
+    assert served('alice', 'example.com') and not wide_open('alice', 'example.com'), 'an older template: a rebuild would change nothing'
+    with open(HESTIA + '/data/templates/mail/nginx/default_mailcraft.stpl', 'w') as f:
+        f.write('set $setup_only "";\n')
+    assert wide_open('alice', 'example.com'), 'written before the template kept the two names to the settings files'
+    with open(conf + '/nginx.ssl.conf', 'a') as f:
+        f.write('set $setup_only "";\n')
+    assert not wide_open('alice', 'example.com'), 'Apache\'s configuration is never asked: not looked at'
+    assert not wide_open('alice', 'sub.example.com')
     assert by_hand('other.org', lambda n: {'x'} if n.startswith('autoconfig') else set(), lambda n: n.startswith('_imaps')) == [
         'autodiscover.other.org. CNAME mail.other.org.', '_autodiscover._tcp.other.org. SRV 0 0 443 mail.other.org.',
         '_submission._tcp.other.org. SRV 0 1 587 mail.other.org.'], 'only what public DNS lacks'

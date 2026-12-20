@@ -56,7 +56,8 @@ BODY = r'''	location ~ /\.(?!well-known\/) {
 
 	# Mail apps that set themselves up (v-manage-mail-setup; the proxy's mailsetup.py): Thunderbird
 	# and eM Client (autoconfig), Outlook (Autodiscover), and a page with the settings and a
-	# profile for Apple devices. Also on autoconfig. and autodiscover.<domain> when they are on.
+	# profile for Apple devices. autoconfig. and autodiscover.<domain>, when they are on, answer
+	# the three settings files and nothing else (the gate at the top of the server block).
 	location = /mail/config-v1.1.xml {
 		rewrite ^ /setup/autoconfig break;
 		include /etc/nginx/snippets/hestia-mail-setup.conf;
@@ -118,6 +119,30 @@ HEAD = r'''server {
 	index       index.html;
 	access_log  /var/log/nginx/domains/%domain%.log combined;
 	error_log   /var/log/nginx/domains/%domain%.error.log error;
+
+'''
+# autoconfig. and autodiscover.<domain> (v-manage-mail-setup puts them among the webmail's names)
+# are there for mail apps only. On them the settings files and the certificate's check are
+# answered, and everything else is a 404: no sign-in page, no /setup/, no /jmap/, no files. It
+# stands before the redirect to https, which would send a browser on to webmail.<domain>.
+# hcp_mailsetup.py looks for $setup_only to tell a configuration written before this.
+GATE = r'''	# autoconfig. and autodiscover.<domain>: the mail apps' settings files, and nothing else
+	set $setup_only "";
+	if ($host ~ ^(autoconfig|autodiscover)\.) {
+		set $setup_only 1;
+	}
+	if ($uri ~ ^/(mail|\.well-known/autoconfig/mail)/config-v1\.1\.xml$) {
+		set $setup_only "";
+	}
+	if ($uri ~* ^/autodiscover/autodiscover\.xml$) {
+		set $setup_only "";
+	}
+	if ($uri ~ ^/\.well-known/acme-challenge/) {
+		set $setup_only "";
+	}
+	if ($setup_only) {
+		return 404;
+	}
 
 '''
 PLAIN = r'''	include %home%/%user%/conf/mail/%root_domain%/nginx.forcessl.conf*;
@@ -192,8 +217,8 @@ def write(path, text):
 
 for name, port, system in (('default_mailcraft', 'proxy', 'proxy_system'), ('mailcraft', 'web', 'web_system')):
     write(f'nginx/{name}.tpl',
-          HEAD.replace('{port}', port + '_port').replace('{ssl}', '') + PLAIN + BODY + TAIL.replace('{system}', system).replace('{ssl}', ''))
+          HEAD.replace('{port}', port + '_port').replace('{ssl}', '') + GATE + PLAIN + BODY + TAIL.replace('{system}', system).replace('{ssl}', ''))
     write(f'nginx/{name}.stpl',
-          HEAD.replace('{port}', port + '_ssl_port').replace('{ssl}', ' ssl') + SSL + BODY + TAIL.replace('{system}', system).replace('{ssl}', 'ssl.'))
+          HEAD.replace('{port}', port + '_ssl_port').replace('{ssl}', ' ssl') + GATE + SSL + BODY + TAIL.replace('{system}', system).replace('{ssl}', 'ssl.'))
 write('apache2/mailcraft.tpl', APACHE.replace('{port}', 'web_port').replace('{ssl}', '').replace('{conf}', ''))
 write('apache2/mailcraft.stpl', APACHE.replace('{port}', 'web_ssl_port').replace('{ssl}', APACHE_SSL).replace('{conf}', 'ssl.'))
