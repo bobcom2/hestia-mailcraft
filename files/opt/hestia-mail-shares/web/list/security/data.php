@@ -1898,6 +1898,7 @@ if ($view === "blocklists") {
 }
 if ($view === "status") {
 	sd_out(["STATUS" => sd_json("v-list-crowdsec-status json"), "COLLECTIONS" => sd_json("v-list-crowdsec-collections json"),
+		"KIT" => sd_json("v-list-sys-kit-services json"),
 		"USERS" => str_contains((string) @file_get_contents("/usr/local/hestia/data/security-dashboard.users"), "USERS='yes'") ? "yes" : "no"]);
 }
 if ($view === "cloudflare") {

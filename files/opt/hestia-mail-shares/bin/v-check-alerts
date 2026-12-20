@@ -9,7 +9,9 @@
 # 14 days, backups older than 36 hours, a disk quota over 90% full, websites that don't answer
 # or answer with a server error. An administrator can also be alerted about the server (disk
 # space, memory and swap, stopped or failed services, the firewall and CrowdSec, security
-# updates and a pending reboot, a changed public IP address, the mail queue) and get a copy of
+# updates and a pending reboot, a changed public IP address, the mail queue; with the services,
+# the kit's own: open files that keep growing, memory near a service's limit, a service that
+# was started again by itself) and get a copy of
 # every user's problems. A new problem is sent at the next check; one that is still there is
 # sent again after the user's INTERVAL; when all is fixed, an "all clear" is sent once. Run every
 # hour (cron). --dry-run prints what would be sent and changes nothing.
@@ -507,6 +509,14 @@ def check_mailq():
              'look for a blocked recipient domain or a sender sending spam.')]
 
 
+def check_kit_services():
+    """The kit's own long-running services (lib/hcp_services.py): open files that keep growing,
+    memory near the service's limit, a service that was started again by itself."""
+    sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+    import hcp_services
+    return hcp_services.issues(hcp_services.rows(track=not DRY))
+
+
 SERVER_CHECKS = {
     'SERVER_DISK': check_disk, 'SERVER_MEMORY': check_memory, 'SERVER_FIREWALL': check_firewall,
     'SERVER_UPDATES': check_updates, 'SERVER_IP': check_ip, 'SERVER_MAILQ': check_mailq,
@@ -587,7 +597,7 @@ def main():
         ignore = set()
         for a in admins:
             ignore |= set(prefs[a].get('IGNORE_UNITS', '').split())
-        server['SERVER_SERVICES'] = safe('services', check_services, ignore)
+        server['SERVER_SERVICES'] = safe('services', check_services, ignore) + safe('kit-services', check_kit_services)
 
     for u in recipients:
         try:
@@ -605,6 +615,7 @@ KINDS = [
     ('cert:', 'Certificate', 'amber'), ('web', 'Website', 'red'), ('backup:', 'Backup', 'amber'),
     ('quota', 'Disk quota', 'amber'), ('disk:', 'Disk', 'red'), ('memory', 'Memory', 'red'),
     ('swap', 'Memory', 'amber'), ('service:', 'Service', 'red'), ('failed:', 'Service', 'red'),
+    ('service-files:', 'Service', 'amber'), ('service-memory:', 'Service', 'amber'), ('service-restart:', 'Service', 'amber'),
     ('firewall', 'Firewall', 'red'), ('crowdsec', 'Firewall', 'red'), ('reboot', 'Updates', 'amber'),
     ('security-updates', 'Updates', 'amber'), ('public-ip', 'Network', 'amber'), ('mailq', 'Mail queue', 'amber'),
     ('device:', 'Device', 'amber'),

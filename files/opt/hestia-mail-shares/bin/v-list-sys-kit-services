@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+# info: list the kit's long-running services and what each holds
+# options: [json]
+#
+# example: v-list-sys-kit-services
+# example: v-list-sys-kit-services json
+#
+# This function lists the kit's running services (hestia-*, the JMAP proxy, and whatever runs
+# the kit's own code) with how long each has run, its open files, the memory it holds against
+# its limit, and how often it was started again by itself. It marks the slow kinds of trouble
+# (lib/hcp_services.py): open files that keep growing, memory near the limit, a restart in the
+# last day. The hourly alert check (v-check-alerts, "Services") emails the same problems.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_services as sv
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-list-sys-kit-services [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+rows = sv.rows()
+if 'json' in args:
+    for r in rows:
+        r['ISSUES'] = [text for _key, text in r['ISSUES']]
+    print(json.dumps({'SERVICES': rows, 'FILES_MAX': sv.FILES_MAX, 'MEMORY_PCT': sv.MEMORY_PCT}, indent=2))
+    sys.exit(0)
+if not rows:
+    print('No kit service is running.')
+    sys.exit(0)
+
+
+def age(s):
+    return '%d d' % (s // 86400) if s >= 2 * 86400 else '%d h' % (s // 3600) if s >= 3600 else '%d min' % (s // 60)
+
+
+print('%-44s %7s %6s %14s %9s  %s' % ('SERVICE', 'RUNNING', 'FILES', 'MEMORY', 'RESTARTS', 'STATE'))
+for r in rows:
+    mem = '%d MB' % (r['MEMORY'] // 1048576) + (' of %d' % (r['MEMORY_MAX'] // 1048576) if r['MEMORY_MAX'] else '')
+    print('%-44s %7s %6d %14s %9d  %s' % (r['UNIT'][:44], age(r['UP']), r['FILES'], mem, r['RESTARTS'], 'LOOK' if r['ISSUES'] else 'ok'))
+for r in rows:
+    for _key, text in r['ISSUES']:
+        print('\n' + text)

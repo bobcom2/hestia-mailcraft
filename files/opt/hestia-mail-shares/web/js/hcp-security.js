@@ -3548,7 +3548,20 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const ok = (v) => (v === "active" || v === "ok" || v === "yes");
 			const pull = (t) => (t ? new Date(t).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
 			const allOk = ok(s.CROWDSEC) && bouncers.length && bouncers.every((b) => ok(b.SERVICE_ACTIVE));
-			main.innerHTML = `<p class="lede">${allOk ? "CrowdSec and its bouncers are running." : "<b>Something is not running.</b> Look at the parts marked below."}</p>
+			/* the kit's own long-running services (v-list-sys-kit-services): the slow kinds of trouble */
+			const kit = (d.KIT && d.KIT.SERVICES) || [];
+			const kitBad = kit.filter((x) => x.ISSUES.length);
+			const ran = (sec) => (sec >= 2 * 86400 ? `${Math.floor(sec / 86400)} days` : sec >= 3600 ? `${Math.floor(sec / 3600)} h` : `${Math.max(1, Math.floor(sec / 60))} min`);
+			const mb = (b) => `${num(Math.round(b / 1048576))} MB`;
+			const kitRow = (x) => `<tr><td>${esc(x.UNIT)}${x.ISSUES.map((t) => `<span class="sub">${esc(t)}</span>`).join("")}</td>
+				<td class="when">${ran(x.UP)}</td><td>${num(x.FILES)}</td>
+				<td>${mb(x.MEMORY)}${x.MEMORY_MAX ? `<span class="sub">of ${mb(x.MEMORY_MAX)}</span>` : ""}</td>
+				<td>${x.RESTARTS ? num(x.RESTARTS) : `<span class="sub">none</span>`}</td>
+				<td>${x.ISSUES.length ? pill("warn", "warn", "Look") : pill("good", "ok", "OK")}</td></tr>`;
+			const kitBlock = !kit.length ? "" : `<div class="grid">${block(`<h2>The kit's services</h2><p>${kitBad.length ? plural(kitBad.length, "service needs a look", "services need a look") : `${plural(kit.length, "service", "services")}, nothing wrong`}</p>`,
+				`<p class="note" style="margin:12px 16px 0">Watched every hour for trouble that builds slowly: open files that keep growing (over ${num(d.KIT.FILES_MAX)}), memory over ${num(d.KIT.MEMORY_PCT)}% of a service's limit, and a service that was started again by itself in the last day. Administrators who get the “Services” alerts are emailed.</p>
+				<div class="body flush"><div class="scroll"><table><thead><tr><th>Service</th><th>Running for</th><th>Open files</th><th>Memory</th><th>Restarts</th><th>State</th></tr></thead><tbody>${kit.map(kitRow).join("")}</tbody></table></div></div>`)}</div>`;
+			main.innerHTML = `<p class="lede">${allOk ? "CrowdSec and its bouncers are running." : "<b>Something is not running.</b> Look at the parts marked below."}${kitBad.length ? ` <b>${plural(kitBad.length, "kit service needs", "kit services need")} a look.</b>` : ""}</p>
 				<div class="grid half">
 					${block(`<h2>CrowdSec</h2>`, `<div class="body"><dl class="facts">
 						<div><dt>Service</dt><dd>${ok(s.CROWDSEC) ? pill("good", "ok", "Running") : pill("bad", "warn", s.CROWDSEC || "Unknown")}</dd></div>
@@ -3565,7 +3578,8 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					${block(`<h2>Collections on</h2><p>the attacks CrowdSec knows how to spot</p>${panelLink("status", "Turn them on or off in the panel")}`, cols.length
 						? `<div class="body flush"><div class="scroll"><table><tbody>${cols.map((c) => `<tr><td>${esc(c.NAME)}<span class="sub">${esc(c.DESCRIPTION || "")}</span></td><td class="when">${esc(c.VERSION || "")}${c.UPDATE === "yes" ? " " + pill("warn", "warn", "Update") : ""}</td></tr>`).join("")}</tbody></table></div></div>`
 						: `<p class="empty"><b>None on.</b>CrowdSec spots nothing without a collection.</p>`)}
-				</div>`;
+				</div>
+				${kitBlock}`;
 		},
 
 		async traps() {
