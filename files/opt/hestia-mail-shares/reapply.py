@@ -963,6 +963,87 @@ def firewall_boot():
     say('put the drop-in that lets the firewall load at boot in place')
 
 
+FIREWALL_RESTORE = '/etc/systemd/system/hestia-iptables.service.d/without-crowdsec.conf'
+FIREWALL_RESTORE_TEXT = "# Hestia saves the whole live firewall (iptables-save) to /etc/iptables.rules, CrowdSec's\n# rules included. Those use CrowdSec's ipsets, which don't exist yet at boot, so restoring the\n# whole file fails and no rule at all is loaded. Load it without CrowdSec's lines: the\n# crowdsec-firewall-bouncer service, started later, puts its own chain and rules back.\n# The kit's very large blocklists (hcpbl- sets) are the same: their sets are made again from\n# the saved copy by the kit's regular check (hestia-mail-shares.timer), which puts their rules\n# back into the HCP-BLOCKLISTS chain left in place here.\n[Service]\nExecStart=\nExecStart=/bin/sh -c 'grep -v -i -e crowdsec -e hcpbl- /etc/iptables.rules | /sbin/iptables-restore --wait=10'\n"
+
+
+def firewall_restore():
+    """The drop-in that loads the saved firewall at boot without CrowdSec's rules and the kit's
+    blocklists (their ipsets don't exist yet then, and one missing set stops the whole file)."""
+    if not any(os.path.exists(d + '/hestia-iptables.service') for d in ('/lib/systemd/system', '/etc/systemd/system')):
+        return
+    if os.path.exists(FIREWALL_RESTORE) and read(FIREWALL_RESTORE) == FIREWALL_RESTORE_TEXT:
+        return
+    if STATUS:
+        say('MISSING  the drop-in that loads the firewall at boot without CrowdSec (' + FIREWALL_RESTORE + ')')
+        return
+    os.makedirs(os.path.dirname(FIREWALL_RESTORE), exist_ok=True)
+    with open(FIREWALL_RESTORE, 'w', encoding='utf-8') as f:
+        f.write(FIREWALL_RESTORE_TEXT)
+    subprocess.run(['systemctl', 'daemon-reload'])
+    say('put the drop-in that loads the firewall at boot without CrowdSec in place')
+
+
+# CrowdSec reads Hestia's own logs: each file only once its parser is installed (a later run adds
+# it, after v-change-crowdsec-collection), and one already there is left as it is
+CROWDSEC_LOGS = (
+    ('/etc/crowdsec/acquis.d/hestia-mail.yaml', ('dovecot-logs.yaml', 'exim-logs.yaml'), '# HestiaCP writes Dovecot and Exim logs to their own files, not to syslog. Labelled with\n# their program, CrowdSec parses these lines as they are (crowdsecurity/dovecot-logs and\n# exim-logs), and its dovecot and exim scenarios see failed mail logins.\n---\nfilenames:\n  - /var/log/dovecot.log\nlabels:\n  type: dovecot\n---\nfilenames:\n  - /var/log/exim4/mainlog\nlabels:\n  type: exim\n',
+     "Dovecot's and Exim's logs (failed mail sign-ins)"),
+    ('/etc/crowdsec/acquis.d/hestiacp.yaml', ('hestiacp-logs.yaml',), '---\nfilenames:\n - /var/log/hestia/auth.log\nlabels:\n  type: hestiacp\n',
+     "the panel's sign-in log"),
+    ('/etc/crowdsec/acquis.d/hestia-domains.yaml', ('apache2-logs.yaml',), '---\nfilenames:\n  - /var/log/apache2/domains/*.log\nlabels:\n  type: apache2\n',
+     "the websites' Apache logs"),
+)
+
+
+def crowdsec_logs():
+    """CrowdSec's reading of the logs Hestia writes to its own files rather than to syslog."""
+    if not os.path.isdir('/etc/crowdsec/acquis.d'):
+        return
+    made = []
+    for path, parsers, text, what in CROWDSEC_LOGS:
+        if os.path.exists(path):
+            continue
+        if not any(os.path.exists('/etc/crowdsec/parsers/s01-parse/' + p) for p in parsers):
+            continue
+        if STATUS:
+            say('MISSING  CrowdSec reading ' + what + ' (' + path + ')')
+            continue
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path, 0o644)
+        made.append(what)
+    if made:
+        if subprocess.run(['systemctl', 'reload', 'crowdsec'], capture_output=True).returncode != 0:
+            subprocess.run(['systemctl', 'restart', 'crowdsec'], capture_output=True)
+        say('CrowdSec now reads ' + ', '.join(made))
+
+
+SUDO_PATH = '/etc/sudoers.d/hestia-path'
+SUDO_PATH_TEXT = ('# hestia-mail-shares: lets "sudo v-..." find HestiaCP\'s commands\n'
+                  'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin:/usr/local/hestia/bin"\n')
+
+
+def sudo_path():
+    """sudo's own command path with Hestia's bin in it (one already there is left as it is)."""
+    if os.path.exists(SUDO_PATH) or not os.path.isdir('/etc/sudoers.d'):
+        return
+    if STATUS:
+        say('MISSING  Hestia\'s commands on sudo\'s path (' + SUDO_PATH + ')')
+        return
+    new = SUDO_PATH + '.new'
+    with open(new, 'w', encoding='utf-8') as f:
+        f.write(SUDO_PATH_TEXT)
+    os.chmod(new, 0o440)
+    check = subprocess.run(['visudo', '-cf', new], capture_output=True, text=True)
+    if check.returncode != 0:
+        os.remove(new)
+        once('sudopath' + check.stdout, "Hestia's commands could not go on sudo's path: " + (check.stdout + check.stderr).strip()[:200])
+        return
+    os.replace(new, SUDO_PATH)
+    say("put Hestia's commands on sudo's path")
+
+
 NETWAIT_TEXT = '''# hestia-mail-shares: start once the network has the server's address (the websites listen on
 # it, and at boot it can come a moment after this would start), and try again if it still fails
 [Unit]
@@ -2950,7 +3031,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
