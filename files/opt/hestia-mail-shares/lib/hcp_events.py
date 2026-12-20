@@ -64,6 +64,8 @@ def connect():
         CREATE INDEX IF NOT EXISTS events_ip ON events (ip, ts);
         CREATE TABLE IF NOT EXISTS files (name TEXT PRIMARY KEY, inode INTEGER, offset INTEGER);
         CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value INTEGER);
+        CREATE TABLE IF NOT EXISTS filters (user TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL,
+            made INTEGER NOT NULL, PRIMARY KEY (user, name));
     ''')
     # (what was unusual about a mailbox sign-in, as JSON: hcp_places; NULL until it was judged)
     if 'flags' not in {r[1] for r in db.execute('PRAGMA table_info(events)')}:
@@ -417,8 +419,9 @@ def collect():
 
 # --- reading the log --------------------------------------------------------------------------
 
-def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500, before_id=0, accounts=None, unusual=False):
-    """Events, the newest first (by when they happened). ACCOUNTS: only these accounts' events (a user's own view)."""
+def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500, before_id=0, accounts=None, unusual=False, text=''):
+    """Events, the newest first (by when they happened). ACCOUNTS: only these accounts' events (a user's own view).
+    TEXT: only events with it in the details, who did it, the client, the mailbox or the account."""
     if not os.path.exists(DB):
         return []
     db = connect()
@@ -440,6 +443,11 @@ def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500
             if row:
                 where.append('(ts < ? OR (ts = ? AND id < ?))')
                 args += [row[0], row[0], int(before_id)]
+        if text:
+            like = '%' + text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+            where.append("(detail LIKE ? ESCAPE '\\' OR actor LIKE ? ESCAPE '\\' OR agent LIKE ? ESCAPE '\\' "
+                         "OR mailbox LIKE ? ESCAPE '\\' OR account LIKE ? ESCAPE '\\')")
+            args += [like] * 5
         if unusual:  # (sign-ins with something unusual about them, beyond still being learned)
             where.append("flags LIKE '{%' AND EXISTS (SELECT 1 FROM json_each(events.flags) WHERE key != 'learning')")
         rows = db.execute('SELECT id, ts, last, count, source, kind, account, mailbox, actor, ip, country, agent, detail, flags '
@@ -457,6 +465,83 @@ def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500
             e['FLAGS'] = {}
         out.append(e)
     return out
+
+
+def by_account(days=30, accounts=None):
+    """Each account's events in the last DAYS days: [{ACCOUNT, EVENTS, SIGNINS, FAILED, MAILBOXES, LAST}],
+    the busiest first. ACCOUNTS: only these."""
+    if not os.path.exists(DB):
+        return []
+    db = connect()
+    try:
+        where, args = ["last >= ? AND account != ''"], [int(time.time()) - max(1, min(int(days), KEEP_DAYS)) * 86400]
+        if accounts is not None:
+            where.append('account IN (%s)' % ','.join('?' * len(accounts)) if accounts else '0')
+            args += list(accounts)
+        rows = db.execute("SELECT account, SUM(count), SUM(CASE WHEN kind = 'signin' THEN count ELSE 0 END), "
+                          "SUM(CASE WHEN kind = 'signin_failed' THEN count ELSE 0 END), COUNT(DISTINCT NULLIF(mailbox, '')), MAX(last) "
+                          'FROM events WHERE ' + ' AND '.join(where) + ' GROUP BY account ORDER BY 2 DESC', args).fetchall()
+    finally:
+        db.close()
+    return [dict(zip(('ACCOUNT', 'EVENTS', 'SIGNINS', 'FAILED', 'MAILBOXES', 'LAST'), r)) for r in rows]
+
+
+# --- saved filters: each panel user's own, by name ----------------------------------------------
+
+FILTER_KEYS = ('mailbox', 'account', 'ip', 'kind', 'source', 'days', 'unusual', 'text')
+MAX_FILTERS = 30
+
+
+def clean_filter(query):
+    """A filter's query (as the event log page puts it in its address) with only what it knows, or ''."""
+    from urllib.parse import parse_qsl, urlencode
+    got = []
+    for k, v in parse_qsl(query or '', keep_blank_values=False):
+        v = re.sub(r'[\x00-\x1f<>]', '', v).strip()[:200]
+        if k in FILTER_KEYS and v and k not in dict(got):
+            got.append((k, v))
+    return urlencode(got)
+
+
+def filters(user):
+    if not os.path.exists(DB):
+        return []
+    db = connect()
+    try:
+        return [{'NAME': n, 'QUERY': q, 'MADE': m} for n, q, m in
+                db.execute('SELECT name, query, made FROM filters WHERE user = ? ORDER BY name COLLATE NOCASE', (user,))]
+    finally:
+        db.close()
+
+
+def save_filter(user, name, query):
+    """Saves (or replaces) one of USER's filters. Returns the query kept; ValueError when it can't be."""
+    name = re.sub(r'[\x00-\x1f<>]', '', name or '').strip()[:60]
+    query = clean_filter(query)
+    if not name:
+        raise ValueError('a filter needs a name')
+    if not query:
+        raise ValueError('the filter is empty: pick something to filter by first')
+    db = connect()
+    try:
+        have = db.execute('SELECT COUNT(*) FROM filters WHERE user = ? AND name != ?', (user, name)).fetchone()[0]
+        if have >= MAX_FILTERS:
+            raise ValueError('%d filters is the most one person can keep' % MAX_FILTERS)
+        db.execute('INSERT OR REPLACE INTO filters (user, name, query, made) VALUES (?, ?, ?, ?)', (user, name, query, int(time.time())))
+        db.commit()
+    finally:
+        db.close()
+    return query
+
+
+def delete_filter(user, name):
+    db = connect()
+    try:
+        n = db.execute('DELETE FROM filters WHERE user = ? AND name = ?', (user, name)).rowcount
+        db.commit()
+    finally:
+        db.close()
+    return n > 0
 
 
 def summary(days=1):

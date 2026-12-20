@@ -3615,16 +3615,18 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
 				<label class="sr" for="ev-mailbox">Mailbox or @domain</label><input id="ev-mailbox" value="${esc(q.get("mailbox") || "")}" placeholder="name@example.com or @example.com" autocomplete="off" spellcheck="false">
+				<label class="sr" for="ev-account">Account</label><input id="ev-account" value="${esc(q.get("account") || "")}" placeholder="Account" autocomplete="off" spellcheck="false" style="max-width:150px">
 				<label class="sr" for="ev-ip">Address</label><input id="ev-ip" value="${esc(q.get("ip") || "")}" placeholder="Address" autocomplete="off" spellcheck="false" style="max-width:170px">
+				<label class="sr" for="ev-text">Words</label><input id="ev-text" value="${esc(q.get("text") || "")}" placeholder="Words in the details" maxlength="100" autocomplete="off" style="max-width:200px">
 				<label class="sr" for="ev-kind">What</label><select id="ev-kind" class="btn">${opt(KIND, q.get("kind") || "", "Everything")}</select>
 				<label class="sr" for="ev-source">Where</label><select id="ev-source" class="btn">${opt(SRC, q.get("source") || "", "Everywhere")}</select>
 				<label class="sr" for="ev-days">Period</label><select id="ev-days" class="btn">${[[1, "Last day"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [400, "Everything kept"]].map(([v, t]) => `<option value="${v}"${String(v) === (q.get("days") || "7") ? " selected" : ""}>${t}</option>`).join("")}</select>
 				<label class="check" style="align-self:center"><input type="checkbox" id="ev-unusual"${q.get("unusual") === "1" ? " checked" : ""}> Only unusual sign-ins</label>
 				<button class="btn primary">Show</button></form>`;
-			main.innerHTML = `<p class="lede">Every sign-in and wrong password, wherever it happened (the panel, MailCraft, Roundcube, mail apps, sending mail), with the visitor's own address, and what was done about it. Kept 400 days.</p><div style="margin-top:12px">${form}</div><div class="grid">${block("<h2>Events</h2>", wait())}</div>`;
+			main.innerHTML = `<div class="rp-printhead" id="ev-printhead"></div><p class="lede rp-noprint">Every sign-in and wrong password, wherever it happened (the panel, MailCraft, Roundcube, mail apps, sending mail), with the visitor's own address, and what was done about it. Kept 400 days, each finished day sealed so a later change shows.</p><div class="rp-noprint" style="margin-top:12px">${form}</div><div class="grid">${block("<h2>Events</h2>", wait())}</div>`;
 			const go = (extra) => {
 				const n = new URLSearchParams();
-				for (const k of ["mailbox", "ip", "kind", "source", "days"]) { const v = $("#ev-" + k).value.trim(); if (v) n.set(k, v); }
+				for (const k of ["mailbox", "account", "ip", "kind", "source", "days", "text"]) { const v = $("#ev-" + k) ? $("#ev-" + k).value.trim() : q.get(k) || ""; if (v) n.set(k, v); }
 				if ($("#ev-unusual").checked) n.set("unusual", "1");
 				if (extra) for (const [k, v] of Object.entries(extra)) n.set(k, v);
 				return n.toString();
@@ -3634,6 +3636,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			let d;
 			try { d = await get("events", q.toString()); } catch (e) { if (mine === state.token) main.querySelector(".grid").innerHTML = block("<h2>Events</h2>", `<p class="empty">${esc(e.message)}</p>`); return; }
 			if (mine !== state.token) return;
+			if (d.ALL !== "yes" && $("#ev-account")) $("#ev-account").remove();
 			const tone = (e) => e.KIND === "signin_failed" ? pill("bad", "ban", KIND[e.KIND]) : e.KIND === "signin" ? pill("good", "ok", KIND[e.KIND])
 				: e.KIND === "mailbox_open" || e.KIND === "response" || e.KIND === "verify" || e.KIND === "mfa" || e.KIND === "hold" ? pill("warn", "off", KIND[e.KIND]) : pill("off", "off", KIND[e.KIND] || e.KIND);
 			// what was unusual about a mailbox sign-in (hcp_places), most serious first
@@ -3657,11 +3660,69 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const placeBox = !P ? "" : block(`<h2>Usual places of ${esc(P.MAILBOX)}</h2><p>${P.LEARNING === "yes" ? `still learning: ${plural(P.SIGNINS, "sign-in", "sign-ins")} so far (needs ${P.LEARN_SIGNINS} over ${P.LEARN_DAYS} days)` : `${plural(P.SIGNINS, "sign-in", "sign-ins")} since ${esc(stamp(P.FIRST))}`}</p>`,
 				`<div class="body">${can("mailbox_act") ? `<p style="margin:0 0 12px"><a class="btn" href="#mailbox/${encodeURIComponent(P.MAILBOX)}">Act on this mailbox…</a> <span class="note">End its sessions, hold it, or ask for a new password.</span></p>` : ""}${Object.keys(PK).map((k) => P.PLACES[k].length ? `<h3 class="sub-h">${PK[k]}</h3><ul class="plain-list">${P.PLACES[k].map((r) => `<li><b>${esc(r.LABEL || r.VALUE)}</b> <span class="note">${r.HOW === "allowed" ? `allowed${r.ACTOR ? " by " + esc(r.ACTOR) : ""}${r.COUNT ? ", " + plural(r.COUNT, "sign-in", "sign-ins") : ""}` : `${plural(r.COUNT, "sign-in", "sign-ins")}, last ${esc(stamp(r.LAST))}`}${r.UNTIL ? (r.ENDED === "yes" ? ` · <b>ended</b> ${esc(stamp(r.UNTIL))}, news again` : ` · until ${esc(stamp(r.UNTIL))}`) : ""}</span>${d.CAN_CHANGE === "yes" ? ` <button class="btn" data-forget="${esc(k)}" data-value="${esc(r.VALUE)}" title="A sign-in from here is news again">Forget</button>` : ""}</li>`).join("")}</ul>` : "").join("") || `<p class="note">No sign-in from a real address yet.</p>`}
 				${d.CAN_CHANGE === "yes" ? `<form class="field" id="ev-allow" style="margin-top:12px"><label class="sr" for="ev-allow-country">Country to allow</label><input id="ev-allow-country" maxlength="2" placeholder="PT" style="max-width:70px;text-transform:uppercase" autocomplete="off"><label class="sr" for="ev-allow-days">For how long</label><select id="ev-allow-days" class="btn"><option value="7">for 7 days</option><option value="14" selected>for 14 days</option><option value="30">for 30 days</option><option value="90">for 90 days</option><option value="">for good</option></select><button class="btn">Allow a country</button><span class="note">for an owner about to travel: a sign-in from there isn't news until then, and is again afterwards</span></form>` : ""}</div>`);
-			const more = d.EVENTS.length >= 300 ? `<p style="margin:12px"><a class="btn" href="#events/${esc(encodeURIComponent(go({ before: d.EVENTS[d.EVENTS.length - 1].ID })))}">Older</a></p>` : "";
-			main.querySelector(".grid").outerHTML = (placeBox ? `<div class="grid">${placeBox}</div>` : "") + `<div class="grid" id="ev-list"></div>`;
-			$("#ev-list").innerHTML = block(`<h2>Events</h2><p>${d.EVENTS.length >= 300 ? "the newest 300" : plural(d.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`,
-				d.EVENTS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Mailbox or account</th><th>Address</th><th>Details</th></tr></thead><tbody>${rows}</tbody></table></div></div>${more}`
+			const more = d.EVENTS.length >= 300 ? `<p class="rp-noprint" style="margin:12px"><a class="btn" href="#events/${esc(encodeURIComponent(go({ before: d.EVENTS[d.EVENTS.length - 1].ID })))}">Older</a></p>` : "";
+			// the paper trail: how far the log is sealed, and what the last check found
+			const T = d.TRAIL || {};
+			const sealed = !T.SEALED ? pill("off", "off", "Not sealed yet") : (T.PROBLEMS || []).length ? pill("bad", "ban", `${plural(T.PROBLEMS.length, "problem", "problems")} in the seals`) : pill("good", "ok", "Every seal fits");
+			const sealText = T.SEALED ? `Sealed through ${esc(T.LAST)} (${plural(T.SEALED, "day", "days")}${T.SIG_ALG ? ", signed " + esc(T.SIG_ALG) : ""})${T.CHECKED ? `, last checked ${esc(stamp(T.CHECKED))}` : ""}.` : "The finished days are sealed each night.";
+			// what is shown, in words (the saved filter's default name, and the printed report's heading)
+			const DAYS = { 1: "the last day", 7: "the last 7 days", 30: "the last 30 days", 90: "the last 90 days", 400: "everything kept" };
+			const words = () => [q.get("account") && `account ${q.get("account")}`, q.get("mailbox") && q.get("mailbox"), q.get("ip") && `address ${q.get("ip")}`,
+				q.get("kind") && (KIND[q.get("kind")] || q.get("kind")).toLowerCase(), q.get("source") && (SRC[q.get("source")] || q.get("source")), q.get("text") && `"${q.get("text")}"`,
+				q.get("unusual") === "1" && "unusual sign-ins"].filter(Boolean).join(", ") || "everything";
+			const period = DAYS[q.get("days")] || `the last ${q.get("days")} days`;
+			const label = (() => { const w = words(); return w.charAt(0).toUpperCase() + w.slice(1) + ", " + period; })();
+			const current = (() => { const n = new URLSearchParams(q); n.delete("before"); return n.toString(); })();
+			const F = d.FILTERS || [], here = F.find((f) => f.QUERY === current);
+			const tools = `<div class="rp-noprint" id="ev-tools" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0 0">
+				${F.length ? `<label class="sr" for="ev-saved">Saved filters</label><select id="ev-saved" class="btn"><option value="">Saved filters (${F.length})</option>${F.map((f) => `<option value="${esc(f.QUERY)}"${f === here ? " selected" : ""}>${esc(f.NAME)}</option>`).join("")}</select>` : ""}
+				${here ? `<button class="btn" id="ev-forget" data-name="${esc(here.NAME)}">Delete this saved filter</button>` : `<form class="field" id="ev-save" style="gap:6px"><label class="sr" for="ev-save-name">Name for this filter</label><input id="ev-save-name" maxlength="60" placeholder="Name for this filter" value="${esc(label.slice(0, 60))}" style="max-width:220px"><button class="btn">Save filter</button></form>`}
+				<span style="flex:1"></span>
+				<button class="btn" id="ev-csv" title="Up to 5,000 events, as a spreadsheet">Export CSV</button>
+				<button class="btn" id="ev-print" title="Up to 5,000 events, with the seal's state: print, or save as PDF">Print or save as PDF</button></div>`;
+			// each account's events in the period: the way into one account's trail
+			const A = d.ACCOUNTS;
+			const accBox = A && (d.ALL === "yes" ? A.length : A.length > 1) ? block(`<h2>By account</h2><p>${esc(period)}: open one for its own trail</p>`,
+				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Account</th><th class="num">Events</th><th class="num">Sign-ins</th><th class="num">Wrong passwords</th><th class="num">Mailboxes</th><th>Last</th></tr></thead><tbody>${A.slice(0, 50).map((r) => `<tr><td><a href="#events/${esc(encodeURIComponent(go({ account: r.ACCOUNT })))}"><b>${esc(r.ACCOUNT)}</b></a></td><td class="num">${num(r.EVENTS)}</td><td class="num">${num(r.SIGNINS)}</td><td class="num">${r.FAILED ? `<a href="#events/${esc(encodeURIComponent(go({ account: r.ACCOUNT, kind: "signin_failed" })))}">${num(r.FAILED)}</a>` : "0"}</td><td class="num">${num(r.MAILBOXES)}</td><td class="when">${esc(stamp(r.LAST))}</td></tr>`).join("")}</tbody></table></div></div>`) : "";
+			const table = (list) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Mailbox or account</th><th>Address</th><th>Details</th></tr></thead><tbody>${list}</tbody></table></div></div>`;
+			main.querySelector(".grid").outerHTML = `<div class="rp-noprint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">${sealed}<span class="note">${sealText}</span></div>` + tools
+				+ (placeBox ? `<div class="grid rp-noprint">${placeBox}</div>` : "") + `<div class="grid" id="ev-list"></div>` + (accBox ? `<div class="grid rp-noprint">${accBox}</div>` : "");
+			$("#ev-list").innerHTML = block(`<h2>${q.get("account") ? `Trail of ${esc(q.get("account"))}` : "Events"}</h2><p>${d.EVENTS.length >= 300 ? "the newest 300" : plural(d.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`,
+				d.EVENTS.length ? table(rows) + more
 					: `<p class="empty"><b>Nothing found.</b>Try a longer period or fewer filters. The log is filled every 5 minutes.</p>`);
+			if ($("#ev-saved")) $("#ev-saved").onchange = (e) => { if (e.target.value) location.hash = "#events/" + encodeURIComponent(e.target.value); };
+			if ($("#ev-save")) $("#ev-save").onsubmit = async (e) => { e.preventDefault(); if (await act({ action: "events-filter", what: "add", name: $("#ev-save-name").value.trim(), query: current })) route(); };
+			if ($("#ev-forget")) $("#ev-forget").onclick = async (e) => { if (await act({ action: "events-filter", what: "delete", name: e.target.dataset.name })) route(); };
+			// the export: up to 5,000 events with the same filter (reading them is recorded like any other)
+			const fetchAll = async (b) => {
+				b.disabled = true;
+				try { const x = new URLSearchParams(current); x.set("export", "1"); return await get("events", x.toString()); }
+				catch (err) { say(err.message, true); return null; } finally { b.disabled = false; }
+			};
+			$("#ev-csv").onclick = async (e) => {
+				const x = await fetchAll(e.target);
+				if (!x) return;
+				const cell = (v) => { const t = String(v == null ? "" : v); return '"' + (/^[=+\-@]/.test(t) ? "'" + t : t).replace(/"/g, '""') + '"'; };
+				const utc = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
+				const lines = [["Event ID", "When (UTC)", "Last (UTC)", "Times", "What", "Where", "Account", "Mailbox", "Who", "Address", "Country", "Client", "Details", "Unusual"]]
+					.concat(x.EVENTS.map((v) => [v.ID, utc(v.TS), utc(v.LAST), v.COUNT, KIND[v.KIND] || v.KIND, SRC[v.SOURCE] || v.SOURCE, v.ACCOUNT, v.MAILBOX, v.ACTOR, v.IP, v.COUNTRY, v.AGENT, v.DETAIL, Object.keys(v.FLAGS || {}).join(" ")]));
+				const a = document.createElement("a");
+				a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(cell).join(",")).join("\r\n")], { type: "text/csv" }));
+				a.download = `events-${(q.get("account") || q.get("mailbox") || "all").replace(/[^A-Za-z0-9.@_-]+/g, "_")}-${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}.csv`;
+				a.click();
+				setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+				say(`${plural(x.EVENTS.length, "event", "events")} exported${x.EVENTS.length >= x.LIMIT ? " (the newest " + num(x.LIMIT) + ": narrow the filter for older ones)" : ""}.`);
+			};
+			$("#ev-print").onclick = async (e) => {
+				const x = await fetchAll(e.target);
+				if (!x || mine !== state.token) return;
+				$("#ev-printhead").innerHTML = `<h1 style="font-size:1.3rem;margin:0 0 4px">Security event log of ${esc(x.HOST || "the server")}</h1>
+					<p style="margin:0">${esc(label)}: ${plural(x.EVENTS.length, "event", "events")}${x.EVENTS.length >= x.LIMIT ? " (the newest " + num(x.LIMIT) + ")" : ""}. Printed ${esc(stamp(Math.floor(Date.now() / 1000)))} by ${esc(x.ME)}.</p>
+					<p style="margin:0">${(x.TRAIL || {}).SEALED ? `${esc(sealText)} ${(x.TRAIL.PROBLEMS || []).length ? `<b>The last check found ${plural(x.TRAIL.PROBLEMS.length, "problem", "problems")}.</b>` : "The last check found every sealed day as it was sealed."} Events of today are not sealed yet.` : "The log was not sealed yet."} Each event's ID matches the seals (v-check-events-trail).</p>`;
+				$("#ev-list").innerHTML = block(`<h2>${q.get("account") ? `Trail of ${esc(q.get("account"))}` : "Events"}</h2>`, x.EVENTS.length ? table(x.EVENTS.map((v) => `<tr><td class="when">${esc(stamp(v.TS))}${v.COUNT > 1 ? `<br><span class="note">${plural(v.COUNT, "time", "times")}</span>` : ""}<br><span class="note">#${v.ID}</span></td><td>${tone(v)}<br><span class="note">${esc(SRC[v.SOURCE] || v.SOURCE)}</span></td><td>${esc(v.MAILBOX || v.ACCOUNT)}${v.MAILBOX && v.ACCOUNT ? `<br><span class="note">${esc(v.ACCOUNT)}</span>` : ""}</td><td class="mono">${esc(v.IP)}${v.COUNTRY ? `<br><span class="note">${esc(v.COUNTRY)}</span>` : ""}</td><td>${v.ACTOR ? `<b>${esc(v.ACTOR)}</b>: ` : ""}${esc(v.DETAIL)}${v.AGENT ? `<br><span class="note">${esc(v.AGENT.slice(0, 120))}</span>` : ""}</td></tr>`).join("")) : `<p class="empty"><b>Nothing found.</b></p>`);
+				window.addEventListener("afterprint", () => { if (mine === state.token) route(); }, { once: true });
+				window.print();
+			};
 			if (P && d.CAN_CHANGE === "yes") {
 				main.onclick = async (e) => {
 					const b = e.target.closest("[data-forget]");

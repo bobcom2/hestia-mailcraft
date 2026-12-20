@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: check the security event log against its daily seals
-# options: [DAY] [against=FILE] [json]
+# options: [DAY] [against=FILE] [status] [json]
 #
 # example: v-check-events-trail
 # example: v-check-events-trail 2026-12-18
@@ -10,7 +10,7 @@
 # still follows the day before's and its signature matches, and that the log still holds each
 # sealed event unchanged (an event past the 400 days the log keeps may be gone). DAY: only that
 # day's events (the chain is always checked whole). AGAINST: a chain.txt from a backup, to find a
-# seal written again since. It only reads.
+# seal written again since. STATUS: only what the last daily check found (quick). It only reads.
 import json
 import os
 import re
@@ -25,9 +25,9 @@ E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
 args = sys.argv[1:]
 days = [a for a in args if re.fullmatch(r'\d{4}-\d{2}-\d{2}', a)]
 opts = dict(a.split('=', 1) for a in args if '=' in a)
-rest = [a for a in args if a not in days and '=' not in a and a != 'json']
+rest = [a for a in args if a not in days and '=' not in a and a not in ('json', 'status')]
 if rest or len(days) > 1 or any(k != 'against' for k in opts):
-    print('Error: usage: v-check-events-trail [DAY] [against=FILE] [json]', file=sys.stderr)
+    print('Error: usage: v-check-events-trail [DAY] [against=FILE] [status] [json]', file=sys.stderr)
     sys.exit(E_ARGS)
 if os.geteuid() != 0:
     print('Error: run as root', file=sys.stderr)
@@ -35,8 +35,8 @@ if os.geteuid() != 0:
 if 'against' in opts and not os.path.isfile(opts['against']):
     print('Error: %s is not a file' % opts['against'], file=sys.stderr)
     sys.exit(E_NOTEXIST)
-problems = trail.verify(days=days or None, against=opts.get('against'))
 st = trail.status()
+problems = st['PROBLEMS'] if 'status' in args else trail.verify(days=days or None, against=opts.get('against'))
 if 'json' in args:
     print(json.dumps(dict(st, PROBLEMS=problems)))
     sys.exit(0)

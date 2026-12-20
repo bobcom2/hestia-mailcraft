@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# info: list, save or delete a panel user's saved filters of the security event log
+# options: USER list|add|delete [NAME] [QUERY] [json]
+#
+# example: v-manage-events-filters alice list json
+# example: v-manage-events-filters alice add 'Failed in Example' 'mailbox=@example.com&kind=signin_failed&days=30'
+# example: v-manage-events-filters alice delete 'Failed in Example'
+#
+# This function keeps each panel user's own filters of the event log page (lib/hcp_events.py), by
+# name, at most 30 each. QUERY is the filter as the page puts it after #events/: mailbox,
+# account, ip, kind, source, days, unusual, text; anything else is left out. A filter only names
+# what to show: what a person may see is still decided when it is used.
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_events as ev
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+
+args = [a for a in sys.argv[1:] if a != 'json']
+as_json = len(args) < len(sys.argv) - 1
+if len(args) < 2 or args[1] not in ('list', 'add', 'delete') or len(args) != {'list': 2, 'add': 4, 'delete': 3}[args[1]]:
+    print('Error: usage: v-manage-events-filters USER list|add|delete [NAME] [QUERY] [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+user, what = args[0], args[1]
+if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', user):
+    print('Error: not a user name', file=sys.stderr)
+    sys.exit(E_INVALID)
+if what == 'list':
+    out = ev.filters(user)
+    if as_json:
+        print(json.dumps(out))
+    else:
+        for f in out:
+            print('%-30s %s' % (f['NAME'], f['QUERY']))
+elif what == 'add':
+    try:
+        q = ev.save_filter(user, args[2], args[3])
+    except ValueError as e:
+        print('Error: %s' % e, file=sys.stderr)
+        sys.exit(E_INVALID)
+    print(json.dumps({'NAME': args[2], 'QUERY': q}) if as_json else 'Saved: %s' % q)
+else:
+    if not ev.delete_filter(user, args[2]):
+        print('Error: no filter by that name', file=sys.stderr)
+        sys.exit(E_NOTEXIST)
+    print(json.dumps({'DELETED': args[2]}) if as_json else 'Deleted.')

@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 # info: list the security event log: sign-ins and failed sign-ins everywhere, and what was done
-# options: [mailbox=ADDRESS|@DOMAIN] [account=USER] [ip=IP] [kind=KIND] [source=SOURCE] [days=N] [limit=N] [before=ID] [only=USER,...] [viewer=USER] [unusual] [summary] [json]
+# options: [mailbox=ADDRESS|@DOMAIN] [account=USER] [ip=IP] [kind=KIND] [source=SOURCE] [days=N] [limit=N] [before=ID] [text=WORDS] [only=USER,...] [viewer=USER] [unusual] [summary|accounts] [json]
 #
 # example: v-list-security-events mailbox=info@example.com days=7
 # example: v-list-security-events kind=signin_failed days=1 json
 # example: v-list-security-events summary
 # example: v-list-security-events unusual days=30
+# example: v-list-security-events accounts days=30
 #
 # Kinds: signin, signin_failed, mailbox_open, action, response, device, restore, verify (a
 # sign-in asked for a code), mfa (a change to a mailbox's authenticator), hold (a sign-in held,
@@ -15,6 +16,8 @@
 # (a new country, network or client, impossible travel, a VPN: hcp_places). The log is filled every
 # 5 minutes by v-update-security-history. VIEWER: the panel user reading it; reading events that
 # aren't only the viewer's own is recorded in the log itself (kind read), as the paper trail asks.
+# TEXT: words in the details, who did it, the client, the mailbox or the account. ACCOUNTS: each
+# account's events in the period instead (with ONLY, just those accounts).
 import json
 import os
 import re
@@ -28,7 +31,7 @@ try:
     if os.geteuid() != 0:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
     a = dict(x.split('=', 1) for x in sys.argv[1:] if '=' in x)
-    bad = [k for k in a if k not in ('mailbox', 'account', 'ip', 'kind', 'source', 'days', 'limit', 'before', 'only', 'viewer')]
+    bad = [k for k in a if k not in ('mailbox', 'account', 'ip', 'kind', 'source', 'days', 'limit', 'before', 'only', 'viewer', 'text')]
     if bad:
         raise sec.Fail(sec.E_ARGS, 'unknown option: %s' % bad[0][:40])
     for k in ('days', 'limit', 'before'):
@@ -38,13 +41,19 @@ try:
         raise sec.Fail(sec.E_INVALID, 'the kind is one of: %s' % ', '.join(ev.KINDS))
     if a.get('mailbox') and not re.fullmatch(r'[A-Za-z0-9._%+*-]*@[A-Za-z0-9.-]+', a['mailbox']):
         raise sec.Fail(sec.E_INVALID, 'not a mail address or @domain')
+    if len(a.get('text', '')) > 100 or re.search(r'[\x00-\x1f]', a.get('text', '')):
+        raise sec.Fail(sec.E_INVALID, 'the text is at most 100 characters, on one line')
     viewer = a.get('viewer', '')
     if viewer and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', viewer):
         raise sec.Fail(sec.E_INVALID, 'not a user name')
     only_own = 'only' in a and [u for u in a['only'].split(',') if u] == [viewer]
     if viewer and not only_own and 'summary' not in sys.argv[1:]:
         # someone reading events that aren't only their own: recorded (repeats within 30 minutes count on one row)
-        what = ', '.join('%s=%s' % (k, a[k]) for k in ('account', 'mailbox', 'ip', 'kind', 'source') if a.get(k)) or 'everyone'
+        what = ', '.join('%s=%s' % (k, a[k]) for k in ('account', 'mailbox', 'ip', 'kind', 'source', 'text') if a.get(k)) or 'everyone'
+        if 'accounts' in sys.argv[1:]:
+            what = 'events by account'
+        elif int(a.get('limit', 500)) > 300:
+            what += ' (exported, up to %s)' % a['limit']
         db = ev.connect()
         try:
             ev.add(db, int(time.time()), 'kit', 'read', account=a.get('account', ''), mailbox=a.get('mailbox', '') if '@' in a.get('mailbox', '')[1:] else '',
@@ -54,13 +63,18 @@ try:
             db.close()
     if 'summary' in sys.argv[1:]:
         out = ev.summary(int(a.get('days', 1)))
+    elif 'accounts' in sys.argv[1:]:
+        out = ev.by_account(int(a.get('days', 30)), [u for u in a['only'].split(',') if u] if 'only' in a else None)
     else:
         only = [u for u in a['only'].split(',') if u] if 'only' in a else None
         out = ev.search(a.get('mailbox', ''), a.get('account', ''), a.get('ip', ''), a.get('kind', ''), a.get('source', ''),
                         int(a.get('days', 30)), int(a.get('limit', 500)), int(a.get('before', 0)), only,
-                        'unusual' in sys.argv[1:])
+                        'unusual' in sys.argv[1:], a.get('text', ''))
     if 'json' in sys.argv[1:]:
         print(json.dumps(out))
+    elif 'accounts' in sys.argv[1:]:
+        for r in out:
+            print('%-20s %6d events  %5d sign-ins  %5d wrong passwords  %3d mailboxes' % (r['ACCOUNT'], r['EVENTS'], r['SIGNINS'], r['FAILED'], r['MAILBOXES']))
     elif 'summary' in sys.argv[1:]:
         print('Events in the last %d day(s): %s' % (out['DAYS'], ', '.join('%s %d' % kv for kv in sorted(out['KINDS'].items())) or 'none'))
         print('By source: %s' % (', '.join('%s %d' % kv for kv in sorted(out['SOURCES'].items())) or 'none'))

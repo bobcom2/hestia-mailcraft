@@ -173,6 +173,26 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		sd_out(["error" => "This page is out of date. Reload it and try again."], 400);
 	}
 	$action = (string) ($_POST["action"] ?? "");
+	// a saved filter of the event log (v-manage-events-filters): anyone who sees the log keeps their own
+	if ($action === "events-filter") {
+		if ($sd_user !== "" && !$sd_can("history") && !$sd_can("sites")) {
+			sd_out(["error" => "Your role doesn't include the event log."], 422);
+		}
+		$what = (string) ($_POST["what"] ?? "");
+		$name = trim(preg_replace("/[\\x00-\\x1f<>]+/", " ", (string) ($_POST["name"] ?? "")));
+		if (!in_array($what, ["add", "delete"], true) || $name === "" || strlen($name) > 60) {
+			sd_out(["error" => "Give the filter a name of up to 60 characters."], 400);
+		}
+		$cmd = "v-manage-events-filters " . quoteshellarg((string) $_SESSION["user"]) . " " . $what . " " . quoteshellarg($name);
+		if ($what === "add") {
+			$cmd .= " " . quoteshellarg(substr((string) ($_POST["query"] ?? ""), 0, 1000));
+		}
+		$text = sd_run($cmd . " json", $code);
+		if ($code !== 0) {
+			sd_out(["error" => trim(preg_replace("/^Error:\\s*/", "", $text)) ?: "The filter could not be kept."], 400);
+		}
+		sd_out(["ok" => $what === "add" ? "Saved as \"" . $name . "\"." : "Deleted \"" . $name . "\"."]);
+	}
 	if ($sd_user !== "") {
 		$need = [
 			"ban" => "ban", "lift" => "ban", "allow" => "allow", "unallow" => "allow",
@@ -1517,6 +1537,15 @@ if ($view === "events") {
 		}
 		$args[] = quoteshellarg($k . "=" . $v);
 	}
+	// words to look for; and a larger list for an export (CSV or a printed report)
+	$text = trim((string) ($q["text"] ?? ""));
+	if ($text !== "") {
+		if (strlen($text) > 100 || preg_match("/[\\x00-\\x1f]/", $text)) {
+			sd_out(["error" => "Search for at most 100 characters."], 400);
+		}
+		$args[] = quoteshellarg("text=" . $text);
+	}
+	$limit = ($q["export"] ?? "") === "1" ? 5000 : 300;
 	$all = $sd_can("history");
 	if (!$all) {
 		$args[] = quoteshellarg("only=" . $sd_user);
@@ -1526,7 +1555,7 @@ if ($view === "events") {
 	}
 	// the reader, so reading events that aren't only their own is recorded (the paper trail)
 	$args[] = quoteshellarg("viewer=" . (string) $_SESSION["user"]);
-	$list = sd_json("v-list-security-events " . implode(" ", $args) . " limit=300 json");
+	$list = sd_json("v-list-security-events " . implode(" ", $args) . " limit=" . $limit . " json");
 	// one mailbox: its usual places too (for a user, only a mailbox of their own mail domains)
 	$places = null;
 	$box = strtolower(trim((string) ($q["mailbox"] ?? "")));
@@ -1540,8 +1569,17 @@ if ($view === "events") {
 			$places = sd_json("v-list-mailbox-places " . quoteshellarg($box) . " json");
 		}
 	}
+	// with no account or mailbox picked: each account's events in the period (the way into one account's trail)
+	$accounts = null;
+	if (($q["export"] ?? "") !== "1" && trim((string) ($q["account"] ?? "")) === "" && $box === "") {
+		$days = preg_match('/^\d{1,3}$/', (string) ($q["days"] ?? "")) ? (int) $q["days"] : 7;
+		$accounts = sd_json("v-list-security-events accounts days=" . $days . ($all ? "" : " " . quoteshellarg("only=" . $sd_user)) . " json");
+	}
 	sd_out(["EVENTS" => is_array($list) ? $list : [], "ALL" => $all ? "yes" : "no", "ME" => (string) $_SESSION["user"],
-		"PLACES" => is_array($places) ? $places : null, "CAN_CHANGE" => $sd_can("response") ? "yes" : "no"]);
+		"PLACES" => is_array($places) ? $places : null, "CAN_CHANGE" => $sd_can("response") ? "yes" : "no",
+		"LIMIT" => $limit, "ACCOUNTS" => is_array($accounts) ? $accounts : null,
+		"FILTERS" => sd_json("v-manage-events-filters " . quoteshellarg((string) $_SESSION["user"]) . " list json") ?: [],
+		"TRAIL" => sd_json("v-check-events-trail status json"), "HOST" => gethostname()]);
 }
 if ($view === "roles") {
 	if (!$sd_can("access")) {
