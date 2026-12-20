@@ -273,7 +273,7 @@ def publish(db=None, ours=None, out=None, host=None, now=None, share=None):
 
 def _git(args, cwd=None):
     env = dict(os.environ, GIT_SSH_COMMAND='ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new '
-                                           '-o UserKnownHostsFile=%s/known_hosts' % (GIT_KEY, os.path.dirname(GIT_KEY)),
+                                           '-o UserKnownHostsFile=%s.known_hosts' % (GIT_KEY, GIT_KEY),
                GIT_TERMINAL_PROMPT='0')
     return subprocess.run(['git'] + args, cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
 
@@ -287,15 +287,19 @@ def push_github(out=None):
         return ''
     if not os.path.exists(GIT_KEY):
         return 'no deploy key (v-change-trap-catches github-key)'
+    # read over HTTPS (the repository is public: no key needed), push over SSH with the deploy key
+    m = re.fullmatch(r'git@github\.com:(.+)', repo)
+    fetch = 'https://github.com/' + m.group(1) if m else repo
     if not os.path.isdir(os.path.join(GIT_DIR, '.git')):
         os.makedirs(GIT_DIR, mode=0o700, exist_ok=True)
-        r = _git(['clone', '--depth', '20', repo, GIT_DIR])
+        r = _git(['clone', '-q', '--depth', '20', fetch, GIT_DIR])
         if r.returncode != 0:
             return 'clone failed: ' + (r.stderr.strip().splitlines() or [''])[-1][:200]
-    else:
-        r = _git(['pull', '--ff-only', '-q'], GIT_DIR)
-        if r.returncode != 0:
-            return 'pull failed: ' + (r.stderr.strip().splitlines() or [''])[-1][:200]
+    _git(['remote', 'set-url', 'origin', fetch], GIT_DIR)
+    _git(['remote', 'set-url', '--push', 'origin', repo], GIT_DIR)
+    r = _git(['pull', '--ff-only', '-q'], GIT_DIR)
+    if r.returncode != 0:
+        return 'pull failed: ' + (r.stderr.strip().splitlines() or [''])[-1][:200]
     target = os.path.join(GIT_DIR, 'trap-catches.txt')
     with open(out, encoding='utf-8') as f:
         text = f.read()
