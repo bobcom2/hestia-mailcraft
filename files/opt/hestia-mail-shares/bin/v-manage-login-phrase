@@ -1,0 +1,70 @@
+#!/usr/bin/python3
+# info: a panel account's or mailbox's security phrase for the sign-in pages
+# options: WHO show|remember|get|set|clear|forget [PHRASE] [token=-] [json]
+#
+# example: v-manage-login-phrase panel:alice set "Blue heron at noon"
+# example: v-manage-login-phrase mail:ana@example.com get json
+# example: printf '%s\n' "$TOKEN" | v-manage-login-phrase panel:alice show token=- json
+#
+# WHO is panel:USER or mail:MAILBOX (lib/hcp_phrase.py).
+# show       what the sign-in page shows in this browser: the phrase, or nothing in a browser that
+#            hasn't signed in to WHO before (the same answer for any name). The browser's cookie
+#            is read from standard input with token=-, never from the command line.
+# remember   after a full sign-in: the browser is known for WHO (its cookie, token=-, is kept, or a
+#            new one is made); prints the cookie's value.
+# get        the owner's own view: the phrase, and how many browsers show it.
+# set        PHRASE (3 to 60 characters) becomes WHO's phrase.
+# clear      WHO has no phrase.
+# forget     every browser forgotten for WHO.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_phrase as ph
+
+E_ARGS, E_INVALID, E_FORBIDEN = 1, 2, 8
+USAGE = 'Error: usage: v-manage-login-phrase WHO show|remember|get|set|clear|forget [PHRASE] [token=-] [json]'
+
+args = sys.argv[1:]
+fmt = 'json' if 'json' in args else 'plain'
+from_stdin = 'token=-' in args
+rest = [a for a in args if a not in ('json', 'token=-')]
+if len(rest) < 2 or rest[1] not in ('show', 'remember', 'get', 'set', 'clear', 'forget') \
+        or len(rest) != (3 if rest[1] == 'set' else 2):
+    print(USAGE, file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+who, what = rest[0], rest[1]
+token = sys.stdin.readline(200).strip() if from_stdin else ''
+
+
+def say(data, text):
+    print(json.dumps(data) if fmt == 'json' else text)
+
+
+try:
+    who = ph.who_of(who)
+    if what == 'show':
+        r = ph.show(who, token)
+        say(r, r['PHRASE'] if r['STATE'] == 'shown' else '(%s)' % r['STATE'])
+    elif what == 'remember':
+        t = ph.remember(who, token)
+        say({'TOKEN': t}, t)
+    elif what == 'get':
+        r = ph.get(who)
+        say(r, '%s\n%d browser(s) show it' % (r['PHRASE'] or '(no phrase)', r['BROWSERS']))
+    elif what == 'set':
+        ph.set_phrase(who, rest[2])
+        say({'DONE': 'yes'}, 'The phrase is set.')
+    elif what == 'clear':
+        ph.clear(who)
+        say({'DONE': 'yes'}, 'The phrase is cleared.')
+    else:
+        n = ph.forget(who)
+        say({'FORGOTTEN': n}, '%d browser(s) forgotten.' % n)
+except ph.Refused as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(E_INVALID)

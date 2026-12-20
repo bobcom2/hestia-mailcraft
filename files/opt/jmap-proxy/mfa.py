@@ -39,10 +39,14 @@ OPEN = ('gate', 'prove', 'send_code')
 OPS = OPEN + ('status', 'begin', 'confirm', 'remove', 'unlock', 'set_email', 'confirm_email', 'set_phone',
               'set_questions', 'trust_delete', 'reset_cancel', 'not_me',
               'holds', 'hold_answer', 'network_delete', 'set_password', 'signins', 'alive',
-              'profile', 'set_profile')
+              'profile', 'set_profile', 'phrase_remember', 'phrase_get', 'phrase_set', 'phrase_forget')
 FIELDS = ('code', 'method', 'trust', 'remember', 'purpose', 'email', 'phone', 'items', 'id',
-          'answer', 'token', 'days', 'network', 'password', 'kind', 'photo')
+          'answer', 'token', 'days', 'network', 'password', 'kind', 'photo', 'phrase')
 SOURCES = ('roundcube', 'tachyon')
+PHRASE_COOKIE = 'hcp_ph'
+PHRASE_DAYS = 400
+PHRASE_ASKS = 30    # questions for a phrase from one address in a minute, at most
+_phrase_asks = {}   # ip -> (minute, count)
 
 
 async def ask(question):
@@ -171,11 +175,6 @@ async def endpoint(request):
     the Security page's. For one's own mailbox only; never for a shared one, a personal account
     or an administrator's look into a mailbox."""
     from user import auth_log
-    if not request.user.is_authenticated:
-        return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
-    if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by') \
-            or getattr(request.user, 'sso', None):
-        return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
     # (a photo for the directory is the one large question: 100 KB as base64)
     size = int(request.headers.get('content-length') or 0)
     if size > 150000:
@@ -185,6 +184,15 @@ async def endpoint(request):
     except ValueError:
         body = None
     op = body.get('op') if isinstance(body, dict) else None
+    if op == 'phrase':
+        # the sign-in page, before the password: the security phrase, for a browser that signed in
+        # to the mailbox before (its cookie); the same answer for any other browser and any name
+        return await phrase(request, body)
+    if not request.user.is_authenticated:
+        return Response('Authentication required', 401, headers={'WWW-Authenticate': 'Basic realm="JMAP"'})
+    if '*' in request.user.username or request.scope.get('shared_by') or request.scope.get('relay_by') \
+            or getattr(request.user, 'sso', None):
+        return JSONResponse({'error': 'Sign in to your own mailbox'}, status_code=403)
     if op not in OPS:
         return JSONResponse({'error': 'not understood'}, status_code=400)
     if size > 16384 and not (op == 'set_profile' and body.get('kind') == 'photo'):
@@ -209,6 +217,9 @@ async def endpoint(request):
                             headers={'Cache-Control': 'no-store'})
     question = {'op': op, 'mailbox': mailbox, 'ip': ip, 'agent': agent, 'source': source}
     question.update({k: body[k] for k in FIELDS if k in body})
+    if op.startswith('phrase_'):
+        # (the browser's own cookie, never one sent in the question)
+        question['token'] = request.cookies.get(PHRASE_COOKIE, '')[:100]
     out = await ask(question)
     if out is None:
         return JSONResponse({'error': 'Security settings are not available on this server.'}, status_code=503)
@@ -231,4 +242,33 @@ async def endpoint(request):
     if op == 'not_me' or (op in ('hold_answer', 'set_password') and data.get('ENDED') == 'yes'):
         # every webmail session of the mailbox ends, this one too
         end(mailbox)
+    if op == 'phrase_remember':
+        r = JSONResponse({'DONE': 'yes'}, headers={'Cache-Control': 'no-store'})
+        if data.get('TOKEN'):
+            r.set_cookie(PHRASE_COOKIE, str(data['TOKEN']), max_age=PHRASE_DAYS * 86400, path='/',
+                         secure=True, httponly=True, samesite='lax')
+        return r
     return JSONResponse(data, headers={'Cache-Control': 'no-store'})
+
+
+async def phrase(request, body):
+    unknown = JSONResponse({'STATE': 'new_browser', 'PHRASE': ''}, headers={'Cache-Control': 'no-store'})
+    email = str(body.get('email') or '').strip().lower()[:254]
+    token = request.cookies.get(PHRASE_COOKIE, '')[:100]
+    if not token or '@' not in email or any(c.isspace() for c in email):
+        return unknown
+    ip = request.client.host if request.client else '-'
+    minute = int(time.time() // 60)
+    was = _phrase_asks.get(ip)
+    count = was[1] + 1 if was and was[0] == minute else 1
+    if len(_phrase_asks) > MOST:
+        _phrase_asks.clear()
+    _phrase_asks[ip] = (minute, count)
+    if count > PHRASE_ASKS:
+        return JSONResponse({'error': 'too many questions'}, status_code=429, headers={'Cache-Control': 'no-store'})
+    out = await ask({'op': 'phrase_show', 'mailbox': email, 'token': token, 'ip': ip})
+    data = out.get('data') if out and out.get('ok') and isinstance(out.get('data'), dict) else None
+    if not data or data.get('STATE') not in ('shown', 'no_phrase'):
+        return unknown
+    return JSONResponse({'STATE': data['STATE'], 'PHRASE': str(data.get('PHRASE') or '')},
+                        headers={'Cache-Control': 'no-store'})

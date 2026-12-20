@@ -157,6 +157,12 @@ STEPS = [
     ('38-tunnel.py', 'web/inc/prevent_csrf.php', '"/tunnel/index.php"',
      ['web/inc/prevent_csrf.php'],
      "the page joined PCs' tunnel setup calls, as one of the panel's ways in", '27-device-check.py'),
+    ('39-login-phrase.py', 'web/login/index.php', 'hcp_ph_remember',
+     ['web/login/index.php', 'web/templates/pages/login/login_1.php'],
+     'the security phrase on the password page', '34-trusted-device.py'),
+    ('40-user-phrase.py', 'web/edit/user/index.php', 'v_phrase_own',
+     ['web/edit/user/index.php', 'web/templates/pages/edit_user.php'],
+     'the security phrase setting of the Edit User page', '09-user-2fa-email.py'),
 ]
 DELETE_HOOK = '''# Dropping what the account shared and was given (v-add-mail-account-share), so that a new
 # account of the same name doesn't inherit it

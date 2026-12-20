@@ -11,7 +11,8 @@
 # (hcp_hold): app_check (a mail or calendar app's sign-in), ended (whose sessions were ended),
 # holds, hold_answer, network_delete, set_password, signins; and for the directory (hcp_directory):
 # profile (the owner's entry: name, title, department, work phone, manager, photo) and set_profile
-# (kind phone or photo: the owner changes their own work phone or photo). The answer is
+# (kind phone or photo: the owner changes their own work phone or photo); and the security phrase
+# (hcp_phrase): phrase_show, phrase_remember, phrase_get, phrase_set, phrase_forget. The answer is
 # {"ok": true, "data": ...} or {"ok": false, "error": "..."}.
 import json
 import os
@@ -98,6 +99,30 @@ def answer(q):
             d.set_own(box, kind, value, ip=ip)
             return {'DONE': True}
         except d.Fail as e:
+            raise mfa.Refused(str(e))
+    if op.startswith('phrase_'):
+        # the security phrase on MailCraft's sign-in page (hcp_phrase); phrase_show is asked before
+        # the password, so it says nothing to a browser that hasn't signed in to the mailbox before
+        import hcp_phrase as ph
+        who = 'mail:' + box.lower()
+        token = str(q.get('token') or '')[:100]
+        try:
+            if op == 'phrase_show':
+                return ph.show(who, token)
+            if op == 'phrase_remember':
+                return {'TOKEN': ph.remember(who, token)}
+            if op == 'phrase_get':
+                return ph.get(who)
+            if op == 'phrase_set':
+                text = str(q.get('phrase') or '').strip()
+                if text:
+                    ph.set_phrase(who, text)
+                else:
+                    ph.clear(who)
+                return ph.get(who)
+            if op == 'phrase_forget':
+                return {'FORGOTTEN': ph.forget(who)}
+        except ph.Refused as e:
             raise mfa.Refused(str(e))
     if op == 'not_me':
         return {'DONE': mfa.not_me(box, ip, agent) is None}

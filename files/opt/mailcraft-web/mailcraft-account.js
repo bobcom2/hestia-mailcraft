@@ -1441,9 +1441,14 @@
 		"@keyframes mc-fade{from{opacity:0}}" +
 		// The spinner turns even with animations off: it says something is happening.
 		"@keyframes mc-spin{to{transform:rotate(360deg)}}" +
+		// the security phrase (shown in a browser that signed in to the mailbox before)
+		"#mc_login .phrase{margin:-4px 0 14px;font-size:12.5px;color:#666;line-height:1.4}#mc_login .phrase:empty{display:none}" +
+		"#mc_login .phrase.shown{padding:8px 10px;border:1px solid rgba(46,160,67,.5);border-radius:8px;background:rgba(46,160,67,.08)}" +
+		"#mc_login .phrase.shown span{display:block;font-size:11.5px;opacity:.8}#mc_login .phrase.shown b{display:block;margin:2px 0;font-size:14px;color:#1d1d1f;overflow-wrap:anywhere}" +
 		"@media (prefers-color-scheme:dark){#mc_login{background:#1f1f1f;color:#eee}" +
 		"#mc_login form{background:#2a2a2c;box-shadow:none}#mc_login p.sub,#mc_login label{color:#aaa}" +
-		"#mc_login input{background:#1f1f1f;border-color:#48484a}#mc_login .err{color:#ff6b61}}";
+		"#mc_login input{background:#1f1f1f;border-color:#48484a}#mc_login .err{color:#ff6b61}" +
+		"#mc_login .phrase{color:#aaa}#mc_login .phrase.shown{background:rgba(46,160,67,.12);border-color:rgba(46,160,67,.45)}#mc_login .phrase.shown b{color:#eee}}";
 
 	function form() {
 		var style = document.createElement("style");
@@ -1455,6 +1460,7 @@
 			'<form novalidate autocomplete="on">' +
 			"<h1>MailCraft</h1><p class=\"sub\">Sign in with your mailbox on " + location.hostname.replace(/^webmail\./, "") + "</p>" +
 			'<label>Email address<input name="username" type="email" autocomplete="username" required></label>' +
+			'<p class="phrase" aria-live="polite"></p>' +
 			'<label>Password<input name="password" type="password" autocomplete="current-password" required></label>' +
 			'<button type="submit">Sign in</button><p class="err" role="alert"></p>' +
 			'<label class="opt" title="Also in MailCraft: File › Options › General › Animations">' +
@@ -1475,6 +1481,37 @@
 		anim.addEventListener("change", function () { setAnimations(anim.checked); });
 		f.keep.checked = keeps();
 		f.keep.addEventListener("change", function () { set(KEEP_KEY, f.keep.checked ? "1" : "0"); });
+
+		// The security phrase: asked for as soon as an address is typed. The server answers only
+		// for a browser that signed in to that mailbox before (its cookie), so a copy of this page
+		// on another address can't show it.
+		var phraseBox = f.querySelector(".phrase"), phraseFor = "", phraseWait = null;
+		function phrase() {
+			var email = user.value.trim().toLowerCase();
+			if (!ok.test(email)) { phraseFor = ""; phraseBox.className = "phrase"; phraseBox.textContent = ""; return; }
+			if (email === phraseFor) return;
+			phraseFor = email;
+			fetch(location.origin + "/jmap/security", {
+				method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "phrase", email: email }),
+				credentials: "same-origin", cache: "no-store", redirect: "error",
+			}).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+				if (phraseFor !== email) return;
+				phraseBox.className = "phrase";
+				if (d && d.STATE === "shown" && d.PHRASE) {
+					phraseBox.className = "phrase shown";
+					phraseBox.innerHTML = "<span>Your security phrase</span><b></b>If this isn\u2019t your phrase, don\u2019t type your password.";
+					phraseBox.querySelector("b").textContent = d.PHRASE;
+				} else if (d && d.STATE === "no_phrase") {
+					phraseBox.innerHTML = 'Pick a security phrase in <a href="./security.html">Security settings</a>: it then shows here, so you can tell this page is the real one.';
+				} else {
+					phraseBox.textContent = "Your security phrase shows here once you\u2019ve signed in on this browser. If you usually see it and it\u2019s missing now, check the address before typing your password.";
+				}
+			}, function () { /* no phrase: the page works as before */ });
+		}
+		user.addEventListener("change", phrase);
+		user.addEventListener("blur", phrase);
+		user.addEventListener("input", function () { clearTimeout(phraseWait); phraseWait = setTimeout(phrase, 700); });
+		if (user.value) phrase();
 
 		function problem(text, field, shake) {
 			err.textContent = text;
@@ -1504,6 +1541,11 @@
 					return { mailboxes: mailboxes, secret: given || password };
 				});
 			}).then(function (signed) {
+				// from now on this browser shows the mailbox's security phrase (a cookie of the server's)
+				fetch(location.origin + "/jmap/security", {
+					method: "POST", headers: { Authorization: basic(email, signed.secret), "Content-Type": "application/json" },
+					body: JSON.stringify({ op: "phrase_remember" }), credentials: "same-origin", cache: "no-store", redirect: "error",
+				}).catch(function () {});
 				if (loading) loading.style.visibility = "";
 				signedIn(email, signed.secret, signed.mailboxes);
 				// MailCraft starts underneath while the sign-in card fades away.

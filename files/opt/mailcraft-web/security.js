@@ -170,12 +170,19 @@
 		return api("profile").then(function (p) { return p && p.ON === "yes" ? p : null; }, function () { return null; });
 	}
 
+	// the security phrase on the sign-in page (hcp_phrase); null on a server without it
+	var PH = null;
+	function phraseNow() {
+		return api("phrase_get").then(function (p) { return p && typeof p.PHRASE === "string" ? p : null; }, function () { return null; });
+	}
+
 	function load() {
-		return Promise.all([api("status"), window.hcpMfa.held(me.email), holds(), profile()]).then(function (got) {
+		return Promise.all([api("status"), window.hcpMfa.held(me.email), holds(), profile(), phraseNow()]).then(function (got) {
 			S = got[0];
 			mine = got[1] && got[1].id ? got[1].id : "";
 			H = got[2];
 			P = got[3];
+			PH = got[4];
 			log = null;
 			$("#signin").hidden = true;
 			$("#page").hidden = false;
@@ -272,6 +279,16 @@
 	}
 
 	// The rest of the holds' side, lower on the page: approved networks, the password, the log.
+	function phraseCard() {
+		if (!PH) return "";
+		return card("phrase", "Security phrase",
+			"<p>Shown on MailCraft\u2019s sign-in page after you type your address, in browsers you\u2019ve signed in with before. A copy of the page on another address can\u2019t show it: if it\u2019s missing or wrong, don\u2019t type your password.</p>" +
+			(PH.PHRASE ? '<p>Now: <b>' + esc(PH.PHRASE) + "</b></p>" : '<p><span class="state off">None yet</span></p>') +
+			'<form data-form="phrase-set" novalidate><label>' + (PH.PHRASE ? "New phrase" : "Phrase") + ' (3 to 60 characters)<input name="phrase" type="text" maxlength="60" autocomplete="off" spellcheck="false"></label>' +
+			'<div class="row"><button type="submit">Save</button>' + (PH.PHRASE ? '<button type="button" class="danger" data-act="phrase-remove">Remove</button>' : "") +
+			(PH.BROWSERS ? '<button type="button" data-act="phrase-forget">Forget the ' + PH.BROWSERS + " browser" + (PH.BROWSERS === 1 ? "" : "s") + " that show it</button>" : "") + "</div></form>");
+	}
+
 	function moreCards() {
 		if (!H) return "";
 		var nets = H.NETWORKS || [];
@@ -385,6 +402,7 @@
 					", trusted until " + esc(when(d.EXPIRES)) + '</small></span><button type="button" data-act="device-remove" data-id="' + esc(d.ID) + '">Remove</button></li>';
 			}).join("") + "</ul>" : '<p><span class="state off">None</span></p>'));
 		out += profileCard();
+		out += phraseCard();
 		out += moreCards();
 		// not me
 		out += card("notme", "Something wasn’t you?",
@@ -448,11 +466,12 @@
 	function run(sectionId, work, done) {
 		note(sectionId, "");
 		return work().then(function () {
-			return Promise.all([api("status"), holds(), P ? profile() : null]);
+			return Promise.all([api("status"), holds(), P ? profile() : null, PH ? phraseNow() : null]);
 		}).then(function (got) {
 			S = got[0];
 			H = got[1];
 			P = got[2];
+			PH = got[3];
 			draw();
 			if (done) note(sectionId, done, true);
 		}, function (e) {
@@ -488,6 +507,10 @@
 			run("email", function () { return api("set_email", { email: "" }); }, "Removed.").then(again);
 		} else if (act === "phone-remove") {
 			run("phone", function () { return api("set_phone", { phone: "" }); }, "Removed.").then(again);
+		} else if (act === "phrase-remove") {
+			run("phrase", function () { return api("phrase_set", { phrase: "" }); }, "Removed.").then(again);
+		} else if (act === "phrase-forget") {
+			run("phrase", function () { return api("phrase_forget"); }, "Forgotten: each browser shows the phrase again after its next sign-in.").then(again);
 		} else if (act === "work-phone-remove") {
 			run("profile", function () { return api("set_profile", { kind: "phone", phone: "" }); }, "Removed.").then(again);
 		} else if (act === "photo-remove") {
@@ -548,6 +571,13 @@
 			}
 			run(sec, function () { return api("hold_answer", ask).then(function () { if (link && link.id === hid) link = null; }); },
 				"Thanks: that sign-in is approved. A mail app that was refused connects on its next try.").then(again);
+			return;
+		}
+		if (kind === "phrase-set") {
+			var text = f.elements.phrase.value.replace(/\s+/g, " ").trim();
+			if (text.length < 3 || text.length > 60) { again(); note(sec, "The phrase is 3 to 60 characters."); f.elements.phrase.focus(); return; }
+			if (/[<>]/.test(text)) { again(); note(sec, "The phrase may not hold < or >."); f.elements.phrase.focus(); return; }
+			run(sec, function () { return api("phrase_set", { phrase: text }); }, "Saved. It shows on the sign-in page in browsers you\u2019ve signed in with.").then(again);
 			return;
 		}
 		if (kind === "password-set") {
