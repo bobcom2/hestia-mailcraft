@@ -31,6 +31,7 @@ through the local service hestia-footprint.service (127.0.0.1:PORT) behind nginx
 """
 import base64
 import bisect
+import gc
 import glob
 import hashlib
 import hmac
@@ -304,7 +305,10 @@ def ip_layer(ip, cf_country=''):
     out['hosting'] = bool(out.get('as_org') and HOSTING.search(out['as_org']))
     try:
         hdb = sec.connect()
-        n = hdb.execute('SELECT COUNT(*) FROM alerts WHERE ip = ? AND ts >= ?', (ip, int(time.time()) - 90 * 86400)).fetchone()[0]
+        try:
+            n = hdb.execute('SELECT COUNT(*) FROM alerts WHERE ip = ? AND ts >= ?', (ip, int(time.time()) - 90 * 86400)).fetchone()[0]
+        finally:
+            hdb.close()
         # the server's own addresses and the ones its people sign in from are never attackers,
         # even when CrowdSec once took them for one
         out['attacked'] = 0 if n and _trusted(ip) else n
@@ -2211,6 +2215,13 @@ def geocode_pending(limit=20, days=30):
     if conf().get('GEOCODE', 'on') == 'off':
         return 0
     db = connect()
+    try:
+        return _geocode_pending(db, limit, days)
+    finally:
+        db.close()
+
+
+def _geocode_pending(db, limit, days):
     done, seen = 0, set()
     google = bool(_google_key())
     for (d,) in db.execute("SELECT data FROM locations WHERE tier = 'gps' AND ts >= ? ORDER BY ts DESC",
@@ -2256,7 +2267,20 @@ def _geocoder():
             geocode_pending()
         except Exception:
             pass
+        _tidy()
         time.sleep(45)
+
+
+def _tidy():
+    """Frees the database connections the service's work left behind. Python frees a dropped
+    sqlite3 connection only when its garbage collector next runs; a service this quiet almost
+    never sets it off, so the connections (memory and two open files each) piled up until the
+    service ran out of open files and of its memory limit. Run after each request and each
+    pass of the background thread."""
+    try:
+        gc.collect()
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------ the local service for websites
@@ -2302,6 +2326,18 @@ def serve():
             return json.loads(self.rfile.read(n).decode('utf-8', 'replace'))
 
         def do_GET(self):
+            try:
+                return self._get()
+            finally:
+                _tidy()
+
+        def do_POST(self):
+            try:
+                return self._post()
+            finally:
+                _tidy()
+
+        def _get(self):
             if self.client_address[0] not in ('127.0.0.1', '::1'):
                 return self._send(403)
             # the device check (hcp_devcheck): only from its own nginx, which knows the secret
@@ -2327,7 +2363,7 @@ def serve():
                     return self._send(404)
             return self._send(404)
 
-        def do_POST(self):
+        def _post(self):
             if self.client_address[0] not in ('127.0.0.1', '::1'):
                 return self._send(403)
             path = self.path.split('?')[0]

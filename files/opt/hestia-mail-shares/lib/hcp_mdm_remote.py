@@ -62,7 +62,10 @@ def connect():
 def state(dev):
     """Whether a device can be reached: {ALLOWED, ON, READY, ONLINE, SEEN}."""
     db = connect()
-    r = db.execute('SELECT remote_ready, remote_seen FROM app_devices WHERE device_id = ?', (dev['id'],)).fetchone()
+    try:
+        r = db.execute('SELECT remote_ready, remote_seen FROM app_devices WHERE device_id = ?', (dev['id'],)).fetchone()
+    finally:
+        db.close()   # the service lives long: a connection left open stays open (see _take)
     seen = int(r[1] or 0) if r else 0
     return {'ALLOWED': 'yes' if dev['ownership'] in OWNERSHIPS else 'no', 'ON': 'yes' if on() else 'no',
             'READY': 'yes' if r and r[0] == 'yes' else 'no', 'ONLINE': 'yes' if time.time() - seen < ONLINE_SECONDS else 'no',
@@ -72,6 +75,13 @@ def state(dev):
 def new_session(user, did, actor=''):
     """A one-time token for the browser of ACTOR to open a session with a phone."""
     db = connect()
+    try:
+        return _new_session(db, user, did, actor)
+    finally:
+        db.close()
+
+
+def _new_session(db, user, did, actor):
     dev = mdm._one(db, mdm._user(user), did)
     if not on():
         raise Fail(sec.E_INVALID, 'remote access is off on this server (v-change-sys-mdm-remote on)')
@@ -95,23 +105,32 @@ def new_session(user, did, actor=''):
 
 def _take(token):
     """The session a token opens, once: {device, user, actor} or None."""
+    # Closed by hand, here and in every function the service calls: Python frees a dropped
+    # sqlite3 connection only when its garbage collector next runs, which in a quiet service
+    # can be days away, and each one holds memory and two open files until then.
     db = connect()
-    h = hashlib.sha256(str(token or '').encode()).hexdigest()
-    with db:
-        c = db.execute('UPDATE remote_sessions SET used = 1 WHERE token = ? AND used = 0 AND expires > ?', (h, int(time.time())))
-        if c.rowcount != 1:
-            return None
-    r = db.execute('SELECT device, user, actor FROM remote_sessions WHERE token = ?', (h,)).fetchone()
-    return {'device': r[0], 'user': r[1], 'actor': r[2]} if r else None
+    try:
+        h = hashlib.sha256(str(token or '').encode()).hexdigest()
+        with db:
+            c = db.execute('UPDATE remote_sessions SET used = 1 WHERE token = ? AND used = 0 AND expires > ?', (h, int(time.time())))
+            if c.rowcount != 1:
+                return None
+        r = db.execute('SELECT device, user, actor FROM remote_sessions WHERE token = ?', (h,)).fetchone()
+        return {'device': r[0], 'user': r[1], 'actor': r[2]} if r else None
+    finally:
+        db.close()
 
 
 def _event(did, text, actor=''):
     try:
         db = mdm.connect()
-        rows = mdm._rows(db, 'WHERE id = ?', (did,))
-        if rows:
-            with db:
-                mdm._event(db, rows[0]['user'], rows[0], 'remote', text, actor)
+        try:
+            rows = mdm._rows(db, 'WHERE id = ?', (did,))
+            if rows:
+                with db:
+                    mdm._event(db, rows[0]['user'], rows[0], 'remote', text, actor)
+        finally:
+            db.close()
     except Exception:
         pass
 
@@ -119,12 +138,15 @@ def _event(did, text, actor=''):
 def _seen(did, ready=None):
     try:
         db = connect()
-        with db:
-            if ready is None:
-                db.execute('UPDATE app_devices SET remote_seen = ? WHERE device_id = ?', (int(time.time()), did))
-            else:
-                db.execute('UPDATE app_devices SET remote_seen = ?, remote_ready = ? WHERE device_id = ?',
-                           (int(time.time()), 'yes' if ready else 'no', did))
+        try:
+            with db:
+                if ready is None:
+                    db.execute('UPDATE app_devices SET remote_seen = ? WHERE device_id = ?', (int(time.time()), did))
+                else:
+                    db.execute('UPDATE app_devices SET remote_seen = ?, remote_ready = ? WHERE device_id = ?',
+                               (int(time.time()), 'yes' if ready else 'no', did))
+        finally:
+            db.close()
     except Exception:
         pass
 
