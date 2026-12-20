@@ -1373,8 +1373,8 @@
 	}
 
 	// A mailbox with neither an authenticator app nor a personal email is told where to set them
-	// up (the Security page): a bar that goes away by itself, and stays away for two weeks once
-	// closed. Not for a mailbox an administrator opened.
+	// up (the Security page): a bar that stays until it is closed or followed, and then stays
+	// away for two weeks. Not for a mailbox an administrator opened.
 	var NUDGE_KEY = "mailcraft_security_nudge";
 	function protectNudge(email, secret) {
 		if (ssoOf(email) || !window.hcpMfa) return;
@@ -1389,7 +1389,7 @@
 			bar.style.cssText = "position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:14;display:flex;align-items:center;gap:12px;" +
 				"max-width:min(92vw,560px);padding:10px 12px 10px 16px;border-radius:8px;font:14px system-ui,-apple-system,'Segoe UI',sans-serif;" +
 				"color:#fff;background:#2b2b2e;box-shadow:0 2px 12px rgba(0,0,0,.25)";
-			bar.innerHTML = '<span>Only a password protects this mailbox. Add an authenticator app.</span>' +
+			bar.innerHTML = '<span>Only a password protects this mailbox, and you can\u2019t be asked if a sign-in looks wrong. Add a personal email or an authenticator app.</span>' +
 				'<a href="./security.html" target="_blank" rel="opener" style="color:#9cc2ff;white-space:nowrap">Set it up</a>' +
 				'<button type="button" aria-label="Close" style="border:0;background:none;color:#bbb;font:18px/1 system-ui;cursor:pointer;padding:4px 6px">\u00d7</button>';
 			function close() {
@@ -1400,7 +1400,6 @@
 			bar.querySelector("button").addEventListener("click", close);
 			bar.querySelector("a").addEventListener("click", function () { setTimeout(close, 0); });
 			document.body.appendChild(bar);
-			setTimeout(function () { bar.remove(); }, 20000);
 		});
 	}
 

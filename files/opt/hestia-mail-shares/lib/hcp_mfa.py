@@ -1186,7 +1186,20 @@ def mailboxes(accounts=None):
     return out
 
 
+def last_signins():
+    """{mailbox: when it last signed in} from the usual places (hcp_places); {} when there are none."""
+    try:
+        edb = ev.connect()
+        try:
+            return {m: ts for m, ts in edb.execute('SELECT mailbox, ts FROM last_place')}
+        finally:
+            edb.close()
+    except Exception:
+        return {}
+
+
 def listing(accounts=None):
+    seen = last_signins()
     db = connect()
     try:
         boxes = []
@@ -1196,6 +1209,7 @@ def listing(accounts=None):
             except Refused:
                 continue
             s['ACCOUNT'] = account
+            s['LAST_SIGNIN'] = int(seen.get(mailbox.lower()) or 0)    # (0: nobody signs in to it, as far as is known)
             boxes.append(s)
         want = None if accounts is None else set(accounts)
         resets = []

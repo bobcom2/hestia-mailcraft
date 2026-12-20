@@ -3790,10 +3790,14 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				<td>${m.TRUSTED ? `${plural(m.TRUSTED, "device", "devices")}${reset ? ` <button class="btn" data-forget-trust="${esc(m.MAILBOX)}" title="The next sign-in from a new address asks for a code again">Forget</button>` : ""}` : `<span class="note">none</span>`}</td>
 				<td>${hasWait.has(m.MAILBOX) ? pill("warn", "off", "Reset waiting") : reset && m.AUTHENTICATOR === "on" ? `<details class="numbers"><summary>Reset…</summary><form class="mfa-reset field" data-box="${esc(m.MAILBOX)}"><label class="sr" for="mfa-why-${esc(m.MAILBOX)}">Why</label><input id="mfa-why-${esc(m.MAILBOX)}" class="text" name="reason" required minlength="5" maxlength="300" placeholder="Owner called: new phone" style="width:min(300px,100%)"><button class="btn danger">Ask for the reset</button></form></details>` : ""}</td></tr>`;
 			const on = d.MAILBOXES.filter((m) => m.AUTHENTICATOR === "on").length;
+			// neither an app nor a personal email: a held sign-in can't be put to the owner
+			const bare = (m) => m.AUTHENTICATOR !== "on" && !m.EMAIL;
+			const exposed = d.MAILBOXES.filter((m) => bare(m) && m.LAST_SIGNIN > 0).length;
 			// the list: a few at a time, narrowed by name, organization and state
 			const PAGE = 10;
 			const KINDS = [["all", "All mailboxes", () => true], ["on", "App on", (m) => m.AUTHENTICATOR === "on"], ["off", "Not set up", (m) => m.AUTHENTICATOR !== "on"],
-				["waiting", "Reset waiting", (m) => hasWait.has(m.MAILBOX)], ["unreachable", "App on, no contact on file", (m) => m.AUTHENTICATOR === "on" && !m.EMAIL && !m.PHONE]];
+				["waiting", "Reset waiting", (m) => hasWait.has(m.MAILBOX)], ["unreachable", "App on, no contact on file", (m) => m.AUTHENTICATOR === "on" && !m.EMAIL && !m.PHONE],
+				["exposed", "Signs in, nothing to ask with", (m) => bare(m) && m.LAST_SIGNIN > 0], ["nothing", "Nothing to ask with", bare]];
 			const orgs = [...new Set(d.MAILBOXES.map((m) => m.ACCOUNT))].sort();
 			const boxTable = d.MAILBOXES.length ? `<div class="body"><div class="field" id="mfa-filters"><label class="sr" for="mfa-find">Find a mailbox</label><input id="mfa-find" class="text" type="search" placeholder="Find a mailbox" autocomplete="off">
 				<label class="sr" for="mfa-kind">Show</label><select id="mfa-kind">${KINDS.map(([k, name, f]) => `<option value="${k}">${esc(name)} (${num(d.MAILBOXES.filter(f).length)})</option>`).join("")}</select>
@@ -3812,6 +3816,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				${locked ? `<p class="note" style="margin:10px 0 0">The main administrator keeps the rule on for every organization.</p>` : ""}
 				${root ? `<p style="margin:12px 0 0"><button class="btn" id="mfa-lock" data-to="${locked ? "off" : "on"}">${locked ? "Let each organization choose" : "Keep it on for every organization"}</button></p>` : ""}</div>`;
 			main.innerHTML = `<p class="lede">An authenticator app proves a mailbox's owner at a sign-in from a new address. ${plural(on, "mailbox has", "mailboxes have")} one, of ${num(d.MAILBOXES.length)}. Owners set theirs up on their own Security page in webmail; here you help one who lost their phone.</p>
+				${exposed ? `<p class="note" style="margin:0 0 14px">${pill("warn", "off", "Nothing to ask with")} ${plural(exposed, "mailbox that signs in has", "mailboxes that sign in have")} neither an app nor a personal email. When a sign-in to one is held, its owner can't be asked: it comes to an administrator. Webmail asks these owners to add one; <button type="button" class="btn" id="mfa-exposed">Show them</button></p>` : ""}
 				<div class="grid">${block(`<h2>Resets waiting</h2><p>${waiting.length ? plural(waiting.length, "reset", "resets") : "none"}</p>`, waitBox)}</div>
 				<div class="grid">${block(`<h2>Mailboxes</h2><p>${d.EVERY === "yes" ? "every organization's" : "your organization's"}</p>`, boxTable)}</div>
 				<div class="grid">${block(`<h2>Two-person rule</h2><p>for lifting a reset's wait</p>`, rules)}</div>
@@ -3828,6 +3833,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					${rest > 0 ? ` <button type="button" class="btn" data-mfa-more="${PAGE}">Show ${num(Math.min(PAGE, rest))} more</button>${rest > PAGE ? ` <button type="button" class="btn" data-mfa-more="all">Show all ${num(hit.length)}</button>` : ""}` : ""}
 					${narrowed ? ` <button type="button" class="btn" data-mfa-clear>Clear filters</button>` : ""}`;
 			};
+			if (find && $("#mfa-exposed")) $("#mfa-exposed").onclick = () => { kind.value = "exposed"; if (org) org.value = ""; find.value = ""; most = PAGE; draw(); $("#mfa-boxes").scrollIntoView({ block: "nearest" }); };
 			if (find) {
 				find.oninput = kind.onchange = () => { most = PAGE; draw(); };
 				if (org) org.onchange = find.oninput;
