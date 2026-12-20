@@ -1,0 +1,45 @@
+#!/usr/bin/python3
+# info: write the shared trap catches list and push it to GitHub
+# options: [json]
+#
+# example: v-update-trap-catches
+#
+# This function writes the shared trap catches list (lib/hcp_trapcatches.py) on the publishing
+# server: every address its own traps banned and still ban, and every address enough of the
+# kit's servers reported (each in another network, each a member for a week and still
+# reporting), the kit's servers' own addresses included (one that was taken over is a bot too).
+# Never on it: addresses that aren't public, Cloudflare's, the big public DNS resolvers, and this
+# server's own and trusted ones. It is served at
+# /trap-catches.txt on the security dashboard's address and pushed to the GitHub repository set
+# with v-change-trap-catches github, when its addresses changed. Only on the publishing server
+# (v-change-trap-catches publish on). Hestia's crontab runs it every hour.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trapcatches as tc
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-update-trap-catches [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+if not tc.publishing():
+    r = {'PUBLISH': 'no'}
+    print(json.dumps(r) if 'json' in args else 'This server does not publish the trap catches list (v-change-trap-catches publish on).')
+    sys.exit(0)
+r = tc.publish()
+r['GITHUB'] = tc.push_github() if tc.conf().get('GITHUB') else 'not set'
+r['BLOCKLIST'] = tc.take_own(r['CHANGED'])
+if 'json' in args:
+    print(json.dumps(r))
+else:
+    print('The trap catches list holds %d addresses (%d caught here, %d agreed by the kit\'s servers)%s.' % (
+        r['COUNT'], r['OWN'], r['SHARED'], '' if r['CHANGED'] else ', unchanged'))
+    if r['GITHUB'] and r['GITHUB'] != 'not set':
+        print('GitHub: %s' % r['GITHUB'])

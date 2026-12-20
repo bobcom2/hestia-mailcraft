@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: send this server's trap catches to the kit's shared list
+# options: [json]
+#
+# example: v-send-trap-catches
+#
+# This function sends the addresses this server's traps banned and still ban (the SSH decoy, the
+# decoy web paths, the bait logins, the tripwire ports, the decoy panel login, the mail traps) to
+# the collector of the kit's shared list (lib/hcp_trapcatches.py). The first time, the server
+# joins and gets its own key. Each report is the whole list as it stands, so a lifted ban leaves
+# the shared list too. An address goes out to every server once enough of the kit's servers, in
+# different networks, caught it. Nothing is sent with sharing off (v-change-trap-catches share
+# off), or from the publishing server. Hestia's crontab runs it every hour.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trapcatches as tc
+
+E_ARGS, E_FORBIDEN, E_CONNECT = 1, 8, 15
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-send-trap-catches [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+try:
+    r = tc.send()
+except Exception as e:
+    print('Error: the trap catches could not be sent: %s' % str(e)[:200], file=sys.stderr)
+    sys.exit(E_CONNECT)
+if 'json' in args:
+    print(json.dumps(r))
+elif 'SKIPPED' in r:
+    print('Not sent: %s.' % r['SKIPPED'])
+else:
+    print('Sent %d addresses%s.' % (r['SENT'], ' (this server joined the shared list)' if r['JOINED'] else ''))

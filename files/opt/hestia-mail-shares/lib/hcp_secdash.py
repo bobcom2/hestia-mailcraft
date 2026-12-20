@@ -664,6 +664,26 @@ add_header X-Robots-Tag "noindex, nofollow" always;
 if ($host != "%(domain)s") { return 404; }
 
 location = / { return 302 /list/security/; }
+# the trap catches list this server publishes (v-change-trap-catches publish on), for the kit's
+# other servers: attackers' addresses only, nothing of this server's own
+# the kit's servers sending their trap catches (lib/hcp_trapshare.py, on the publishing server)
+location ^~ /trap-catches/ {
+	allow all;
+	access_log off;
+	client_max_body_size 300k;
+	proxy_pass http://127.0.0.1:8798;
+	proxy_set_header Host $host;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_read_timeout 60s;
+}
+location = /trap-catches.txt {
+	allow all;
+	alias /var/lib/hestia-trapcatches/trap-catches.txt;
+	default_type text/plain;
+	charset utf-8;
+	add_header Cache-Control "public, max-age=300" always;
+	add_header X-Robots-Tag "noindex, nofollow" always;
+}
 # remote access to phones (v-change-sys-mdm-remote): a websocket, straight to its relay
 location ^~ /mdm/remote/ {
 	access_log off;

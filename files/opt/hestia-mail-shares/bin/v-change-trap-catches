@@ -1,0 +1,156 @@
+#!/usr/bin/python3
+# info: change how the trap catches are shared, published or taken
+# options: publish on|off | feed URL|default|off | share on|off | collector URL|default | github REPO|off | github-key | server ID on|off
+#
+# example: v-change-trap-catches publish on
+# example: v-change-trap-catches github git@github.com:bobcom2/hestia-trap-catches.git
+# example: v-change-trap-catches github-key
+# example: v-change-trap-catches server 3f9c0a1b2c3d4e5f60718293 off
+# example: v-change-trap-catches feed off
+#
+# This function sets the trap catches (lib/hcp_trapcatches.py).
+#   publish on|off   this server writes the shared list (its own catches, and those enough of the
+#                    kit's servers agree on), runs the collector they send to, serves the list at
+#                    /trap-catches.txt on the security dashboard's address and pushes it to GitHub
+#   github REPO|off  the repository the list is pushed to (git@github.com:OWNER/REPO.git)
+#   github-key       makes the deploy key for it (once) and shows its public half, to add to the
+#                    repository's deploy keys with write access; it can write to that one only
+#   server ID on|off takes a member's reports off the shared list (or back)
+#   feed URL|default|off   where this server takes the list from (its CrowdSec blocklist
+#                    "hestia-trap-catches"); off deletes it and it is not added again
+#   share on|off     this server sends its own catches (v-send-trap-catches) or not
+#   collector URL|default  where it sends them
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trapcatches as tc
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+BIN = '/usr/local/hestia/bin/'
+USAGE = ('Error: usage: v-change-trap-catches publish on|off | feed URL|default|off | share on|off | '
+         'collector URL|default | github REPO|off | github-key | server ID on|off')
+URL = re.compile(r'https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/%-]*')
+
+args = sys.argv[1:]
+if not args or args[0] not in ('publish', 'feed', 'share', 'collector', 'github', 'github-key', 'server') \
+        or len(args) != {'github-key': 1, 'server': 3}.get(args[0], 2):
+    print(USAGE, file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+what = args[0]
+c = tc.conf()
+
+
+def onoff(v):
+    if v not in ('on', 'off'):
+        print(USAGE, file=sys.stderr)
+        sys.exit(E_ARGS)
+    return v == 'on'
+
+
+def drop_list():
+    if os.path.exists(BIN + 'v-delete-crowdsec-blocklist') and tc.status()['LIST']:
+        subprocess.run([BIN + 'v-delete-crowdsec-blocklist', tc.LIST_NAME], capture_output=True)
+
+
+if what == 'publish':
+    on = onoff(args[1])
+    c['PUBLISH'] = 'yes' if on else 'no'
+    tc.save_conf(c)
+    if on:
+        drop_list()  # taken from the publisher's own file from now on
+        c = tc.conf()
+        c.pop('ADDED', None)
+        tc.save_conf(c)
+        r = tc.publish()
+        tc.take_own(True)
+        s = tc.status()
+        print('Publishing: %d addresses%s. The collector starts on the kit\'s next run.' % (
+            r['COUNT'], ' at ' + s['URL'] if s['URL'] else ' (served once the security dashboard is on: v-change-sys-security-dashboard)'))
+    else:
+        try:
+            os.remove(tc.OUT)
+        except OSError:
+            pass
+        print('Not publishing. The kit takes the list from %s on its next run.' % (tc.feed() or 'nowhere (feed off)'))
+elif what == 'share':
+    on = onoff(args[1])
+    if on:
+        c.pop('SHARE', None)
+    else:
+        c['SHARE'] = 'off'
+    tc.save_conf(c)
+    print('This server %s its trap catches.' % ('sends' if on else 'does not send'))
+elif what in ('collector', 'feed'):
+    value = args[1]
+    key = 'COLLECTOR' if what == 'collector' else 'FEED'
+    if what == 'feed' and value == 'off':
+        c['FEED'] = 'off'
+        tc.save_conf(c)
+        drop_list()
+        print('The trap catches list is not taken any more.')
+        sys.exit(0)
+    if value == 'default':
+        url = ''
+    elif URL.fullmatch(value) and len(value) <= 300:
+        url = value
+    else:
+        print('Error: give an https address or "default"%s' % (' or "off"' if what == 'feed' else ''), file=sys.stderr)
+        sys.exit(E_INVALID)
+    if what == 'feed':
+        old = tc.feed()
+        c['FEED'] = url
+        c.pop('ADDED', None)  # taken again from the new address on the kit's next run
+        tc.save_conf(c)
+        if tc.feed() != old:
+            drop_list()
+        print('The trap catches list is taken from %s (added on the kit\'s next run).' % tc.feed())
+    else:
+        if url != c.get('COLLECTOR', ''):
+            for k in ('SERVER_ID', 'SECRET'):
+                c.pop(k, None)  # a new collector: joined again
+        c['COLLECTOR'] = url
+        tc.save_conf(c)
+        print('Trap catches are sent to %s.' % tc.collector())
+elif what == 'github':
+    value = args[1]
+    if value == 'off':
+        c.pop('GITHUB', None)
+    elif re.fullmatch(r'git@github\.com:[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}\.git', value):
+        c['GITHUB'] = value
+    else:
+        print('Error: give the repository as git@github.com:OWNER/REPO.git, or "off"', file=sys.stderr)
+        sys.exit(E_INVALID)
+    tc.save_conf(c)
+    print('The list is %s.' % ('pushed to ' + value if value != 'off' else 'not pushed to GitHub'))
+elif what == 'github-key':
+    if not os.path.exists(tc.GIT_KEY):
+        r = subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'trap-catches-bot', '-f', tc.GIT_KEY],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            print('Error: the deploy key could not be made: %s' % r.stderr.strip()[:200], file=sys.stderr)
+            sys.exit(E_INVALID)
+        os.chmod(tc.GIT_KEY, 0o600)
+    with open(tc.GIT_KEY + '.pub', encoding='utf-8') as f:
+        pub = f.read().strip()
+    print('Add this as a deploy key of the repository, with "Allow write access" ticked')
+    print('(GitHub: the repository, Settings, Deploy keys, Add deploy key):\n')
+    print(pub)
+else:  # server ID on|off
+    sid, on = args[1], onoff(args[2])
+    if not re.fullmatch(r'[a-f0-9]{24}', sid) or not os.path.exists(tc.SHARE_DB):
+        print('Error: no such server', file=sys.stderr)
+        sys.exit(E_NOTEXIST)
+    db = sqlite3.connect(tc.SHARE_DB, timeout=30)
+    with db:
+        n = db.execute('UPDATE servers SET state = ? WHERE id = ?', ('on' if on else 'off', sid)).rowcount
+    if not n:
+        print('Error: no such server', file=sys.stderr)
+        sys.exit(E_NOTEXIST)
+    print('Server %s %s. The list is written again within the hour.' % (sid, 'counts again' if on else 'is taken off: its reports no longer count'))

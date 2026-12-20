@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+# info: list the servers that send trap catches to this server
+# options: [json]
+#
+# example: v-list-trap-catches-servers
+#
+# This function lists the kit's servers that joined the shared trap catches list on this
+# (publishing) server: name, address, when each joined and last reported, how many addresses it
+# sends, and whether it counts (v-change-trap-catches server ID off takes one off). A server
+# counts towards an address going out once it has been a member for 7 days and while it reports.
+import json
+import os
+import sqlite3
+import sys
+import time
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trapcatches as tc
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-list-trap-catches-servers [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+rows = []
+if os.path.exists(tc.SHARE_DB):
+    db = sqlite3.connect('file:%s?mode=ro' % tc.SHARE_DB, uri=True, timeout=30)
+    now = int(time.time())
+    for sid, host, ip, joined, last, count, state in db.execute(
+            'SELECT id, host, ip, joined, last, count, state FROM servers ORDER BY joined'):
+        counts = (state == 'on' and joined <= now - tc.MIN_AGE_DAYS * 86400 and last >= now - tc.STALE_HOURS * 3600)
+        rows.append({'ID': sid, 'HOST': host, 'IP': ip, 'JOINED': joined, 'LAST': last, 'COUNT': count,
+                     'STATE': state, 'COUNTS': 'yes' if counts else 'no'})
+if 'json' in args:
+    print(json.dumps(rows, indent=2))
+    sys.exit(0)
+if not rows:
+    print('No server has joined the shared list yet.')
+    sys.exit(0)
+when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'never'
+active = sum(1 for r in rows if r['LAST'] >= time.time() - tc.STALE_HOURS * 3600)
+print('%d servers use the kit\'s shared list, %d reported in the last %d hours.\n' % (len(rows), active, tc.STALE_HOURS))
+print('%-24s %-32s %-39s %-16s %-16s %6s  %s' % ('ID', 'NAME', 'ADDRESS', 'JOINED', 'LAST REPORT', 'SENDS', 'COUNTS'))
+for r in rows:
+    print('%-24s %-32s %-39s %-16s %-16s %6d  %s' % (r['ID'], r['HOST'][:32], r['IP'], when(r['JOINED']), when(r['LAST']), r['COUNT'],
+                                                 r['COUNTS'] if r['STATE'] == 'on' else 'taken off'))

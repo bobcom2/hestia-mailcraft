@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# info: show how the trap catches are shared, published and taken here
+# options: [json]
+#
+# example: v-list-trap-catches json
+#
+# This function shows the trap catches (lib/hcp_trapcatches.py) on this server: whether it
+# publishes the shared list (how many addresses, how many of the kit's servers send to it and how
+# many reported lately, where it is pushed), whether it sends its own catches and where, and the
+# CrowdSec blocklist "hestia-trap-catches" it takes the list as (from where, how many addresses,
+# the last refresh and error). v-list-trap-catches-servers lists the servers one by one.
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_trapcatches as tc
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-list-trap-catches [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+s = tc.status()
+if 'json' in args:
+    print(json.dumps(s, indent=2))
+    sys.exit(0)
+when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'never'
+if s['PUBLISH'] == 'yes':
+    print('Publishes:   yes, %d addresses (made %s)%s' % (s['COUNT'], when(s['MADE']), ', at ' + s['URL'] if s['URL'] else ''))
+    print('Kit servers: %d joined, %d reported in the last %d hours; %d addresses agreed by %d or more' % (
+        s.get('MEMBERS', 0), s.get('MEMBERS_REPORTING', 0), tc.STALE_HOURS, s.get('AGREED', 0), tc.AGREE))
+    print('GitHub:      %s' % (s['GITHUB'] or 'not set (v-change-trap-catches github REPO)'))
+else:
+    print('Publishes:   no')
+    print('Sends:       %s' % ('yes, to %s (%s)' % (s['COLLECTOR'], 'joined' if s['MEMBER'] == 'yes' else 'joins on the first send')
+                              if s['SHARE'] == 'yes' else 'no'))
+    print('Takes from:  %s' % s['FEED'])
+if s['LIST']:
+    print('Blocklist:   %s, %d addresses, refreshed %s%s' % (tc.LIST_NAME, s['LIST_COUNT'], when(s['LIST_UPDATED']),
+                                                          '' if s['LIST'] != 'kit copy' else ' (from this server\'s own list)'
+                                                          if s['PUBLISH'] == 'yes' else ' (from the kit\'s copy)'))
+    if s['LIST_ERROR']:
+        print('             last error: %s' % s['LIST_ERROR'])
+elif s['PUBLISH'] == 'yes':
+    print('Blocklist:   not added yet (on the next hourly run)')
+else:
+    print('Blocklist:   not added yet')

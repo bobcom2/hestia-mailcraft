@@ -29,6 +29,7 @@ import os
 import re
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -514,6 +515,7 @@ CROWDSEC_CACHE_CRON = '* * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-ca
 CROWDSEC_OWN_CRON = '17 * * * * sudo /usr/local/hestia/bin/v-update-crowdsec-own-allowlist quiet'
 PATCH_CRON = '1-59/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-patches quiet'
 CROWDSEC_BLOCKLISTS_CRON = '23 */6 * * * sudo /usr/local/hestia/bin/v-update-crowdsec-blocklists'
+TRAP_CATCHES_CRON = '41 * * * * sudo /usr/local/hestia/bin/v-update-trap-catches'
 CLOUDFLARE_CRON = '*/5 * * * * sudo /usr/local/hestia/bin/v-update-cloudflare-zones'
 SES_CRON = '3-59/10 * * * * sudo /usr/local/hestia/bin/v-update-ses-domains'
 SSL_AUTO_CRON = '2-59/5 * * * * sudo /usr/local/hestia/bin/v-update-web-ssl-auto'
@@ -835,6 +837,145 @@ def crowdsec_blocklists():
         say('put the 6-hourly blocklist refresh (v-update-crowdsec-blocklists) back into the crontab of hestiaweb')
     else:
         once('crowdsec-blocklists' + done.stderr, 'the blocklist refresh could not be scheduled: ' + done.stderr.strip()[:200])
+
+
+TRAPSHARE_UNIT = '/etc/systemd/system/hestia-trapshare.service'
+TRAPSHARE_UNIT_TEXT = f"""# HestiaCP kit (lib/hcp_trapshare.py): the trap catches collector on 127.0.0.1:8798, behind the
+# security dashboard's nginx at /trap-catches/. Only on the server that publishes the shared list.
+[Unit]
+Description=HestiaCP kit: trap catches collector
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B {HERE}/lib/hcp_trapshare.py
+DynamicUser=yes
+StateDirectory=hestia-trapshare
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
+"""
+TRAP_SEND_CRON = '%d * * * * sudo /usr/local/hestia/bin/v-send-trap-catches'
+
+
+def _cron_has(line_part, line):
+    """LINE in hestiaweb's crontab (once). True when it is there now."""
+    now = subprocess.run(['crontab', '-l', '-u', 'hestiaweb'], capture_output=True, text=True)
+    if now.returncode != 0:
+        return False
+    if line_part in now.stdout:
+        return True
+    if STATUS:
+        say('MISSING  %s in the crontab of hestiaweb' % line_part)
+        return False
+    text = now.stdout if now.stdout.endswith('\n') else now.stdout + '\n'
+    done = subprocess.run(['crontab', '-u', 'hestiaweb', '-'], input=text + line + '\n', capture_output=True, text=True)
+    if done.returncode == 0:
+        say('put %s into the crontab of hestiaweb' % line_part)
+        return True
+    once(line_part + done.stderr, '%s could not be scheduled: %s' % (line_part, done.stderr.strip()[:200]))
+    return False
+
+
+def trap_catches():
+    """The trap catches (lib/hcp_trapcatches.py). On the server that publishes the shared list:
+    the collector the kit's servers send to, and the hourly writing of the list. On every other
+    server: the hourly sending of its own catches (at a minute of its own, so the collector isn't
+    asked by all at once), and the CrowdSec blocklist "hestia-trap-catches" taken from the
+    published copy, or from the kit's copy until that answers (and moved once it does). One an
+    administrator deleted is not added again."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-trap-catches')):
+        return
+    sys.path.insert(0, os.path.join(HERE, 'lib'))
+    import hcp_trapcatches as dl
+    if dl.publishing():
+        if not (os.path.exists(TRAPSHARE_UNIT) and read(TRAPSHARE_UNIT) == TRAPSHARE_UNIT_TEXT):
+            if STATUS:
+                say('MISSING  the trap catches collector (' + TRAPSHARE_UNIT + ')')
+            else:
+                with open(TRAPSHARE_UNIT, 'w', encoding='utf-8') as f:
+                    f.write(TRAPSHARE_UNIT_TEXT)
+                subprocess.run(['systemctl', 'daemon-reload'])
+                subprocess.run(['systemctl', 'enable', '--now', 'hestia-trapshare.service'], capture_output=True)
+                subprocess.run(['systemctl', 'restart', 'hestia-trapshare.service'], capture_output=True)
+                say('put the trap catches collector (hestia-trapshare.service) in place')
+        elif subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-trapshare.service']).returncode != 0:
+            if STATUS:
+                say('MISSING  the trap catches collector running (hestia-trapshare.service)')
+            else:
+                subprocess.run(['systemctl', 'enable', '--now', 'hestia-trapshare.service'], capture_output=True)
+                say('started the trap catches collector again')
+        if _cron_has('v-update-trap-catches', TRAP_CATCHES_CRON) and not STATUS and not os.path.exists(dl.OUT):
+            subprocess.run([os.path.join(HESTIA, 'bin', 'v-update-trap-catches')], capture_output=True)
+        return
+    if os.path.exists(TRAPSHARE_UNIT) and not STATUS:
+        subprocess.run(['systemctl', 'disable', '--now', 'hestia-trapshare.service'], capture_output=True)
+        os.remove(TRAPSHARE_UNIT)
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say('took the trap catches collector away (this server does not publish)')
+    if dl.collector():
+        minute = int(hashlib.sha256(socket.getfqdn().encode()).hexdigest(), 16) % 60
+        _cron_has('v-send-trap-catches', TRAP_SEND_CRON % minute)
+    add = os.path.join(HESTIA, 'bin', 'v-add-crowdsec-blocklist')
+    url = dl.feed()
+    if not url or not os.path.exists(add) or not os.path.exists('/usr/bin/cscli'):
+        return
+    entry = dl.status()
+    c = dl.conf()
+    copy = os.path.join(HERE, 'trap-catches.txt')
+    if entry['LIST']:
+        if entry['LIST'] == url:
+            if c.get('ADDED') != 'yes' and not STATUS:
+                c['ADDED'] = 'yes'
+                dl.save_conf(c)
+            return
+        # from the kit's copy (or an old address): to the published address, once it answers
+        try:
+            import urllib.request
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'hestia-blocklist/1.0'}), timeout=30) as r:
+                answers = r.status == 200 and bool(dl.addresses(r.read(4 * 1024 * 1024).decode('utf-8', 'replace')))
+        except Exception:
+            answers = False
+        if not answers:
+            return
+        if STATUS:
+            say('MISSING  the trap catches list taken from its address (it comes from %s now)' % entry['LIST'])
+            return
+        subprocess.run([os.path.join(HESTIA, 'bin', 'v-delete-crowdsec-blocklist'), dl.LIST_NAME], capture_output=True)
+        done = subprocess.run([add, dl.LIST_NAME, url, 'Trap catches of the kit (lib/hcp_trapcatches.py)'], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('the trap catches list now comes from ' + url)
+        elif os.path.exists(copy):
+            subprocess.run([add, dl.LIST_NAME, copy, 'Trap catches of the kit (its copy, until %s answers)' % url], capture_output=True)
+        return
+    if c.get('ADDED') == 'yes':
+        return  # an administrator deleted it
+    if STATUS:
+        say('MISSING  the trap catches list (CrowdSec blocklist %s from %s)' % (dl.LIST_NAME, url))
+        return
+    done = subprocess.run([add, dl.LIST_NAME, url, 'Trap catches of the kit (lib/hcp_trapcatches.py)'], capture_output=True, text=True)
+    how = url
+    if done.returncode != 0 and os.path.exists(copy):
+        done = subprocess.run([add, dl.LIST_NAME, copy, 'Trap catches of the kit (its copy, until %s answers)' % url],
+                              capture_output=True, text=True)
+        how = "the kit's copy (until %s answers)" % url
+    if done.returncode == 0:
+        c['ADDED'] = 'yes'
+        dl.save_conf(c)
+        say('added the trap catches list, from ' + how)
+    else:
+        once('trapcatches-add' + done.stderr, 'the trap catches list could not be added: ' + (done.stdout + done.stderr).strip()[:200])
 
 
 def crowdsec_cache():
@@ -2819,8 +2960,9 @@ def security_dashboard():
     # (and it lets through every page the dashboard has now: the enroll page of the devices came later)
     # (and remote access to phones, a websocket, came later still)
     # (and devices' check-ins getting through a CrowdSec ban, later again)
+    # (and the trap catches list the server may publish, later still)
     if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
-            and '(app|windows|apple)[.]php' in read(nginx)
+            and '(app|windows|apple)[.]php' in read(nginx) and '/trap-catches.txt' in read(nginx) and 'location ^~ /trap-catches/' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         return
     if STATUS:
@@ -3031,7 +3173,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
