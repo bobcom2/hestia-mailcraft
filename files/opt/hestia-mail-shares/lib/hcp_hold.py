@@ -627,6 +627,8 @@ def _notify(db, hid, reminder=False):
                 "don't change it: answer here and the app connects by itself.\n\nIf it was not you, someone has your password."
                 % (what, ' (a reminder)' if reminder else '', '\n'.join('  %-8s %s' % (k + ':', v) for k, v in facts), rest, me, no, hours))
         import hcp_mailtheme as mt
+        phrase = mt.phrase_of('mail:' + mailbox)
+        text = mt.phrase_text(phrase, text)
         page = mt.page(what + (' (a reminder)' if reminder else ''), [
             mt.facts(facts, label_width=90),
             mt.text(rest),
@@ -634,7 +636,7 @@ def _notify(db, hid, reminder=False):
             mt.text('The buttons work once, for %d hours, and ask you to sign in. If the app asks for your password again, '
                     "don't change it: answer here and the app connects by itself." % hours, size=13, muted=True),
             mt.notice('warn', 'someone has your password.', title='If it was not you,'),
-        ], tone='warn', preheader='%s: was it you?' % what)
+        ], tone='warn', preheader='%s: was it you?' % what, phrase=phrase)
         try:
             _send_html(row[0], 'postmaster@' + mailbox.rpartition('@')[2], what, text, page)
             told.append('personal email')

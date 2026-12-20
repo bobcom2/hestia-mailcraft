@@ -46,6 +46,12 @@ button.link { min-height: 0; padding: 0; border: 0; font-weight: 400; color: var
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .msg { min-height: 1.4em; margin: 10px 0 0; font-size: 0.92rem; color: var(--bad); }
 .msg.good { color: var(--good); }
+#signin .phrase { margin: -4px 0 14px; font-size: 0.85rem; color: var(--ink2); line-height: 1.4; }
+#signin .phrase:empty { display: none; }
+#signin .phrase.shown { padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--good) 50%, transparent); border-radius: 8px;
+	background: color-mix(in srgb, var(--good) 9%, transparent); }
+#signin .phrase.shown span { display: block; font-size: 0.8rem; opacity: 0.85; }
+#signin .phrase.shown b { display: block; margin: 2px 0; font-size: 0.95rem; color: var(--ink); overflow-wrap: anywhere; }
 .warn { background: var(--warn-bg); color: var(--warn-ink); border-color: transparent; }
 .warn > p { color: inherit; }
 .qr { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; margin: 4px 0 14px; }
@@ -93,7 +99,7 @@ footer a, section a { color: var(--accent); }
 </style>
 <script src="./qr.js?v=1"></script>
 <script src="./mfa.js?v=2"></script>
-<script src="./security.js?v=3" defer></script>
+<script src="./security.js?v=4" defer></script>
 </head>
 <body>
 <main>
@@ -102,6 +108,7 @@ footer a, section a { color: var(--accent); }
 		<p>Sign in with your mailbox to answer a held sign-in, set up an authenticator app, or change your password.</p>
 		<form novalidate autocomplete="on">
 			<label>Email address<input name="username" type="email" autocomplete="username" required></label>
+			<p class="phrase" aria-live="polite"></p>
 			<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 			<button type="submit" class="go">Sign in</button>
 			<p class="msg" role="alert"></p>

@@ -240,16 +240,21 @@ def _check_code(db, mailbox, purpose, code):
 
 # --- mail to the owner ------------------------------------------------------------------------
 
-def _send(to, sender, subject, body):
+def _send(to, sender, subject, body, phrase=''):
     """(Replaced in tests.)"""
     import hcp_mailtheme as mt  # the text part as it is, the HTML part in the server's one look
-    msg = mt.mime(sender, to, subject, body, sender_name='Mail security')
+    msg = mt.mime(sender, to, subject, body, sender_name='Mail security', phrase=phrase)
     subprocess.run(['/usr/sbin/sendmail', '-f', sender, to], input=msg.as_bytes(), timeout=30, check=False)
 
 
 def _mail(to, mailbox, subject, body):
     try:
-        _send(to, 'postmaster@' + mailbox.rpartition('@')[2], subject, body)
+        import hcp_mailtheme as mt  # the owner's security phrase on top, when set
+        phrase = mt.phrase_of('mail:' + mailbox)
+        if phrase:
+            _send(to, 'postmaster@' + mailbox.rpartition('@')[2], subject, body, phrase=phrase)
+        else:
+            _send(to, 'postmaster@' + mailbox.rpartition('@')[2], subject, body)
         return True
     except Exception:
         return False

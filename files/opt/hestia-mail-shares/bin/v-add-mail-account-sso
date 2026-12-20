@@ -137,7 +137,7 @@ when=$(date '+%Y-%m-%d %H:%M %Z')
 	echo "Your password was not used or changed. The access ends when they sign out,"
 	echo "or after 2 hours without use. Questions: reply to postmaster@$from_domain."
 } | python3 -I /opt/hestia-mail-shares/lib/hcp_mailtheme.py mime "postmaster@$from_domain" "$address" \
-	"An administrator opened your mailbox" "Mail server" | /usr/sbin/sendmail -f "postmaster@$from_domain" "$address"
+	"An administrator opened your mailbox" "Mail server" "who=mail:$address" | /usr/sbin/sendmail -f "postmaster@$from_domain" "$address"
 
 echo "https://$host/?sso=$ticket"
 

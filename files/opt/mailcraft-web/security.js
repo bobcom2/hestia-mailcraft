@@ -149,6 +149,11 @@
 		}).then(function (a) {
 			me = { email: email, secret: a && typeof a.token === "string" && a.token ? a.token : password };
 			f.elements.password.value = "";
+			// from now on this browser shows the mailbox's security phrase (a cookie of the server's)
+			fetch(location.origin + "/jmap/security", {
+				method: "POST", headers: { Authorization: basic(me.email, me.secret), "Content-Type": "application/json" },
+				body: JSON.stringify({ op: "phrase_remember" }), credentials: "same-origin", cache: "no-store", redirect: "error",
+			}).catch(function () {});
 			go.disabled = false;
 			return load();
 		}).catch(function (err) {
@@ -156,6 +161,32 @@
 			msg.textContent = err.message;
 			f.elements.password.select();
 		});
+	}
+
+	// The security phrase under the address, as on MailCraft's sign-in: the server answers only in
+	// a browser that signed in to that mailbox before (its hcp_ph cookie); a copy of the page can't.
+	var phraseFor = "", phraseWait = null;
+	function signinPhrase() {
+		var f = $("#signin form"), box = $(".phrase", f), email = f.elements.username.value.trim().toLowerCase();
+		if (!ok.test(email)) { phraseFor = ""; box.className = "phrase"; box.textContent = ""; return; }
+		if (email === phraseFor) return;
+		phraseFor = email;
+		fetch(location.origin + "/jmap/security", {
+			method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "phrase", email: email }),
+			credentials: "same-origin", cache: "no-store", redirect: "error",
+		}).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+			if (phraseFor !== email) return;
+			box.className = "phrase";
+			if (d && d.STATE === "shown" && d.PHRASE) {
+				box.className = "phrase shown";
+				box.innerHTML = "<span>Your security phrase</span><b></b>If this isn\u2019t your phrase, don\u2019t type your password.";
+				$("b", box).textContent = d.PHRASE;
+			} else if (d && d.STATE === "no_phrase") {
+				box.textContent = "Once you\u2019re signed in, you can pick a security phrase below: it then shows here, so you can tell this page is the real one.";
+			} else {
+				box.textContent = "Your security phrase shows here once you\u2019ve signed in on this browser. If you usually see it and it\u2019s missing now, check the address before typing your password.";
+			}
+		}, function () { /* no phrase: the page works as before */ });
 	}
 
 	// --- the page --------------------------------------------------------------------------------
@@ -282,7 +313,7 @@
 	function phraseCard() {
 		if (!PH) return "";
 		return card("phrase", "Security phrase",
-			"<p>Shown on MailCraft\u2019s sign-in page after you type your address, in browsers you\u2019ve signed in with before. A copy of the page on another address can\u2019t show it: if it\u2019s missing or wrong, don\u2019t type your password.</p>" +
+			"<p>Shown on MailCraft\u2019s sign-in page and on this page\u2019s, after you type your address, in browsers you\u2019ve signed in with before, and on top of every security email about this mailbox (codes, held sign-ins). A copy of the page or a fake email can\u2019t show it: if it\u2019s missing or wrong, don\u2019t type your password or click.</p>" +
 			(PH.PHRASE ? '<p>Now: <b>' + esc(PH.PHRASE) + "</b></p>" : '<p><span class="state off">None yet</span></p>') +
 			'<form data-form="phrase-set" novalidate><label>' + (PH.PHRASE ? "New phrase" : "Phrase") + ' (3 to 60 characters)<input name="phrase" type="text" maxlength="60" autocomplete="off" spellcheck="false"></label>' +
 			'<div class="row"><button type="submit">Save</button>' + (PH.PHRASE ? '<button type="button" class="danger" data-act="phrase-remove">Remove</button>' : "") +
@@ -625,6 +656,10 @@
 
 	function start() {
 		$("#signin form").addEventListener("submit", signIn);
+		var user = $("#signin form").elements.username;
+		user.addEventListener("change", signinPhrase);
+		user.addEventListener("blur", signinPhrase);
+		user.addEventListener("input", function () { clearTimeout(phraseWait); phraseWait = setTimeout(signinPhrase, 700); });
 		$("#sections").addEventListener("click", clicked);
 		$("#sections").addEventListener("submit", submitted);
 		$("#sections").addEventListener("change", changed);
@@ -636,7 +671,7 @@
 			try { history.replaceState(null, "", location.pathname + location.search); } catch (err) { /* an old browser keeps it */ }
 		}
 		var given = new URLSearchParams(location.search).get("email");
-		if (given && ok.test(given)) $("#signin form").elements.username.value = given;
+		if (given && ok.test(given)) { user.value = given; signinPhrase(); }
 		me = fromMailCraft();
 		if (!me) { signedOut(""); return; }
 		load().catch(function () { signedOut(""); });

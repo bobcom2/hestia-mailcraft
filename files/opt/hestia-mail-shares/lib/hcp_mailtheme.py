@@ -20,9 +20,14 @@ Use:
     html = mt.from_text(subject, text)      # a plain text mail in the same look
     html = mt.wrap(subject, fragment)       # an HTML fragment in the card
 
-From the shell, JSON on stdin ({"subject", "text", "html"?}), the finished parts on stdout:
+The owner's security phrase (hcp_phrase), when they set one, tops the mail: a fake one can't
+know it. Pass phrase=mt.phrase_of('panel:USER' or 'mail:MAILBOX') to page, from_text, wrap,
+finish or mime; nothing is shown when there is none.
+
+From the shell, JSON on stdin ({"subject", "text", "html"?, "who"?}), the finished parts on stdout:
     hcp_mailtheme.py json   -> {"text": ..., "html": ...}
-    hcp_mailtheme.py mime FROM TO SUBJECT   (plain text on stdin) -> a whole message for sendmail
+    hcp_mailtheme.py mime FROM TO SUBJECT [NAME] [who=panel:USER|mail:MAILBOX]
+                            (plain text on stdin) -> a whole message for sendmail
 """
 import html as _html
 import json
@@ -191,9 +196,41 @@ def html(fragment, pad='6px 32px 10px'):
 
 # --- the page -----------------------------------------------------------------------------------
 
-def page(title, blocks=(), tone='info', preheader='', foot='', server=None, lang='en'):
-    """The whole mail. BLOCKS from the functions above; FOOT plain text or Raw under a rule."""
+# --- the owner's security phrase ----------------------------------------------------------------
+
+PHRASE_LABEL = 'Your security phrase'
+
+
+def phrase_of(who):
+    """WHO's security phrase ('panel:USER' or 'mail:MAILBOX'), or '' (none set, no store, not root)."""
+    try:
+        sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+        import hcp_phrase
+        return hcp_phrase.get(who).get('PHRASE') or ''
+    except Exception:
+        return ''
+
+
+def phrase_text(phrase, body):
+    """The text part with the phrase on top."""
+    return ('%s: %s\n\n%s' % (PHRASE_LABEL, phrase, body)) if phrase else body
+
+
+def _phrase_row(phrase):
+    return ('<tr><td style="padding:12px 32px 4px"><div class="m-fill" style="padding:9px 12px;background-color:#f4f4f5;'
+            'border:1px solid #e4e4e7;border-radius:8px;font-size:13px;line-height:1.45">'
+            '<span class="m-label" style="color:#52525b">%s:</span> <b class="m-strong" style="color:#18181b;overflow-wrap:anywhere">%s</b>'
+            '<div class="m-foot" style="margin-top:2px;font-size:12px;color:#52525b">A mail from this server always shows it here. '
+            'Without it, or with another one, don&rsquo;t click or answer.</div></div></td></tr>'
+            % (esc(PHRASE_LABEL), esc(phrase)))
+
+
+def page(title, blocks=(), tone='info', preheader='', foot='', server=None, lang='en', phrase=''):
+    """The whole mail. BLOCKS from the functions above; FOOT plain text or Raw under a rule;
+    PHRASE the owner's security phrase, shown under the title."""
     server = host() if server is None else server
+    if phrase:
+        blocks = [Raw(_phrase_row(phrase))] + list(blocks)
     stripe = TONES.get(tone, TONES['info'])
     pre = ('<div style="display:none;max-height:0;overflow:hidden;opacity:0">%s</div>' % esc(preheader)) if preheader else ''
     tail = ''
@@ -249,7 +286,7 @@ def _linkify(escaped):
     return URL.sub(lambda m: '<a class="m-link" href="%s" style="color:#2563eb;word-break:break-all">%s</a>' % (m.group(0), m.group(0)), escaped)
 
 
-def from_text(subject, body, server=None, foot=''):
+def from_text(subject, body, server=None, foot='', phrase=''):
     """A plain text mail in the look: paragraphs, '- ' lists, a lone 4-10 digit line as a code
     box, a lone link as a button, 'Label: value' runs as facts, other links made clickable."""
     server = host() if server is None else server
@@ -288,35 +325,37 @@ def from_text(subject, body, server=None, foot=''):
             continue
         blocks.append(text(Raw('<br>'.join(_linkify(esc(l)) for l in lines))))
     title = _title_of(subject, server)
-    return page(title, blocks, tone=_tone_of(subject, body), preheader=re.sub(r'\s+', ' ', body)[:140], foot=foot, server=server)
+    return page(title, blocks, tone=_tone_of(subject, body), preheader=re.sub(r'\s+', ' ', body)[:140], foot=foot, server=server,
+                phrase=phrase)
 
 
-def wrap(subject, fragment, server=None, foot=''):
+def wrap(subject, fragment, server=None, foot='', phrase=''):
     """An HTML fragment (a sender's own <p>s and tables) inside the card."""
     server = host() if server is None else server
     plain = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', fragment or '')).strip()
     return page(_title_of(subject, server), [html(fragment)], tone=_tone_of(subject, plain),
-                preheader=_html.unescape(plain)[:140], foot=foot, server=server)
+                preheader=_html.unescape(plain)[:140], foot=foot, server=server, phrase=phrase)
 
 
 def is_page(content):
     return bool(re.search(r'<html[\s>]', content or '', re.I))
 
 
-def finish(subject, text_part, html_part=None, server=None):
-    """What a mailer sends: (text, html), the html in the look whatever came in."""
+def finish(subject, text_part, html_part=None, server=None, phrase=''):
+    """What a mailer sends: (text, html), the html in the look whatever came in. A whole page
+    that came in is sent as it is (its sender put the phrase in, or chose not to)."""
     if html_part and is_page(html_part):
         return text_part, html_part
     if html_part:
-        return text_part, wrap(subject, html_part, server)
-    return text_part, from_text(subject, text_part, server)
+        return phrase_text(phrase, text_part), wrap(subject, html_part, server, phrase=phrase)
+    return phrase_text(phrase, text_part), from_text(subject, text_part, server, phrase=phrase)
 
 
-def mime(sender, to, subject, body, html_part=None, sender_name=None):
+def mime(sender, to, subject, body, html_part=None, sender_name=None, phrase=''):
     """A whole message (text and HTML) for sendmail."""
     from email.message import EmailMessage
     from email.utils import formataddr
-    t, h = finish(subject, body, html_part)
+    t, h = finish(subject, body, html_part, phrase=phrase)
     msg = EmailMessage()
     msg['From'] = formataddr((sender_name, sender)) if sender_name else sender
     msg['To'] = to
@@ -332,11 +371,16 @@ if __name__ == '__main__':
     data = sys.stdin.read()
     if mode == 'json':
         d = json.loads(data)
-        t, h = finish(d.get('subject', ''), d.get('text', ''), d.get('html'))
+        t, h = finish(d.get('subject', ''), d.get('text', ''), d.get('html'),
+                      phrase=phrase_of(d['who']) if d.get('who') else '')
         sys.stdout.write(json.dumps({'text': t, 'html': h}))
     elif mode == 'mime' and len(sys.argv) >= 5:
-        name = sys.argv[5] if len(sys.argv) > 5 else None
-        sys.stdout.buffer.write(mime(sys.argv[2], sys.argv[3], sys.argv[4], data, sender_name=name).as_bytes())
+        rest = sys.argv[5:]
+        who = [a[4:] for a in rest if a.startswith('who=')]
+        rest = [a for a in rest if not a.startswith('who=')]
+        name = rest[0] if rest else None
+        sys.stdout.buffer.write(mime(sys.argv[2], sys.argv[3], sys.argv[4], data, sender_name=name,
+                                     phrase=phrase_of(who[0]) if who else '').as_bytes())
     else:
-        sys.stderr.write('usage: hcp_mailtheme.py json | mime FROM TO SUBJECT [NAME]\n')
+        sys.stderr.write('usage: hcp_mailtheme.py json | mime FROM TO SUBJECT [NAME] [who=WHO]\n')
         sys.exit(2)

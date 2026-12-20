@@ -148,6 +148,7 @@ import json, os, sys
 sys.path.insert(0, "/opt/hestia-mail-shares/lib")
 import hcp_mailtheme as mt
 e = os.environ
+phrase = mt.phrase_of("panel:" + e["USERN"])
 rows = [("Account", e["USERN"]), ("Requested", e["WHEN"])]
 if e["IP"]:
     rows.append(("From IP", mt.Raw("<span style=\"font-family:%s\">%s</span>" % (mt.MONO, mt.esc(e["IP"])))))
@@ -157,10 +158,10 @@ html = mt.page("Your login code", [
     mt.facts(rows),
     mt.notice("warn", "Someone has your password. Don\x27t use this code: sign in yourself and change your password now.",
               title="Didn\x27t try to sign in?"),
-], preheader="%s is your login code. It expires at %s." % (e["CODE"], e["UNTIL"]), server=e["HOSTN"],
+], preheader="%s is your login code. It expires at %s." % (e["CODE"], e["UNTIL"]), server=e["HOSTN"], phrase=phrase,
     foot="Nobody from %s will ever ask you for this code, by phone, chat or email. You get this because two-factor "
          "sign-in by email is on for the account %s.%s" % (e["HOSTN"], e["USERN"], e["NOTE"]))
-print(json.dumps({"text": e["TEXT"], "html": html}))
+print(json.dumps({"text": mt.phrase_text(phrase, e["TEXT"]), "html": html}))
 ')
 mailer=/opt/hestia-mail-shares/alert-mail.php
 if [ -f "$mailer" ]; then

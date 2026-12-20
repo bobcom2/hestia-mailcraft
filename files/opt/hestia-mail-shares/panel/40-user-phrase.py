@@ -65,7 +65,7 @@ FORM_NEW = FORM_AT + '''					<?php if (!empty($v_phrase_own)) { ?>
 						<div class="u-mt15">
 							<label for="v_phrase" class="form-label"><?= tohtml( _("Security phrase")) ?></label>
 							<input type="text" class="form-control" name="v_phrase" id="v_phrase" maxlength="60" autocomplete="off" spellcheck="false" value="<?= tohtml($v_phrase ?? "") ?>">
-							<p class="hint u-mt5"><?= tohtml( _("Shown on the password page after you type your name, in browsers you've signed in with before. A copy of the page on another address can't show it: if it's missing or wrong, don't type your password. 3 to 60 characters; leave blank for none.")) ?></p>
+							<p class="hint u-mt5"><?= tohtml( _("Shown on the password page after you type your name, in browsers you've signed in with before, and on top of the login-code emails. A copy of the page on another address can't show it: if it's missing or wrong, don't type your password. 3 to 60 characters; leave blank for none.")) ?></p>
 							<?php if (($v_phrase_browsers ?? 0) > 0) { ?>
 								<div class="form-check u-mt5">
 									<input class="form-check-input" type="checkbox" name="v_phrase_forget" id="v_phrase_forget" value="1">
