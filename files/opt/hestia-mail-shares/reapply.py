@@ -2066,10 +2066,21 @@ def mail_setup():
     """Mail apps that set themselves up (v-manage-mail-setup), once an administrator turned it on
     (v-manage-mail-setup enable): MAIL_SETUP_NAMES in hestia.conf, and a timer that keeps DNS, the
     webmail's names and the certificates up to date."""
-    if not os.path.exists(os.path.join(STATE, 'mail-setup')):
-        return
-    stale = [path for path, text in MAILSETUP_UNITS.items() if not (os.path.exists(path) and read(path) == text)]
     named = re.search(r"^MAIL_SETUP_NAMES='yes'$", read(os.path.join(HESTIA, 'conf/hestia.conf')), re.M)
+    mark = os.path.join(STATE, 'mail-setup')
+    if not os.path.exists(mark):
+        # A new server: the fork's installer sets MAIL_SETUP_NAMES='yes', and that turns it on.
+        # Turned off (v-manage-mail-setup disable sets 'no') or never set, it stays off.
+        if not named:
+            return
+        if STATUS:
+            say('MISSING  mail apps set themselves up (on by the installer\'s setting, not started yet)')
+            return
+        os.makedirs(STATE, exist_ok=True)
+        with open(mark, 'w') as f:
+            f.write('on\n')
+        say('mail apps set themselves up: turned on (MAIL_SETUP_NAMES in hestia.conf)')
+    stale = [path for path, text in MAILSETUP_UNITS.items() if not (os.path.exists(path) and read(path) == text)]
     if STATUS:
         for path in stale:
             say('MISSING  ' + path)
