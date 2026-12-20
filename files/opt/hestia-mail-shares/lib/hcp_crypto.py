@@ -8,9 +8,13 @@ or a certificate close to its end) or bad (weak, expired, or readable by every u
 It only reads. Nothing here prints or returns a key, a secret or a password: for a private key it
 reads the algorithm and size, for a secret only its age and who can read the file. The patch
 manager shows the result on the Updates tab.
+
+It also tests, once a day (v-update-sys-crypto), which of the server's encrypted ports agree to the
+hybrid post-quantum key exchange, and tells the owner when that changes.
 """
 import base64
 import glob
+import json
 import os
 import re
 import subprocess
@@ -237,6 +241,177 @@ def openssl():
     return {'VERSION': version, 'POST_QUANTUM': 'yes' if pq else 'no'}
 
 
+
+# ------------------------------------------------------------------ post-quantum connections
+
+PQ_GROUP = 'X25519MLKEM768'
+PQ_STATE = '/var/lib/hestia-crypto/post-quantum.json'
+# Ports that speak plain text first and switch to TLS (STARTTLS), by the protocol openssl names
+STARTTLS = {25: 'smtp', 587: 'smtp', 143: 'imap', 110: 'pop3', 4190: 'sieve', 389: 'ldap', 21: 'ftp'}
+# What each port is, for people
+SERVICES = {21: 'file transfer (FTP)', 25: 'mail from other servers (Exim)', 587: 'mail apps sending (Exim)', 465: 'mail apps sending (Exim)',
+            143: 'mail apps reading (Dovecot)', 993: 'mail apps reading (Dovecot)', 110: 'mail apps, POP (Dovecot)',
+            995: 'mail apps, POP (Dovecot)', 4190: 'mail filters (Dovecot)', 443: 'websites', 8443: 'websites (Apache)',
+            2083: 'control panel', 8083: 'control panel', 636: 'directory (LDAPS)', 3269: 'directory, global catalog (LDAPS)',
+            389: 'directory (LDAP)'}
+PLAIN_PORTS = {22, 53, 80, 8080, 3306, 5432, 6379, 11211, 51821, 500, 4500}   # never TLS: not probed
+
+
+def gnutls():
+    """GnuTLS (Exim and Samba use it): its version and whether it has the ML-KEM groups."""
+    import ctypes
+    import ctypes.util
+    out = {'VERSION': '', 'POST_QUANTUM': 'no'}
+    name = ctypes.util.find_library('gnutls')
+    if not name:
+        return out
+    try:
+        lib = ctypes.CDLL(name)
+        lib.gnutls_check_version.restype = ctypes.c_char_p
+        out['VERSION'] = (lib.gnutls_check_version(None) or b'').decode()
+        lib.gnutls_group_list.restype = ctypes.POINTER(ctypes.c_int)
+        lib.gnutls_group_get_name.restype = ctypes.c_char_p
+        ids = lib.gnutls_group_list()
+        names, i = [], 0
+        while ids and ids[i] and i < 200:
+            names.append((lib.gnutls_group_get_name(ids[i]) or b'').decode())
+            i += 1
+        out['POST_QUANTUM'] = 'yes' if any('MLKEM' in n.upper().replace('-', '') for n in names) else 'no'
+    except (OSError, AttributeError, ValueError):
+        pass
+    return out
+
+
+def _listeners():
+    """The TCP ports this server listens on for others (not only on itself): [(address, port, program)]."""
+    try:
+        text = subprocess.run(['ss', '-ltnpH'], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    seen, out = set(), []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        addr, _, port = parts[3].rpartition(':')
+        addr = addr.strip('[]')
+        if not port.isdigit() or addr.startswith('127.') or addr in ('::1',) or addr.startswith('%'):
+            continue
+        port = int(port)
+        m = re.search(r'\(\("([^"]+)"', line)
+        prog = m.group(1) if m else ''
+        if port in PLAIN_PORTS or port in seen:
+            continue
+        seen.add(port)
+        out.append(('127.0.0.1' if addr in ('0.0.0.0', '*', '::') else addr, port, prog))
+    return out
+
+
+def _handshake(host, port, groups, starttls='', name=''):
+    """The group a TLS handshake offering only GROUPS settles on, '' when it fails."""
+    cmd = ['openssl', 's_client', '-connect', '%s:%d' % (host, port), '-groups', groups]
+    if name:
+        cmd += ['-servername', name]
+    if starttls:
+        cmd += ['-starttls', starttls]
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    text = r.stdout + r.stderr
+    m = re.search(r'(?:Negotiated TLS1\.3 group|Peer Temp Key|Server Temp Key):\s*<?([A-Za-z0-9_-]+)(?:,\s*([A-Za-z0-9_-]+))?', text)
+    # a server that can't use any offered group still prints the line, with <NULL>, and an alert
+    if not m or m.group(1) == 'NULL' or 'handshake failure' in text:
+        return ''
+    # "Peer Temp Key: ECDH, prime256v1, 256 bits": the curve is the group
+    return m.group(2) if m.group(1) in ('ECDH', 'DH') and m.group(2) else m.group(1)
+
+
+def pq_probe(now=None):
+    """Tests each TLS port of this server (and of the directory's domain controller): does it
+    agree to the hybrid post-quantum key exchange? A port that doesn't do TLS at all is left out."""
+    now = now or time.time()
+    name = os.uname().nodename
+    targets = [(h, p, prog) for h, p, prog in _listeners()]
+    try:
+        import hcp_directory
+        dc = hcp_directory.read_conf().get('DC_ADDRESS', '')
+    except Exception:
+        dc = ''
+    if dc:
+        targets += [(dc, 636, 'domain controller'), (dc, 3269, 'domain controller')]
+    rows = []
+    for host, port, prog in targets:
+        st = STARTTLS.get(port, '')
+        hybrid = _handshake(host, port, PQ_GROUP, st, name)
+        if hybrid == PQ_GROUP:
+            state, why = 'yes', ''
+        else:
+            classic = _handshake(host, port, 'X25519:P-256:P-384', st, name)
+            if not classic:
+                continue                   # not TLS, or not answering: nothing to say
+            state, why = 'no', 'only the classic key exchange (%s)' % classic
+        rows.append({'HOST': 'this server' if host == '127.0.0.1' else host, 'PORT': port, 'PROGRAM': prog,
+                     'SERVICE': SERVICES.get(port, prog or 'port %d' % port), 'POST_QUANTUM': state, 'WHY': why})
+    rows.sort(key=lambda r: (r['POST_QUANTUM'] == 'yes', r['HOST'] != 'this server', r['PORT']))
+    return {'AT': int(now), 'OPENSSL': openssl(), 'GNUTLS': gnutls(), 'PORTS': rows,
+            'COUNT': {'yes': sum(r['POST_QUANTUM'] == 'yes' for r in rows), 'no': sum(r['POST_QUANTUM'] == 'no' for r in rows)}}
+
+
+def pq_last():
+    """The last probe's result, as saved ({} before the first)."""
+    try:
+        with open(PQ_STATE, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def pq_changes(old, new):
+    """What is worth telling the owner between two probes: ports that lost post-quantum, ports
+    that gained it, and GnuTLS gaining ML-KEM (then Exim and Samba can be switched on)."""
+    was = {(r['HOST'], r['PORT']): r['POST_QUANTUM'] for r in old.get('PORTS', [])}
+    lost = [r for r in new['PORTS'] if r['POST_QUANTUM'] == 'no' and was.get((r['HOST'], r['PORT'])) == 'yes']
+    gained = [r for r in new['PORTS'] if r['POST_QUANTUM'] == 'yes' and was.get((r['HOST'], r['PORT'])) == 'no']
+    gnutls_now = old and old.get('GNUTLS', {}).get('POST_QUANTUM') == 'no' and new['GNUTLS']['POST_QUANTUM'] == 'yes'
+    return {'LOST': lost, 'GAINED': gained, 'GNUTLS': bool(gnutls_now)}
+
+
+def pq_check(now=None, tell=True):
+    """The daily run: probe, save, and tell the owner (email and panel notice) what changed."""
+    new = pq_probe(now)
+    old = pq_last()
+    ch = pq_changes(old, new)
+    os.makedirs(os.path.dirname(PQ_STATE), mode=0o700, exist_ok=True)
+    with open(PQ_STATE + '.new', 'w', encoding='utf-8') as f:
+        json.dump(new, f)
+    os.replace(PQ_STATE + '.new', PQ_STATE)
+    lines = []
+    for r in ch['LOST']:
+        lines.append('Lost post-quantum: %s, port %d (%s): %s' % (r['HOST'], r['PORT'], r['SERVICE'], r['WHY']))
+    for r in ch['GAINED']:
+        lines.append('Now post-quantum: %s, port %d (%s)' % (r['HOST'], r['PORT'], r['SERVICE']))
+    if ch['GNUTLS']:
+        lines.append('GnuTLS %s now has ML-KEM. Exim and Samba use GnuTLS: their post-quantum key exchange can be '
+                     'switched on now (Exim: add +GROUP-X25519-MLKEM768 to tls_require_ciphers).' % new['GNUTLS']['VERSION'])
+    if lines and tell:
+        host = os.uname().nodename
+        body = ('The post-quantum check on %s found a change:\n\n%s\n\nOn the server: v-list-sys-crypto pq'
+                % (host, '\n'.join(lines)))
+        try:
+            import hcp_vault
+            hcp_vault._send(hcp_vault.owner_email(), 'Post-quantum connections on %s changed' % host, body)
+        except Exception:
+            pass
+        try:
+            import hcp_vault
+            subprocess.run([os.path.join(HESTIA, 'bin', 'v-add-user-notification'), hcp_vault._root_user(),
+                            'Post-quantum connections changed', '<p>%s</p>' % '<br>'.join(l.replace('<', '&lt;') for l in lines)],
+                           timeout=30, check=False)
+        except Exception:
+            pass
+    return dict(new, CHANGES=ch, TOLD=lines)
+
 def scan(now=None, roots=None):
     now = now or time.time()
     r = dict(ROOTS, **(roots or {}))
@@ -312,12 +487,27 @@ def scan(now=None, roots=None):
     order = {'bad': 0, 'warn': 1, 'good': 2}
     items.sort(key=lambda i: (order[i['STATE']], i['KIND'], i['OWNER'], i['NAME']))
     count = {s: sum(i['STATE'] == s for i in items) for s in order}
-    return {'AT': int(now), 'OPENSSL': openssl(), 'COUNT': count, 'ITEMS': items}
+    return {'AT': int(now), 'OPENSSL': openssl(), 'COUNT': count, 'ITEMS': items, 'CONNECTIONS': pq_last()}
 
 
 def summary(now=None):
     """What the patch manager shows: the counts, and the items that need a look."""
     s = scan(now)
-    return {'AT': s['AT'], 'OPENSSL': s['OPENSSL'], 'COUNT': s['COUNT'], 'TOTAL': len(s['ITEMS']),
+    return {'AT': s['AT'], 'OPENSSL': s['OPENSSL'], 'COUNT': s['COUNT'], 'TOTAL': len(s['ITEMS']), 'CONNECTIONS': s['CONNECTIONS'],
             'ITEMS': [i for i in s['ITEMS'] if i['STATE'] != 'good'][:100],
             'KINDS': {k: sum(i['KIND'] == k for i in s['ITEMS']) for k in sorted({i['KIND'] for i in s['ITEMS']})}}
+
+
+def print_pq(p):
+    """The post-quantum probe as text, for the commands."""
+    if not p:
+        print('Not tested yet: v-update-sys-crypto tests now.')
+        return
+    o, g = p.get('OPENSSL', {}), p.get('GNUTLS', {})
+    print('Tested %s. OpenSSL %s: post-quantum %s. GnuTLS %s (Exim, Samba): post-quantum %s.'
+          % (time.strftime('%Y-%m-%d %H:%M', time.localtime(p['AT'])), o.get('VERSION') or '?', o.get('POST_QUANTUM', '?'),
+             g.get('VERSION') or 'not installed', g.get('POST_QUANTUM', '?')))
+    print('%d of %d encrypted ports agree to the post-quantum key exchange (%s):'
+          % (p['COUNT']['yes'], p['COUNT']['yes'] + p['COUNT']['no'], PQ_GROUP))
+    for r in p['PORTS']:
+        print('  %-3s %-14s %-5d %-36s %s' % (r['POST_QUANTUM'], r['HOST'][:14], r['PORT'], r['SERVICE'][:36], r['WHY']))

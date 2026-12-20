@@ -1868,6 +1868,64 @@ def mail_setup():
             once('mailsetup' + u, '%s could not be started: %s' % (u, done.stderr.strip()[:200]))
 
 
+
+CRYPTO_UNITS = {
+    '/etc/systemd/system/hestia-crypto-pq.service': f"""# HestiaCP kit (hcp_crypto): which encrypted ports agree to the post-quantum key exchange,
+# and a word to the owner when that changes. It only tests; it changes nothing.
+[Unit]
+Description=HestiaCP kit: the daily post-quantum check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sys-crypto
+Nice=10
+""",
+    '/etc/systemd/system/hestia-crypto-pq.timer': """# HestiaCP kit (hcp_crypto): the post-quantum check, once a day
+[Unit]
+Description=HestiaCP kit: the daily post-quantum check
+
+[Timer]
+OnCalendar=*-*-* 04:53
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def crypto_pq():
+    """The daily post-quantum check of the crypto inventory (v-update-sys-crypto) and its timer."""
+    changed = False
+    for path, text in CRYPTO_UNITS.items():
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+        changed = True
+    unit = 'hestia-crypto-pq.timer'
+    idle = subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode != 0
+    if STATUS:
+        if idle:
+            say(f'MISSING  the post-quantum check does not run by itself ({unit} is not active)')
+        return
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say("put the post-quantum check's units in place")
+    if idle:
+        done = subprocess.run(['systemctl', 'enable', '--now', unit], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started ' + unit)
+        else:
+            once('crypto-pq' + done.stderr, f'{unit} could not be started: ' + done.stderr.strip()[:200])
+
 def vault():
     """The vault (lib/hcp_vault.py): its command in /usr/local/sbin, out of the panel's reach (never in
     Hestia's bin), and, once an administrator turned it on (v-manage-vault on), its start-up unit and
@@ -2768,7 +2826,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, web_netwait, crowdsec_blocklists, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

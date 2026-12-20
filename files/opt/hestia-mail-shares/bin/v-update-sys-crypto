@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: test which encrypted ports agree to the post-quantum key exchange
+# options: [json]
+#
+# example: v-update-sys-crypto
+#
+# This function tests each port this server listens on for others with TLS (mail, websites, the
+# panel), and the directory's domain controller, offering only the hybrid post-quantum key
+# exchange (X25519 with ML-KEM). It saves the result for the crypto inventory and tells the owner
+# (email and panel notice) when a port loses or gains it, or when GnuTLS, which Exim and Samba
+# use, gets ML-KEM. A timer runs it once a day. It changes nothing on the server.
+import json
+import os
+import sys
+
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_crypto as crypto
+
+E_ARGS, E_FORBIDEN = 1, 8
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    print('Error: usage: v-update-sys-crypto [json]', file=sys.stderr)
+    sys.exit(E_ARGS)
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(E_FORBIDEN)
+
+r = crypto.pq_check()
+if 'json' in args:
+    print(json.dumps(r))
+    sys.exit(0)
+crypto.print_pq(r)
+for line in r['TOLD']:
+    print('Told the owner: ' + line)

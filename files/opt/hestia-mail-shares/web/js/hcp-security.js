@@ -2532,6 +2532,16 @@
 						${runs.length ? `<p><b>Kit updates:</b> ${runs.map((r) => `${esc(stamp(r.AT))} ${short(r.COMMIT)} ${r.RESULT === "done" ? pill("good", "ok", "In") : pill("bad", "ban", "Rolled back")} ${esc(r.BY)}`).join(" · ")}</p>` : ""}
 					</div>`)}</div>`;
 				};
+				const pqBox = (c) => {
+					/* the daily post-quantum check (hcp_crypto.pq_check): which encrypted ports agree to it */
+					if (!c.PORTS) return `<p>${pill("warn", "warn", "Not tested yet")} The post-quantum check runs once a day. On the server: <span class="mono">v-update-sys-crypto</span>.</p>`;
+					const n = c.COUNT || { yes: 0, no: 0 }, g = c.GNUTLS || {};
+					const missing = c.PORTS.filter((r) => r.POST_QUANTUM !== "yes");
+					const rows = missing.map((r) => `<tr><td>${pill("warn", "warn", "Classic")}</td><td><b>${esc(r.SERVICE)}</b><span class="sub">${esc(r.HOST)}, port ${esc(r.PORT)}</span></td><td>${esc(r.WHY)}</td></tr>`).join("");
+					return `<p>${n.no ? pill("warn", "warn", `${n.yes} of ${n.yes + n.no} encrypted ports post-quantum`) : pill("good", "ok", "Every encrypted port post-quantum")} Tested ${esc(stamp(c.AT))}. GnuTLS ${esc(g.VERSION || "?")}, which Exim and Samba use: ${g.POST_QUANTUM === "yes" ? "has ML-KEM, so they can be switched on." : "no ML-KEM yet. You'll be told when an update brings it."}</p>
+						${rows ? `<div class="scroll"><table><thead><tr><th>State</th><th>Where</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}
+						<p class="note">Post-quantum: the connection adds ML-KEM to the usual key exchange, so traffic recorded today stays private even if a quantum computer breaks the usual math later. You're told by email when a port loses or gains it. On the server: <span class="mono">v-list-sys-crypto pq</span>.</p>`;
+				};
 				const keysBox = (k) => {
 					/* the crypto inventory (lib/hcp_crypto.py): every key and certificate, the weak, old or ending ones listed */
 					if (k.ERROR) return `<div class="grid">${block("<h2>Keys and certificates</h2>", `<div class="body"><p>${pill("bad", "ban", "Could not look")} ${esc(k.ERROR)}</p></div>`)}</div>`;
@@ -2545,6 +2555,7 @@
 					return `<div class="grid">${block(`<h2>Keys and certificates</h2><p>${k.AT ? "looked at " + esc(stamp(k.AT)) : ""}</p>`, `<div class="body">
 						<p>${C.bad ? pill("bad", "ban", plural(C.bad, "is bad", "are bad")) + " " : ""}${C.warn ? pill("warn", "warn", plural(C.warn, "needs a look", "need a look")) + " " : ""}${!C.bad && !C.warn ? pill("good", "ok", "All good") + " " : ""}${counted ? "This server has " + esc(counted) + "." : ""}</p>
 						<p>OpenSSL ${esc(o.VERSION || "?")}: ${o.POST_QUANTUM === "yes" ? "connections can use the post-quantum key exchange (X25519 with ML-KEM)." : "no post-quantum key exchange yet; it comes with OpenSSL 3.5 or later."}</p>
+						${pqBox(k.CONNECTIONS || {})}
 						<p class="note">Bad: a key that is too short, a certificate that ended or is signed with an old hash, or a private key every user on the server can read. Look: a certificate close to its end, or a DKIM key two years old. No key or secret is shown, only its kind, size and dates. On the server: <span class="mono">v-list-sys-crypto all</span>.</p>
 					</div>${rows ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>State</th><th>What</th><th>Kind and size</th><th>Dates</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}`)}</div>`;
 				};

@@ -1,15 +1,18 @@
 #!/usr/bin/python3
 # info: list every key and certificate on the server, with its algorithm, size and age
-# options: [all] [json]
+# options: [all|pq] [json]
 #
 # example: v-list-sys-crypto all json
+# example: v-list-sys-crypto pq
 #
 # This function shows the crypto inventory (lib/hcp_crypto.py): the websites' and mail's
 # certificates, the panel's, the DKIM keys, the SSH host keys and the keys allowed to sign in over
 # SSH, the kit's certificate authorities, the tunnel's keys and the kit's stored secrets. Each one
 # is good, warn (old, or a certificate close to its end) or bad (weak, expired, or readable by
 # every user). Without "all" it lists only the ones that need a look. It never shows a key or a
-# secret: only the algorithm, the size, the dates and who can read the file.
+# secret: only the algorithm, the size, the dates and who can read the file. With "pq" it shows
+# which encrypted ports agree to the post-quantum key exchange, as the last daily test found
+# (v-update-sys-crypto tests again).
 import json
 import os
 import sys
@@ -20,12 +23,20 @@ import hcp_crypto as crypto
 E_ARGS, E_FORBIDEN = 1, 8
 
 args = sys.argv[1:]
-if any(a not in ('all', 'json') for a in args):
-    print('Error: usage: v-list-sys-crypto [all] [json]', file=sys.stderr)
+if any(a not in ('all', 'pq', 'json') for a in args) or ('all' in args and 'pq' in args):
+    print('Error: usage: v-list-sys-crypto [all|pq] [json]', file=sys.stderr)
     sys.exit(E_ARGS)
 if os.geteuid() != 0:
     print('Error: run as root', file=sys.stderr)
     sys.exit(E_FORBIDEN)
+
+if 'pq' in args:
+    p = crypto.pq_last()
+    if 'json' in args:
+        print(json.dumps(p))
+    else:
+        crypto.print_pq(p)
+    sys.exit(0)
 
 s = crypto.scan()
 items = s['ITEMS'] if 'all' in args else [i for i in s['ITEMS'] if i['STATE'] != 'good']
@@ -42,3 +53,6 @@ for i in items:
     print('  %-4s %-9s %-40s %-14s %-16s%s%s' % (i['STATE'], i['KIND'], i['NAME'][:40], i['OWNER'][:14], size, ends, age))
     for w in i['WHY']:
         print('                 %s' % w)
+c = s.get('CONNECTIONS') or {}
+if c:
+    print('Post-quantum connections: %d of %d encrypted ports (v-list-sys-crypto pq)' % (c['COUNT']['yes'], c['COUNT']['yes'] + c['COUNT']['no']))
