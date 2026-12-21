@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: list the keys websites use to read this server's security data
+# options: [json]
+#
+# example: v-list-site-security-keys json
+#
+# This function lists the site keys: id, web domains, label, when made, when last used and how
+# often. The keys themselves are not kept.
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_sitekey as sk
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+
+
+def stop(code, text):
+    print("Error: " + text, file=sys.stderr)
+    sys.exit(code)
+
+
+args = sys.argv[1:]
+if any(a != 'json' for a in args):
+    stop(E_ARGS, 'usage: v-list-site-security-keys [json]')
+if os.geteuid() != 0:
+    stop(E_FORBIDEN, 'run as root')
+rows = sk.listing()
+if args:
+    print(json.dumps(rows, indent=2))
+    sys.exit(0)
+when = lambda ts: time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else 'never'
+for r in rows:
+    print('%s  %s  made %s  last used %s (%d)  %s' % (r['ID'], ','.join(r['DOMAINS']), when(r['MADE']), when(r['LAST_USED']),
+                                                    r['USES'], r['LABEL']))
+if not rows:
+    print('No site keys.')

@@ -2972,8 +2972,10 @@ def security_dashboard():
     # (and remote access to phones, a websocket, came later still)
     # (and devices' check-ins getting through a CrowdSec ban, later again)
     # (and the trap catches list the server may publish, later still)
+    # (and what a website may read about itself with its site key, after that)
     if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
             and '(app|windows|apple)[.]php' in read(nginx) and '/trap-catches.txt' in read(nginx) and 'location ^~ /trap-catches/' in read(nginx)
+            and 'location = /api/site-security/' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         return
     if STATUS:

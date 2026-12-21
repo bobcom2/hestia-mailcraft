@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: make a key a website uses to read what this server saw against it
+# options: DOMAINS [LABEL]
+#
+# example: v-add-site-security-key example.com,www.example.com "Example admin console"
+#
+# This function makes a site key (lib/hcp_sitekey.py) for one or more web domains of this server,
+# separated by commas. The website's back end sends it as "Authorization: Bearer KEY" to
+# https://PANEL/api/site-security/ and gets the attacks BezearOps saw against those domains, and
+# nothing else. The key is shown once, here; only its SHA-256 is kept.
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_sitekey as sk
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+
+
+def stop(code, text):
+    print("Error: " + text, file=sys.stderr)
+    sys.exit(code)
+
+
+args = sys.argv[1:]
+if len(args) not in (1, 2):
+    stop(E_ARGS, 'usage: v-add-site-security-key DOMAINS [LABEL]')
+if os.geteuid() != 0:
+    stop(E_FORBIDEN, 'run as root')
+try:
+    k = sk.add(args[0].split(','), args[1] if len(args) > 1 else '')
+except sk.Refused as e:
+    stop(E_INVALID, str(e))
+print('Key id:   %s' % k['ID'])
+print('Domains:  %s' % ', '.join(k['DOMAINS']))
+print('Key:      %s' % k['KEY'])
+print('Shown once. Give it to the website as its BezearOps key.')

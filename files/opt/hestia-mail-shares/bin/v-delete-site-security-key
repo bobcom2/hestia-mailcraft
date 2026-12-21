@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: delete a website's key for reading this server's security data
+# options: ID
+#
+# example: v-delete-site-security-key 3fa91c20
+#
+# This function deletes a site key (v-list-site-security-keys shows the ids). The website that
+# used it is refused from then on.
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_sitekey as sk
+
+E_ARGS, E_INVALID, E_NOTEXIST, E_FORBIDEN = 1, 2, 3, 8
+
+
+def stop(code, text):
+    print("Error: " + text, file=sys.stderr)
+    sys.exit(code)
+
+
+args = sys.argv[1:]
+if len(args) != 1:
+    stop(E_ARGS, 'usage: v-delete-site-security-key ID')
+if os.geteuid() != 0:
+    stop(E_FORBIDEN, 'run as root')
+try:
+    sk.delete(args[0])
+except sk.Refused as e:
+    stop(E_NOTEXIST, str(e))

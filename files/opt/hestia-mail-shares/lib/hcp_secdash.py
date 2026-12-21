@@ -698,6 +698,8 @@ location ^~ /mdm/remote/ {
 }
 # not in the web domain's log, which its owner can read: the session's token, the addresses looked up
 location ~ ^/(logout/|list/security/data[.]php) { access_log off; proxy_pass https://127.0.0.1:%(port)s; }
+# a website reading what the server saw against it (lib/hcp_sitekey.py): its site key is all it has
+location = /api/site-security/ { proxy_pass https://127.0.0.1:%(port)s; }
 # a device's check-in (the app, Windows, Apple) gets through a CrowdSec ban on its address: it
 # proves who it is with its own key, and a check-in that does frees the address (hcp_mdm.vouch),
 # unless the device is marked compromised. Without a valid key it is refused there as anywhere.
