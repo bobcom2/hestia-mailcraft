@@ -41,8 +41,10 @@ def deploy(user, domain):
         ok = True
         if app.get('GIT_URL'):
             branch = app.get('GIT_BRANCH') or 'main'
-            if os.path.isdir(os.path.join(root, '.git')):
-                ok = ap.as_user(user, app, ['git', 'pull', '--ff-only', 'origin', branch], log, 600)
+            top = ap.git_top(user, root)
+            if top:
+                # the folder may be a subfolder of the checkout (an app in repo/backend): pull the checkout
+                ok = ap.as_user(user, app, ['git', '-C', top, 'pull', '--ff-only', 'origin', branch], log, 600)
             elif not os.listdir(root):
                 ok = ap.as_user(user, app, ['git', 'clone', '--branch', branch, '--', app['GIT_URL'], '.'], log, 600)
             else:

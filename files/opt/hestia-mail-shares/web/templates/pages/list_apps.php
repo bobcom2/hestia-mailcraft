@@ -322,7 +322,7 @@
 					<div>
 						<label class="form-label" for="ap_g"><?= tohtml(_("Git repository")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span></label>
 						<input class="form-control" name="v_git_url" id="ap_g" value="<?= tohtml($ap_set["GIT_URL"] ?? "") ?>" placeholder="https://github.com/me/app.git">
-						<div class="ap-hint"><?= tohtml(_("Deploy clones it into the empty folder, or pulls it. Private ones: your SSH key (git@host:path).")) ?></div>
+						<div class="ap-hint"><?= tohtml(_("Deploy clones it into the empty folder, or pulls it (also when the folder is inside the checkout, like repo/backend). Private ones: your SSH key (git@host:path).")) ?></div>
 					</div>
 					<div>
 						<label class="form-label" for="ap_gb"><?= tohtml(_("Branch")) ?></label>

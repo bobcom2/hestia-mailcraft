@@ -672,6 +672,24 @@ def install_steps(app):
     return []
 
 
+def git_top(user, root):
+    """The Git checkout the app's folder is in: the folder itself or a folder above it, never
+    above the user's web/DOMAIN folder (nor out of the home). '' when there is none."""
+    h = os.path.realpath(home(user))
+    d = os.path.realpath(root)
+    parts = os.path.relpath(d, h).split(os.sep) if (d + '/').startswith(h + '/') else []
+    # stop at /home/USER/web/DOMAIN when the app is under it, else at the home itself
+    floor = os.path.join(h, *parts[:2]) if parts[:1] == ['web'] and len(parts) >= 2 else h
+    while (d + '/').startswith(floor + '/'):
+        g = os.path.join(d, '.git')
+        if os.path.isdir(g) and not os.path.islink(g):
+            return d
+        if d == floor:
+            break
+        d = os.path.dirname(d)
+    return ''
+
+
 def check_root(user, root):
     """The app's folder: inside the user's home, not through a link out of it."""
     h = home(user)
