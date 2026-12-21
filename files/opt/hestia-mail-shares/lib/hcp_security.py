@@ -1137,12 +1137,17 @@ def _geo(name):
     return _GEO[name]
 
 
-def where(ip):
+def where(ip, db=None):
     """The country code and the network of an address: (cn, network), '' for what is not known.
-    From the history when the address was seen before, else from CrowdSec's GeoIP databases."""
+    From the history when the address was seen before (DB: an open history connection to use,
+    for a caller asking about many addresses), else from CrowdSec's GeoIP databases."""
     cn = net = ''
+    own = db is None
     try:
-        db = connect()
+        # a connection of its own is closed every time: Python 3.14 keeps a dropped
+        # connection's files open until the garbage collector runs
+        if own:
+            db = connect()
         for sql in ('SELECT cn, as_name FROM alerts WHERE ip = ? ORDER BY ts DESC LIMIT 1',
                     'SELECT cn, as_name FROM cf_events WHERE ip = ? ORDER BY ts DESC LIMIT 1'):
             try:
@@ -1155,6 +1160,12 @@ def where(ip):
                 return cn, net
     except (OSError, sqlite3.Error):
         pass
+    finally:
+        if own and db is not None:
+            try:
+                db.close()
+            except sqlite3.Error:
+                pass
     try:
         if not cn and _geo('GeoLite2-City.mmdb'):
             rec = _geo('GeoLite2-City.mmdb').get(ip) or {}

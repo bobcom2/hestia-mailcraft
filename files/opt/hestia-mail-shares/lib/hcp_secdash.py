@@ -113,7 +113,7 @@ def _place(db, ips):
         known[r['ip']] = (r['cn'], r['as_name'] or '')
     for r in _all(db, "SELECT ip, cn, as_name FROM cf_events WHERE cn != '' GROUP BY ip"):
         known.setdefault(r['ip'], (r['cn'], r['as_name'] or ''))
-    return {ip: known.get(ip) or sec.where(ip) for ip in ips}
+    return {ip: known.get(ip) or sec.where(ip, db) for ip in ips}
 
 
 def _standing():
