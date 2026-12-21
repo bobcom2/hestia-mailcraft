@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: set the HUD access token that keeps the ZIP code -> metro area file current
+# options: FILE|none [json]
+#
+# example: v-change-sys-hud-token /root/hud-token.txt
+#
+# This function takes a HUD USPS Crosswalk API token from FILE (and deletes FILE), tries it on HUD
+# and keeps it in /usr/local/hestia/conf/hud.token for root only (the vault locks it). With it,
+# the security history fetches HUD's ZIP-CBSA file once a month when a newer quarter is out
+# (lib/hcp_zipmetro.py), and an address whose GeoIP record has a US ZIP code is placed in the
+# metro area holding most of that ZIP's homes. "none" removes the token. A free token: huduser.gov,
+# sign up, choose the USPS Crosswalk API, then Create New Token.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_zipmetro as zm
+
+try:
+    if os.geteuid() != 0:
+        raise zm.Fail(zm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    if len(a) != 1:
+        raise zm.Fail(zm.sec.E_ARGS, 'usage: v-change-sys-hud-token FILE|none [json]')
+    said = zm.set_token(a[0])
+    if a[0] != 'none':
+        got = zm.update(force=True)
+        if got:
+            said += '; ' + got
+    print(json.dumps({'DONE': said}) if 'json' in sys.argv[1:] else 'Done: %s.' % said)
+except zm.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

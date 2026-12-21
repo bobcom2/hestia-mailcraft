@@ -1542,7 +1542,7 @@
 					${block(`<h2>Networks</h2><p>top ${g.NETWORKS.length}: the provider an address belongs to</p>`, `<div class="body flush">${table(g.NETWORKS, "Network", (n) => esc(n === "unknown" ? "Unknown" : n))}</div>`, key)}
 				</div>
 				<div class="grid" id="geo-metro">
-					${block(`<h2>US metro areas</h2><a class="end" href="#usmap">Live map</a><p>${(g.METROS || []).length ? `top ${(g.METROS || []).length} of ${num(g.METRO_COUNT)} · ` : ""}${num(g.US_PLACED || 0)} of ${plural(g.US_ADDRESSES || 0, "US address", "US addresses")} placed, from their GeoIP position and the Census Bureau's metro and micro areas (CBSA)</p>`,
+					${block(`<h2>US metro areas</h2><a class="end" href="#usmap">Live map</a><p>${(g.METROS || []).length ? `top ${(g.METROS || []).length} of ${num(g.METRO_COUNT)} · ` : ""}${num(g.US_PLACED || 0)} of ${plural(g.US_ADDRESSES || 0, "US address", "US addresses")} placed, by their GeoIP ZIP code (HUD's ZIP crosswalk) or else position, in the Census Bureau's metro and micro areas (CBSA)</p>`,
 						`<div class="body flush">${(g.METROS || []).length ? table((g.METROS || []), "Metro area", (n) => esc(n)) : `<p class="empty"><b>None placed.</b>${g.US_ADDRESSES ? "Their GeoIP position is too vague (wider than 100 km) or the Census boundaries are not fetched yet." : `No US addresses in ${period()}.`}</p>`}</div>`, key)}
 				</div>`;
 			$("#geo").onpointermove = (e) => { const c = e.target.closest("[data-tip]"); c ? showTip(esc(c.dataset.tip), e.clientX, e.clientY) : hideTip(); };

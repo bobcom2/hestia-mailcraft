@@ -4,7 +4,9 @@ The US Census Bureau draws the CBSAs (a city and the counties that commute into 
 "Dallas-Fort Worth-Arlington, TX"). Its cartographic boundary file is fetched once a year into
 the security state folder and kept there as a small json of polygons; an address is placed with
 the latitude and longitude CrowdSec's GeoLite2-City gives it. Only US addresses whose GeoIP
-position is precise enough (a city, not "somewhere in the US") get one.
+position is precise enough (a city, not "somewhere in the US") get one. When the GeoIP record also
+has a ZIP code and HUD's ZIP crosswalk is here (hcp_zipmetro), the ZIP decides: the area holding
+most of its homes, which is exact where a point near an area's edge is not.
 Answers are kept in table `metro` of the security history, so each address is looked up once.
 """
 import io
@@ -23,6 +25,7 @@ URL = 'https://www2.census.gov/geo/tiger/GENZ{year}/shp/cb_{year}_us_cbsa_500k.z
 REFRESH = 180 * 86400      # look for a newer vintage this often
 RETRY = 6 * 3600           # after a failed download
 MAX_ACCURACY = 100         # km: a GeoIP position vaguer than this is not placed in a metro area
+ZIP_MAJORITY = 0.5         # a ZIP decides when one part (an area, or outside all) holds this share
 KEEP = 90 * 86400          # an address's answer is asked again after this long
 KINDS = {'M1': 'Metro', 'M2': 'Micro'}
 
@@ -186,6 +189,13 @@ def area_at(lat, lon):
 
 def _point(ip):
     """(lat, lon) of a US address from GeoLite2-City when it is precise enough, else None."""
+    w = _where(ip)
+    return w[:2] if w else None
+
+
+def _where(ip):
+    """(lat, lon, zip) of a US address from GeoLite2-City when it is precise enough, else None;
+    zip is '' when the record has none."""
     city = sec._geo('GeoLite2-City.mmdb')
     if not city:
         return None
@@ -201,9 +211,43 @@ def _point(ip):
         lat, lon = num(loc.get('latitude')), num(loc.get('longitude'))
         if isinstance(lat, bool) or isinstance(lon, bool) or not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
             return None
-        return float(lat), float(lon)
+        zip_code = str((rec.get('postal') or {}).get('code') or '').strip()[:5]
+        return float(lat), float(lon), zip_code if zip_code.isdigit() and len(zip_code) == 5 else ''
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError, struct.error):
         return None
+
+
+_CODES = [None, None]       # (the _areas list it was made from, {code: area})
+
+
+def _by_code():
+    areas = _areas()
+    if _CODES[0] is not areas:
+        _CODES[:] = [areas, {a['CODE']: a for a in areas}]
+    return _CODES[1]
+
+
+def place(ip):
+    """The CBSA of an address: {CODE, NAME, KIND} or None. By its ZIP code when HUD's crosswalk
+    gives one part of that ZIP a majority of its homes (None when that part is outside every
+    area), else by its point."""
+    w = _where(ip)
+    if not w:
+        return None
+    lat, lon, zip_code = w
+    if zip_code:
+        try:
+            import hcp_zipmetro
+            hit = hcp_zipmetro.area_of(zip_code)
+        except Exception:
+            hit = None
+        if hit and hit[1] >= ZIP_MAJORITY:
+            if not hit[0]:
+                return None        # most of the ZIP is outside every metro and micro area
+            a = _by_code().get(hit[0])
+            if a:                  # (a code the boundaries here don't have yet: use the point)
+                return {'CODE': a['CODE'], 'NAME': a['NAME'], 'KIND': a['KIND']}
+    return area_at(lat, lon)
 
 
 def _table(db):
@@ -237,8 +281,7 @@ def lookup(ips, db=None):
             continue
         if not _areas():
             continue   # no boundaries yet: ask again once there are
-        p = _point(ip)
-        a = area_at(*p) if p else None
+        a = place(ip)
         if a:
             out[ip] = a
         fresh.append((ip, a['CODE'] if a else '', a['NAME'] if a else '', a['KIND'] if a else '', now))
@@ -253,8 +296,14 @@ def lookup(ips, db=None):
 
 def status():
     st = _state()
-    return {'YEAR': st.get('year') or 0, 'AREAS': st.get('areas') or 0, 'CHECKED': st.get('checked') or 0,
-            'ERROR': st.get('error') or '' if not os.path.exists(CBSA_JSON) else ''}
+    out = {'YEAR': st.get('year') or 0, 'AREAS': st.get('areas') or 0, 'CHECKED': st.get('checked') or 0,
+           'ERROR': st.get('error') or '' if not os.path.exists(CBSA_JSON) else ''}
+    try:
+        import hcp_zipmetro
+        out['ZIP'] = hcp_zipmetro.status()
+    except Exception:
+        out['ZIP'] = {}
+    return out
 
 
 # ------------------------------------------------------------------ the map (BezearOps "US map")

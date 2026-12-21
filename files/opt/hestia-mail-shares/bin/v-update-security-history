@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: keep CrowdSec's alerts in the security history
-# options: [--full]
+# options: [--full] [--cbsa] [--zip]
 #
 # example: v-update-security-history
 #
@@ -90,6 +90,15 @@ try:
     try:
         import hcp_cbsa
         metro = hcp_cbsa.update(force='--cbsa' in sys.argv[1:])
+        # HUD's ZIP crosswalk (hcp_zipmetro): a ZIP code places an address more exactly than its
+        # point; a new quarter checked monthly when a HUD token is set
+        try:
+            import hcp_zipmetro
+            zips = hcp_zipmetro.update(force='--zip' in sys.argv[1:])
+            if zips:
+                metro = '; '.join(x for x in (metro, zips) if x)
+        except Exception as e:
+            metro = '; '.join(x for x in (metro, 'HUD ZIP: %s' % str(e)[:200]) if x)
         db = sec.connect()
         week = sec.time.time() - 7 * 86400
         ips = [r[0] for r in db.execute('SELECT DISTINCT ip FROM alerts WHERE ts >= ?', (week,))]
@@ -101,7 +110,7 @@ try:
         hcp_cbsa.build_map()   # the dashboard's US map (once per boundary vintage)
     except Exception as e:  # never in the way of the rest
         metro = 'CBSA: %s' % str(e)[:200]
-    if metro and (sys.stdout.isatty() or '--full' in sys.argv[1:] or '--cbsa' in sys.argv[1:]):
+    if metro and (sys.stdout.isatty() or '--full' in sys.argv[1:] or '--cbsa' in sys.argv[1:] or '--zip' in sys.argv[1:]):
         print(metro)
     # the security event log (hcp_events): every sign-in, wherever it happened, and what was done
     try:
