@@ -3180,13 +3180,31 @@ def system_mail():
         once('systemmail' + text, 'this host\'s own mail could not be kept here: ' + text[:300])
 
 
+def spam_rules():
+    """A SpamCop listing counts toward the spam score and doesn't reject alone, SpamAssassin's
+    sender rules, and blocklists this server asks itself (exim-spam-rules.py). Put back when an
+    update of HestiaCP writes its own Exim template."""
+    tool = os.path.join(HERE, 'exim-spam-rules.py')
+    if not os.path.exists(tool) or not os.path.exists('/etc/exim4/exim4.conf.template'):
+        return
+    done = subprocess.run([sys.executable, tool, '--status' if STATUS else '--quiet'], capture_output=True, text=True)
+    text = done.stdout.strip()
+    if STATUS:
+        if text.startswith('MISSING'):
+            say('MISSING  the spam rules (%s)' % text[len('MISSING '):])
+    elif text:
+        say('spam rules: ' + text.replace('\n', '; ')[:300])
+    if done.returncode != 0:
+        once('spamrules' + done.stderr, 'the spam rules: ' + done.stderr.strip()[:300])
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit('run as root')
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
