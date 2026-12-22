@@ -124,6 +124,21 @@ if (in_array($action, ["create", "settings", "env", "state", "deploy", "delete"]
 		ap_run("v-delete-sys-go " . $ver, sprintf(_("Go %s has been removed."), $ver));
 	}
 	$back = "/list/apps/";
+} elseif ($action === "rust_add" || $action === "rust_delete") {
+	$ver = (string) ($_POST["v_major"] ?? "");
+	if (!$ap_admin) {
+		$_SESSION["error_msg"] = _("Only administrators can do this.");
+	} elseif (!preg_match($action === "rust_add" ? '/^(stable|1\.\d{1,3})$/D' : '/^1\.\d{1,3}$/D', $ver)) {
+		$_SESSION["error_msg"] = _("Invalid version.");
+	} elseif ($action === "rust_add") {
+		$out = ap_run("v-add-sys-rust " . $ver, "");
+		if (empty($_SESSION["error_msg"])) {
+			$_SESSION["ok_msg"] = sprintf(_("Rust %s has been installed."), trim(implode("", $out)));
+		}
+	} else {
+		ap_run("v-delete-sys-rust " . $ver, sprintf(_("Rust %s has been removed."), $ver));
+	}
+	$back = "/list/apps/";
 } else {
 	$_SESSION["error_msg"] = _("Unknown action.");
 }

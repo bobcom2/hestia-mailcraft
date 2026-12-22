@@ -1,4 +1,4 @@
-"""Web apps for HestiaCP: a Node.js, Python, Go or other program behind a web domain.
+"""Web apps for HestiaCP: a Node.js, Python, Go, Rust or other program behind a web domain.
 
 Each app belongs to one web domain of one user. It runs as that user, as its own systemd service
 (hestia-app-USER-DOMAIN): started at boot, restarted when it stops, logging to the journal, with a
@@ -9,9 +9,11 @@ Encrypt, WebSockets, and the domain's own nginx includes kept).
 Runtimes: node (the system's Node.js, or a version installed under /opt/hestia-runtimes/node),
 python (a .venv in the app's folder, made with the system's Python or another python3.X), go (the
 system's Go, or a version installed under /opt/hestia-runtimes/go; the app is built into one program,
-by default "go build -o server ." and started as ./server) and custom (any command). Deploying (in the
-background): pull or clone the Git repository when one is set, install the dependencies (npm ci, yarn,
-pnpm, pip, go mod download, or a command), run the build command, restart.
+by default "go build -o server ." and started as ./server), rust (the system's Rust, or a version
+installed under /opt/hestia-runtimes/rust; built by "cargo build --release" and started as
+./target/release/NAME) and custom (any command). Deploying (in the background): pull or clone the Git
+repository when one is set, install the dependencies (npm ci, yarn, pnpm, pip, go mod download, cargo
+fetch, or a command), run the build command, restart.
 
 Settings: /usr/local/hestia/data/users/USER/apps/DOMAIN.conf (and .env: the app's environment,
 root-only, read by systemd). Used by the v-*-web-app commands.
@@ -213,6 +215,29 @@ def _go_version(go):
         return '?'
 
 
+def rust_versions():
+    """{'system': '1.93.1', '1.100': '1.100.1', ...}: the system's Rust and those installed here."""
+    out = {}
+    if os.path.exists('/usr/bin/cargo') and rust_version('/usr/bin/rustc'):
+        out['system'] = rust_version('/usr/bin/rustc')
+    for d in glob.glob(RUNTIMES_DIR + '/rust/*/bin/rustc'):
+        name = d.split('/')[-3]
+        if re.fullmatch(r'1\.\d+', name):
+            out[name] = rust_version(d) or '?'
+    # by number, oldest first: 1.99 is before 1.100
+    return dict(sorted(out.items(), key=lambda kv: 0 if kv[0] == 'system' else int(kv[0].split('.')[1])))
+
+
+def rust_version(rustc):
+    """1.100.1, from "rustc 1.100.1 (hash date)"; '' when it doesn't run (such as rustup's stand-in
+    for a rustc root has none of)."""
+    try:
+        m = re.match(r'rustc (\d+\.\d+\.\d+)', subprocess.run([rustc, '--version'], capture_output=True, text=True, timeout=10).stdout)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return m.group(1) if m else ''
+
+
 def _version(cmd):
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip().split()[-1].lstrip('v')
@@ -231,6 +256,11 @@ def runtime_bin(runtime, version):
         path = '%s/go/%s/bin' % (RUNTIMES_DIR, version)
         if not re.fullmatch(r'1\.\d+', version) or not os.path.isdir(path):
             raise Fail(E_NOTEXIST, 'Go %s is not installed here' % version)
+        return path
+    if runtime == 'rust' and version not in ('', 'system'):
+        path = '%s/rust/%s/bin' % (RUNTIMES_DIR, version)
+        if not re.fullmatch(r'1\.\d+', version) or not os.path.isdir(path):
+            raise Fail(E_NOTEXIST, 'Rust %s is not installed here' % version)
         return path
     return ''
 
@@ -254,6 +284,9 @@ def check_version(runtime, version):
     elif runtime == 'go':
         if version not in go_versions():
             raise Fail(E_NOTEXIST, 'Go %s is not installed here (installed: %s; v-add-sys-go)' % (version, ', '.join(go_versions()) or 'none'))
+    elif runtime == 'rust':
+        if version not in rust_versions():
+            raise Fail(E_NOTEXIST, 'Rust %s is not installed here (installed: %s; v-add-sys-rust)' % (version, ', '.join(rust_versions()) or 'none'))
 
 
 # ------------------------------------------------------------------ ports
@@ -292,6 +325,9 @@ def env_lines(app, user, domain):
     if app['RUNTIME'] == 'python':
         env['VIRTUAL_ENV'] = os.path.join(app['ROOT'], '.venv')
         env['PYTHONUNBUFFERED'] = '1'
+    if app['RUNTIME'] == 'rust':
+        # Built in the app's own folder, also when it is one package of a workspace above it
+        env['CARGO_TARGET_DIR'] = os.path.join(app['ROOT'], 'target')
     return env
 
 
@@ -669,7 +705,37 @@ def install_steps(app):
     if runtime == 'go':
         # The modules, fetched before the build (which is the BUILD command: go build -o server .)
         return [['go', 'mod', 'download']] if has('go.mod') else []
+    if runtime == 'rust':
+        # The crates, fetched before the build (which is the BUILD command: cargo build --release);
+        # with a Cargo.lock, exactly those
+        return [['cargo', 'fetch'] + (['--locked'] if has('Cargo.lock') else [])] if has('Cargo.toml') else []
     return []
+
+
+RUST_START = './target/release/server'
+
+
+def rust_start(app):
+    """After a Rust build: whether the program START runs was built (cargo names it after the package).
+    When START is still the default and the build made one program of another name, START becomes that
+    one. Returns ('ok' | 'changed' | 'missing', the programs that are there)."""
+    m = re.match(r'(?:\./)?target/release/([\w.-]+)(?=\s|$)', app.get('START', ''))
+    if not m:
+        return 'ok', []
+    built = []
+    try:
+        with os.scandir(os.path.join(app['ROOT'], 'target', 'release')) as it:
+            for e in it:
+                if re.fullmatch(r'[\w-]+', e.name) and e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mode & 0o100:
+                    built.append(e.name)
+    except OSError:
+        pass
+    if m.group(1) in built:
+        return 'ok', built
+    if app['START'] == RUST_START and len(built) == 1:
+        app['START'] = './target/release/' + built[0]
+        return 'changed', built
+    return 'missing', sorted(built)
 
 
 def git_top(user, root):
@@ -918,6 +984,65 @@ func main() {
 	addr := host + ":" + port
 	log.Printf("listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, nil))
+}
+""",
+        },
+    },
+    'rust': {
+        'start': './target/release/server',
+        'build': 'cargo build --release',
+        'files': {
+            'Cargo.toml': """[package]
+name = "server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+""",
+            '.gitignore': '/target\n',
+            'src/main.rs': """// Your app. It must listen on 127.0.0.1 and the port in $PORT (the panel sets both).
+// Deploy builds it (cargo build --release) and starts ./target/release/server: "server" is the
+// package's name in Cargo.toml.
+use axum::{response::Html, routing::get, Json, Router};
+use serde_json::{json, Value};
+use std::env;
+use tokio::signal::unix::{signal, SignalKind};
+
+async fn home() -> Html<&'static str> {
+    Html(
+        r#"<!doctype html><title>It works</title>
+<h1>Your Rust app is running</h1>
+<p>Edit <code>src/main.rs</code> (or connect a Git repository) and Deploy: it builds and restarts.</p>
+<p>Try <a href="/api/hello">/api/hello</a>.</p>"#,
+    )
+}
+
+async fn hello() -> Json<Value> {
+    Json(json!({ "hello": "world", "app": env!("CARGO_PKG_VERSION") }))
+}
+
+// A restart or a stop: the requests being answered are finished first
+async fn stopped() {
+    if let Ok(mut term) = signal(SignalKind::terminate()) {
+        term.recv().await;
+    }
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port = env::var("PORT").unwrap_or_else(|_| "8080".into());
+
+    let app = Router::new()
+        .route("/", get(home))
+        .route("/api/hello", get(hello));
+
+    let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
+    println!("listening on {}", listener.local_addr()?);
+    axum::serve(listener, app).with_graceful_shutdown(stopped()).await
 }
 """,
         },

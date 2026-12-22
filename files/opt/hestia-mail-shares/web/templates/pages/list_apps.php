@@ -53,8 +53,8 @@
 		if ($state === "failed") { return '<span class="ap-badge is-bad"><i aria-hidden="true" class="fas fa-triangle-exclamation"></i> ' . tohtml(_("Failed")) . '</span>'; }
 		return '<span class="ap-badge is-off"><i aria-hidden="true" class="fas fa-circle-stop"></i> ' . tohtml(_("Stopped")) . '</span>';
 	};
-	$ap_rt_name = ["node" => "Node.js", "python" => "Python", "go" => "Go", "custom" => _("Other")];
-	$ap_rt_icon = ["node" => "fa-brands fa-node-js icon-green", "python" => "fa-brands fa-python icon-blue", "go" => "fa-brands fa-golang icon-blue", "custom" => "fa-solid fa-gears icon-purple"];
+	$ap_rt_name = ["node" => "Node.js", "python" => "Python", "go" => "Go", "rust" => "Rust", "custom" => _("Other")];
+	$ap_rt_icon = ["node" => "fa-brands fa-node-js icon-green", "python" => "fa-brands fa-python icon-blue", "go" => "fa-brands fa-golang icon-blue", "rust" => "fa-brands fa-rust icon-orange", "custom" => "fa-solid fa-gears icon-purple"];
 ?>
 
 <!-- Begin toolbar -->
@@ -82,7 +82,7 @@
 		<!-- All the user's web domains and their apps -->
 		<div class="ap-card">
 			<h2><i aria-hidden="true" class="fas fa-cubes icon-orange"></i> <?= tohtml(_("Apps of your web domains")) ?></h2>
-			<p class="ap-hint" style="margin:0 0 10px"><?= tohtml(_("A Node.js, Python, Go or other program behind a web domain: it runs as its own service (restarted when it stops, started at boot), on a local port nginx sends the domain's visitors to.")) ?></p>
+			<p class="ap-hint" style="margin:0 0 10px"><?= tohtml(_("A Node.js, Python, Go, Rust or other program behind a web domain: it runs as its own service (restarted when it stops, started at boot), on a local port nginx sends the domain's visitors to.")) ?></p>
 			<div class="ap-scroll">
 			<table class="ap-table">
 				<tr><th><?= tohtml(_("Domain")) ?></th><th><?= tohtml(_("App")) ?></th><th><?= tohtml(_("Port")) ?></th><th><?= tohtml(_("Memory")) ?></th><th></th></tr>
@@ -162,6 +162,26 @@
 						</form>
 						<p class="ap-hint"><?= tohtml(_("From go.dev, checked against its SHA-256 sum, in /opt/hestia-runtimes/go. Installing again updates to the newest patch release; apps use it at their next deploy (it builds them).")) ?></p>
 					</div>
+					<div>
+						<strong><i aria-hidden="true" class="fa-brands fa-rust icon-orange"></i> Rust</strong>
+						<table class="ap-table">
+							<?php foreach ((array) ($ap_runtimes["rust"] ?? []) as $ap_k => $ap_v) { ?>
+								<tr><td><?= tohtml($ap_k === "system" ? _("System") : $ap_k) ?></td><td><?= tohtml($ap_v) ?></td>
+									<td><?php if ($ap_k !== "system") { ?><?= $ap_post("rust_delete", _("Remove"), "fa-trash icon-red", ["v_major" => (string) $ap_k], sprintf(_("Remove Rust %s? Refused while an app uses it."), $ap_k)) ?><?php } ?></td></tr>
+							<?php } ?>
+							<?php if (empty($ap_runtimes["rust"])) { ?><tr><td colspan="3" class="ap-hint"><?= tohtml(_("None yet: install one.")) ?></td></tr><?php } ?>
+						</table>
+						<form method="post" action="/add/apps/" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+							<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+							<input type="hidden" name="action" value="rust_add">
+							<select class="form-select" name="v_major" style="width:auto" aria-label="<?= tohtml(_("Rust version")) ?>">
+								<option value="stable"><?= tohtml(_("Newest stable")) ?></option>
+								<?php foreach (["1.100", "1.99"] as $ap_m) { ?><option value="<?= $ap_m ?>"><?= tohtml(sprintf(_("Rust %s"), $ap_m)) ?></option><?php } ?>
+							</select>
+							<button type="submit" class="button"><i aria-hidden="true" class="fas fa-download icon-green"></i><?= tohtml(_("Install / update")) ?></button>
+						</form>
+						<p class="ap-hint"><?= tohtml(_("From rust-lang.org, checked against its SHA-256 sums, in /opt/hestia-runtimes/rust. It takes a minute or two. Apps use it at their next deploy (it builds them).")) ?></p>
+					</div>
 				</div>
 			</div>
 		<?php } ?>
@@ -182,6 +202,7 @@
 							<option value="node">Node.js</option>
 							<option value="python"<?= ($ap_new["RUNTIME"] ?? "") === "python" ? " selected" : "" ?>>Python</option>
 							<option value="go"<?= ($ap_new["RUNTIME"] ?? "") === "go" ? " selected" : "" ?>>Go</option>
+							<option value="rust"<?= ($ap_new["RUNTIME"] ?? "") === "rust" ? " selected" : "" ?>>Rust</option>
 							<option value="custom"<?= ($ap_new["RUNTIME"] ?? "") === "custom" ? " selected" : "" ?>><?= tohtml(_("Other (any command)")) ?></option>
 						</select>
 					</div>
@@ -206,9 +227,9 @@
 		</div>
 		<script>
 			(function () {
-				var versions = <?= json_encode(["node" => array_keys((array) $ap_runtimes["node"]), "python" => array_keys((array) $ap_runtimes["python"]), "go" => array_keys((array) ($ap_runtimes["go"] ?? [])), "custom" => []]) ?>;
+				var versions = <?= json_encode(["node" => array_keys((array) $ap_runtimes["node"]), "python" => array_keys((array) $ap_runtimes["python"]), "go" => array_keys((array) ($ap_runtimes["go"] ?? [])), "rust" => array_keys((array) ($ap_runtimes["rust"] ?? [])), "custom" => []]) ?>;
 				var full = <?= json_encode($ap_runtimes) ?>;
-				var starts = {node: "npm start", python: "gunicorn app:app --bind 127.0.0.1:$PORT", go: "./server", custom: ""};
+				var starts = {node: "npm start", python: "gunicorn app:app --bind 127.0.0.1:$PORT", go: "./server", rust: "./target/release/server", custom: ""};
 				var rt = document.getElementById("ap_runtime"), ver = document.getElementById("ap_version"), start = document.getElementById("ap_start");
 				var was = "", want = <?= json_encode((string) ($ap_new["VERSION"] ?? ""), JSON_HEX_TAG | JSON_HEX_AMP) ?>;
 				function fill() {
@@ -272,7 +293,7 @@
 					<?= $ap_post("state", _("Start"), "fa-play icon-green", ["v_state" => "start"]) ?>
 				<?php } ?>
 			</div>
-			<p class="ap-hint"><?= tohtml(_("Deploy: pulls the Git repository (when set), installs the dependencies (npm ci, yarn, pnpm, pip in .venv, or go mod download), runs the build command, and restarts, as you, in the background.")) ?></p>
+			<p class="ap-hint"><?= tohtml(_("Deploy: pulls the Git repository (when set), installs the dependencies (npm ci, yarn, pnpm, pip in .venv, go mod download, or cargo fetch), runs the build command, and restarts, as you, in the background.")) ?></p>
 		</div>
 
 		<div class="ap-card">
@@ -295,7 +316,7 @@
 					<div>
 						<label class="form-label" for="ap_s"><?= tohtml(_("Start command")) ?></label>
 						<input class="form-control" name="v_start" id="ap_s" value="<?= tohtml($ap_set["START"]) ?>">
-						<div class="ap-hint"><?= tohtml(sprintf(_("Listen on 127.0.0.1 and \$PORT (%s)."), $ap_app["PORT"])) ?></div>
+						<div class="ap-hint"><?= tohtml(sprintf(_("Listen on 127.0.0.1 and \$PORT (%s)."), $ap_app["PORT"])) ?><?php if ($ap_rt === "rust") { ?> <?= tohtml(_("The program is ./target/release/ and the package's name in Cargo.toml.")) ?><?php } ?></div>
 					</div>
 					<div>
 						<label class="form-label" for="ap_r"><?= tohtml(_("Folder")) ?></label>
@@ -305,7 +326,7 @@
 						<?php $ap_inst = $ap_set["INSTALL"] ?? "auto"; $ap_custom = !in_array($ap_inst, ["", "auto", "none"], true); ?>
 						<label class="form-label" for="ap_i"><?= tohtml(_("Install dependencies")) ?></label>
 						<select class="form-select" name="v_install" id="ap_i" onchange="document.getElementById('ap_ic').style.display=this.value==='custom'?'':'none'">
-							<option value="auto"<?= !$ap_custom && $ap_inst !== "none" ? " selected" : "" ?>><?= tohtml($ap_rt === "python" ? _("Automatic (.venv and pip)") : ($ap_rt === "node" ? _("Automatic (npm, yarn or pnpm, by lockfile)") : ($ap_rt === "go" ? _("Automatic (go mod download)") : _("Automatic (nothing for this runtime)")))) ?></option>
+							<option value="auto"<?= !$ap_custom && $ap_inst !== "none" ? " selected" : "" ?>><?= tohtml($ap_rt === "python" ? _("Automatic (.venv and pip)") : ($ap_rt === "node" ? _("Automatic (npm, yarn or pnpm, by lockfile)") : ($ap_rt === "go" ? _("Automatic (go mod download)") : ($ap_rt === "rust" ? _("Automatic (cargo fetch)") : _("Automatic (nothing for this runtime)"))))) ?></option>
 							<option value="none"<?= $ap_inst === "none" ? " selected" : "" ?>><?= tohtml(_("None")) ?></option>
 							<option value="custom"<?= $ap_custom ? " selected" : "" ?>><?= tohtml(_("A command of my own")) ?></option>
 						</select>
@@ -313,7 +334,7 @@
 					</div>
 					<div>
 						<label class="form-label" for="ap_b"><?= tohtml(_("Build command")) ?> <span class="optional">(<?= tohtml(_("Optional")) ?>)</span></label>
-						<input class="form-control" name="v_build" id="ap_b" value="<?= tohtml($ap_set["BUILD"] ?? "") ?>" placeholder="<?= $ap_rt === "go" ? "go build -o server ." : "npm run build" ?>">
+						<input class="form-control" name="v_build" id="ap_b" value="<?= tohtml($ap_set["BUILD"] ?? "") ?>" placeholder="<?= ["go" => "go build -o server .", "rust" => "cargo build --release"][$ap_rt] ?? "npm run build" ?>">
 					</div>
 					<div>
 						<label class="form-label" for="ap_m"><?= tohtml(_("Memory limit (MB)")) ?></label>

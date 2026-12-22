@@ -101,7 +101,7 @@ def _read_json(path):
 
 def framework(root):
     """What the app's folder says it is: react, next, vue, nuxt, svelte, sveltekit, node, go,
-    python or other; and whether it is TypeScript."""
+    rust, python or other; and whether it is TypeScript."""
     pkg = _read_json(os.path.join(root, 'package.json'))
     deps = {}
     for key in ('dependencies', 'devDependencies'):
@@ -116,6 +116,8 @@ def framework(root):
         return 'node', ts
     if os.path.exists(os.path.join(root, 'go.mod')):
         return 'go', False
+    if os.path.exists(os.path.join(root, 'Cargo.toml')):
+        return 'rust', False
     if any(os.path.exists(os.path.join(root, f)) for f in ('requirements.txt', 'pyproject.toml', 'Pipfile', 'manage.py')):
         return 'python', False
     return 'other', False

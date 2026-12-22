@@ -7,7 +7,8 @@
 # This function deploys a web domain's app in the background (its own service,
 # hestia-app-deploy-USER-DOMAIN): it clones the Git repository into the app's empty folder, or
 # pulls it (fast-forward only), when GIT_URL is set; installs the dependencies (npm ci, yarn, pnpm,
-# a Python venv and pip, or the INSTALL command); runs BUILD; and restarts the app. Every step runs
+# a Python venv and pip, go mod download, cargo fetch, or the INSTALL command); runs BUILD; and
+# restarts the app. Every step runs
 # as USER. Its output is in /usr/local/hestia/data/users/USER/apps/DOMAIN.deploy.log (and
 # v-list-web-app). After it, the app is looked at for planned maintenance notices (hcp_appnotice:
 # the notice script in a built page, or HestiaCP's bar, and a component for its framework).
@@ -57,6 +58,16 @@ def deploy(user, domain):
                     break
         if ok and app.get('BUILD'):
             ok = ap.as_user(user, app, ['/bin/sh', '-c', app['BUILD']], log)
+        if ok and app['RUNTIME'] == 'rust':
+            how, built = ap.rust_start(app)
+            if how == 'changed':
+                log.write('\nThe start command is now %s: the program that was built.\n' % app['START'])
+                ap.write_app(user, domain, app)
+                ap.write_service(user, domain, app)
+            elif how == 'missing':
+                log.write('\nThe start command is %s, which is not there after the build. Built: %s. Set the start command to '
+                          './target/release/ and one of these.\n' % (app['START'], ', '.join(built) or 'no program (a library?)'))
+                ok = False
         if ok:
             ap.systemctl('enable', ap.unit_name(user, domain))
             ap.systemctl('reset-failed', ap.unit_name(user, domain))

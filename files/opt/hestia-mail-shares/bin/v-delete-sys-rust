@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# info: remove a Rust version installed for web apps
+# options: VERSION
+#
+# example: v-delete-sys-rust 1.99
+#
+# This function removes /opt/hestia-runtimes/rust/VERSION, unless an app still uses it.
+import os
+import re
+import sys
+sys.path.insert(0, "/opt/hestia-mail-shares/lib")
+import hcp_apps as ap
+
+
+def run(main):
+    try:
+        if os.geteuid() != 0:
+            raise ap.Fail(ap.E_FORBIDEN, "run as root")
+        main(sys.argv[1:])
+    except ap.Fail as e:
+        print("Error: %s" % e)
+        sys.exit(e.code)
+
+
+def main(argv):
+    if not argv or not re.fullmatch(r'1\.\d{1,3}', argv[0]):
+        raise ap.Fail(ap.E_ARGS, 'Usage: v-delete-sys-rust VERSION (like 1.99)')
+    users = ['%s/%s' % (u, d) for u, d, a in ap.all_apps() if a.get('RUNTIME') == 'rust' and a.get('VERSION') == argv[0]]
+    if users:
+        raise ap.Fail(ap.E_EXISTS, 'Rust %s is used by: %s' % (argv[0], ', '.join(users)))
+    target = '%s/rust/%s' % (ap.RUNTIMES_DIR, argv[0])
+    if not os.path.isdir(target):
+        raise ap.Fail(ap.E_NOTEXIST, 'Rust %s is not installed here' % argv[0])
+    ap.shutil.rmtree(target)
+    ap.log_action(ap.root_user(), 'Rust %s removed.' % argv[0])
+
+
+run(main)

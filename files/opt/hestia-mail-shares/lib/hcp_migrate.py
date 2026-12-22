@@ -820,12 +820,12 @@ def check(user, host, resuming=False):
         rt = r.v_json('v-list-sys-runtimes', 'json')
         for p in apps:
             a = conf(p)
-            if a.get('VERSION', 'system') not in ('system', '') and a.get('RUNTIME') in ('node', 'python', 'go'):
+            if a.get('VERSION', 'system') not in ('system', '') and a.get('RUNTIME') in ('node', 'python', 'go', 'rust'):
                 have = set(rt.get(a['RUNTIME']) or {})
                 if a['VERSION'] not in have:
                     say('warn', 'the web app of %s uses %s %s, which is not on %s (%s there)' % (
                         os.path.basename(p)[:-5], a['RUNTIME'], a['VERSION'], host,
-                        {'node': 'v-add-sys-nodejs', 'go': 'v-add-sys-go'}.get(a['RUNTIME'], 'its python3.X and python3.X-venv packages')))
+                        {'node': 'v-add-sys-nodejs', 'go': 'v-add-sys-go', 'rust': 'v-add-sys-rust'}.get(a['RUNTIME'], 'its python3.X and python3.X-venv packages')))
     if any(mail.get('WEBMAIL') == 'mailcraft' for mail in obj['mail'].values()) and not r.exists(SHARES_STATE + '/webmail-client'):
         say('warn', 'MailCraft is not a webmail client there (v-add-sys-mailcraft there)')
     cf = user_cloudflare_zones(user, obj['dns'])
