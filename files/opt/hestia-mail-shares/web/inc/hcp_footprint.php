@@ -192,18 +192,48 @@ function hcp_td_check($user, $ip) {
 		return false;
 	}
 	$sig = (string) ($_POST["hcp_td_sig"] ?? "");
+	// (a browser with a post-quantum device key signs with that one too)
+	$pqsig = (string) ($_POST["hcp_td_pqsig"] ?? "");
+	$pqsig = preg_match('/^[A-Za-z0-9_-]{4400,4420}$/', $pqsig) ? $pqsig : "";
 	$h = hcp_fp_headers();
-	$r = hcp_fp_call("v-check-footprint-trust", [$user, hcp_fp_cookie(), hcp_td_cookie(), $ip, $h["ua"], $challenge, $sig, $dc]);
+	$r = hcp_fp_call("v-check-footprint-trust", [$user, hcp_fp_cookie(), hcp_td_cookie(), $ip, $h["ua"], $challenge, $sig, $dc, $pqsig]);
 	if (!$r) {
 		return false;
 	}
 	if (($r["SKIP"] ?? "no") === "yes") {
+		// the trusted device's secret is new after every sign-in: a copy of the browser shows up
+		// as an old one
+		if (preg_match('/^[0-9a-f]{16}\.[0-9a-f]{40}$/', (string) ($r["COOKIE"] ?? ""))) {
+			hcp_td_set((string) $r["COOKIE"], (int) ($r["EXPIRES"] ?? 0));
+		}
 		return true;
+	}
+	if (($r["COPIED"] ?? "") === "yes") {
+		hcp_td_set("", 1);
 	}
 	if (!empty($r["ID"]) && !empty($r["REASONS"]) && is_array($r["REASONS"])) {
 		$_SESSION["hcp_td_why"] = array_slice(array_map(fn($x) => substr((string) $x, 0, 160), $r["REASONS"]), 0, 6);
 	}
 	return false;
+}
+
+// The trusted-device cookie, for every address of the panel under the cookie domain
+function hcp_td_set($value, $expires) {
+	if (headers_sent()) {
+		return;
+	}
+	$options = [
+		"expires" => $expires > 0 ? $expires : time() + 30 * 86400,
+		"path" => "/",
+		"secure" => true,
+		"httponly" => true,
+		"samesite" => "Lax",
+	];
+	$domain = hcp_fp_cookie_domain();
+	if ($domain !== "") {
+		$options["domain"] = $domain;
+	}
+	setcookie("hcp_td", $value, $options);
 }
 
 // A new one-time challenge for the login page's device key (js/hcp-trust.js signs it)
@@ -233,22 +263,21 @@ function hcp_td_add($user, $ip) {
 		return;
 	}
 	$h = hcp_fp_headers();
-	$r = hcp_fp_call("v-add-footprint-trust", [$user, hcp_fp_cookie(), $ip, $h["ua"], $pub]);
+	// (the cookie it has: a device trusted at another address of the panel stays that device and
+	// gets this address's key, where a new one would end the trust at the other address)
+	// (and the browser's post-quantum key, when it can make one)
+	$pq = (string) ($_POST["hcp_td_pqpub"] ?? "");
+	$pq = preg_match('/^[A-Za-z0-9_-]{2600,2700}$/', $pq) ? $pq : "";
+	// (why a browser sent none: one line in the panel's PHP log)
+	$note = preg_replace('/[^A-Za-z0-9 :_-]/', "", substr((string) ($_POST["hcp_td_pqnote"] ?? ""), 0, 60));
+	if ($pq === "" && $note !== "") {
+		error_log("hcp trusted device: no post-quantum key from this browser (" . $note . ")");
+	}
+	$r = hcp_fp_call("v-add-footprint-trust", [$user, hcp_fp_cookie(), $ip, $h["ua"], $pub, hcp_td_cookie(), $pq]);
 	if (!$r || !preg_match('/^[0-9a-f]{16}\.[0-9a-f]{40}$/', (string) ($r["COOKIE"] ?? ""))) {
 		return;
 	}
-	$options = [
-		"expires" => (int) ($r["EXPIRES"] ?? time() + 30 * 86400),
-		"path" => "/",
-		"secure" => true,
-		"httponly" => true,
-		"samesite" => "Lax",
-	];
-	$domain = hcp_fp_cookie_domain();
-	if ($domain !== "") {
-		$options["domain"] = $domain;
-	}
-	setcookie("hcp_td", (string) $r["COOKIE"], $options);
+	hcp_td_set((string) $r["COOKIE"], (int) ($r["EXPIRES"] ?? 0));
 }
 
 hcp_fp_middleware();

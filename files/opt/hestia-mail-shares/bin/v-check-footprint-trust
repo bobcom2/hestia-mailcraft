@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: whether a sign-in on a trusted device may skip the second factor
-# options: USER COOKIE TRUST_COOKIE IP [USER_AGENT] [CHALLENGE] [SIGNATURE] [DEVICE_CHALLENGE]
+# options: USER COOKIE TRUST_COOKIE IP [USER_AGENT] [CHALLENGE] [SIGNATURE] [DEVICE_CHALLENGE] [QUANTUM_SIGNATURE]
 #
 # example: v-check-footprint-trust alice 0123...abcd.0123... 0123456789abcdef.0123... 203.0.113.9
 #
@@ -12,6 +12,12 @@
 # login page with the browser's device key, the same footprint (COOKIE), the same browser and
 # system, the browser still looking the same, a country the account knows, no impossible travel, no VPN or hosting network,
 # no address in the security history, no run of wrong passwords. Prints {SKIP, REASONS, ID} as json.
+# QUANTUM_SIGNATURE signs CHALLENGE with the device's post-quantum key (ML-DSA-65), and is needed
+# when the device has one and this server can check it.
+# With SKIP yes for a trusted browser it also prints COOKIE and EXPIRES: the cookie's secret is
+# new after every such sign-in, and the login page sets it. A secret that was already replaced
+# and used past means a copy of the browser is in use (COPIED yes): the device's trust and the
+# account's panel sessions end, and the account and the main administrator are told.
 import json
 import os
 import sys
@@ -21,10 +27,10 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
-    a = sys.argv[1:] + [''] * 8
+    a = sys.argv[1:] + [''] * 9
     if not a[0] or fp.sec._network(a[3]) is None:
-        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-check-footprint-trust USER COOKIE TRUST_COOKIE IP [USER_AGENT] [CHALLENGE] [SIGNATURE] [DEVICE_CHALLENGE]')
-    print(json.dumps(fp.trust_check(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7])))
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-check-footprint-trust USER COOKIE TRUST_COOKIE IP [USER_AGENT] [CHALLENGE] [SIGNATURE] [DEVICE_CHALLENGE] [QUANTUM_SIGNATURE]')
+    print(json.dumps(fp.trust_check(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8])))
 except fp.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

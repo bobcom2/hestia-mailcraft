@@ -702,6 +702,71 @@ def _relink(db, vid, fp, net, tz, now):
 # footprint, the same browser and system, the browser still looking the same, a country the
 # account knows, no impossible travel, no VPN or hosting network, no address in the security
 # history, no run of wrong passwords. A new address or network on its own asks for nothing more.
+# The cookie goes to every address of the panel under one domain, but a browser keeps a key per
+# address (its storage is per origin): a trusted device holds up to KEYS_MAX keys, one for each
+# address it was trusted at, and trusting it again at another address adds that address's key.
+KEYS_MAX = 4
+# The cookie's secret is new after every sign-in that skipped the second factor. Someone who
+# copied the whole browser (cookie and key) and signs in gets the next secret, and the real
+# device then shows an old one, or the other way round: a secret that was already replaced and
+# used past means two browsers hold this device. Its trust ends, the account's panel sessions
+# end, and the account and the main administrator are told. The secret before the current one
+# is still taken while the current one was never shown: the answer that carried it got lost.
+OLD_MAX = 12
+# A browser that can (Web Crypto's ML-DSA-65) makes a second, post-quantum key beside the first,
+# and the server keeps it when its OpenSSL can check one (3.5 or newer). Such a device signs the
+# challenge with both, and both must be good. A key is kept as "P-256 key" or as
+# "P-256 key+ML-DSA key" (both SPKI, base64url).
+PQ_SPKI = bytes.fromhex('308207b2300b0609608648016503040312038207a100')    # ML-DSA-65: then 1952 bytes of key
+_PQ_CAN = None
+
+
+def pq_can():
+    """Whether this server's OpenSSL checks ML-DSA-65 signatures."""
+    global _PQ_CAN
+    if _PQ_CAN is None:
+        try:
+            done = subprocess.run(['openssl', 'list', '-signature-algorithms'], capture_output=True, text=True, timeout=15)
+            _PQ_CAN = 'ML-DSA-65' in done.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            _PQ_CAN = False
+    return _PQ_CAN
+
+
+def _pq_der(text):
+    """The public half of a browser's post-quantum device key (ML-DSA-65, SPKI, base64url) as
+    DER, else None."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]{2600,2700}', str(text or '')):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
+    except ValueError:
+        return None
+    return raw if len(raw) == len(PQ_SPKI) + 1952 and raw.startswith(PQ_SPKI) else None
+
+
+def _pq_signed(pq, challenge, sig):
+    """Whether SIG (base64url, 3309 bytes) signs CHALLENGE with the ML-DSA-65 key PQ."""
+    import tempfile
+    der = _pq_der(pq)
+    if not der or not re.fullmatch(r'[A-Za-z0-9_-]{4400,4420}', sig or ''):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(sig + '=' * (-len(sig) % 4))
+    except ValueError:
+        return False
+    if len(raw) != 3309:
+        return False
+    with tempfile.TemporaryDirectory(prefix='hcp-pq.') as d:
+        for name, data in (('pub.der', der), ('msg', ('hcp-trust:' + challenge).encode()), ('sig', raw)):
+            with open(os.path.join(d, name), 'wb') as f:
+                f.write(data)
+        try:
+            done = subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-keyform', 'DER', '-inkey', os.path.join(d, 'pub.der'),
+                                   '-in', os.path.join(d, 'msg'), '-sigfile', os.path.join(d, 'sig')], capture_output=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return done.returncode == 0
 STABLE = ('platform', 'screen', 'cores', 'memory', 'touch', 'webgl_vendor', 'webgl_renderer')
 TRUST_COOKIE = re.compile(r'([0-9a-f]{16})\.([0-9a-f]{40})')
 
@@ -710,9 +775,36 @@ def _trust_table(db):
     db.execute('CREATE TABLE IF NOT EXISTS trusted (id TEXT PRIMARY KEY, user TEXT, uuid TEXT, secret TEXT, fp TEXT, '
                'created INTEGER, last_used INTEGER, expires INTEGER, ip TEXT, place TEXT, label TEXT, uses INTEGER DEFAULT 0)')
     db.execute('CREATE INDEX IF NOT EXISTS trusted_user ON trusted (user)')
+    for col in ('pubkey TEXT', 'prev TEXT', 'shown INTEGER DEFAULT 1', 'old TEXT'):
+        try:
+            db.execute('ALTER TABLE trusted ADD COLUMN ' + col)
+        except sqlite3.OperationalError:
+            pass
+
+
+def _copied(db, row, user, ip):
+    """A trusted device shown with a secret that was replaced and used past: a copy of the
+    browser is in use. Its trust and the account's panel sessions end; the account and the main
+    administrator are told."""
+    with db:
+        db.execute('DELETE FROM trusted WHERE id = ?', (row[0],))
+    ended = 0
     try:
-        db.execute('ALTER TABLE trusted ADD COLUMN pubkey TEXT')
-    except sqlite3.OperationalError:
+        import hcp_respond
+        ended = hcp_respond.end_panel(user=user)
+        import hcp_secroles as roles
+        net = ip_layer(ip)
+        place = ', '.join(x for x in (net.get('city'), net.get('region'), net.get('country')) if x)
+        text = ('<p>The trusted device <b>%s</b> of the account <b>%s</b> was used with a sign-in secret that had already been replaced '
+                '(from %s%s). That happens when a copy of the browser, with its cookies and its key, is used somewhere else.</p>'
+                '<p>The device is no longer trusted and %s of the account ended. Change the password of the account, and check the '
+                'computer for malware before trusting it again.</p>'
+                % (_clip(row[8] or 'a browser', 60).replace('<', ''), user, _clip(ip, 64).replace('<', ''),
+                   (', ' + _clip(place, 120).replace('<', '')) if place else '',
+                   'the open panel session' if ended == 1 else '%d open panel sessions' % ended))
+        for who in sorted({u for u in (user, roles.root_user()) if u}):
+            hcp_respond._tell(who, 'Security: a trusted device was copied', text)
+    except Exception:
         pass
 
 
@@ -730,24 +822,31 @@ def _device_key(text):
     return key
 
 
-def _signed(pubkey, challenge, sig):
-    """Whether SIG (raw r|s, base64url, as Web Crypto makes it) signs CHALLENGE with PUBKEY."""
+def _signed(pubkey, challenge, sig, pqsig=''):
+    """Whether SIG (raw r|s, base64url, as Web Crypto makes it) signs CHALLENGE with one of the
+    keys in PUBKEY; when that key has a post-quantum one beside it and this server can check it,
+    PQSIG must sign CHALLENGE with that one too."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-    key = _device_key(pubkey)
-    if not key or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', challenge or '') or not re.fullmatch(r'[A-Za-z0-9_-]{80,100}', sig or ''):
+    keys = [(k, pq) for k, pq in ((_device_key(p.partition('+')[0]), p.partition('+')[2]) for p in str(pubkey or '').split()) if k]     # (one per address of the panel)
+    if not keys or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', challenge or '') or not re.fullmatch(r'[A-Za-z0-9_-]{80,100}', sig or ''):
         return False
     try:
         raw = base64.urlsafe_b64decode(sig + '=' * (-len(sig) % 4))
         if len(raw) != 64:
             return False
         der = encode_dss_signature(int.from_bytes(raw[:32], 'big'), int.from_bytes(raw[32:], 'big'))
-        key.verify(der, ('hcp-trust:' + challenge).encode(), ec.ECDSA(hashes.SHA256()))
-        return True
-    except (InvalidSignature, ValueError):
+    except ValueError:
         return False
+    for key, pq in keys:
+        try:
+            key.verify(der, ('hcp-trust:' + challenge).encode(), ec.ECDSA(hashes.SHA256()))
+        except (InvalidSignature, ValueError):
+            continue
+        return not (pq and pq_can()) or _pq_signed(pq, challenge, pqsig)
+    return False
 
 
 def _visitors_of(db, cookie):
@@ -778,9 +877,13 @@ def _label(ua):
     return '%s on %s' % (browser, system) if system else browser
 
 
-def trust_add(user, cookie, ip, ua='', pubkey=''):
+def trust_add(user, cookie, ip, ua='', pubkey='', td='', pq=''):
     """A trusted device for USER: the browser of COOKIE holding the device key PUBKEY. Returns
-    {ID, COOKIE, EXPIRES, LABEL}."""
+    {ID, COOKIE, EXPIRES, LABEL}. TD: the trusted-device cookie the browser already has. When it
+    is this account's, still good and of this same browser, the device stays the one it is and
+    gets PUBKEY as one more key (KEPT: 'yes'): it was trusted at another address of the panel.
+    PQ: the browser's post-quantum key, kept beside PUBKEY when this server can check one
+    (QUANTUM_SAFE: 'yes')."""
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', user or ''):
         raise Fail(sec.E_INVALID, 'not a user name')
     c = conf()
@@ -793,17 +896,30 @@ def trust_add(user, cookie, ip, ua='', pubkey=''):
         raise Fail(sec.E_INVALID, 'this browser has no footprint yet')
     if not _device_key(pubkey):
         raise Fail(sec.E_INVALID, "this browser didn't make a device key")
-    tid, secret = secrets.token_hex(8), secrets.token_hex(20)
     now = int(time.time())
     days = max(1, min(365, int(c.get('TRUST_DAYS') or 30)))
     net = ip_layer(ip)
     place = ', '.join(x for x in (net.get('city'), net.get('region'), net.get('country')) if x)
+    safe = 'yes' if _pq_der(pq) and pq_can() else 'no'
+    entry = pubkey + ('+' + pq if safe == 'yes' else '')
+    m = TRUST_COOKIE.fullmatch(str(td or '').strip())
+    row = db.execute('SELECT user, uuid, secret, expires, label, pubkey FROM trusted WHERE id = ?', (m.group(1),)).fetchone() if m else None
+    if (row and row[0] == user and hmac.compare_digest(row[2], hashlib.sha256(m.group(2).encode()).hexdigest()) and row[3] >= now
+            and _root(db, row[1]) in vids and (not row[4] or row[4] == _clip(_label(ua), 60))):
+        keys = [k for k in str(row[5] or '').split() if k.partition('+')[0] != pubkey][-(KEYS_MAX - 1):] + [entry]
+        with db:
+            db.execute('UPDATE trusted SET pubkey = ?, expires = ?, last_used = ?, ip = ?, place = ?, fp = ? WHERE id = ?',
+                       (' '.join(keys), now + days * 86400, now, _clip(ip, 64), _clip(place, 120), json.dumps(_stable(db, _root(db, row[1]))), m.group(1)))
+        return {'ID': m.group(1), 'COOKIE': td.strip(), 'EXPIRES': now + days * 86400, 'LABEL': _label(ua), 'DAYS': days, 'KEPT': 'yes',
+                'QUANTUM_SAFE': safe}
+    tid, secret = secrets.token_hex(8), secrets.token_hex(20)
     with db:
         db.execute('INSERT INTO trusted (id, user, uuid, secret, fp, created, last_used, expires, ip, place, label, pubkey) '
                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', (tid, user, vids[0], hashlib.sha256(secret.encode()).hexdigest(),
                                                         json.dumps(_stable(db, vids[0])), now, now, now + days * 86400,
-                                                        _clip(ip, 64), _clip(place, 120), _clip(_label(ua), 60), pubkey))
-    return {'ID': tid, 'COOKIE': '%s.%s' % (tid, secret), 'EXPIRES': now + days * 86400, 'LABEL': _label(ua), 'DAYS': days}
+                                                        _clip(ip, 64), _clip(place, 120), _clip(_label(ua), 60), entry))
+    return {'ID': tid, 'COOKIE': '%s.%s' % (tid, secret), 'EXPIRES': now + days * 86400, 'LABEL': _label(ua), 'DAYS': days,
+            'QUANTUM_SAFE': safe}
 
 
 def _failed_logins(user, since):
@@ -850,7 +966,7 @@ def _pattern(db, c, user, ip, now):
     return reasons
 
 
-def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=''):
+def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge='', pqsig=''):
     """Whether USER may skip the second factor on this browser. Returns {SKIP, REASONS, ID}; it
     says no whenever anything can't be checked. Two ways: the sign-in certificate of an enrolled
     device (DC_CHALLENGE proven at the device check, hcp_devcheck), or a browser trusted at an
@@ -893,8 +1009,24 @@ def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=
         reasons.extend(found or ['this browser is not a trusted device'])
         return out
     _trust_table(db)
-    row = db.execute('SELECT id, user, uuid, secret, fp, expires, last_used, pubkey, label FROM trusted WHERE id = ?', (m.group(1),)).fetchone()
-    if not row or row[1] != user or not hmac.compare_digest(row[3], hashlib.sha256(m.group(2).encode()).hexdigest()):
+    row = db.execute('SELECT id, user, uuid, secret, fp, expires, last_used, pubkey, label, prev, shown, old FROM trusted WHERE id = ?', (m.group(1),)).fetchone()
+    shown = hashlib.sha256(m.group(2).encode()).hexdigest()
+    try:
+        old = [x for x in json.loads(row[11] or '[]') if isinstance(x, str)] if row else []
+    except ValueError:
+        old = []
+    current = bool(row) and hmac.compare_digest(row[3], shown)
+    # (the one before, while the current one was never shown: the answer that carried it got lost)
+    lost = bool(row) and not current and bool(row[9]) and hmac.compare_digest(row[9], shown) and not row[10]
+    if row and row[1] == user and not current and not lost and (shown == row[9] or shown in old):
+        _copied(db, row, user, ip)
+        out['ID'], out['COPIED'] = row[0], 'yes'
+        reasons.append('this device was signed in with from a copy of its browser: its trust has ended. Change your password')
+        return out
+    if current and not row[10]:
+        with db:
+            db.execute('UPDATE trusted SET shown = 1 WHERE id = ?', (row[0],))
+    if not row or row[1] != user or not (current or lost):
         if not row:
             # one that was taken away from a lost or rooted device: seen again, when the device is watched
             try:
@@ -908,7 +1040,7 @@ def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=
     if row[5] < now:
         reasons.append('the trust of this device has ended')
     # the key that never leaves the trusted browser: a copied cookie comes without it
-    if not _signed(row[7], challenge, sig):
+    if not _signed(row[7], challenge, sig, pqsig):
         reasons.append("the browser couldn't prove it holds the trusted device's key")
     if ua and row[8] and _label(ua) != row[8]:
         reasons.append('a different browser or system (%s, trusted as %s)' % (_label(ua), row[8]))
@@ -922,8 +1054,13 @@ def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=
         reasons.extend(_pattern(db, c, user, ip, now))
     if not reasons:
         out['SKIP'] = 'yes'
+        # a new secret for the next sign-in (the login page sets COOKIE)
+        secret = secrets.token_hex(20)
+        gone = [x for x in ((row[3] if lost else row[9]),) if x]
         with db:
-            db.execute('UPDATE trusted SET last_used = ?, uses = uses + 1, ip = ? WHERE id = ?', (now, _clip(ip, 64), row[0]))
+            db.execute('UPDATE trusted SET last_used = ?, uses = uses + 1, ip = ?, secret = ?, prev = ?, shown = 0, old = ? WHERE id = ?',
+                       (now, _clip(ip, 64), hashlib.sha256(secret.encode()).hexdigest(), shown, json.dumps((old + gone)[-OLD_MAX:]), row[0]))
+        out['COOKIE'], out['EXPIRES'] = '%s.%s' % (row[0], secret), row[5]
         return out
     for r in found:
         if r not in reasons:
@@ -934,12 +1071,13 @@ def trust_check(user, cookie, td, ip, ua='', challenge='', sig='', dc_challenge=
 def trust_list(user=None):
     db = connect()
     _trust_table(db)
-    q, args = 'SELECT id, user, created, last_used, expires, ip, place, label, uses FROM trusted', ()
+    q, args = 'SELECT id, user, created, last_used, expires, ip, place, label, uses, pubkey FROM trusted', ()
     if user:
         q, args = q + ' WHERE user = ?', (user,)
     now = int(time.time())
     return [{'ID': r[0], 'USER': r[1], 'CREATED': r[2], 'LAST_USED': r[3], 'EXPIRES': r[4], 'IP': r[5], 'PLACE': r[6],
-             'LABEL': r[7], 'USES': r[8], 'ACTIVE': 'yes' if r[4] > now else 'no'}
+             'LABEL': r[7], 'USES': r[8], 'ACTIVE': 'yes' if r[4] > now else 'no',
+             'QUANTUM_SAFE': 'yes' if '+' in str(r[9] or '') else 'no'}
             for r in db.execute(q + ' ORDER BY last_used DESC', args)]
 
 

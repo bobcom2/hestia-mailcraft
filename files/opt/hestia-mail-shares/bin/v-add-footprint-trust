@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: trust the browser someone just signed in with, so it can skip the second factor
-# options: USER COOKIE IP USER_AGENT DEVICE_KEY
+# options: USER COOKIE IP USER_AGENT DEVICE_KEY [TRUSTED_COOKIE] [QUANTUM_KEY]
 #
 # example: v-add-footprint-trust alice 0123...abcd.0123... 203.0.113.9
 #
@@ -9,6 +9,12 @@
 # (a P-256 key, SPKI in base64url, made in the browser so that it can't be exported), becomes a trusted device of USER for TRUST_DAYS
 # (v-change-sys-footprint); the account gets a notification. Prints {ID, COOKIE, EXPIRES, LABEL,
 # DAYS} as json: COOKIE is the value of the browser's trusted-device cookie (hcp_td).
+# TRUSTED_COOKIE: the hcp_td the browser already has. When it is a trusted device of USER that
+# is still good, it stays that device and gets DEVICE_KEY as one more key (KEPT: yes), for
+# another address of the panel: a browser keeps one key per address, the cookie is for all.
+# QUANTUM_KEY: the browser's second, post-quantum device key (ML-DSA-65, SPKI in base64url),
+# from a browser that can make one. It is kept when this server's OpenSSL can check one (3.5 or
+# newer; QUANTUM_SAFE: yes), and the device then has to sign with both keys.
 import json
 import os
 import sys
@@ -18,10 +24,10 @@ import hcp_footprint as fp
 try:
     if os.geteuid() != 0:
         raise fp.Fail(fp.sec.E_FORBIDEN, 'run as root')
-    a = sys.argv[1:] + [''] * 5
+    a = sys.argv[1:] + [''] * 7
     if not a[0] or fp.sec._network(a[2]) is None:
-        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-footprint-trust USER COOKIE IP USER_AGENT DEVICE_KEY')
-    r = fp.trust_add(a[0], a[1], a[2], a[3], a[4])
+        raise fp.Fail(fp.sec.E_ARGS, 'usage: v-add-footprint-trust USER COOKIE IP USER_AGENT DEVICE_KEY [TRUSTED_COOKIE] [QUANTUM_KEY]')
+    r = fp.trust_add(a[0], a[1], a[2], a[3], a[4], a[5], a[6])
     print(json.dumps(r))
     sys.stdout.flush()
     fp.sec._run([os.path.join(fp.HESTIA, 'bin', 'v-add-user-notification'), a[0], 'A device is trusted now',
