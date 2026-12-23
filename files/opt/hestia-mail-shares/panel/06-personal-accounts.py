@@ -148,27 +148,21 @@ edit(WEB + '/templates/pages/edit_user.php', [
 # -- a mail domain, and a mailbox ---------------------------------------------------------------
 DOMAIN = '$user . " " . quoteshellarg($v_domain)'
 ACCOUNT = DOMAIN + ' . " " . quoteshellarg($v_account)'
+# Each form is found by the condition it starts with, not by what Hestia does after the token
+# check: that changes between versions
+def form(account):
+    return '''	!empty($_GET["domain"]) &&
+	%sempty($_GET["account"]) &&
+	$read_only !== true
+) {
+	// Check token
+	verify_csrf($_POST);
+''' % account
+
+
 edit(WEB + '/edit/mail/index.php', [
-    ('''	// Check token
-	verify_csrf($_POST);
-
-	$v_ssl_key_algo_post = "ecdsa-256";
-''', '''	// Check token
-	verify_csrf($_POST);
-
-''' + saving('\t', DOMAIN, 'for the mail domain') + '''
-	$v_ssl_key_algo_post = "ecdsa-256";
-'''),
-    ('''	// Check token
-	verify_csrf($_POST);
-
-	// Validate email
-''', '''	// Check token
-	verify_csrf($_POST);
-
-''' + saving('\t', ACCOUNT, 'for the mailbox') + '''
-	// Validate email
-'''),
+    (form(''), form('') + '\n' + saving('\t', DOMAIN, 'for the mail domain')),
+    (form('!'), form('!') + '\n' + saving('\t', ACCOUNT, 'for the mailbox')),
 ])
 edit(WEB + '/templates/pages/edit_mail.php', [
     ('''						<option value="disabled" <?php if (htmlentities(trim($v_webmail,"'")) == 'disabled') { echo "selected"; }?>><?= tohtml( _("Disabled")) ?></option>
