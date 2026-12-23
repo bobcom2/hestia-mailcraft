@@ -4976,6 +4976,26 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
+	/* the menu's headings: the ones opened by hand stay open on the next visit; the heading over
+	   the section being read opens by itself */
+	const cats = [...document.querySelectorAll(".nav [data-cat]")];
+	let opened = [], shown = "";
+	try { opened = (localStorage.getItem("hcpSecMenu") || "").split(","); } catch (e) { /* private mode */ }
+	const unfold = (b, on) => b.setAttribute("aria-expanded", String(on));
+	cats.forEach((b) => {
+		unfold(b, opened.includes(b.dataset.cat));
+		b.onclick = () => {
+			const on = b.getAttribute("aria-expanded") !== "true";
+			unfold(b, on);
+			opened = opened.filter((k) => k && k !== b.dataset.cat).concat(on ? b.dataset.cat : []);
+			try { localStorage.setItem("hcpSecMenu", opened.join(",")); } catch (e) { /* private mode */ }
+		};
+	});
+	/* narrow screens show every section in one strip: the headings are names there, not buttons */
+	const narrow = matchMedia("(max-width: 820px)");
+	const flat = () => cats.forEach((b) => (b.disabled = narrow.matches));
+	narrow.addEventListener("change", flat);
+	flat();
 	async function route(e) {
 		let [name, ...rest] = (location.hash.slice(1) || HOME).split("/");
 		/* the devices are in the profile now */
@@ -4991,7 +5011,14 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		document.querySelectorAll(".nav a").forEach((a) => (a.dataset.view === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
 		/* narrow screens: the sections scroll sideways, keep the current one in sight */
 		const strip = $(".nav"), cur = $('.nav a[aria-current="page"]');
-		if (cur && strip.scrollWidth > strip.clientWidth) {
+		if (cur && shown !== view) {
+			const over = cur.closest(".cat");
+			/* the others opened by themselves close again */
+			cats.forEach((b) => unfold(b, opened.includes(b.dataset.cat) || (!!over && over.contains(b))));
+			if (!narrow.matches) cur.scrollIntoView({ block: "nearest" });
+		}
+		shown = view;
+		if (cur && narrow.matches && strip.scrollWidth > strip.clientWidth) {
 			const s = strip.getBoundingClientRect(), c = cur.getBoundingClientRect();
 			strip.scrollLeft += c.left - s.left - (s.width - c.width) / 2;
 		}

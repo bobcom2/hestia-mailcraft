@@ -107,6 +107,7 @@ svg { display: block; }
 @media (min-width: 821px) {
 	.nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0 -4px; padding: 0 4px; }
 	.brand, .rail-foot { flex: none; }
+	.cat button[aria-expanded="false"] + ul { display: none; }
 }
 .nav a, .ghost {
 	display: flex; align-items: center; gap: 10px; width: 100%;
@@ -117,6 +118,21 @@ svg { display: block; }
 .nav svg, .ghost svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .nav a:hover, .ghost:hover { background: var(--sunk); color: var(--ink); }
 .nav a[aria-current="page"] { background: var(--accent-wash); color: var(--accent); font-weight: 600; }
+/* the menu's headings: each opens and closes the sections under it */
+.nav .cat ul { display: grid; gap: 2px; }
+.cat button {
+	display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+	padding: 9px 8px; border: 0; border-radius: 7px; background: none;
+	color: var(--ink-3); font-size: 0.87rem; font-weight: 600; text-align: left; cursor: pointer;
+	transition: background-color 0.15s, color 0.15s;
+}
+.cat button:hover { background: var(--sunk); color: var(--ink); }
+.cat button:focus-visible { outline-offset: -2px; }
+.cat button svg { width: 14px; height: 14px; transition: transform 0.15s; }
+.cat button[aria-expanded="true"] svg { transform: rotate(90deg); }
+/* closed over the section that is open: the heading shows where you are */
+.cat:has(a[aria-current="page"]) button[aria-expanded="false"] { background: var(--accent-wash); color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .cat button svg { transition: none; } }
 .rail-foot { margin-top: auto; display: grid; gap: 2px; padding-top: 12px; border-top: 1px solid var(--line); }
 .work { min-width: 0; }
 .bar {
@@ -430,6 +446,12 @@ pre.code { margin: 0 0 10px; padding: 8px 10px; background: var(--sunk); border-
 	.brand small, .rail-foot span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	.nav { order: 1; flex: 1 0 100%; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin; }
 	.nav li { flex: none; }
+	/* the headings are only names here, in line with their sections */
+	.nav .cat, .nav .cat ul { display: flex; align-items: center; gap: 2px; }
+	.cat button { width: auto; padding: 8px 6px 8px 12px; white-space: nowrap; cursor: default; }
+	.cat button:hover { background: none; color: var(--ink-3); }
+	.cat button svg { display: none; }
+	.cat:has(a[aria-current="page"]) button[aria-expanded="false"] { background: none; color: var(--ink-3); }
 	.nav a { white-space: nowrap; padding: 8px 10px; }
 	.nav a:focus-visible { outline-offset: -2px; }
 	.rail-foot { flex: none; margin: 0 0 0 auto; padding: 0; border: 0; display: flex; }
@@ -445,7 +467,7 @@ pre.code { margin: 0 0 10px; padding: 8px 10px; background: var(--sunk); border-
 }
 /* fingers: every control at least 44px */
 @media (pointer: coarse) {
-	.nav a, .ghost, .btn, .range button, .lookup input, .field input, .field select { min-height: 44px; }
+	.nav a, .cat button, .ghost, .btn, .range button, .lookup input, .field input, .field select { min-height: 44px; }
 	.ghost { min-width: 44px; }
 }
 #bl-name, #bl-note { font-family: var(--sans); }
