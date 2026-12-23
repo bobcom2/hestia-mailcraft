@@ -2563,8 +2563,9 @@ location ^~ /.well-known/hestia-footprint/ {
 # repeated (unless the website's own configuration already sets its own at this level).
 INJECT_TEXT = '''# every page asks the visitor, for security purposes, to share their location (hcp-footprint.js)
 %(headers)sproxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script src="/.well-known/hestia-footprint/fp.js" defer></script></head>';
+sub_filter '</head>' '<script src="/.well-known/hestia-footprint/fp.js"$hcp_fp_nonce defer></script></head>';
 sub_filter_once on;
+# ($hcp_fp_nonce: the page's own one-time code, where its Content-Security-Policy asks for one)
 # a website whose own header turns location off would keep the browser from asking: only that part
 # of the header is changed (POLICY_FILE), the rest is sent as the website gave it
 proxy_hide_header Permissions-Policy;
@@ -2584,6 +2585,12 @@ map $upstream_http_permissions_policy $hcp_fp_permissions_policy {
 map $upstream_http_feature_policy $hcp_fp_feature_policy {
     default $upstream_http_feature_policy;
     "~*^(?<hcp_fe_a>.*\bgeolocation\s+)'none'(?<hcp_fe_b>.*)$" "${hcp_fe_a}'self'${hcp_fe_b}";
+}
+# a website whose Content-Security-Policy only runs scripts with the page's one-time code (Nextcloud):
+# the script is given that code, and the policy stays as the website sent it
+map $upstream_http_content_security_policy $hcp_fp_nonce {
+    default "";
+    "~*script-src[^;]*'nonce-(?<hcp_csp_n>[A-Za-z0-9+/_=-]+)'" ' nonce="$hcp_csp_n"';
 }
 '''
 # websites that are not pages of their own: the security dashboard's address (the panel asks there)

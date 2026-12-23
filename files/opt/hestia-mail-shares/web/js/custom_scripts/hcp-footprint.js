@@ -107,6 +107,19 @@
 			return false;
 		}
 	}
+	/* gives ROOT its CSS. A website's Content-Security-Policy may refuse a <style> in
+	   the page, and the bar would lie unstyled at its end: a constructed sheet is not refused */
+	function style(root, css) {
+		try {
+			const sheet = new CSSStyleSheet();
+			sheet.replaceSync(css);
+			root.adoptedStyleSheets = [sheet];
+		} catch (e) { // an older browser
+			const el = document.createElement("style");
+			el.textContent = css;
+			root.prepend(el);
+		}
+	}
 	/* the panel's requirement: a cover over the page until the browser shares where it is */
 	function gate() {
 		const where = () => new Promise((done) => {
@@ -120,7 +133,8 @@
 		const host = document.createElement("div");
 		host.id = "hcp-fp-gate";
 		const root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
-		root.innerHTML = `<style>
+		const box = document.createElement("div");
+		style(root, `
 			:host { all: initial; }
 			.cover { position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; padding: 20px; box-sizing: border-box;
 				background: rgba(12, 16, 24, .72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
@@ -143,8 +157,8 @@
 				svg { color: #6c9cff; }
 				button { background: #3b7cf5; border-color: #3b7cf5; }
 			}
-		</style>
-		<div class="cover"><div class="card" role="dialog" aria-modal="true" aria-labelledby="t" aria-describedby="d">
+		`);
+		box.innerHTML = `<div class="cover"><div class="card" role="dialog" aria-modal="true" aria-labelledby="t" aria-describedby="d">
 			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.6-7-5.2-7-9.5V6l7-3z"/><circle cx="12" cy="11" r="2.5"/></svg>
 			<h1 id="t">Share your location to continue</h1>
 			<p id="d">This server hosts websites and mail, so every visit to its control panel is checked against where it comes from. That keeps your account protected if someone else gets your password.</p>
@@ -152,6 +166,7 @@
 			<p class="msg" role="alert"></p>
 			<button type="button">Share location</button>
 		</div></div>`;
+		root.appendChild(box);
 		const btn = root.querySelector("button");
 		const msg = root.querySelector(".msg");
 		const lock = (on) => {
@@ -273,16 +288,30 @@
 	const T = es
 		? { text: "Por motivos de seguridad, este sitio solicita su ubicación. Nos ayuda a detectar fraudes y a proteger a los visitantes. Se guardan su ubicación y datos básicos de su navegador en el servidor de este sitio.", blocked: "Su navegador bloquea la ubicación para este sitio, por eso no le preguntó. Para compartirla, permita la ubicación en los ajustes del sitio (el icono junto a la dirección) y en los ajustes del teléfono para este navegador, y vuelva a cargar la página.", ok: "Entendido", yes: "Compartir ubicación", no: "No, gracias", label: "Solicitud de ubicación" }
 		: { text: "For security purposes, this site asks for your location. It helps us spot fraud and protect visitors. Your location and basic details of your browser are kept on this site's server.", blocked: "Your browser is blocking location for this site, so it didn't ask. To share it, allow location in the site settings (the icon next to the address) and in your phone's settings for this browser, then reload the page.", ok: "OK", yes: "Share location", no: "No thanks", label: "Location request" };
+	/* The bar has to float over any website, however it is built. So it is made without innerHTML
+	   (Trusted Types refuse it), sits beside <body> and in the browser's top layer (a transformed
+	   or scrolling page, or its z-index, would carry it along or cover it), takes nothing from the
+	   website's CSS, and comes back when an app that redraws its page (React, Vue, Turbo) drops it. */
 	function banner() {
 		if (document.getElementById("hcp-fp-consent")) return;
-		const host = document.createElement("div");
+		const make = (tag, cls, text) => {
+			const el = document.createElement(tag);
+			if (cls) el.className = cls;
+			if (text) el.textContent = text;
+			return el;
+		};
+		const host = make("div");
 		host.id = "hcp-fp-consent";
+		const display = (v) => {
+			host.style.setProperty("all", "initial", "important");
+			host.style.setProperty("display", v, "important");
+		};
+		display("block");
 		const root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
-		root.innerHTML = `<style>
-			:host { all: initial; }
-			.bar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2147483647; box-sizing: border-box;
-				width: min(560px, calc(100vw - 24px)); padding: 14px 16px; border-radius: 10px; border: 1px solid #d0d5dd;
-				background: #fff; color: #1d2433; box-shadow: 0 8px 28px rgba(16, 24, 40, .18);
+		style(root, `
+			.bar { position: fixed; left: 50%; bottom: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 2147483647; box-sizing: border-box;
+				width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 32px); overflow: auto; padding: 14px 16px; border-radius: 10px; border: 1px solid #d0d5dd;
+				background: #fff; color: #1d2433; box-shadow: 0 8px 28px rgba(16, 24, 40, .18); text-align: start;
 				font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
 			p { margin: 0 0 12px; }
 			.row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -294,14 +323,37 @@
 				button { background: #1b1f27; color: #e7eaf0; border-color: #343b48; }
 				button.yes { background: #3b7cf5; border-color: #3b7cf5; color: #fff; }
 			}
-		</style>
-		<div class="bar" role="region" aria-label="${T.label}"><p>${T.text}</p>
-			<div class="row"><button type="button" class="no">${T.no}</button><button type="button" class="yes">${T.yes}</button></div></div>`;
-		const close = () => host.remove();
+			@media print { .bar { display: none; } }
+		`);
+		const bar = make("div", "bar");
+		bar.setAttribute("role", "region");
+		bar.setAttribute("aria-label", T.label);
+		const row = make("div", "row");
+		const no = make("button", "no", T.no);
+		const yes = make("button", "yes", T.yes);
+		no.type = yes.type = "button";
+		row.append(no, yes);
+		bar.append(make("p", "", T.text), row);
+		root.appendChild(bar);
+		const put = () => {
+			document.documentElement.appendChild(host);
+			try {
+				host.popover = "manual";
+				host.showPopover();
+			} catch (e) { /* an older browser: its z-index has to do */ }
+			// an older browser under a policy that refuses <style>: the least it needs
+			if (getComputedStyle(bar).position !== "fixed") bar.style.cssText = "position:fixed;left:12px;right:12px;bottom:16px;z-index:2147483647;padding:14px 16px;border-radius:10px;border:1px solid #d0d5dd;background:#fff;color:#1d2433;font:14px/1.45 system-ui,sans-serif";
+		};
+		let back = 0;
+		const watch = new MutationObserver(() => { if (!host.isConnected && back++ < 20) put(); });
+		const close = () => {
+			watch.disconnect();
+			host.remove();
+		};
 		let said = false; // the bar now tells that location is blocked: its button only closes it
 		root.querySelector(".yes").addEventListener("click", async () => {
 			remember("yes");
-			host.style.display = "none"; // the browser's own question comes now
+			display("none"); // the browser's own question comes now
 			const asked = Date.now();
 			if (await send(true)) return close();
 			// refused at once: the browser had it blocked already and showed no question. Where the
@@ -311,13 +363,19 @@
 			root.querySelector(".yes").remove();
 			root.querySelector(".no").textContent = T.ok;
 			said = true;
-			host.style.display = "";
+			display("block");
 		});
 		root.querySelector(".no").addEventListener("click", () => { if (!said) remember("no"); close(); });
-		document.body.appendChild(host);
+		put();
+		watch.observe(document, { childList: true });
+		watch.observe(document.documentElement, { childList: true });
 	}
 	function ready() {
-		const show = () => setTimeout(banner, 1200);
+		if (window.top !== window) return; // a frame: the page around it asks
+		// nothing outside a website's own open dialog can be pressed: the bar waits for it to close
+		const busy = () => { try { return !!document.querySelector("dialog:modal"); } catch (e) { return false; } };
+		const ask = () => (busy() ? setTimeout(ask, 1000) : banner());
+		const show = () => setTimeout(ask, 1200);
 		if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show);
 		else show();
 	}
