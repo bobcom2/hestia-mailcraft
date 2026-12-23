@@ -3011,9 +3011,8 @@ def footprint():
         try:
             sys.path.insert(0, os.path.join(HERE, 'lib'))
             import hcp_footprint
-            # (a website without HTTPS has it in nginx.conf_ only)
-            missing = [d for u, d, p in hcp_footprint.web_domains() if p not in hcp_footprint.SKIP_PROXY and not any(os.path.exists(
-                os.path.join(hcp_footprint._web_conf_dir(u, d), conf + hcp_footprint.INCLUDE)) for conf in ('nginx.ssl.conf_', 'nginx.conf_'))]
+            # (or that has the part of an earlier version of the kit)
+            missing = [d for u, d, p in hcp_footprint.web_domains() if p not in hcp_footprint.SKIP_PROXY and not hcp_footprint.web_current(u, d)]
             if missing and STATUS:
                 say('MISSING  the location request of visitor footprints on ' + ', '.join(missing))
             elif missing:

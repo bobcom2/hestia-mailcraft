@@ -18,7 +18,8 @@
 # its pages through nginx. It sends nothing until the visitor agrees: a small bar asks them to
 # share their location for security purposes (English, or Spanish for Spanish pages), and the
 # browser's own question follows only their "Share location". The domain each visitor used is
-# recorded. The security dashboard's own address is left out (the panel asks there). Undo with
+# recorded. A website's own Permissions-Policy header that turns location off is changed to allow
+# it for the website itself, or the browser would never ask. The security dashboard's own address is left out (the panel asks there). Undo with
 # v-delete-web-footprint all.
 import os
 import subprocess

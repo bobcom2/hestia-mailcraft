@@ -228,7 +228,9 @@
 
 	/* A website: nothing is sent until the visitor agrees. A small bar says the site asks for the
 	   visitor's location for security purposes; the browser's own question comes only after
-	   "Share location". The answer is kept in this browser (a "no" for 180 days). */
+	   "Share location". The answer is kept in this browser (a "no" for 180 days). A "yes" that
+	   gave no location is asked again on a later visit, unless the browser or the website's own
+	   Permissions-Policy header blocks location: then the browser would not ask anyway. */
 	const CONF = window.HCP_FP_CONF || {};
 	const CHOICE = "hcpFootprintConsent";
 	const ASK_AGAIN = 180 * 86400000;
@@ -236,12 +238,15 @@
 	let choice = null;
 	try { choice = JSON.parse(localStorage.getItem(CHOICE) || "null"); } catch (e) { choice = null; }
 	if (choice && choice.v === "no" && Date.now() - (choice.ts || 0) > ASK_AGAIN) choice = null;
-	const remember = (v) => { try { localStorage.setItem(CHOICE, JSON.stringify({ v, ts: Date.now() })); } catch (e) { /* private mode */ } };
+	const remember = (v, located) => { try { localStorage.setItem(CHOICE, JSON.stringify({ v, ts: Date.now(), located: !!located })); } catch (e) { /* private mode */ } };
+	const policy = document.permissionsPolicy || document.featurePolicy;
+	const forbidden = !!(policy && policy.allowsFeature && !policy.allowsFeature("geolocation"));
+	let refused = false;
 	const position = () => new Promise((done) => {
 		if (!navigator.geolocation) return done(null);
 		navigator.geolocation.getCurrentPosition(
 			(p) => done({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy_meters: p.coords.accuracy }),
-			() => done(null),
+			(e) => { refused = !!e && e.code === 1; done(null); },
 			{ enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 },
 		);
 	});
@@ -254,18 +259,20 @@
 				if ((await navigator.permissions.query({ name: "geolocation" })).state === "granted") gps = await position();
 			} catch (e) { /* no permissions API */ }
 		}
-		return collect(gps ? { consent: "yes", gps } : { consent: "yes" }).then(mark);
+		if (gps) remember("yes", true);
+		collect(gps ? { consent: "yes", gps } : { consent: "yes" }).then(mark);
+		return !!gps;
+	};
+	const permission = async () => {
+		try { return (await navigator.permissions.query({ name: "geolocation" })).state; } catch (e) { return "prompt"; }
 	};
 	if (choice && choice.v === "no") return;
-	if (choice && choice.v === "yes") {
-		if (!sent) send(false);
-		return;
-	}
+
 
 	const es = /^es\b/i.test(document.documentElement.lang || navigator.language || "");
 	const T = es
-		? { text: "Por motivos de seguridad, este sitio solicita su ubicación. Nos ayuda a detectar fraudes y a proteger a los visitantes. Se guardan su ubicación y datos básicos de su navegador en el servidor de este sitio.", yes: "Compartir ubicación", no: "No, gracias", label: "Solicitud de ubicación" }
-		: { text: "For security purposes, this site asks for your location. It helps us spot fraud and protect visitors. Your location and basic details of your browser are kept on this site's server.", yes: "Share location", no: "No thanks", label: "Location request" };
+		? { text: "Por motivos de seguridad, este sitio solicita su ubicación. Nos ayuda a detectar fraudes y a proteger a los visitantes. Se guardan su ubicación y datos básicos de su navegador en el servidor de este sitio.", blocked: "Su navegador bloquea la ubicación para este sitio, por eso no le preguntó. Para compartirla, permita la ubicación en los ajustes del sitio (el icono junto a la dirección) y en los ajustes del teléfono para este navegador, y vuelva a cargar la página.", ok: "Entendido", yes: "Compartir ubicación", no: "No, gracias", label: "Solicitud de ubicación" }
+		: { text: "For security purposes, this site asks for your location. It helps us spot fraud and protect visitors. Your location and basic details of your browser are kept on this site's server.", blocked: "Your browser is blocking location for this site, so it didn't ask. To share it, allow location in the site settings (the icon next to the address) and in your phone's settings for this browser, then reload the page.", ok: "OK", yes: "Share location", no: "No thanks", label: "Location request" };
 	function banner() {
 		if (document.getElementById("hcp-fp-consent")) return;
 		const host = document.createElement("div");
@@ -291,11 +298,34 @@
 		<div class="bar" role="region" aria-label="${T.label}"><p>${T.text}</p>
 			<div class="row"><button type="button" class="no">${T.no}</button><button type="button" class="yes">${T.yes}</button></div></div>`;
 		const close = () => host.remove();
-		root.querySelector(".yes").addEventListener("click", () => { remember("yes"); close(); send(true); });
-		root.querySelector(".no").addEventListener("click", () => { remember("no"); close(); });
+		let said = false; // the bar now tells that location is blocked: its button only closes it
+		root.querySelector(".yes").addEventListener("click", async () => {
+			remember("yes");
+			host.style.display = "none"; // the browser's own question comes now
+			const asked = Date.now();
+			if (await send(true)) return close();
+			// refused at once: the browser had it blocked already and showed no question. Where the
+			// website itself forbids it, no setting of the visitor's helps, so nothing is said
+			if (!refused || forbidden || Date.now() - asked > 600) return close();
+			root.querySelector("p").textContent = T.blocked;
+			root.querySelector(".yes").remove();
+			root.querySelector(".no").textContent = T.ok;
+			said = true;
+			host.style.display = "";
+		});
+		root.querySelector(".no").addEventListener("click", () => { if (!said) remember("no"); close(); });
 		document.body.appendChild(host);
 	}
-	const show = () => setTimeout(banner, 1200);
-	if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show);
-	else show();
+	function ready() {
+		const show = () => setTimeout(banner, 1200);
+		if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show);
+		else show();
+	}
+	if (choice && choice.v === "yes") {
+		if (sent) return;
+		if (choice.located || forbidden) send(false);
+		else permission().then((state) => { if (state === "prompt") ready(); else send(false); });
+		return;
+	}
+	ready();
 })();

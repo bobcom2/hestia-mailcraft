@@ -2565,6 +2565,26 @@ INJECT_TEXT = '''# every page asks the visitor, for security purposes, to share 
 %(headers)sproxy_set_header Accept-Encoding "";
 sub_filter '</head>' '<script src="/.well-known/hestia-footprint/fp.js" defer></script></head>';
 sub_filter_once on;
+# a website whose own header turns location off would keep the browser from asking: only that part
+# of the header is changed (POLICY_FILE), the rest is sent as the website gave it
+proxy_hide_header Permissions-Policy;
+proxy_hide_header Feature-Policy;
+fastcgi_hide_header Permissions-Policy;
+fastcgi_hide_header Feature-Policy;
+%(added)sadd_header Permissions-Policy $hcp_fp_permissions_policy always;
+add_header Feature-Policy $hcp_fp_feature_policy always;
+'''
+POLICY_FILE = '/etc/nginx/conf.d/hestia-footprint-policy.conf'
+POLICY_TEXT = r'''# v-add-web-footprint all: a website's own header may turn location off, and the browser then never
+# asks the visitor. geolocation=() becomes geolocation=(self); everything else stays as it was.
+map $upstream_http_permissions_policy $hcp_fp_permissions_policy {
+    default $upstream_http_permissions_policy;
+    "~*^(?<hcp_pp_a>.*\bgeolocation\s*=\s*)\(\s*\)(?<hcp_pp_b>.*)$" "${hcp_pp_a}(self)${hcp_pp_b}";
+}
+map $upstream_http_feature_policy $hcp_fp_feature_policy {
+    default $upstream_http_feature_policy;
+    "~*^(?<hcp_fe_a>.*\bgeolocation\s+)'none'(?<hcp_fe_b>.*)$" "${hcp_fe_a}'self'${hcp_fe_b}";
+}
 '''
 # websites that are not pages of their own: the security dashboard's address (the panel asks there)
 SKIP_PROXY = ('hestia-security',)
@@ -2574,8 +2594,8 @@ def _web_conf_dir(user, domain):
     return os.path.join('/home', user, 'conf', 'web', domain)
 
 
-def _http_headers():
-    """The proxy_set_header lines nginx.conf gives every website."""
+def _http_headers(directive='proxy_set_header'):
+    """The proxy_set_header (or add_header) lines nginx.conf gives every website."""
     try:
         text = open('/etc/nginx/nginx.conf', encoding='utf-8').read()
     except OSError:
@@ -2583,16 +2603,16 @@ def _http_headers():
     out, depth = [], 0
     for line in text.split('\n'):
         bare = line.split('#', 1)[0]
-        m = re.match(r'\s*proxy_set_header\s+(.+?);\s*$', bare)
+        m = re.match(r'\s*%s\s+(.+?);\s*$' % directive, bare)
         if m and depth == 1:
-            out.append('proxy_set_header %s;' % re.sub(r'\s+', ' ', m.group(1)))
+            out.append('%s %s;' % (directive, re.sub(r'\s+', ' ', m.group(1))))
         depth += bare.count('{') - bare.count('}')
     return out
 
 
-def _server_sets_headers(conf_path, skip):
+def _server_sets_headers(conf_path, skip, directive='proxy_set_header'):
     """Whether the server block of a website's nginx file (with what it includes, but not SKIP)
-    sets proxy_set_header itself, outside its locations."""
+    sets proxy_set_header (or add_header) itself, outside its locations."""
     def lines(path, seen):
         try:
             text = open(path, encoding='utf-8').read()
@@ -2610,7 +2630,7 @@ def _server_sets_headers(conf_path, skip):
             yield bare
     depth = 0
     for bare in lines(conf_path, set()):
-        if depth == 1 and re.match(r'\s*proxy_set_header\s', bare):
+        if depth == 1 and re.match(r'\s*%s\s' % directive, bare):
             return True
         depth += bare.count('{') - bare.count('}')
     return False
@@ -2629,6 +2649,35 @@ def web_domains():
     return out
 
 
+def _web_texts(user, domain, inject):
+    """{path: text} of the website's nginx part."""
+    folder = _web_conf_dir(user, domain)
+    base = NGINX_TEXT % {'port': int(conf().get('PORT') or 8792), 'domain': domain}
+    out = {}
+    for name, main in (('nginx.conf_' + INCLUDE, 'nginx.conf'), ('nginx.ssl.conf_' + INCLUDE, 'nginx.ssl.conf')):
+        text = base
+        if inject:
+            # what nginx.conf gives every website is lost once a website sets one of its own
+            lost = {d: '' if _server_sets_headers(os.path.join(folder, main), name, d) else ''.join(h + '\n' for h in _http_headers(d))
+                    for d in ('proxy_set_header', 'add_header')}
+            text += '\n' + INJECT_TEXT % {'headers': lost['proxy_set_header'], 'added': lost['add_header']}
+        out[os.path.join(folder, name)] = text
+    return out
+
+
+def _read(path):
+    try:
+        return open(path, encoding='utf-8').read()
+    except OSError:
+        return None
+
+
+def web_current(user, domain):
+    """Whether the website asks its visitors with the nginx part of this version of the kit."""
+    return sites().get(domain, {}).get('INJECT') == 'yes' and _read(POLICY_FILE) == POLICY_TEXT and \
+        all(_read(p) == t for p, t in _web_texts(user, domain, True).items())
+
+
 def web_add(user, domain, inject=False):
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', user) or not re.fullmatch(r'[a-z0-9.-]{1,253}', domain):
         raise Fail(sec.E_INVALID, 'user or domain')
@@ -2644,15 +2693,11 @@ def web_add(user, domain, inject=False):
         entry['OWN'] = 'yes'                   # given footprints on its own: kept without ALL_SITES
     s[domain] = entry
     save_sites(s)
-    folder = _web_conf_dir(user, domain)
-    base = NGINX_TEXT % {'port': int(conf().get('PORT') or 8792), 'domain': domain}
-    for name, main in (('nginx.conf_' + INCLUDE, 'nginx.conf'), ('nginx.ssl.conf_' + INCLUDE, 'nginx.ssl.conf')):
-        text = base
-        if entry.get('INJECT') == 'yes':
-            own = _server_sets_headers(os.path.join(folder, main), name)
-            headers = '' if own else ''.join(h + '\n' for h in _http_headers())
-            text += '\n' + INJECT_TEXT % {'headers': headers}
-        with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
+    if entry.get('INJECT') == 'yes' and _read(POLICY_FILE) != POLICY_TEXT:
+        with open(POLICY_FILE, 'w', encoding='utf-8') as f:
+            f.write(POLICY_TEXT)
+    for path, text in _web_texts(user, domain, entry.get('INJECT') == 'yes').items():
+        with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
     return entry['TOKEN']
 
@@ -2686,14 +2731,22 @@ def web_add_all():
         if proxy in SKIP_PROXY:
             skipped.append(domain)
             continue
-        if have.get(domain, {}).get('INJECT') == 'yes' and os.path.exists(os.path.join(_web_conf_dir(user, domain), 'nginx.conf_' + INCLUDE)):
+        if web_current(user, domain):
             continue
         was = have.get(domain)
+        before = {p: _read(p) for p in _web_texts(user, domain, True)}
         web_add(user, domain, inject=True)
         if _nginx_ok():
             added.append(domain)
         else:
-            if was:
+            if was and was.get('INJECT') == 'yes' and any(before.values()):
+                for p, t in before.items():    # it asked already: back to the part it had
+                    if t is None:
+                        os.remove(p)
+                    else:
+                        with open(p, 'w', encoding='utf-8') as f:
+                            f.write(t)
+            elif was:
                 s = sites()
                 s[domain] = was
                 save_sites(s)
