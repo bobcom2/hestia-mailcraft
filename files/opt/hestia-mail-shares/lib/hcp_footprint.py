@@ -197,6 +197,26 @@ def save_sites(s):
     os.replace(SITES + '.new', SITES)
 
 
+def cookie_domain(site, host):
+    """The name a website's cookie is set under. A browser keeps a cookie for one address, so a
+    visitor of example.com came to shop.example.com without it. Where the account has more than
+    one website under one name (example.com and shop.example.com, or shop. and blog. beside it),
+    the cookie is set under that name, the shortest of them, and the browser brings it to all of
+    them. HOST is the address the visitor used: a name that is not under it (an alias) keeps a
+    cookie of its own, as does a website alone under its name. Returns the name, or ''. Websites
+    under different names can't share one: no browser sends a cookie from one to the other."""
+    s = sites()
+    user = (s.get(site) or {}).get('USER')
+    host = str(host or '').lower().split(':')[0]
+    if not user or not re.fullmatch(r'[a-z0-9.-]{1,253}', host):
+        return ''
+    family = [d for d, e in s.items() if e.get('USER') == user and '.' in d]
+    root = min((d for d in family if site == d or site.endswith('.' + d)), key=len, default='')
+    if not root or not any(d != root and d.endswith('.' + root) for d in family):
+        return ''
+    return root if host == root or host.endswith('.' + root) else ''
+
+
 def site_of_token(token):
     for domain, s in sites().items():
         if token and hmac.compare_digest(str(s.get('TOKEN') or ''), str(token)):
@@ -1556,6 +1576,25 @@ def visitors_of_computer(user, cid):
         'SELECT uuid, how, last FROM visitor_computers WHERE user = ? AND computer = ? ORDER BY last DESC', (user, cid))]
 
 
+def _relinks(db, vid, risk, f=None):
+    """RISK with each "linked back" note told apart. A browser keeps one cookie per website, so on
+    its first visit to another website of this server it has none to bring, and the fingerprint
+    is what tells it is the same browser: such a note gets first: True and site (the website, or
+    'panel'; '' for one the reader may not see). A note without them is a browser that had been
+    to that website and came back without the cookie it was given there."""
+    for n in risk.get('notes') or []:
+        if n.get('kind') != 'relinked' or not str(n.get('by') or '').startswith('fingerprint'):
+            continue
+        was = db.execute('SELECT site, created FROM visitors WHERE uuid = ?', (n.get('to'),)).fetchone()
+        if not was or not was[0]:
+            continue
+        if db.execute('SELECT 1 FROM cookies WHERE uuid = ? AND site = ? AND created < ?', (vid, was[0], was[1])).fetchone():
+            continue
+        n['first'] = True
+        n['site'] = was[0] if f is None or was[0] in f['domains'] or (was[0] == 'panel' and f['names']) else ''
+    return risk
+
+
 def describe(db, vid, f=None):
     """One visitor in full; F (Scope.view): only what was recorded on a user's own websites."""
     vid = _root(db, vid)
@@ -1583,7 +1622,7 @@ def describe(db, vid, f=None):
                 l['METRO'] = m
     best = next((l['METRO'] for l in locs if l.get('tier') == 'gps' and l.get('METRO')), None)         or next((l['METRO'] for l in locs if l.get('tier') == 'ip' and l.get('METRO')), None)
     return {'VISITOR': v[0], 'METRO': best or {}, 'COMPUTERS': computers_of(db, vid, v[5]) if f is None else [], 'CREATED': v[1], 'LAST_SEEN': v[2], 'SITE': v[3], 'ROLE': v[4], 'USER': v[5] or '',
-            'GPC': 'yes' if v[6] else 'no', 'RISK': json.loads(v[7] or '{}'), 'DEVICE': _device(db, vid),
+            'GPC': 'yes' if v[6] else 'no', 'RISK': _relinks(db, vid, json.loads(v[7] or '{}'), f), 'DEVICE': _device(db, vid),
             'COOKIES': [r[0] for r in db.execute('SELECT cookie_id FROM cookies WHERE uuid = ?', (vid,))] if f is None else [],
             'FINGERPRINTS': [{'HASH': h, 'TS': ts} for h, ts in db.execute('SELECT hash, ts FROM fingerprints WHERE uuid = ? ORDER BY ts DESC', (vid,))],
             'LOCATIONS': locs,
@@ -2438,14 +2477,18 @@ def serve():
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body=b'', kind='application/json', cookie=''):
+        def _send(self, code, body=b'', kind='application/json', cookie='', domain=''):
             self.send_response(code)
             if body:
                 self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             if cookie:
-                self.send_header('Set-Cookie', '%s=%s; Max-Age=%d; Path=/; Secure; HttpOnly; SameSite=Lax' % (COOKIE, cookie, COOKIE_DAYS * 86400))
+                if domain:
+                    # the one this address kept for itself goes: the browser then sends only the shared one
+                    self.send_header('Set-Cookie', '%s=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax' % COOKIE)
+                self.send_header('Set-Cookie', '%s=%s; Max-Age=%d; Path=/; %sSecure; HttpOnly; SameSite=Lax' % (
+                    COOKIE, cookie, COOKIE_DAYS * 86400, 'Domain=%s; ' % domain if domain else ''))
             self.end_headers()
             if body:
                 self.wfile.write(body)
@@ -2511,10 +2554,16 @@ def serve():
                     if not site or not conf().get('ON') == 'yes':
                         return self._send(404)
                     ip = self.headers.get('X-Real-IP') or self.client_address[0]
-                    r = telemetry(site, self._cookie(), ip, self._body(), ua=self.headers.get('User-Agent') or '',
+                    sent, host = self._cookie(), self.headers.get('X-Footprint-Host') or ''
+                    r = telemetry(site, sent, ip, self._body(), ua=self.headers.get('User-Agent') or '',
                                   cf_country=self.headers.get('CF-IPCountry') or '', gpc=self.headers.get('Sec-GPC') == '1',
-                                  host=self.headers.get('X-Footprint-Host') or '')
-                    return self._send(204, cookie=r['COOKIE'])
+                                  host=host)
+                    domain = cookie_domain(site, host)
+                    # a website that shares its cookie (cookie_domain) sets it again each time the
+                    # script reports, once per browser session: the cookie a browser kept for
+                    # this one address moves under the shared name
+                    keep = r['COOKIE'] or (sent if domain and unsign(sent) else '')
+                    return self._send(204, cookie=keep, domain=domain)
                 if path in ('/footprint/visit', '/footprint/stitch'):
                     site = site_of_token(self.headers.get('X-Footprint-Token') or '')
                     if not site:
