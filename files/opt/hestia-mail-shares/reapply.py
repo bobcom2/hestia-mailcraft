@@ -3084,6 +3084,12 @@ def security_dashboard():
             and '(app|windows|apple)[.]php' in read(nginx) and '/trap-catches.txt' in read(nginx) and 'location ^~ /trap-catches/' in read(nginx)
             and 'location = /api/site-security/' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
+        # its certificate came (or went): the panel sends people there from then on (or stops)
+        if os.path.join(HERE, 'lib') not in sys.path:
+            sys.path.insert(0, os.path.join(HERE, 'lib'))
+        import hcp_secdash
+        if hcp_secdash.front_ssl_sync(change=not STATUS) and not STATUS:
+            say("told the panel whether the security dashboard's own address has a certificate")
         return
     if STATUS:
         say("MISSING  the security dashboard's own address (conf/security-dashboard.nginx missing or on another panel port, data/security-dashboard.panel)")

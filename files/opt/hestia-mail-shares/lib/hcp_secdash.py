@@ -815,6 +815,31 @@ def front_base():
     return '.'.join(labels[1:]) if len(labels) > 2 else host if len(labels) == 2 else ''
 
 
+def front_ssl(conf):
+    """Whether the dashboard's own address has a certificate: without one it can't be opened."""
+    user, _, main = _owner(conf.get('DOMAIN') or '-')
+    if not user:
+        return False
+    with open(os.path.join(sec.HESTIA, 'data', 'users', user, 'web.conf'), encoding='utf-8') as f:
+        return any(re.match(r"DOMAIN='%s'" % re.escape(main), l) and " SSL='yes'" in l for l in f)
+
+
+def front_ssl_sync(change=True):
+    """The panel told when that certificate came or went (reapply.py looks): until it is there the
+    dashboard opens in the panel. True when it was told something new (or, not CHANGE, would be)."""
+    conf = front_conf()
+    try:
+        with open(FRONT_PANEL, encoding='utf-8') as f:
+            waits = "\nSSL='no'\n" in '\n' + f.read()
+    except OSError:
+        return False
+    if conf.get('ON') != 'yes' or waits != front_ssl(conf):
+        return False
+    if change:
+        front_write(conf)
+    return True
+
+
 def front_write(conf):
     """The settings, the copy of the secret and the name for the panel (its group may read that
     file, nobody else), and what nginx lets through."""
@@ -835,6 +860,8 @@ def front_write(conf):
         # off: the name stays, the secret and the address go (the panel then takes no address
         # from anyone, and its links to the dashboard stay in the panel)
         f.write(''.join("%s='%s'\n" % (k, conf[k]) for k in (('NAME', 'SECRET', 'DOMAIN') if conf.get('ON') == 'yes' else ('NAME',)) if k in conf))
+        if conf.get('ON') == 'yes' and not front_ssl(conf):
+            f.write("SSL='no'\n")            # the panel doesn't send anyone there yet
     os.replace(FRONT_PANEL + '.new', FRONT_PANEL)
     if conf.get('ON') == 'yes':
         # under a name no "security-dashboard.nginx*" of an older template takes in as well
@@ -945,6 +972,7 @@ def front_change(state, domain='', name=''):
     if not ssl:
         code, _, _ = hv('v-add-letsencrypt-domain', root, domain)
         ssl = code == 0
+    front_ssl_sync()
     try:
         role = re.search(r"ROLE='(\w*)'", open(os.path.join(sec.HESTIA, 'data', 'users', root, 'user.conf'), encoding='utf-8').read())
         plain = root != admin and not (role and role.group(1) == 'admin')
@@ -954,4 +982,4 @@ def front_change(state, domain='', name=''):
         domain, ' The web domain was made for it.' if made else '', notes, root,
         ', who has the domain it is under and so can change this website and its certificate (fine when that account is yours; otherwise pick an address under a domain of your own)' if plain else '',
         '' if ssl else ' It has no certificate yet: the address has to point at this server first. '
-        'It is tried again every 5 minutes (v-update-web-ssl-auto); until then the address shows nothing.')
+        'It is tried again every 5 minutes (v-update-web-ssl-auto); until then the dashboard opens in the panel (Security > Dashboard).')

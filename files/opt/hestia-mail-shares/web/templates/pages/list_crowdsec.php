@@ -189,10 +189,10 @@ function cs_alert_icon($group) {
 
 // A CrowdSec scenario ("crowdsecurity/ssh-time-based-bf_user-enum") said plainly
 // Where the dashboard opens: its own address when it has one (v-change-sys-security-dashboard),
-// else its page in the panel
+// else (or while that has no certificate) its page in the panel
 function cs_dashboard_url() {
 	$panel = (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel");
-	return preg_match("/^DOMAIN='([a-z0-9.-]{1,253})'/m", $panel, $m) ? "https://" . $m[1] . "/" : "/list/security/";
+	return !preg_match("/^SSL='no'$/m", $panel) && preg_match("/^DOMAIN='([a-z0-9.-]{1,253})'/m", $panel, $m) ? "https://" . $m[1] . "/" : "/list/security/";
 }
 
 function cs_alert_label($scenario) {

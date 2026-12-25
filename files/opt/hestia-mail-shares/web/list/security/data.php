@@ -14,7 +14,9 @@ header("Cache-Control: no-store");
 header("X-Content-Type-Options: nosniff");
 
 function sd_out($data, $code = 200) {
-	http_response_code($code);
+	// the panel's web server puts a page of its own in place of these answers (error_page), and the
+	// reason in $data would be lost
+	http_response_code(in_array($code, [403, 404, 410], true) || $code >= 500 ? 400 : $code);
 	echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	exit();
 }

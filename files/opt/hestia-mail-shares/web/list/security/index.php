@@ -5,8 +5,11 @@
 $TAB = "SECURITY";
 // With an address of its own (v-change-sys-security-dashboard), the dashboard opens there: the
 // panel's copy of the address sends this page on, before the panel looks at anything else.
+// Not while that address has no certificate: it can't be opened then, and the dashboard stays here.
+$sd_front = (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel");
 if (
-	preg_match("/^DOMAIN='([a-z0-9.-]{1,253})'/m", (string) @file_get_contents("/usr/local/hestia/data/security-dashboard.panel"), $sd_d) &&
+	!preg_match("/^SSL='no'$/m", $sd_front) &&
+	preg_match("/^DOMAIN='([a-z0-9.-]{1,253})'/m", $sd_front, $sd_d) &&
 	strtolower((string) preg_replace('/:\d+$/', "", (string) ($_SERVER["HTTP_HOST"] ?? ""))) !== $sd_d[1]
 ) {
 	header("Location: https://" . $sd_d[1] . "/", true, 302);
