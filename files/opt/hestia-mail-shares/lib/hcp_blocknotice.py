@@ -27,6 +27,10 @@ How it works:
     website a small part (nginx.conf_00_block_notice) that sends those to the notice service on
     a port only this machine reaches (PROXY_PORT). The blocks themselves stay as they were
     ("deny", "return 403"): where this part is missing or the service is down, they still hold.
+  - The blocklists reach those visitors through the same part: the very large lists, networks,
+    IPv6 and the community list, none of which are in nginx's deny file (_lists_text). They pass
+    over the addresses the firewall passes over. This block is the part's own: it goes when the
+    notice is turned off, for visitors through Cloudflare.
 
 The page never names a rule, a list or a scenario: only the kind of block.
 """
@@ -513,8 +517,15 @@ WEB_FIREWALL = '/etc/nginx/conf.d/hestia-web-firewall.conf'      # v-rebuild-web
 NGX_MAP = '/etc/nginx/conf.d/hestia-block-notice.conf'
 NGX_NAME = '00_block_notice'         # first of a website's includes: before their own "return 403"
 NGX_REFUSED = '/run/hestia-block-notice.nginx-refused'
+# The blocklists for visitors who come through Cloudflare: the firewall sees only Cloudflare's
+# address, nginx the visitor's own. The very large lists are kept as ranges, which nginx turns
+# into a binary file once and reads in a moment from then on.
+NGX_LISTS = '/etc/nginx/conf.d/hestia-block-lists.conf'
+NGX_BIG = '/etc/nginx/hestia-lists'
+OURS_SAVED = '/run/hestia-block-notice.ours'
 SITE_TEXT = '''# HestiaCP kit (v-change-sys-block-notice): a visitor nginx blocks is told so, and why
 set $hcp_nk "";
+if ($hcp_listed) { set $hcp_nk $hcp_listed; }
 %(own)sif ($hcp_notice) { set $hcp_nk $hcp_notice; }
 if ($hcp_nk) { rewrite ^ /hcp-block-notice/ last; }
 location = /hcp-block-notice/ {
@@ -563,14 +574,14 @@ def _read(path):
         return None
 
 
-def _put(path, text):
+def _put(path, text, mode=0o644):
     if text is None:
         if os.path.lexists(path):
             os.remove(path)
         return
-    with open(path + '.new', 'w', encoding='utf-8') as f:
+    with open(os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), 'w', encoding='utf-8') as f:
         f.write(text)
-    os.chmod(path + '.new', 0o644)
+    os.chmod(path + '.new', mode)
     os.replace(path + '.new', path)
 
 
@@ -628,6 +639,110 @@ def _map_text(kinds=None):
     return '\n'.join(out) + '\n'
 
 
+def _big_file():
+    """The very large lists' IPv4 addresses as one file of ranges for nginx, made when a list
+    changed; (its path or '', the lists' IPv6 entries)."""
+    import hashlib
+    import hcp_security as sec
+    paths = [os.path.join(sec.BL_DIR, n + '.addrs') for n in sec.bl_direct()]
+    paths = [p for p in paths if os.path.isfile(p)]
+    if not paths:
+        return '', []
+    mark = hashlib.sha256(repr([(p, os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in paths]).encode()).hexdigest()[:16]
+    path, six = os.path.join(NGX_BIG, mark + '.conf'), os.path.join(NGX_BIG, mark + '.six')
+    if not (os.path.exists(path) and os.path.exists(six)):
+        os.makedirs(NGX_BIG, mode=0o700, exist_ok=True)
+        spans, v6 = [], []
+        for p in paths:
+            with open(p, encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if ':' in line:
+                        v6.append(line)
+                    elif line:
+                        ip, _, bits = line.partition('/')
+                        a, b, c, d = ip.split('.')
+                        first = int(a) << 24 | int(b) << 16 | int(c) << 8 | int(d)
+                        spans.append(first << 32 | first + (1 << 32 - int(bits or 32)) - 1)
+        spans.sort()
+        tmp = '%s.%d' % (path, os.getpid())
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='ascii') as f:
+            def put(a, b):
+                f.write('%d.%d.%d.%d-%d.%d.%d.%d lists;\n' % (a >> 24, a >> 16 & 255, a >> 8 & 255, a & 255, b >> 24, b >> 16 & 255, b >> 8 & 255, b & 255))
+            start = end = None
+            for s in spans:
+                a, b = s >> 32, s & 0xffffffff
+                if end is not None and a <= end + 1:
+                    end = max(end, b)
+                    continue
+                if end is not None:
+                    put(start, end)
+                start, end = a, b
+            if end is not None:
+                put(start, end)
+        _put(six, '\n'.join(sorted(set(v6))) + '\n', 0o600)
+        os.replace(tmp, path)
+    return path if os.path.getsize(path) else '', (_read(six) or '').split()
+
+
+def _ours():
+    """The networks the blocklists pass over: what the firewall's rules for them use, or the same
+    asked anew (at most every 5 minutes) when no list goes straight into the firewall."""
+    import hcp_security as sec
+    out = []
+    for v in (4, 6):
+        code, text, _ = _run(['ipset', 'save', sec.BL_TRUSTED + str(v)])
+        out += re.findall(r'^add \S+ (\S+)', text, re.M) if code == 0 else []
+    if not out:
+        try:
+            if time.time() - os.path.getmtime(OURS_SAVED) < 300:
+                return (_read(OURS_SAVED) or '').split()
+        except OSError:
+            pass
+        out = [str(n) for n in list(sec.bl_ours()) + list(sec.cloudflare_nets())]
+        _put(OURS_SAVED, '\n'.join(out), 0o600)
+    return out
+
+
+def _lists_text():
+    """nginx's part for the blocklists: whom they hold, whom they pass over, and what stays open."""
+    import hcp_security as sec
+    big, six = _big_file()
+    held = {}
+    for value, kind in [(v, 'lists') for v in six] + [(v, ORIGINS.get(o, 'other')) for v, o in sec.crowdsec_wide()]:
+        try:
+            n = ipaddress.ip_network(value, strict=False)
+        except ValueError:
+            continue
+        if n.prefixlen and (n not in held or kind in ('detected', 'security')):
+            held[n] = kind
+    ours = {ipaddress.ip_network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10')}
+    for v in _ours():
+        try:
+            ours.add(ipaddress.ip_network(v, strict=False))
+        except ValueError:
+            pass
+    order = lambda n: (n.version, int(n.network_address), n.prefixlen)
+    out = ['# HestiaCP kit (v-change-sys-block-notice): the blocklists, for visitors who come through Cloudflare',
+           'geo $hcp_list_big {', '\tranges;', '\tdefault "";'] + (['\tinclude %s;' % big] if big else []) + ['}']
+    out += ['geo $hcp_list_wide {', '\tdefault "";'] + ['\t%s %s;' % (n, held[n]) for n in sorted(held, key=order)] + ['}']
+    out += ['geo $hcp_list_ours {', '\tdefault "";'] + ['\t%s 1;' % n for n in sorted(ours, key=order)] + ['}']
+    out += ['# certificates are renewed, and enrolled devices check in, from wherever they are',
+            'map $uri $hcp_list_open {', '\tdefault "";', '\t"~^/\\.well-known/acme-challenge/" 1;', '\t"~^/mdm/(app|apple|windows)\\.php$" 1;', '}',
+            'map $hcp_list_wide $hcp_list_any {', '\tdefault $hcp_list_wide;', '\t"" $hcp_list_big;', '}',
+            'map "$hcp_list_ours$hcp_list_open" $hcp_listed {', '\tdefault "";', '\t"" $hcp_list_any;', '}']
+    return '\n'.join(out) + '\n'
+
+
+def _big_clean():
+    """Takes away the files of ranges nginx no longer reads."""
+    import glob
+    used = re.search(r'^\tinclude (\S+)\.conf;', _read(NGX_LISTS) or '', re.M)
+    for p in glob.glob(os.path.join(NGX_BIG, '*')):
+        if not (used and p.startswith(used.group(1) + '.')) and time.time() - os.path.getmtime(p) > 60:
+            os.unlink(p)
+
+
 def nginx_on():
     return os.path.exists(NGX_MAP)
 
@@ -645,7 +760,8 @@ def write_map(kinds=None):
 
 
 def _site_files():
-    """{path of the part: its text} for every website whose nginx configuration takes parts in."""
+    """{path of the part: its text} for every website whose nginx configuration takes parts in,
+    and every mail domain's webmail (an owner's blocks are for their websites only)."""
     import glob
     import hashlib
     out = {}
@@ -664,6 +780,10 @@ def _site_files():
         if 'map $hcp_browser $%s {' % hcp_browserblock.var_of(user) in browsers:
             own += 'if ($%s) { set $hcp_nk browser; }\n' % hcp_browserblock.var_of(user)
         out[os.path.join(folder, name + '_' + NGX_NAME)] = SITE_TEXT % {'own': own, 'burst': PER_MINUTE, 'port': PROXY_PORT}
+    for main in sorted(glob.glob('/home/*/conf/mail/*/nginx.conf') + glob.glob('/home/*/conf/mail/*/nginx.ssl.conf')):
+        folder, name = os.path.split(main)
+        if folder.split('/')[2] in users and re.search(r'^\s*include\s+\S*/%s_\*;' % re.escape(name), _read(main) or '', re.M):
+            out[os.path.join(folder, name + '_' + NGX_NAME)] = SITE_TEXT % {'own': '', 'burst': PER_MINUTE, 'port': PROXY_PORT}
     return out
 
 
@@ -673,22 +793,25 @@ def nginx_sync(on=True, kinds=None):
     when nginx refused."""
     import glob
     import hashlib
+    on = on and os.path.isdir('/etc/nginx/conf.d')
     with _Lock():
-        want = dict(_site_files(), **{NGX_MAP: _map_text(kinds)}) if on and os.path.isdir('/etc/nginx/conf.d') else {}
-        have = set(glob.glob('/home/*/conf/web/*/nginx*.conf_' + NGX_NAME)) | {NGX_MAP}
+        want = dict(_site_files(), **{NGX_MAP: _map_text(kinds), NGX_LISTS: _lists_text()}) if on else {}
+        have = set(glob.glob('/home/*/conf/web/*/nginx*.conf_' + NGX_NAME) + glob.glob('/home/*/conf/mail/*/nginx*.conf_' + NGX_NAME)) | {NGX_MAP, NGX_LISTS}
         before = {p: _read(p) for p in have | set(want)}
         before = {p: t for p, t in before.items() if t != want.get(p)}
         if not before:
+            _big_clean()
             return 0
         mark = hashlib.sha256(json.dumps(want, sort_keys=True).encode()).hexdigest()
         if on and _read(NGX_REFUSED) == mark:
             return -1                         # the same as nginx refused a minute ago
+        mode = lambda p: 0o600 if p == NGX_LISTS else 0o644      # (it names our own addresses)
         for p in before:
-            _put(p, want.get(p))
+            _put(p, want.get(p), mode(p))
         code, out, err = _run(['nginx', '-t'], 120)
         if code != 0:
             for p, t in before.items():
-                _put(p, t)
+                _put(p, t, mode(p))
             _put(NGX_REFUSED, mark)
             print('nginx did not take the block notice, everything was put back: %s' % (err or out).strip()[-300:], flush=True)
             return -1
@@ -989,7 +1112,7 @@ def unblock(code, what='address', allow=False):
             if any(b['BY'] == 'CrowdSec' and b['LIFT'] == what for b in lookup(code)['BLOCKS']):
                 must(command('v-delete-crowdsec-decision', ip))
             command('v-change-security-ban-lifted', ip)       # the traps don't put theirs back
-        if any(b['BY'] == 'blocklist' for b in mine):
+        if any(b['LIST'] == 'yes' for b in mine):
             must(command('v-update-crowdsec-blocklists', '--firewall'))
         if any(b['BY'] == 'fail2ban' for b in mine):
             _run(['fail2ban-client', 'unban', ip])
@@ -1006,6 +1129,9 @@ def unblock(code, what='address', allow=False):
     if conf().get('ON') == 'yes':
         try:
             rules()
+            if os.path.exists(OURS_SAVED):
+                os.remove(OURS_SAVED)
+            nginx_sync(True)
         except Exception:  # noqa: BLE001 - the timer puts it right within a minute
             pass
     return dict(lookup(code), ALLOWED=allowed)

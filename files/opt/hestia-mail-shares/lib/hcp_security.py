@@ -517,7 +517,7 @@ def device_addresses(hours=DEVICE_HOURS):
     return found
 
 
-def trusted():
+def trusted(devices=True):
     """The addresses that are ours, never banned by the decoy and never sent to it: the TRUSTED
     list, CrowdSec's allowlists, wherever somebody really logged in from (SSH or the panel, in the
     last TRUSTED_DAYS), and where the enrolled devices checked in from (last DEVICE_HOURS). A list
@@ -536,7 +536,8 @@ def trusted():
                             found.add(m.group(1))
         except (OSError, EOFError):
             pass
-    found.update(str(n) for n in device_addresses())
+    if devices:
+        found.update(str(n) for n in device_addresses())
     for path in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'auth.log')):
         try:
             with open(path, encoding='utf-8', errors='replace') as f:
@@ -2968,10 +2969,47 @@ def bl_direct():
                   if isinstance(e, dict) and e.get('MODE') == 'firewall')
 
 
+def bl_ours(nets=None):
+    """trusted(), as the blocklists pass over it: a device that checks in through a VPN or a hosting
+    network doesn't open that network's address, which it shares with strangers."""
+    nets = trusted() if nets is None else nets
+    try:
+        import hcp_footprint
+        shared = [n for n in device_addresses() if n in nets and hcp_footprint.ip_layer(str(n.network_address)).get('hosting')]
+    except Exception:  # noqa: BLE001 - not known: trusted as before
+        shared = []
+    if not shared:
+        return nets
+    without = trusted(devices=False)          # one of them may be ours for another reason too
+    return [n for n in nets if n not in shared or n in without]
+
+
+def crowdsec_wide():
+    """[(network or address, origin)] of the bans standing in CrowdSec that its nginx hook doesn't
+    pass on: networks, IPv6, and the community list. Read from its database; [] when it can't be."""
+    path = _crowdsec_db()
+    if not path:
+        return []
+    now = time.time()
+    exact, tens = (time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(t)) for t in (now, now - now % 600))
+    try:
+        db = sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=5)
+        try:
+            # (the community's end in tens of minutes: nginx isn't reloaded for each)
+            return db.execute("SELECT DISTINCT value, origin FROM decisions WHERE type = 'ban' AND simulated = 0 AND "
+                              "((origin IN ('CAPI', 'lists') AND until > ?) OR (until > ? AND (value LIKE '%/%' OR value LIKE '%:%'))) "
+                              "ORDER BY value, origin", (tens, exact)).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return []
+
+
 def bl_rules(nets=None):
     """The firewall rules of the very large lists, put right: their sets (back from the copy kept,
     if a restart lost them), the addresses of ours let through, then a drop for each set."""
     names = bl_direct()
+    nets = bl_ours(nets) if names else nets
     have = _ipsets()
     for name in names:
         if any(s not in have for s in bl_sets(name).values()):
