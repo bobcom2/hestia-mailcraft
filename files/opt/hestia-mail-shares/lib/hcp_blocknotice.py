@@ -849,8 +849,11 @@ def chance_change(state):
     panel_sync(True)
     _deny_file(back=True)
     _run(['systemctl', 'disable', '--now', 'hestia-block-notice-chance.path'])
+    # a run the watcher just started: its unit taken away under it would stay behind as "failed"
+    _run(['systemctl', 'stop', 'hestia-block-notice-chance.service'])
     for name in CHANCE_UNITS:
         _put('/etc/systemd/system/' + name, None)
+    _run(['systemctl', 'reset-failed'] + list(CHANCE_UNITS))
     _run(['systemctl', 'daemon-reload'])
     for v in (4, 6):
         _run(['ipset', 'destroy', CHANCE_OWN + str(v)])
