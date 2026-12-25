@@ -280,4 +280,36 @@ function hcp_td_add($user, $ip) {
 	hcp_td_set((string) $r["COOKIE"], (int) ($r["EXPIRES"] ?? 0));
 }
 
+// Browsers an account doesn't let sign in (v-add-user-browser-block): on every page, so a session
+// such a browser already has ends too. Known by the visitor of the sign-in or any of its cookies.
+function hcp_fp_browser_gate() {
+	if (PHP_SAPI === "cli" || empty($_SESSION["user"])) {
+		return;
+	}
+	$text = @file_get_contents("/usr/local/hestia/data/browser-blocks.panel");
+	$blocked = is_string($text) ? json_decode($text, true)[(string) $_SESSION["user"]] ?? [] : [];
+	if (!is_array($blocked) || !$blocked) {
+		return;
+	}
+	$mine = [(string) ($_SESSION["hcp_fp_visitor"] ?? "")];
+	foreach (explode(",", hcp_fp_cookie()) as $value) {
+		$mine[] = substr($value, 0, 32);
+	}
+	if (!array_intersect(array_filter($mine), $blocked)) {
+		return;
+	}
+	$args = [(string) $_SESSION["user"], (string) ($_SESSION["token"] ?? "")];
+	@exec(HESTIA_CMD . "v-log-user-logout " . quoteshellarg($args[0]) . " " . quoteshellarg($args[1]) . " 2>/dev/null");
+	$lang = str_starts_with(strtolower((string) ($_SERVER["HTTP_ACCEPT_LANGUAGE"] ?? "")), "es") ? "es" : "en";
+	$r = hcp_fp_call("v-list-user-browser-blocks", ["--page", get_real_user_ip(), $lang]);
+	$_SESSION = [];
+	session_destroy();
+	http_response_code(403);
+	header("Cache-Control: no-store");
+	header("Content-Type: text/html; charset=utf-8");
+	echo (string) ($r["HTML"] ?? "This browser has been blocked from signing in to this account.");
+	exit();
+}
+
+hcp_fp_browser_gate();
 hcp_fp_middleware();

@@ -2059,6 +2059,9 @@ def purge():
     db.execute('BEGIN IMMEDIATE')
     try:
         old = [r[0] for r in db.execute('SELECT uuid FROM visitors WHERE linked_user IS NULL AND last_seen < ?', (now - keep * 86400,))]
+        import hcp_browserblock
+        kept = {_root(db, v) for v in hcp_browserblock.visitors()}        # somebody blocks them: they stay known
+        old = [v for v in old if v not in kept]
         for i in range(0, len(old), 500):
             part = old[i:i + 500]
             q = ','.join('?' * len(part))

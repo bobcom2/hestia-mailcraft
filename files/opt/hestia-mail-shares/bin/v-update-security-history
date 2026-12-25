@@ -75,6 +75,8 @@ try:
     try:
         import hcp_siteblock
         hcp_siteblock.sync()
+        import hcp_browserblock
+        hcp_browserblock.sync()
     except sec.Fail as e:
         print('Error: %s' % e)
     bait = sec.bait_run(ours)

@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: keep a browser away from a user's websites and sign-in
+# options: USER VISITOR [WHERE] [DAYS] [NOTE] [OWN]
+#
+# example: v-add-user-browser-block alice 0b9b6c1e-1111-4222-8333-444455556666 both 30 "spam"
+#
+# This function blocks one browser (VISITOR, the id the visitor footprints give it:
+# v-list-footprint) wherever it connects from. WHERE: "sites" turns it away from every website of
+# USER, "signin" keeps it from signing in to USER's account in the panel (and ends the session it
+# has), "both" (the default) does both. DAYS 0 or none: for good. A browser that clears its
+# cookies is recognized by its fingerprint and blocked again within a minute; another browser or
+# device is another visitor. OWN is the visitor of whoever asks: never blocked.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_browserblock as bb
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 6
+    if len(sys.argv) < 3:
+        raise sec.Fail(sec.E_ARGS, 'Usage: v-add-user-browser-block USER VISITOR [sites|signin|both] [DAYS] [NOTE] [OWN]')
+    if not (a[3] or '0').isdigit():
+        raise sec.Fail(sec.E_INVALID, 'DAYS is a number (0: for good)')
+    vid = bb.add(a[0], a[1], a[2] or 'both', int(a[3] or 0), a[4], a[5])
+    print('browser %s is blocked for %s (%s)' % (vid, a[0], a[2] or 'both'))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+# info: lift the block of a browser
+# options: USER VISITOR
+#
+# example: v-delete-user-browser-block alice 0b9b6c1e-1111-4222-8333-444455556666
+#
+# This function lifts a block v-add-user-browser-block made.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_browserblock as bb
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) != 3:
+        raise sec.Fail(sec.E_ARGS, 'Usage: v-delete-user-browser-block USER VISITOR')
+    print('browser %s is no longer blocked for %s' % (bb.delete(sys.argv[1], sys.argv[2]), sys.argv[1]))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

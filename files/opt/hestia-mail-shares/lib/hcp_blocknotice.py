@@ -104,7 +104,7 @@ WantedBy=timers.target
 
 # The kinds of block, in the order of their ports. What the page says of each: plain words, no
 # rule or list named.
-KINDS = ('community', 'lists', 'detected', 'security', 'signin', 'other', 'site')
+KINDS = ('community', 'lists', 'detected', 'security', 'signin', 'other', 'site', 'browser', 'account')
 FW_KINDS = KINDS[:6]                 # the ones the firewall tells apart, by port
 PROXY_PORT = BASE_PORT + 2 * len(FW_KINDS)      # on 127.0.0.1: nginx passes the address and the kind
 ORIGINS = {'CAPI': 'community', 'cscli-import': 'lists', 'lists': 'lists', 'crowdsec': 'detected', 'cscli': 'security'}
@@ -117,6 +117,8 @@ REASON = {
         'signin': 'Too many failed sign-ins or refused requests came from your address.',
         'other': "Your address is blocked by this server's security.",
         'site': 'The owner of this website has blocked your address.',
+        'browser': 'The owner of this website has blocked this browser.',
+        'account': 'This browser has been blocked from signing in to this account.',
     },
     'es': {
         'community': 'Su dirección está en una lista comunitaria de direcciones denunciadas por ataques a otros servidores.',
@@ -126,6 +128,8 @@ REASON = {
         'signin': 'Desde su dirección llegaron demasiados inicios de sesión fallidos o solicitudes rechazadas.',
         'other': 'Su dirección está bloqueada por la seguridad de este servidor.',
         'site': 'El propietario de este sitio web ha bloqueado su dirección.',
+        'browser': 'El propietario de este sitio web ha bloqueado este navegador.',
+        'account': 'Se ha bloqueado el inicio de sesión en esta cuenta desde este navegador.',
     },
 }
 TEXT = {
@@ -137,6 +141,18 @@ TEXT = {
            'reason': 'Motivo', 'shared': 'Las direcciones se comparten y cambian de manos, así que esto puede no tener nada que ver con usted.',
            'ask': 'Para pedir que se desbloquee, póngase en contacto con %s e indique este código de referencia:',
            'owner': 'el administrador de este sitio web', 'code': 'Código de referencia', 'when': 'Hora'},
+}
+
+# what the page says instead, where the block isn't the whole server's or isn't on the address
+_SHARED = {'en': 'If others use this device too, this may have nothing to do with you.',
+           'es': 'Si otras personas usan este dispositivo, esto puede no tener nada que ver con usted.'}
+TEXT_OF = {
+    'en': {'site': {'lead': 'This website is not accepting visits from your address.'},
+           'browser': {'lead': 'This website is not accepting visits from this browser.', 'shared': _SHARED['en']},
+           'account': {'lead': 'You have been signed out.', 'shared': _SHARED['en']}},
+    'es': {'site': {'lead': 'Este sitio web no acepta visitas desde su dirección.'},
+           'browser': {'lead': 'Este sitio web no acepta visitas desde este navegador.', 'shared': _SHARED['es']},
+           'account': {'lead': 'Se ha cerrado su sesión.', 'shared': _SHARED['es']}},
 }
 
 
@@ -420,6 +436,7 @@ def _esc(s):
 def page(kind, ip, lang='en', contact='', now=None):
     """The notice, as HTML."""
     t, lang = (TEXT['es'], 'es') if lang == 'es' else (TEXT['en'], 'en')
+    t = dict(t, **TEXT_OF[lang].get(kind, {}))
     stamp = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(now or time.time()))
     who = _esc(contact) if contact else t['owner']
     if re.fullmatch(r'[^@\s<>"]+@[^@\s<>"]+\.[A-Za-z]{2,}', contact or ''):
@@ -633,6 +650,8 @@ def _site_files():
     import hashlib
     out = {}
     firewall, users = _read(WEB_FIREWALL) or '', set(_panel_users())
+    import hcp_browserblock
+    browsers = _read(hcp_browserblock.MAP) or ''
     for main in sorted(glob.glob('/home/*/conf/web/*/nginx.conf') + glob.glob('/home/*/conf/web/*/nginx.ssl.conf')):
         folder, name = os.path.split(main)
         user, domain = folder.split('/')[2], os.path.basename(folder)
@@ -642,6 +661,8 @@ def _site_files():
         var = 'hcp_wf_' + hashlib.sha1(domain.encode()).hexdigest()[:12]
         if re.search(r'^geo \$%s ' % var, firewall, re.M):
             own += 'if ($%s) { set $hcp_nk site; }\n' % var
+        if 'map $hcp_browser $%s {' % hcp_browserblock.var_of(user) in browsers:
+            own += 'if ($%s) { set $hcp_nk browser; }\n' % hcp_browserblock.var_of(user)
         out[os.path.join(folder, name + '_' + NGX_NAME)] = SITE_TEXT % {'own': own, 'burst': PER_MINUTE, 'port': PROXY_PORT}
     return out
 
@@ -881,6 +902,10 @@ def lookup(code):
         for user in hcp_siteblock.holding(ip):
             out['BLOCKS'].append({'BY': 'the owner of a website', 'ORIGIN': user, 'WHY': 'kept away from their websites', 'ENDS_IN': '',
                                   'UNBLOCK': 'v-delete-web-domains-block %s %s' % (user, ip)})
+        import hcp_browserblock
+        for user, vid in hcp_browserblock.holding(ip):
+            out['BLOCKS'].append({'BY': 'a browser block', 'ORIGIN': user, 'WHY': 'a browser seen at this address: %s' % vid, 'ENDS_IN': '',
+                                  'UNBLOCK': 'v-delete-user-browser-block %s %s' % (user, vid)})
     except Exception:  # noqa: BLE001 - the rest of the answer still stands
         pass
     for domain, body in re.findall(r'^# (\S+) \(\S+\)\ngeo \S+ \{\n(.*?)^\}', _read(WEB_FIREWALL) or '', re.M | re.S):
@@ -914,6 +939,11 @@ if __name__ == '__main__':
         serve()
     elif sys.argv[1:2] == ['rules']:
         print('block notice: %d redirects in place' % rules())
+        try:
+            import hcp_browserblock           # a blocked browser may have a new cookie by now
+            hcp_browserblock.sync()
+        except Exception as e:  # noqa: BLE001 - the notice's own part goes on
+            print('browser blocks: %s' % e)
         if conf().get('ON') == 'yes':
             n = nginx_sync(True)
             if n:

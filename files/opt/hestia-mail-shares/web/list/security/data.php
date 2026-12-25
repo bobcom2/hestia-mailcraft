@@ -223,6 +223,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"passkey-add" => "devices", "passkey-delete" => "devices", "passkey-require" => "devices", "passkey-name" => "devices",
 			"device-code" => "devices", "device-delete" => "devices", "trust-delete" => "devices",
 			"site-block" => "bans_own", "site-unblock" => "bans_own",
+			"browser-block" => "bans_own", "browser-unblock" => "bans_own",
 			"mdm-code" => "mdm", "mdm-name" => "mdm", "mdm-lost" => "mdm", "mdm-imei" => "mdm", "mdm-maker" => "mdm", "mdm-model" => "mdm",
 			"mdm-note" => "mdm_manage", "mdm-ownership" => "mdm_manage", "mdm-rooted" => "mdm_manage", "mdm-allow-root" => "mdm_manage",
 			"mdm-found" => "mdm_manage", "mdm-retire" => "mdm_manage", "mdm-delete" => "mdm_manage", "mdm-asset" => "mdm_manage", "mdm-compromised" => "mdm_manage", "mdm-policy" => "mdm_manage",
@@ -298,6 +299,33 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		} else {
 			$text = sd_run("v-delete-web-domains-block " . quoteshellarg($who) . " " . quoteshellarg($net), $code);
 			$done = $net . " may visit " . ($sd_user !== "" ? "your websites" : "the websites of " . $who) . " again.";
+		}
+	} elseif ($action === "browser-block" || $action === "browser-unblock") {
+		// one browser kept from an account's websites, its sign-in or both (v-add-user-browser-block)
+		$who = sd_block_owner($sd_user, $_POST["user"] ?? "");
+		$vid = strtolower((string) ($_POST["visitor"] ?? ""));
+		if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $vid)) {
+			sd_out(["error" => "That is not a visitor id."], 400);
+		}
+		if ($action === "browser-block") {
+			// a user blocks only browsers they can see: of their own websites and sign-ins
+			if ($sd_user !== "" && !sd_json("v-list-footprint " . quoteshellarg($vid) . " json " . quoteshellarg("for:" . $sd_user))) {
+				sd_out(["error" => "No such visitor on your websites."], 404);
+			}
+			$for = ["7d" => "7", "30d" => "30", "90d" => "90", "for good" => "0"][(string) ($_POST["for"] ?? "")] ?? null;
+			$where = (string) ($_POST["where"] ?? "");
+			if ($for === null || !in_array($where, ["sites", "signin", "both"], true)) {
+				sd_out(["error" => "Pick what the browser is kept from, and for how long."], 400);
+			}
+			$note = trim(preg_replace("/[^\pL\pN .,:()@_-]+/u", " ", (string) ($_POST["note"] ?? "")));
+			$own = (string) ($_SESSION["hcp_fp_visitor"] ?? "") . "," . (function_exists("hcp_fp_cookie") ? hcp_fp_cookie() : "");
+			$text = sd_run("v-add-user-browser-block " . quoteshellarg($who) . " " . quoteshellarg($vid) . " " . $where . " " . $for . " " .
+				quoteshellarg(mb_substr($note, 0, 60) ?: "from the dashboard") . " " . quoteshellarg(trim($own, ",")), $code);
+			$from = ["sites" => "the websites of " . $who, "signin" => "signing in to " . $who, "both" => "the websites of " . $who . " and signing in to it"][$where];
+			$done = "This browser is kept from " . $from . ($for === "0" ? "." : " for " . $for . " days.");
+		} else {
+			$text = sd_run("v-delete-user-browser-block " . quoteshellarg($who) . " " . quoteshellarg($vid), $code);
+			$done = "This browser is no longer blocked for " . $who . ".";
 		}
 	} elseif ($action === "allow") {
 		$note = trim(preg_replace("/[^\pL\pN .,:()@_-]+/u", " ", (string) ($_POST["note"] ?? "")));
@@ -1842,7 +1870,8 @@ if ($view === "siteblocks") {
 			$bans[$v] = (string) ($d["EXPIRATION"] ?? ($d["DURATION"] ?? ""));
 		}
 	}
-	sd_out(["USER" => $who, "SITES" => $list["SITES"], "BLOCKS" => $list["BLOCKS"], "ATTACKERS" => $attackers, "BANNED" => $bans]);
+	$browsers = is_file("/usr/local/hestia/bin/v-list-user-browser-blocks") ? sd_json("v-list-user-browser-blocks " . quoteshellarg($who) . " json")["BLOCKS"] ?? [] : [];
+	sd_out(["USER" => $who, "BROWSERS" => $browsers, "SITES" => $list["SITES"], "BLOCKS" => $list["BLOCKS"], "ATTACKERS" => $attackers, "BANNED" => $bans]);
 }
 // the visitors of the user's websites (or everybody's) on the US metro map
 if ($view === "visitormap") {
@@ -1871,6 +1900,10 @@ if ($view === "visitor") {
 		"KEY" => $key,
 		"KIND" => $is_id ? "visitor" : ($is_user ? "user" : "address"),
 		"VISITORS" => $found,
+		// who blocks which browser: an administrator sees every account's, a user their own
+		"BROWSERS" => $sd_can("bans_own") && is_file("/usr/local/hestia/bin/v-list-user-browser-blocks")
+			? sd_json("v-list-user-browser-blocks " . quoteshellarg($sd_user !== "" ? $sd_user : "all") . " json") : null,
+		"HERE" => (string) ($_SESSION["hcp_fp_visitor"] ?? ""),
 		"PROFILE" => $is_user && ($sd_scope === "" || $key === $sd_user) ? sd_json("v-list-user-security-profile " . quoteshellarg($key) . " json") : null,
 	]);
 }

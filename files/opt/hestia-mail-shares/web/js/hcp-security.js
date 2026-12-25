@@ -1398,6 +1398,7 @@
 			return;
 		}
 		html += vs.map((v, vi) => {
+			const kept = browserBlockForm(d, v, vi);
 			const notes = (v.RISK.notes || []).slice().reverse();
 			const net = v.LOCATIONS.find((l) => l.tier === "ip") || {};
 			const tier = { ip: ["off", "Network"], browser: ["off", "Browser"], gps: ["good", "GPS"] };
@@ -1424,7 +1425,7 @@
 				<div><dt>Cookies</dt><dd>${num(v.COOKIES.length)}</dd></div>
 				<div><dt>Fingerprints</dt><dd>${num(v.FINGERPRINTS.length)}</dd></div>
 				<div><dt>Global Privacy Control</dt><dd>${v.GPC === "yes" ? "Sent: no fingerprint kept" : "Not sent"}</dd></div></dl>
-				</div>`)}</div>${itemTabs("visitor" + vi, "About this browser", [
+				</div>`)}</div>${kept}${itemTabs("visitor" + vi, "About this browser", [
 					["notes", "Risk notes" + count(notes.length), notes.length ? `<div class="grid">${block("<h2>Risk notes</h2><p>newest first</p>", `<div class="body"><ul class="vi-notelist">${notes.map(note).join("")}</ul></div>`)}</div>` : ""],
 					["where", "Where it was", `<div class="grid">${block("<h2>Where it was</h2><p>each layer: the network, what the browser said, and GPS where it was shared</p>", `${v.LOCATIONS.some((l) => typeof l.WX === "number") ? `<div class="body vi-mapwrap"><div class="map radar vi-map" id="vi-map-${vi}">${wait(true)}</div></div>` : ""}<div class="body flush"><div class="scroll"><table><tbody>${v.LOCATIONS.map((l) => `<tr><td class="when">${esc(stamp(l.ts))}</td><td>${pill(tier[l.tier] ? tier[l.tier][0] : "off", "ok", tier[l.tier] ? tier[l.tier][1] : l.tier)}</td><td>${layer(l)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
 					["requests", "Requests" + count(v.EVENTS.length), `<div class="grid">${block("<h2>Requests</h2>", `<div class="body flush"><div class="scroll"><table><tbody>${v.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td><td>${esc(e.KIND)}${e.CONSENT ? ` ${pill("good", "ok", "Agreed")}` : ""}<span class="sub">${esc(e.HOST || e.SITE || "")}</span></td><td class="mono">${esc(e.ROUTE || "")}</td><td>${e.IP ? ipLink(e.IP) : ""}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
@@ -1432,6 +1433,7 @@
 				])}`;
 		}).join("");
 		main.innerHTML = html;
+		browserBlockActions();
 		vs.forEach((v, vi) => miniMap($(`#vi-map-${vi}`), v.LOCATIONS, mine));
 	}
 
@@ -4895,6 +4897,44 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		return `<div class="grid">${block(`<h2>Who attacked your websites</h2><p>${period()}, most alerts first</p>`,
 			`<div class="body flush">${rows([["Address"], ["Alerts", 1], ["Attacks"], ["Websites"], ["Last"], [""]], list.map((r) => `<td>${who(r)}</td><td class="num">${num(r.ALERTS)}</td><td>${esc(attacks(r.ATTACKS))}</td><td>${esc((r.SITES || []).join(", "))}</td><td class="when">${esc(day(r.LAST))}</td><td>${cell(r)}</td>`), 10)}</div>`)}</div>`;
 	}
+	/* ---- one browser kept from an account's websites, its sign-in or both (v-add-user-browser-block) ---- */
+	const keptFrom = (b) => (b.SITES && b.SIGNIN ? "Websites and sign-in" : b.SITES ? "Websites" : "Sign-in");
+	function browserBlockTable(list, withUser) {
+		return `<div class="body flush"><div class="scroll"><table><thead><tr>${withUser ? "<th>Account</th>" : "<th>Browser</th>"}<th>Kept from</th><th>Note</th><th>Since</th><th>Ends</th><th></th></tr></thead><tbody>${list.map((b) => `<tr><td>${withUser ? esc(b.USER) : `<a href="#visitors/${encodeURIComponent(b.VISITOR)}">${esc(b.LABEL || b.VISITOR.slice(0, 8))}</a>${b.IP ? `<span class="sub">last at ${ipLink(b.IP)}</span>` : ""}`}</td><td>${keptFrom(b)}</td><td>${esc(b.NOTE)}</td><td class="when">${esc(stamp(b.ADDED))}</td><td class="when">${b.UNTIL ? esc(stamp(b.UNTIL)) : "never (for good)"}</td><td><button class="btn" data-bb-lift="${esc(b.VISITOR)}" data-user="${esc(b.USER)}">Lift</button></td></tr>`).join("")}</tbody></table></div></div>`;
+	}
+	function browserBlockForm(d, v, vi) {
+		if (!d.BROWSERS || !d.BROWSERS.USERS) return "";
+		const users = Object.keys(d.BROWSERS.USERS), now = d.BROWSERS.BLOCKS.filter((b) => b.VISITOR === v.VISITOR);
+		if (v.VISITOR === d.HERE) return `<div class="grid">${block("<h2>Block this browser</h2>", `<div class="body"><p class="note">This is the browser you're using now, so it can't be blocked from here.</p></div>`)}</div>`;
+		/* the account this is most likely about: the one it signed in to, else the owner of a website it visited */
+		const hosts = new Set(v.EVENTS.map((e) => e.HOST));
+		const likely = users.includes(v.USER) ? v.USER : users.find((u) => d.BROWSERS.USERS[u].some((s) => hosts.has(s) || hosts.has("www." + s))) || users[0];
+		return `<div class="grid">${block(`<h2>Block this browser</h2><p>wherever it connects from</p>`, `${now.length ? browserBlockTable(now, true) : ""}<div class="body"><form class="field" data-bb-add="${esc(v.VISITOR)}">
+			${users.length > 1 ? `<label class="sr" for="bb-user-${vi}">Account</label><select id="bb-user-${vi}" name="user">${users.map((u) => `<option value="${esc(u)}"${u === likely ? " selected" : ""}>${esc(u)}</option>`).join("")}</select>` : `<input type="hidden" name="user" value="${esc(users[0] || "")}">`}
+			<label class="sr" for="bb-where-${vi}">Kept from</label><select id="bb-where-${vi}" name="where"><option value="both">Websites and sign-in</option><option value="sites">Websites only</option><option value="signin">Sign-in only</option></select>
+			<label class="sr" for="bb-for-${vi}">How long</label><select id="bb-for-${vi}" name="for"><option value="7d">7 days</option><option value="30d" selected>30 days</option><option value="90d">90 days</option><option value="for good">For good</option></select>
+			<label class="sr" for="bb-note-${vi}">Note</label><input id="bb-note-${vi}" name="note" class="text" placeholder="Note (optional)" maxlength="60" autocomplete="off"><button class="btn danger">Block</button></form>
+			<p class="note" style="margin-top:10px">Only this browser is turned away, from the ${users.length > 1 ? "chosen account's" : "account's"} websites, panel sign-in or both. If it clears its cookies it's recognized again on the same network or in the same city. A different browser or device isn't affected.</p></div>`)}</div>`;
+	}
+	function browserBlockActions() {
+		document.querySelectorAll("[data-bb-add]").forEach((form) => {
+			form.onsubmit = async (e) => {
+				e.preventDefault();
+				const b = form.querySelector("button"), f = Object.fromEntries(new FormData(form));
+				b.disabled = true;
+				const ok = await act({ action: "browser-block", visitor: form.dataset.bbAdd, ...f });
+				b.disabled = false;
+				if (ok) route();
+			};
+		});
+		document.querySelectorAll("[data-bb-lift]").forEach((b) => {
+			b.onclick = async (e) => {
+				e.stopPropagation();
+				b.disabled = true;
+				if (await act({ action: "browser-unblock", visitor: b.dataset.bbLift, user: b.dataset.user })) route(); else b.disabled = false;
+			};
+		});
+	}
 	function siteBlocks(s) {
 		const blocked = new Set(s.BLOCKS.map((b) => b.IP));
 		const ends = (b) => (b.UNTIL ? stamp(b.UNTIL) : "never (for good)");
@@ -4903,9 +4943,11 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			<div class="grid">${block(`<h2>Blocked from your websites</h2><p>${plural(s.BLOCKS.length, "address", "addresses")}</p>`, s.BLOCKS.length
 				? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Address</th><th>Note</th><th>Since</th><th>Ends</th><th></th></tr></thead><tbody>${s.BLOCKS.map((b) => `<tr><td class="mono">${esc(b.IP)}</td><td>${esc(b.NOTE)}</td><td class="when">${esc(stamp(b.ADDED))}</td><td class="when">${esc(ends(b))}</td><td><button class="btn" data-unblock="${esc(b.IP)}">Lift</button></td></tr>`).join("")}</tbody></table></div></div>`
 				: `<p class="empty"><b>None.</b>Block an address above, or pick one from the attackers below.</p>`)}</div>
+			${(s.BROWSERS || []).length ? `<div class="grid">${block(`<h2>Blocked browsers</h2><p>${plural(s.BROWSERS.length, "browser", "browsers")}, wherever they connect from</p>`, browserBlockTable(s.BROWSERS, false))}</div>` : ""}
 			${attackersBlock(s.ATTACKERS, blocked, s.BANNED)}`;
 	}
 	function siteActions() {
+		browserBlockActions();
 		const form = $("#sb-add");
 		if (form) form.onsubmit = async (e) => {
 			e.preventDefault();

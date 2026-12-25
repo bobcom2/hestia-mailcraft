@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: list the browsers kept away from a user's websites and sign-in
+# options: USER|all [FORMAT]
+#
+# example: v-list-user-browser-blocks alice json
+#
+# This function lists the blocks of v-add-user-browser-block, with when each ends (UNTIL 0:
+# never). With --page IP [LANG] it prints the page a blocked browser gets in the panel, as json.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_browserblock as bb
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    args = [a for a in sys.argv[1:] if a != 'json']
+    if args[:1] == ['--page'] and len(args) > 1 and sec._network(args[1]) is not None:
+        import hcp_blocknotice as bn
+        print(json.dumps({'HTML': bn.page('account', args[1], 'es' if args[2:3] == ['es'] else 'en', bn.contact())}))
+        sys.exit(0)
+    if len(args) != 1:
+        raise sec.Fail(sec.E_ARGS, 'Usage: v-list-user-browser-blocks USER|all [FORMAT]')
+    if args[0] != 'all':
+        bb._path(args[0])
+    out = bb.listing(args[0])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(out, indent=4))
+        sys.exit(0)
+    for b in out['BLOCKS']:
+        until = time.strftime('%Y-%m-%d %H:%M', time.localtime(b['UNTIL'])) if b['UNTIL'] else 'for good'
+        where = ' and '.join(w for w, on in (('websites', b['SITES']), ('sign-in', b['SIGNIN'])) if on)
+        print('%-16s %s  %-22s %-24s until %-16s %s' % (b['USER'], b['VISITOR'], where, b['LABEL'], until, b['NOTE']))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
