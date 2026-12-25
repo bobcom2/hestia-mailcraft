@@ -4072,6 +4072,46 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			};
 		},
 		/* the shared list of addresses the traps caught (v-update-trap-catches, v-send-trap-catches) */
+		/* what a reference code of the block notice stands for, and lifting it (v-list-block-notice) */
+		async codes(arg) {
+			const mine = state.token;
+			const form = `<form class="field" id="code"><label class="sr" for="code-in">Reference code</label><input id="code-in" value="${esc(arg || "")}" placeholder="BN1-ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="btn primary">Look up</button></form>`;
+			const lede = `<p class="lede">A blocked visitor sees a notice with a reference code. Type the code they send you to see who is blocked and why, and to unblock them.</p>`;
+			const bind = () => { $("#code").onsubmit = (e) => { e.preventDefault(); const v = $("#code-in").value.trim(); if (!v) return; const to = "#codes/" + encodeURIComponent(v); if (location.hash === to) route(); else location.hash = to; }; };
+			main.innerHTML = lede + form + (arg ? wait() : "");
+			bind();
+			const d = await get("codes", arg);
+			if (mine !== state.token) return;
+			const off = d.NOTICE.ON === "yes" ? "" : `<p class="note">The block notice is off on this server, so blocked visitors see no code now. Turn it on with <span class="mono">v-change-sys-block-notice on</span>.</p>`;
+			if (!arg) {
+				main.innerHTML = lede + form + (off || (d.NOTICE.CONTACT ? `<p class="note">The notice tells people to contact <b>${esc(d.NOTICE.CONTACT)}</b>.</p>` : ""));
+				bind();
+				$("#code-in").focus();
+				return;
+			}
+			if (d.WRONG) {
+				main.innerHTML = lede + form + off + `<p class="error" role="alert">${esc(d.WRONG)}. Codes look like BN1-ABCD-EFGH.</p>`;
+				bind();
+				return;
+			}
+			const f = d.FOUND, addr = f.BLOCKS.filter((b) => b.LIFT === "address"), listed = addr.some((b) => b.LIST === "yes");
+			const by = { CrowdSec: "CrowdSec", blocklist: "Blocklist", fail2ban: "fail2ban", "the owner of a website": "Website owner", "a browser block": "Browser block", "the web firewall": "Web firewall", "a firewall rule": "Firewall rule" };
+			const ends = (s) => (!s ? "" : /^[78]\d{4}h/.test(s) ? "Never (for good)" : s.replace(/(\d+h)(\d+m).*/, "$1 $2"));
+			const why = (b) => (b.BY === "CrowdSec" ? esc(reason(b.WHY.replace(/ \(the network .*/, ""))) + ((b.WHY.match(/the network ([^)]+)\)/) || [])[1] ? `<span class="sub">the whole network ${esc(b.WHY.match(/the network ([^)]+)\)/)[1])}</span>` : "") : b.BY === "a browser block" ? `${esc(b.ORIGIN)} blocked <a href="#visitors/${encodeURIComponent(b.LIFT.split(":")[2])}">a browser</a> seen at this address` : b.BY === "the owner of a website" ? `${esc(b.ORIGIN)}: ${esc(b.WHY)}` : `${esc(b.ORIGIN)}<span class="sub">${esc(b.WHY)}</span>`);
+			const row = (b) => `<tr><td><b>${esc(by[b.BY] || b.BY)}</b></td><td>${why(b)}</td><td class="when">${esc(ends(b.ENDS_IN))}</td><td>${b.LIFT === "address" ? "" : b.LIFT ? `<button class="btn" data-lift="${esc(b.LIFT)}">${b.LIFT.startsWith("net:") ? "Unblock the network" : "Lift"}</button>` : `<span class="note">Lifted ${esc(b.UNBLOCK)}</span>`}</td></tr>`;
+			main.innerHTML = lede + form + off + `<div class="grid">${block(`<div class="who"><h2>${esc(f.IP)}</h2>${f.BLOCKS.length ? pill("bad", "ban", "Blocked") : pill("good", "ok", "Not blocked now")}</div><p class="mono">${esc(f.CODE)}</p>`, `<div class="body"><dl class="facts"><div><dt>What the notice said</dt><dd>${esc(f.TOLD)}</dd></div><div><dt>Address</dt><dd>${ipLink(f.IP)}</dd></div></dl>
+				${addr.length ? `<div class="actions" style="margin-top:18px">${listed ? `<button class="btn primary" data-lift="address" data-allow="1">Unblock and allowlist</button>` : `<button class="btn primary" data-lift="address">Unblock this address</button><button class="btn" data-lift="address" data-allow="1">Unblock and never ban again</button>`}</div>
+				<p class="note" style="margin-top:10px">${listed ? "A shared list holds this address and would block it again, so unblocking also puts it on the allowlist. " : ""}An address on the allowlist is never banned, whatever it does, until you take it off under <a href="#allowlist">Allowlist</a>.</p>` : ""}</div>`)}</div>
+				<div class="grid">${block(`<h2>What blocks it now</h2>`, f.BLOCKS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Blocked by</th><th>Why</th><th>Ends in</th><th></th></tr></thead><tbody>${f.BLOCKS.map(row).join("")}</tbody></table></div></div>` : `<p class="empty"><b>Nothing.</b>The block has ended or was lifted. If they still see the notice, ask them to wait a minute and reload.</p>`)}</div>`;
+			bind();
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-lift]");
+				if (!b) return;
+				main.querySelectorAll("[data-lift]").forEach((x) => { x.disabled = true; });
+				await act({ action: "code-unblock", value: f.CODE, key: b.dataset.lift, to: b.dataset.allow ? "allow" : "" });
+				route();
+			};
+		},
 		async trapcatches() {
 			const mine = state.token;
 			main.innerHTML = block("<h2>Trap catches</h2>", wait());
@@ -5012,9 +5052,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

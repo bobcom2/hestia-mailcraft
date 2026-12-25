@@ -38,6 +38,7 @@ $sd_needs = [
 	"mailrules" => ["mailrules"],
 	"lookalikes" => ["sites", "sites_all"],
 	"trapcatches" => ["traps"],
+	"codes" => [],
 	"profile" => ["*"],
 ];
 // the profile is everybody's; "Your domains" is a user's (administrators have Cloudflare and Websites)
@@ -69,6 +70,7 @@ $sd_menu = [
 	]],
 	["protection", "Protection", [
 		"bans" => ["Bans", '<circle cx="12" cy="12" r="8"/><path d="M6.400 6.400l11.200 11.200"/>'],
+		"codes" => ["Reference codes", '<rect x="3.500" y="6" width="17" height="12" rx="2"/><path d="M7 10v4M10 10v4M13 10v4M16.500 10v4"/>'],
 		"allowlist" => ["Allowlist", '<circle cx="12" cy="12" r="8"/><path d="M8.500 12.300l2.300 2.300 4.700-5"/>'],
 		"blocklists" => ["Blocklists", '<path d="M5 6h14M5 12h14M5 18h9"/>'],
 		"cloudflare" => ["Cloudflare", '<path d="M7 18h10.500a3.500 3.500 0 00.400-7A5.500 5.500 0 007.300 9.600 4.200 4.200 0 007 18z"/>'],

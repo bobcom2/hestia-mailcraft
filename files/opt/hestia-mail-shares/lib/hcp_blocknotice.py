@@ -879,59 +879,136 @@ def change(state, contact=None):
 
 def lookup(code):
     """What a reference code stands for, for the administrator: the address, the kind the notice
-    gave, and what blocks the address now (CrowdSec's decisions, blocklist sets, fail2ban)."""
+    gave, and what blocks the address now. Each block has LIFT, what unblock() takes to lift it
+    ('' when it can't be lifted for this address alone), and LIST 'yes' when a shared list would
+    put it back unless the address goes on the allowlist."""
     kind, ip = decode(code)
+    address = ipaddress.ip_address(ip)
     out = {'CODE': code_of(kind, ip), 'IP': ip, 'KIND': kind, 'TOLD': REASON['en'][kind], 'BLOCKS': []}
+
+    def block(by, origin, why, unblock_, lift='', ends='', listed=False):
+        b = {'BY': by, 'ORIGIN': origin, 'WHY': why, 'ENDS_IN': ends, 'UNBLOCK': unblock_, 'LIFT': lift, 'LIST': 'yes' if listed else 'no'}
+        if b not in out['BLOCKS']:
+            out['BLOCKS'].append(b)
+
     c, text, _ = _run(['cscli', 'decisions', 'list', '--ip', ip, '-o', 'json'])
     try:
         for a in (json.loads(text) or []) if c == 0 else []:
             for d in a.get('decisions') or []:
-                out['BLOCKS'].append({'BY': 'CrowdSec', 'ORIGIN': d.get('origin', ''), 'WHY': d.get('scenario', ''),
-                                      'ENDS_IN': d.get('duration', ''), 'UNBLOCK': 'v-delete-crowdsec-decision %s' % ip})
+                origin, value = d.get('origin', ''), d.get('value') or ip
+                try:
+                    one = ipaddress.ip_network(value, strict=False).num_addresses == 1
+                except ValueError:
+                    one = False
+                listed = ORIGINS.get(origin) in ('community', 'lists')
+                if one:
+                    block('CrowdSec', origin, d.get('scenario', ''), 'v-delete-crowdsec-decision %s' % ip, 'address', d.get('duration', ''), listed)
+                elif listed:
+                    block('CrowdSec', origin, '%s (the network %s)' % (d.get('scenario', ''), value),
+                          'only with the list itself, in Blocklists: the ban is on the whole network', '', d.get('duration', ''), True)
+                else:
+                    block('CrowdSec', origin, '%s (the network %s)' % (d.get('scenario', ''), value),
+                          'v-delete-crowdsec-decision %s' % value, 'net:%s' % value, d.get('duration', ''))
     except (ValueError, AttributeError, TypeError):
         pass
-    c, text, _ = _run(['ipset', 'list', '-n'])
-    for name in text.split() if c == 0 else []:
-        if name.startswith(('crowdsec', BAN_SET)) or 'trusted' in name:
-            continue
-        if _run(['ipset', 'test', name, ip])[0] == 0:
-            out['BLOCKS'].append({'BY': 'blocklist', 'ORIGIN': name, 'WHY': 'on a blocklist this server uses', 'ENDS_IN': '',
-                                  'UNBLOCK': 'take the address off in Blocklists, or add it to the allowlist'})
+    # the very large lists, straight in the firewall: an address let through first isn't blocked
+    if _run(['ipset', 'test', 'hcpbl-trusted-%d' % address.version, ip])[0] != 0:
+        try:
+            import hcp_security as sec
+            for name in sec.bl_holding(ip):
+                block('blocklist', name, 'on a blocklist this server uses', 'v-add-crowdsec-allowlist %s' % ip, 'address', listed=True)
+        except Exception:  # noqa: BLE001 - the rest of the answer still stands
+            pass
     try:
         import hcp_siteblock
-        for user in hcp_siteblock.holding(ip):
-            out['BLOCKS'].append({'BY': 'the owner of a website', 'ORIGIN': user, 'WHY': 'kept away from their websites', 'ENDS_IN': '',
-                                  'UNBLOCK': 'v-delete-web-domains-block %s %s' % (user, ip)})
+        for user, _ in hcp_siteblock.sec_users():
+            for k in hcp_siteblock._live(hcp_siteblock.read(user)):
+                n = ipaddress.ip_network(k, strict=False)
+                if address in n:
+                    block('the owner of a website', user, 'kept away from their websites' + ('' if n.num_addresses == 1 else ' (the network %s)' % k),
+                          'v-delete-web-domains-block %s %s' % (user, k), 'site:' + user)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         import hcp_browserblock
         for user, vid in hcp_browserblock.holding(ip):
-            out['BLOCKS'].append({'BY': 'a browser block', 'ORIGIN': user, 'WHY': 'a browser seen at this address: %s' % vid, 'ENDS_IN': '',
-                                  'UNBLOCK': 'v-delete-user-browser-block %s %s' % (user, vid)})
-    except Exception:  # noqa: BLE001 - the rest of the answer still stands
+            block('a browser block', user, 'a browser seen at this address: %s' % vid, 'v-delete-user-browser-block %s %s' % (user, vid),
+                  'browser:%s:%s' % (user, vid))
+    except Exception:  # noqa: BLE001
         pass
     for domain, body in re.findall(r'^# (\S+) \(\S+\)\ngeo \S+ \{\n(.*?)^\}', _read(WEB_FIREWALL) or '', re.M | re.S):
         best = None                           # the most specific rule wins
         for net, val in re.findall(r'^\t(\S+) ([01]);', body, re.M):
             try:
                 n = ipaddress.ip_network(net, strict=False)
-                if ipaddress.ip_address(ip) in n and (best is None or n.prefixlen > best[0]):
+                if address in n and (best is None or n.prefixlen > best[0]):
                     best = (n.prefixlen, val)
             except ValueError:
                 pass
         if best and best[1] == '1':
-            out['BLOCKS'].append({'BY': 'the web firewall', 'ORIGIN': domain, 'WHY': 'a rule of this website', 'ENDS_IN': '',
-                                  'UNBLOCK': 'v-list-web-firewall and v-delete-web-firewall-rule for %s' % domain})
-    v6 = ':' in ip
-    c, text, _ = _run(['ip6tables' if v6 else 'iptables', '-w', '5', '-S'])
+            block('the web firewall', domain, 'a rule of this website', 'in the web firewall of %s, in the panel' % domain)
+    c, text, _ = _run(['ip6tables' if address.version == 6 else 'iptables', '-w', '5', '-S'])
     for line in text.splitlines() if c == 0 else []:
         m = re.fullmatch(r'-A (\S+) -s (\S+) .*-j (DROP|REJECT).*', line)
         try:
-            if m and ipaddress.ip_address(ip) in ipaddress.ip_network(m.group(2), strict=False):
-                jail = m.group(1)
-                out['BLOCKS'].append({'BY': 'fail2ban', 'ORIGIN': jail, 'WHY': 'too many failed sign-ins or refused requests', 'ENDS_IN': '',
-                                      'UNBLOCK': 'fail2ban-client unban %s' % ip})
+            n = ipaddress.ip_network(m.group(2), strict=False) if m else None
         except ValueError:
-            pass
+            continue
+        if n is None or address not in n:
+            continue
+        if m.group(1).startswith(('fail2ban-', 'f2b-')) and n.num_addresses == 1:
+            block('fail2ban', m.group(1), 'too many failed sign-ins or refused requests', 'fail2ban-client unban %s' % ip, 'address')
+        else:
+            block('a firewall rule', m.group(1), 'a rule for %s' % m.group(2), 'in the panel, under Firewall')
     return out
+
+
+def unblock(code, what='address', allow=False):
+    """Lift one of the blocks lookup() gives for CODE, by its LIFT. Returns what lookup() says
+    then, with ALLOWED: whether the address went on the allowlist."""
+    now = lookup(code)
+    ip = now['IP']
+    mine = [b for b in now['BLOCKS'] if b['LIFT'] and b['LIFT'] == what]
+    if not mine:
+        raise Fail(3, 'nothing to lift: that block is gone, or it cannot be lifted here')
+    command = lambda *a: _run([os.path.join(HESTIA, 'bin', a[0])] + list(a[1:]), 180)
+
+    def must(done):
+        if done[0] != 0:
+            raise Fail(4, (done[1] + done[2]).replace('Error:', '').strip()[-200:] or 'it could not be lifted')
+
+    allowed = False
+    if what == 'address':
+        if allow or any(b['LIST'] == 'yes' for b in mine):
+            done = command('v-add-crowdsec-allowlist', ip, 'unblocked by code %s' % now['CODE'])
+            if 'already' not in (done[1] + done[2]).lower():
+                must(done)
+            allowed = True
+        if any(b['BY'] == 'CrowdSec' for b in mine):
+            # (the allowlist ends the bans CrowdSec has on the address: only what is left)
+            if any(b['BY'] == 'CrowdSec' and b['LIFT'] == what for b in lookup(code)['BLOCKS']):
+                must(command('v-delete-crowdsec-decision', ip))
+            command('v-change-security-ban-lifted', ip)       # the traps don't put theirs back
+        if any(b['BY'] == 'blocklist' for b in mine):
+            must(command('v-update-crowdsec-blocklists', '--firewall'))
+        if any(b['BY'] == 'fail2ban' for b in mine):
+            _run(['fail2ban-client', 'unban', ip])
+            for b in lookup(code)['BLOCKS']:                  # one fail2ban no longer knows about
+                if b['BY'] == 'fail2ban' and b['ORIGIN'].startswith('fail2ban-'):
+                    command('v-delete-firewall-ban', ip, b['ORIGIN'][9:])
+    elif what.startswith('net:'):
+        must(command('v-delete-crowdsec-decision', what[4:]))
+    elif what.startswith('site:'):
+        for b in mine:
+            must(command(*b['UNBLOCK'].split()))
+    elif what.startswith('browser:'):
+        must(command(*mine[0]['UNBLOCK'].split()))
+    if conf().get('ON') == 'yes':
+        try:
+            rules()
+        except Exception:  # noqa: BLE001 - the timer puts it right within a minute
+            pass
+    return dict(lookup(code), ALLOWED=allowed)
 
 
 if __name__ == '__main__':

@@ -300,6 +300,21 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$text = sd_run("v-delete-web-domains-block " . quoteshellarg($who) . " " . quoteshellarg($net), $code);
 			$done = $net . " may visit " . ($sd_user !== "" ? "your websites" : "the websites of " . $who) . " again.";
 		}
+	} elseif ($action === "code-unblock") {
+		// a blocked person's reference code: what it says is lifted (administrators only)
+		$what = (string) ($_POST["key"] ?? "");
+		if (!preg_match('/^(address|net:[0-9A-Fa-f.:\/]{2,50}|site:[A-Za-z0-9._-]{1,64}|browser:[A-Za-z0-9._-]{1,64}:[0-9a-f-]{36})$/', $what)) {
+			sd_out(["error" => "Pick a block to lift."], 400);
+		}
+		$text = sd_run("v-delete-block-notice-block " . quoteshellarg(substr((string) ($_POST["value"] ?? ""), 0, 60)) . " " . quoteshellarg($what) .
+			(($_POST["to"] ?? "") === "allow" ? " allow" : "") . " json", $code);
+		$r_ = $code === 0 ? json_decode($text, true) : null;
+		if (is_array($r_)) {
+			$done = ($what === "address" ? $r_["IP"] . " is unblocked" . ($r_["ALLOWED"] ? " and on the allowlist." : ".") : "The block is lifted.") .
+				($r_["BLOCKS"] ? " Something else still blocks it: see below." : "");
+		} else {
+			$done = "Done.";
+		}
 	} elseif ($action === "browser-block" || $action === "browser-unblock") {
 		// one browser kept from an account's websites, its sign-in or both (v-add-user-browser-block)
 		$who = sd_block_owner($sd_user, $_POST["user"] ?? "");
@@ -1437,6 +1452,16 @@ if ($sd_user !== "" && (!isset($sd_view_needs[$view]) || ($sd_view_needs[$view] 
 }
 // the visitors a user sees: their own websites', unless their role says every visitor
 $sd_scope = $sd_user !== "" && !$sd_can("visitors_all") ? " " . quoteshellarg("for:" . $sd_user) : "";
+if ($view === "codes") {
+	// what a reference code of the block notice stands for (administrators only: not in $sd_view_needs)
+	$out = ["NOTICE" => sd_json("v-list-block-notice json")];
+	if ($arg !== "") {
+		$text = sd_run("v-list-block-notice " . quoteshellarg(substr($arg, 0, 60)) . " json", $code);
+		$found = $code === 0 ? json_decode($text, true) : null;
+		$out += is_array($found) ? ["FOUND" => $found] : ["WRONG" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text)))];
+	}
+	sd_out($out);
+}
 // the shared list of addresses the traps caught (v-list-trap-catches), and on the server that
 // publishes it, the kit's servers that send their catches
 if ($view === "trapcatches") {

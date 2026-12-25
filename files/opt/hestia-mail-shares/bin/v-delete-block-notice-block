@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: lift a block found by a block notice's reference code
+# options: CODE [BLOCK] [allow] [FORMAT]
+#
+# example: v-delete-block-notice-block BN3-ABCD-EFGH
+# example: v-delete-block-notice-block BN6-ABCD-EFGH site:alice
+#
+# This function lifts what blocks the address of CODE (v-list-block-notice shows it). BLOCK is
+# the LIFT of one of its blocks: "address" (the default) is every ban of the server on that
+# address, "net:NETWORK" a ban on the network it is in, "site:USER" a block of a user's websites
+# and "browser:USER:VISITOR" a browser block. With "allow" the address also goes on the
+# allowlist, so that it is not banned again; an address on a shared list always does, or the list
+# would put it back. Prints what is left.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_blocknotice as bn
+
+try:
+    if os.geteuid() != 0:
+        raise bn.Fail(10, 'run as root')
+    a = [x for x in sys.argv[1:] if x not in ('json', 'allow')]
+    if not 1 <= len(a) <= 2:
+        raise bn.Fail(1, 'Usage: v-delete-block-notice-block CODE [BLOCK] [allow] [FORMAT]')
+    r = bn.unblock(a[0], a[1] if len(a) > 1 else 'address', 'allow' in sys.argv[1:])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r, indent=4))
+    else:
+        print('%s: %s' % (r['IP'], 'nothing blocks it now' if not r['BLOCKS'] else 'still blocked by ' + ', '.join(
+            '%s (%s)' % (b['BY'], b['ORIGIN']) for b in r['BLOCKS'])) + (', on the allowlist' if r['ALLOWED'] else ''))
+except bn.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
