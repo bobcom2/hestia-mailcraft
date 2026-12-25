@@ -228,6 +228,7 @@ git clone --depth 1 -b release https://github.com/hestiacp/hestiacp /tmp/hestiac
 | `v-change-sys-web-bait` | Makes the decoy files hold a made-up login per website; who tries it later is recorded and banned |
 | `v-change-sys-tripwire` | Tripwires on ports the server offers to nobody (Telnet, remote desktop, databases) |
 | `v-change-sys-panel-decoy` | A login page like the panel's on the port attackers expect it on (8083), which logs nobody in |
+| `v-change-sys-block-notice`, `v-list-block-notice` | A page for blocked addresses: that they are blocked, why, and a reference code to ask with (on after the install); and what such a code stands for |
 | `v-change-sys-mail-traps`, `v-list-mail-traps` | Trap logins for mailboxes nobody would have, and trap addresses to hide in web pages |
 
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
@@ -609,6 +610,27 @@ somebody who harvested it, and the bait logins count as trap addresses too. The 
 and banned, unless it is a server of one of the big mail providers, which carry everybody else's
 mail as well. An address a mailbox was really logged in to from in the last 90 days is never
 recorded or banned.
+
+### Block notice
+
+An address the firewall blocks (CrowdSec, a blocklist, fail2ban) gets no answer, so a real person
+behind it can't tell what happened. With the block notice, which the installer turns on
+(`--no-block-notice` leaves it off), its connections to ports 80 and 443 are answered by one small
+page: that the address is blocked, the kind of reason in plain words (English or Spanish), whom to
+write to and a reference code. `v-list-block-notice CODE` tells whose the code is, what blocks the
+address now and how to lift it. Mail, SSH, the panel and every other port stay silent, and an address
+gets 12 answers a minute.
+
+`v-change-sys-block-notice on [CONTACT]` sets whom the page names: an email address, an `https://`
+link or a few words (`--notice-contact=` at the install). With `auto`, how it starts, it is `sentinel@`
+this server's main mail domain, or `abuse@` or `postmaster@` there, whichever is a mailbox; with
+`none`, or without such a mailbox, "the administrator of this website". On a server installed from the
+fork, `sentinel@` is made together with the other role mailboxes when that domain is added; set its
+password in the panel to read it.
+
+The page comes from `hestia-block-notice.service`, which runs as `nobody` and serves nothing else
+(ports 8910-8921, reachable only through the firewall's redirect). It does not cover the 403 nginx
+itself gives, as to a banned visitor who comes through Cloudflare.
 
 ### Security dashboard
 

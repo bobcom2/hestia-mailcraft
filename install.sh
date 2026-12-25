@@ -11,6 +11,11 @@
 #                                            own name (asked for when run by hand; --no-security-domain
 #                                            doesn't ask; --security-domain=watch.example.com for
 #                                            another address)
+#   ./install.sh --notice-contact=help@example.com example.com
+#                                            the same, with this address (or https:// link) on the
+#                                            page a blocked visitor sees (else sentinel@, abuse@ or
+#                                            postmaster@ this server's main domain, whichever is a
+#                                            mailbox; --no-block-notice leaves the page off)
 #   ./install.sh --check                     say whether this server can take it, change nothing
 #
 # webmail-domain.com is one of the server's mail domains: webmail.<it> is the address the mail
@@ -48,6 +53,8 @@ domain=''
 security_domain=''
 security_name=''
 ask_security=yes
+block_notice=yes
+notice_contact=''
 for arg in "$@"; do
 	case $arg in
 		--check) check=yes ;;
@@ -56,6 +63,8 @@ for arg in "$@"; do
 		--security-domain=*) security_domain=${arg#*=} ask_security=no ;;
 		--security-name=*) security_name=${arg#*=} ask_security=no ;;
 		--no-security-domain) ask_security=no ;;
+		--notice-contact=*) notice_contact=${arg#*=} ;;
+		--no-block-notice) block_notice=no ;;
 		-*) fail "unknown option $arg" ;;
 		*) domain=$arg ;;
 	esac
@@ -317,6 +326,15 @@ elif [ -n "$security_domain" ]; then
 	[ "${PIPESTATUS[0]}" = 0 ] || echo "    (not set up: v-change-sys-security-dashboard on NAME does it later)"
 fi
 
+# On from the first install; installed again, it stays as it was left (off included)
+if [ "$block_notice" = yes ] && { [ -n "$notice_contact" ] || [ ! -f "$HESTIA/conf/block-notice.conf" ]; }; then
+	say "The block notice: a blocked address is told so on the web, and why"
+	notice_args=(on)
+	[ -z "$notice_contact" ] || notice_args+=("$notice_contact")
+	"$HESTIA/bin/v-change-sys-block-notice" "${notice_args[@]}" | sed 's/^/    /'
+	[ "${PIPESTATUS[0]}" = 0 ] || echo "    (not turned on: v-change-sys-block-notice on [CONTACT] does it later)"
+fi
+
 echo
 echo "Done. What is left to do in the HestiaCP panel:"
 echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that domain> then opens it."
@@ -332,6 +350,9 @@ if command -v cscli > /dev/null; then
 fi
 echo "  - Web apps: WEB > Apps runs a Node.js, Next.js, Python or other app behind a web domain; a domain's"
 echo "    Quick Install App page has NodeJS, NextJS and Flask with a starter app (more Node.js versions: WEB > Apps)."
+echo "  - Block notice: a blocked visitor is told to write to: $("$HESTIA/bin/v-list-block-notice" | sed 's/.*contact: //')."
+echo "    Give that mailbox a password you know, or name another: v-change-sys-block-notice on ADDRESS."
+echo "    v-list-block-notice CODE says whose a reference code is and what blocks them."
 echo "  - Two-factor authentication by email: each user can turn it on under Edit User (codes go to the contact address)."
 echo "  - Email alerts: under Edit User (checked every hour; the main administrator gets them from the start)."
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"
