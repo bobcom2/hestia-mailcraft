@@ -21,6 +21,13 @@ How it works:
   - The reference code holds the kind of block and the address, so it needs no records:
     v-list-block-notice CODE tells the administrator whose it is and what blocks it now.
 
+  - nginx turns some visitors away itself: CrowdSec's bans again, for visitors who come through
+    Cloudflare (the firewall sees Cloudflare's address, not theirs), the addresses a user keeps
+    from their websites (hcp_siteblock) and the per-domain web firewall. nginx_sync() gives every
+    website a small part (nginx.conf_00_block_notice) that sends those to the notice service on
+    a port only this machine reaches (PROXY_PORT). The blocks themselves stay as they were
+    ("deny", "return 403"): where this part is missing or the service is down, they still hold.
+
 The page never names a rule, a list or a scenario: only the kind of block.
 """
 import base64
@@ -97,7 +104,9 @@ WantedBy=timers.target
 
 # The kinds of block, in the order of their ports. What the page says of each: plain words, no
 # rule or list named.
-KINDS = ('community', 'lists', 'detected', 'security', 'signin', 'other')
+KINDS = ('community', 'lists', 'detected', 'security', 'signin', 'other', 'site')
+FW_KINDS = KINDS[:6]                 # the ones the firewall tells apart, by port
+PROXY_PORT = BASE_PORT + 2 * len(FW_KINDS)      # on 127.0.0.1: nginx passes the address and the kind
 ORIGINS = {'CAPI': 'community', 'cscli-import': 'lists', 'lists': 'lists', 'crowdsec': 'detected', 'cscli': 'security'}
 REASON = {
     'en': {
@@ -107,6 +116,7 @@ REASON = {
         'security': 'Your address touched something on this server that only an attack would, or an administrator blocked it.',
         'signin': 'Too many failed sign-ins or refused requests came from your address.',
         'other': "Your address is blocked by this server's security.",
+        'site': 'The owner of this website has blocked your address.',
     },
     'es': {
         'community': 'Su dirección está en una lista comunitaria de direcciones denunciadas por ataques a otros servidores.',
@@ -115,6 +125,7 @@ REASON = {
         'security': 'Su dirección tocó algo en este servidor que solo un ataque tocaría, o un administrador la bloqueó.',
         'signin': 'Desde su dirección llegaron demasiados inicios de sesión fallidos o solicitudes rechazadas.',
         'other': 'Su dirección está bloqueada por la seguridad de este servidor.',
+        'site': 'El propietario de este sitio web ha bloqueado su dirección.',
     },
 }
 TEXT = {
@@ -328,7 +339,7 @@ def rules(on=None):
     if on is None:
         on = conf().get('ON') == 'yes' and _run(['systemctl', 'is-active', '--quiet', SERVICE])[0] == 0
     count = 0
-    ports = '%d:%d' % (BASE_PORT, BASE_PORT + 2 * len(KINDS) - 1)
+    ports = '%d:%d' % (BASE_PORT, BASE_PORT + 2 * len(FW_KINDS) - 1)
     for tool, v6 in (('iptables', False), ('ip6tables', True)):
         ipt = lambda *a, tool=tool: _run([tool, '-w', '5'] + list(a))
         if ipt('-t', 'nat', '-S', 'PREROUTING')[0] != 0:
@@ -469,6 +480,202 @@ def answer(kind, ip, head, contact=''):
     return headers + (b'' if text[:5].upper() == 'HEAD ' else body)
 
 
+def passed_on(head):
+    """(address, kind) that nginx passes on with a visitor it turned away; ValueError without them."""
+    text = head.decode('latin-1', 'replace')
+    ip = re.search(r'^x-real-ip:\s*([0-9A-Fa-f.:]{2,45})\s*$', text, re.I | re.M)
+    kind = re.search(r'^x-notice-kind:\s*([a-z]{1,20})\s*$', text, re.I | re.M)
+    kind = kind.group(1) if kind else ''
+    return str(ipaddress.ip_address(ip.group(1) if ip else '')), kind if kind in KINDS else 'other'
+
+
+# ------------------------------------------------------------------ nginx's part
+
+BANS = '/etc/nginx/conf.d/crowdsec-bans.conf'                    # cs-nginx-ban-apply
+WEB_FIREWALL = '/etc/nginx/conf.d/hestia-web-firewall.conf'      # v-rebuild-web-firewall
+NGX_MAP = '/etc/nginx/conf.d/hestia-block-notice.conf'
+NGX_NAME = '00_block_notice'         # first of a website's includes: before their own "return 403"
+NGX_REFUSED = '/run/hestia-block-notice.nginx-refused'
+SITE_TEXT = '''# HestiaCP kit (v-change-sys-block-notice): a visitor nginx blocks is told so, and why
+set $hcp_nk "";
+%(own)sif ($hcp_notice) { set $hcp_nk $hcp_notice; }
+if ($hcp_nk) { rewrite ^ /hcp-block-notice/ last; }
+location = /hcp-block-notice/ {
+    internal;
+    allow all;
+    auth_basic off;
+    limit_req zone=hcp_notice burst=%(burst)d nodelay;
+    limit_req_status 403;
+    error_page 403 502 504 = @hcp_notice_plain;
+    sub_filter "<hcp-nothing>" "";
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Notice-Kind $hcp_nk;
+    proxy_cache off;
+    proxy_intercept_errors off;
+    proxy_connect_timeout 3s;
+    proxy_read_timeout 8s;
+    proxy_pass http://127.0.0.1:%(port)d;
+}
+location @hcp_notice_plain { return 403; }
+'''
+
+
+class _Lock:
+    """One change of nginx's part at a time (the timer, CrowdSec's bans, a user's blocks)."""
+    def __enter__(self):
+        import fcntl
+        self.f = open('/run/hestia-block-notice.lock', 'w')
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+
+    def __exit__(self, *_):
+        self.f.close()
+
+
+def _read(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _put(path, text):
+    if text is None:
+        if os.path.lexists(path):
+            os.remove(path)
+        return
+    with open(path + '.new', 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.chmod(path + '.new', 0o644)
+    os.replace(path + '.new', path)
+
+
+def _user_var(user):
+    import hashlib
+    return 'hcp_nu_' + hashlib.sha1(user.encode()).hexdigest()[:12]
+
+
+def _panel_users():
+    root = os.path.join(HESTIA, 'data', 'users')
+    return [u for u in (sorted(os.listdir(root)) if os.path.isdir(root) else [])
+            if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', u) and os.path.isdir(os.path.join(root, u))]
+
+
+def _ban_kinds():
+    """{address: kind} of CrowdSec's decisions, asked of CrowdSec itself. Slow with thousands of
+    bans (a quarter of a minute), so only when the notice is turned on."""
+    code, out, _ = _run(['cscli', 'decisions', 'list', '--limit', '0', '-o', 'json'], 120)
+    found = {}
+    try:
+        for a in (json.loads(out) or []) if code == 0 else []:
+            for d in a.get('decisions') or []:
+                kind = ORIGINS.get(d.get('origin'), 'other')
+                if kind in ('detected', 'security') or d.get('value') not in found:     # what this server saw comes first
+                    found[d.get('value')] = kind
+    except (ValueError, AttributeError, TypeError):
+        pass
+    return found
+
+
+def _map_text(kinds=None):
+    """The map nginx reads: each address it denies and the kind of block, and per user the
+    addresses they keep from their websites. KINDS: what is known of addresses new to it."""
+    known = dict(re.findall(r'^\t([0-9.]+) ([a-z]+);$', (_read(NGX_MAP) or '').partition('geo $hcp_nu_')[0], re.M))
+    known.update(kinds or {})
+    out = ['# HestiaCP kit (v-change-sys-block-notice): whom nginx turns away, and the kind of block.',
+           '# Written from crowdsec-bans.conf and the users\' own blocks whenever they change.',
+           'limit_req_zone $binary_remote_addr zone=hcp_notice:2m rate=%dr/m;' % PER_MINUTE, 'geo $hcp_notice {', '\tdefault "";']
+    seen = set()
+    for ip in re.findall(r'^deny ([0-9.]+);$', _read(BANS) or '', re.M):
+        if ip not in seen:
+            seen.add(ip)
+            kind = known.get(ip)
+            out.append('\t%s %s;' % (ip, kind if kind in KINDS else 'other'))
+    out.append('}')
+    import hcp_siteblock
+    for user in _panel_users():
+        out += ['# ' + user, 'geo $%s {' % _user_var(user), '\tdefault "";']
+        for k in sorted(hcp_siteblock._live(hcp_siteblock.read(user))):
+            try:
+                out.append('\t%s site;' % ipaddress.ip_network(k))
+            except ValueError:
+                pass
+        out.append('}')
+    return '\n'.join(out) + '\n'
+
+
+def nginx_on():
+    return os.path.exists(NGX_MAP)
+
+
+def write_map(kinds=None):
+    """The map as the blocks are now, when nginx has this part. For whoever changes a block: they
+    check nginx and reload it themselves. Must follow every lifted block, or the notice would
+    keep answering for it."""
+    if not nginx_on():
+        return
+    with _Lock():
+        text = _map_text(kinds)
+        if text != _read(NGX_MAP):
+            _put(NGX_MAP, text)
+
+
+def _site_files():
+    """{path of the part: its text} for every website whose nginx configuration takes parts in."""
+    import glob
+    import hashlib
+    out = {}
+    firewall, users = _read(WEB_FIREWALL) or '', set(_panel_users())
+    for main in sorted(glob.glob('/home/*/conf/web/*/nginx.conf') + glob.glob('/home/*/conf/web/*/nginx.ssl.conf')):
+        folder, name = os.path.split(main)
+        user, domain = folder.split('/')[2], os.path.basename(folder)
+        if user not in users or not re.search(r'^\s*include\s+\S*/%s_\*;' % re.escape(name), _read(main) or '', re.M):
+            continue
+        own = 'if ($%s) { set $hcp_nk site; }\n' % _user_var(user)
+        var = 'hcp_wf_' + hashlib.sha1(domain.encode()).hexdigest()[:12]
+        if re.search(r'^geo \$%s ' % var, firewall, re.M):
+            own += 'if ($%s) { set $hcp_nk site; }\n' % var
+        out[os.path.join(folder, name + '_' + NGX_NAME)] = SITE_TEXT % {'own': own, 'burst': PER_MINUTE, 'port': PROXY_PORT}
+    return out
+
+
+def nginx_sync(on=True, kinds=None):
+    """nginx's part put right on every website (new ones get it), or taken away. nginx checks it
+    before it is reloaded; refused, everything is put back. Returns how many files changed, or -1
+    when nginx refused."""
+    import glob
+    import hashlib
+    with _Lock():
+        want = dict(_site_files(), **{NGX_MAP: _map_text(kinds)}) if on and os.path.isdir('/etc/nginx/conf.d') else {}
+        have = set(glob.glob('/home/*/conf/web/*/nginx*.conf_' + NGX_NAME)) | {NGX_MAP}
+        before = {p: _read(p) for p in have | set(want)}
+        before = {p: t for p, t in before.items() if t != want.get(p)}
+        if not before:
+            return 0
+        mark = hashlib.sha256(json.dumps(want, sort_keys=True).encode()).hexdigest()
+        if on and _read(NGX_REFUSED) == mark:
+            return -1                         # the same as nginx refused a minute ago
+        for p in before:
+            _put(p, want.get(p))
+        code, out, err = _run(['nginx', '-t'], 120)
+        if code != 0:
+            for p, t in before.items():
+                _put(p, t)
+            _put(NGX_REFUSED, mark)
+            print('nginx did not take the block notice, everything was put back: %s' % (err or out).strip()[-300:], flush=True)
+            return -1
+        _put(NGX_REFUSED, None)
+        _run(['systemctl', 'reload', 'nginx'], 120)
+        return len(before)
+
+
 # ------------------------------------------------------------------ the service
 
 def web_certs():
@@ -528,7 +735,7 @@ def serve():
         for ctx in list(contexts.values()) + [default]:
             ctx.sni_callback = pick
     listeners = []
-    for kind in KINDS:
+    for kind in FW_KINDS:
         for tls in (False, True):
             if tls and not default:
                 continue
@@ -543,6 +750,14 @@ def serve():
                     listeners.append((s, kind, tls))
                 except OSError as e:
                     print('not listening on %s port %d: %s' % (host, port_of(kind, tls), e), flush=True)
+    try:                                      # nginx's door: only from this machine
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(('127.0.0.1', PROXY_PORT))
+        s.listen(64)
+        listeners.append((s, None, False))
+    except OSError as e:
+        print('not listening on 127.0.0.1 port %d: %s' % (PROXY_PORT, e), flush=True)
     if not listeners:
         raise SystemExit('no port to listen on')
     who_to_ask = contact()                    # (the settings are closed to "nobody")
@@ -566,6 +781,8 @@ def serve():
                     break
                 head += part
             ip = addr[0]
+            if kind is None:                  # from nginx: it says who, and which kind of block
+                ip, kind = passed_on(head)
             conn.sendall(answer(kind, ip, head, who_to_ask))
             hour = int(time.time() // 3600)
             with lock:                        # the journal says once an hour who was told what
@@ -625,10 +842,13 @@ def change(state, contact=None):
         time.sleep(1.5)
         if _run(['systemctl', 'is-active', '--quiet', SERVICE])[0] != 0:
             rules(False)
+            nginx_sync(False)
             raise Fail(4, 'the notice service did not start (journalctl -u %s): blocks are silent, as before' % SERVICE)
+        nginx_sync(True, _ban_kinds())
         return rules(True)
     _run(['systemctl', 'disable', '--now', TIMER, SERVICE])
     rules(False)
+    nginx_sync(False)
     for name in UNITS:
         if os.path.exists('/etc/systemd/system/' + name):
             os.remove('/etc/systemd/system/' + name)
@@ -656,6 +876,25 @@ def lookup(code):
         if _run(['ipset', 'test', name, ip])[0] == 0:
             out['BLOCKS'].append({'BY': 'blocklist', 'ORIGIN': name, 'WHY': 'on a blocklist this server uses', 'ENDS_IN': '',
                                   'UNBLOCK': 'take the address off in Blocklists, or add it to the allowlist'})
+    try:
+        import hcp_siteblock
+        for user in hcp_siteblock.holding(ip):
+            out['BLOCKS'].append({'BY': 'the owner of a website', 'ORIGIN': user, 'WHY': 'kept away from their websites', 'ENDS_IN': '',
+                                  'UNBLOCK': 'v-delete-web-domains-block %s %s' % (user, ip)})
+    except Exception:  # noqa: BLE001 - the rest of the answer still stands
+        pass
+    for domain, body in re.findall(r'^# (\S+) \(\S+\)\ngeo \S+ \{\n(.*?)^\}', _read(WEB_FIREWALL) or '', re.M | re.S):
+        best = None                           # the most specific rule wins
+        for net, val in re.findall(r'^\t(\S+) ([01]);', body, re.M):
+            try:
+                n = ipaddress.ip_network(net, strict=False)
+                if ipaddress.ip_address(ip) in n and (best is None or n.prefixlen > best[0]):
+                    best = (n.prefixlen, val)
+            except ValueError:
+                pass
+        if best and best[1] == '1':
+            out['BLOCKS'].append({'BY': 'the web firewall', 'ORIGIN': domain, 'WHY': 'a rule of this website', 'ENDS_IN': '',
+                                  'UNBLOCK': 'v-list-web-firewall and v-delete-web-firewall-rule for %s' % domain})
     v6 = ':' in ip
     c, text, _ = _run(['ip6tables' if v6 else 'iptables', '-w', '5', '-S'])
     for line in text.splitlines() if c == 0 else []:
@@ -675,5 +914,9 @@ if __name__ == '__main__':
         serve()
     elif sys.argv[1:2] == ['rules']:
         print('block notice: %d redirects in place' % rules())
+        if conf().get('ON') == 'yes':
+            n = nginx_sync(True)
+            if n:
+                print('block notice: nginx %s' % ('refused it' if n < 0 else 'reloaded, %d files changed' % n))
     else:
         raise SystemExit('usage: hcp_blocknotice.py serve|rules')

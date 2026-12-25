@@ -83,6 +83,15 @@ def _text(blocks):
     return '\n'.join(lines) + '\n'
 
 
+def _notice():
+    """The block notice tells a blocked visitor so (hcp_blocknotice): its map follows the blocks."""
+    try:
+        import hcp_blocknotice
+        hcp_blocknotice.write_map()
+    except Exception:  # noqa: BLE001 - its own timer puts it right within a minute
+        pass
+
+
 def sync(users=None):
     """The block files of USERS (everybody when None) as their lists say; expired blocks dropped.
     nginx is checked before it is reloaded and put back as it was when it fails."""
@@ -120,6 +129,7 @@ def sync(users=None):
             os.replace(path + '.new', path)
         elif os.path.exists(path):
             os.remove(path)
+    _notice()
     code, out, err = sec._run(['nginx', '-t'])
     if code != 0:
         for path, old in before.items():
@@ -129,6 +139,7 @@ def sync(users=None):
             else:
                 with open(path, 'w', encoding='utf-8') as f:
                     f.write(old)
+        _notice()
         raise sec.Fail(sec.E_CONNECT, 'nginx did not take the blocks (put back as it was): %s' % (err or out).strip()[-300:])
     sec._run(['systemctl', 'reload', 'nginx'])
     return len(before)

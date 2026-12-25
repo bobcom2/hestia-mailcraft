@@ -76,6 +76,21 @@ def nginx_ok():
     return done.returncode == 0, (done.stdout.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]
 
 
+def notice(origins):
+    """The block notice (hcp_blocknotice, v-change-sys-block-notice) tells an address denied here
+    so: its map follows this file. ORIGINS: where the new bans come from."""
+    if DRY:
+        return
+    try:
+        sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+        import hcp_blocknotice as bn
+        bn.write_map({ip: bn.ORIGINS.get(o, 'other') for ip, o in origins.items()})
+    except ImportError:
+        pass
+    except Exception as e:  # noqa: BLE001 - its own timer puts it right within a minute
+        print(f'the block notice was not told: {type(e).__name__}: {e}')
+
+
 def take_notes():
     """The changes noted so far, after any that a run which stopped half way left."""
     work = os.path.join(RUN, 'queue.work')
@@ -122,13 +137,16 @@ def main():
             m = LINE.fullmatch(line.strip())
             ip = ipv4(m.group(1)) if m else None
             lines[f'deny {ip};' if ip else line] = None
+        origins = {}
         for note in notes:
             parts = note.split()
-            ip = ipv4(parts[1]) if len(parts) == 2 else None
+            ip = ipv4(parts[1]) if len(parts) in (2, 3) else None
             if ip is None or parts[0] not in ('add', 'del'):
                 continue
             if parts[0] == 'add':
                 lines[f'deny {ip};'] = None
+                if len(parts) == 3:
+                    origins[ip] = parts[2]
             else:
                 lines.pop(f'deny {ip};', None)
         nets = allowed()
@@ -160,6 +178,7 @@ def main():
             shutil.copy2(BANS, BANS + '.bak')
         shutil.copy2(new, BANS + '.tmp-new')
         os.replace(new, BANS)
+        notice(origins)
         ok, said = nginx_ok()
         if ok:
             if not DRY:
@@ -169,10 +188,12 @@ def main():
         else:
             # Is it these bans, or is nginx's configuration broken elsewhere?
             shutil.copy2(BANS + '.bak', BANS)
+            notice({})
             if nginx_ok()[0]:
                 print(f'nginx refused the new bans ({said}): the file was put back as it was')
             else:
                 os.replace(BANS + '.tmp-new', BANS)
+                notice(origins)
                 print(f'nginx\'s configuration is broken elsewhere ({said}): the bans file is up to '
                       f'date ({added} added, {removed} lifted), nginx was not reloaded')
             status = 1
