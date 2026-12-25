@@ -109,30 +109,34 @@ dashboard shows each new commit on that branch, and installs it when asked.
 | Python, PHP | 3.14, 8.5 | 3.10, 8.x |
 | Radicale | 3.6 | 3.0 |
 | nginx in front of Apache | yes | yes |
-| Tested | one server, moved from 22.04 (the installer not yet run on a fresh 26.04 server) | one server, where it was built, with the installer run again over it |
+| Tested | one server, moved from 22.04; a fresh virtual server (25 December 2026) | one server, where it was built, with the installer run again over it; a fresh virtual server (25 December 2026) |
 
 `install.sh` picks the Dovecot settings by the Dovecot it finds; both sets carry the same file
 names, so one never stands beside the other. `--check` refuses a server it wasn't made for
-(another mail server, a Dovecot other than 2.3 or 2.4, no nginx). **Neither has been installed on a
-fresh second server yet**; treat the first one as a test, and keep a backup.
+(another mail server, a Dovecot other than 2.3 or 2.4, no nginx). Steps 1 and 2 above
+were followed on fresh virtual servers of both, made from Ubuntu's cloud images: mail between two
+mailboxes, sign-in to MailCraft, Roundcube, Tachyon and the panel, CrowdSec's bans, the block notice
+and the one chance worked, and `install.sh` could be run again. Not covered there: certificates, mail
+to and from the internet, visitors through Cloudflare, step 3, and the blocklists' lookups for spam
+(the test network answered none). Keep a backup all the same.
 
 Made for 26.04: Dovecot 2.4's settings for shared mailboxes, the proxy's views, the
 admin mailbox sign-in and the mail app check; Dovecot 2.4's and newer OpenSSH's log wording;
 Radicale 3.6's sign-in; a Python app's venv made again when the system's Python changed; Python 3.14
-and PHP 8.5. To check on the first 26.04 server:
+and PHP 8.5. To know on 26.04:
 
 - PostgreSQL: a server moved from 22.04 with PostgreSQL 19 needs 19 again, from PostgreSQL's own
   repository (HestiaCP's installer adds it; Ubuntu's own is 18), or its dumps won't load.
-- The mail proxy's Python packages on Python 3.14 (`/opt/jmap-proxy/venv`).
-- Exim's sign-in through Dovecot 2.4 (Dovecot's upgrade notes say it can hang).
-- CrowdSec with the iptables bouncer, and its Dovecot parser with 2.4's wording.
+- Worked on the fresh server: the mail proxy's Python packages on Python 3.14, Exim's sign-in through
+  Dovecot 2.4, CrowdSec with the iptables bouncer, and its Dovecot parser with 2.4's wording.
 
 ### A test server in WSL (Windows)
 
 A throwaway Ubuntu 26.04 next to any WSL distro you already have, for a first install that touches
 no real server. WSL shares Windows' kernel and network, so firewall, mail delivery and public-address
-results there don't carry over to a real server. Only the first steps below were tried (to the start
-of HestiaCP's own installer); the rest is the order to follow.
+results there don't carry over to a real server. For those, run a virtual machine instead, from
+Ubuntu's cloud image (cloud-images.ubuntu.com): that is how the fresh installs above were tested, with
+QEMU inside a WSL distro (it has `/dev/kvm`). In WSL itself only the first steps below were tried.
 
 In PowerShell:
 
