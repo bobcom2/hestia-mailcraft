@@ -658,6 +658,13 @@ administrator's own account, the panel, SSH and mail stay closed to listed addre
 this server banned itself gets no chance. The block notice must be on; without it, or anything else
 this rests on, listed addresses are blocked at once as before. `off` goes back to that.
 
+Listed addresses are often shared (a VPN), so with it on, a browser that has signed in before reaches
+the panel and webmail from one, and signs in there as usual. The panel knows it by the signed cookie of
+its visitor footprint, webmail by a random cookie given once a sign-in went all the way. It is
+forgotten 180 days after its last sign-in, and webmail's when the mailbox's sessions are ended. No
+browser gets past an address this server banned itself. The security dashboard's own address stays
+closed.
+
 ### Blocking a browser
 
 `v-add-user-browser-block USER VISITOR [sites|signin|both] [DAYS]` keeps one browser away wherever it
