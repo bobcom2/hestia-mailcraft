@@ -87,17 +87,21 @@ Then, in the HestiaCP panel: *Mail › edit a mail domain › Webmail Client ›
 
 ### 3. The fork's own HestiaCP changes
 
-The fork also changes some of HestiaCP's own commands and pages beyond the kit. They come with
-the kit's updates, from the fork itself. Their source is this fork's one branch by
-default (bobcom2/hestia-mailcraft `main`, compared with bobcom2/hestiacp `mailcraft-sharing`):
-nothing to set. Only for another fork, set it once, for example:
+The fork also changes some of HestiaCP's own commands and pages beyond the kit: PostgreSQL
+passwords kept in backups, stronger file manager keys and more. `install.sh` doesn't put those in;
+they come with the kit's updates, from `bin/`, `func/` and `web/` here (copied from bobcom2/hestiacp
+`mailcraft-sharing`, only the files it changed). They go in while this server is on the HestiaCP
+version they were made for, and are put back when a HestiaCP package replaces them. The source is
+bobcom2/hestia-mailcraft `main` by default: nothing to set. Only for another fork, set it once, for example:
 
 ```
 v-change-sys-patches kit-source OWNER/hestia-mailcraft main files/opt/hestia-mail-shares OWNER/hestiacp mailcraft-sharing
 ```
 
-Then, in the security dashboard: *Patches*, and install the newest commit. From then on the
-dashboard shows each new commit on that branch, and installs it when asked.
+Then, in the security dashboard: *Patches*, and install the newest commit (with your password). From
+then on the dashboard shows each new commit on that branch, and installs it when asked. What it
+replaces is saved first and comes back when the check afterwards fails. The dashboard opens in the
+panel (*Security › Dashboard*) until its own address has a certificate.
 
 ### What it was made for, and what it was tested on
 
@@ -113,11 +117,11 @@ dashboard shows each new commit on that branch, and installs it when asked.
 
 `install.sh` picks the Dovecot settings by the Dovecot it finds; both sets carry the same file
 names, so one never stands beside the other. `--check` refuses a server it wasn't made for
-(another mail server, a Dovecot other than 2.3 or 2.4, no nginx). Steps 1 and 2 above
+(another mail server, a Dovecot other than 2.3 or 2.4, no nginx). The steps above
 were followed on fresh virtual servers of both, made from Ubuntu's cloud images: mail between two
 mailboxes, sign-in to MailCraft, Roundcube, Tachyon and the panel, CrowdSec's bans, the block notice
 and the one chance worked, and `install.sh` could be run again. Not covered there: certificates, mail
-to and from the internet, visitors through Cloudflare, step 3, and the blocklists' lookups for spam
+to and from the internet, visitors through Cloudflare, and the blocklists' lookups for spam
 (the test network answered none). Keep a backup all the same.
 
 Made for 26.04: Dovecot 2.4's settings for shared mailboxes, the proxy's views, the
