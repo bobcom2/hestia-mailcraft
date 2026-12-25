@@ -996,6 +996,8 @@ def _known_text(panel=False, bans=''):
         out += ['map $cookie_hcp_kb $hcp_known_mail {', '\tdefault "";'] + ['\t%s 1;' % t for t in mail] + ['}']
     out += ['map "$hcp_known_panel%s:$hcp_listed" $%s {' % ((':$hcp_denied', 'hcp_panel_listed') if panel else ('$hcp_known_mail', 'hcp_mail_listed')),
             '\tdefault $hcp_listed;', '\t"~^%s:(lists|community)$" "";' % ('1:' if panel else '1+'), '}']
+    if not panel:                             # the security dashboard's own address: a sign-in to the panel counts, webmail's doesn't
+        out += ['map "$hcp_known_panel:$hcp_listed" $hcp_dash_listed {', '\tdefault $hcp_listed;', '\t"~^1:(lists|community)$" "";', '}']
     return '\n'.join(out) + '\n'
 
 
@@ -1099,6 +1101,12 @@ def _root_user():
     return m.group(1) if m else 'admin'
 
 
+def _dashboard():
+    """The security dashboard's own address (v-change-sys-security-dashboard), or ''."""
+    m = re.search(r"^DOMAIN='([a-z0-9.-]+)'$", _read(os.path.join(HESTIA, 'data', 'security-dashboard.panel')) or '', re.M)
+    return m.group(1) if m else ''
+
+
 def _site_files():
     """{path of the part: its text} for every website whose nginx configuration takes parts in,
     and every mail domain's webmail (an owner's blocks are for their websites only)."""
@@ -1108,7 +1116,7 @@ def _site_files():
     firewall, users = _read(WEB_FIREWALL) or '', set(_panel_users())
     import hcp_browserblock
     browsers = _read(hcp_browserblock.MAP) or ''
-    chance, root = chance_on(), _root_user()
+    chance, root, dashboard = chance_on(), _root_user(), _dashboard()
     for main in sorted(glob.glob('/home/*/conf/web/*/nginx.conf') + glob.glob('/home/*/conf/web/*/nginx.ssl.conf')):
         folder, name = os.path.split(main)
         user, domain = folder.split('/')[2], os.path.basename(folder)
@@ -1121,6 +1129,8 @@ def _site_files():
         if 'map $hcp_browser $%s {' % hcp_browserblock.var_of(user) in browsers:
             own += 'if ($%s) { set $hcp_nk browser; }\n' % hcp_browserblock.var_of(user)
         text = SITE_TEXT % {'own': own, 'burst': PER_MINUTE, 'port': PROXY_PORT}
+        if chance and user == root and domain == dashboard:
+            text = text.replace('$hcp_listed', '$hcp_dash_listed')
         if chance and user != root:           # (the administrator's own websites give no chance)
             text = text.replace('if ($hcp_listed) { set $hcp_nk $hcp_listed; }', 'if ($hcp_site_listed) { set $hcp_nk $hcp_site_listed; }')
             text += 'access_log /var/log/nginx/hestia-chance.hits hcp_chance if=$hcp_chance_used;\n'
