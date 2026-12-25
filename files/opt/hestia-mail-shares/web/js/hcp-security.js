@@ -1613,7 +1613,7 @@
 			if (mine !== state.token) return;
 			const day = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 			const lists = Array.isArray(a.LISTS) ? a.LISTS : [];
-			const marks = (a.BANNED === "yes" ? pill("bad", "ban", "Banned") : lists.length ? pill("bad", "ban", "Blocked by a blocklist") : pill("off", "off", "Not banned")) + (a.OURS === "yes" ? " " + pill("good", "ok", "One of yours") : "");
+			const marks = (a.CHANCE === "yes" ? pill("warn", "warn", "On a blocklist: one chance on the websites") : a.BANNED === "yes" ? pill("bad", "ban", "Banned") : lists.length ? pill("bad", "ban", "Blocked by a blocklist") : pill("off", "off", "Not banned")) + (a.OURS === "yes" ? " " + pill("good", "ok", "One of yours") : "");
 			const facts = [["Country", country(a.COUNTRY)], ...(a.METRO && a.METRO.NAME ? [["US metro area", `${a.METRO.NAME} (${a.METRO.KIND})`]] : []), ["Network", a.NETWORK || "Unknown"], ["Range", a.RANGE || "Unknown"], ["Attacks recorded", num(a.EVENTS)], ["First seen", day(a.FIRST)], ["Last seen", day(a.LAST)]];
 			if (lists.length) facts.push([lists.length === 1 ? "Blocklist" : "Blocklists", lists.join(", ")]);
 			if (a.BANNED === "yes") facts.push(["Banned for", reason(a.BAN.REASON) || a.BAN.ORIGIN], ["Ban runs out in", /^8[67]\d{3}h/.test(a.BAN.LEFT) ? "never (for good)" : a.BAN.LEFT.replace(/(\d+h)(\d+m).*/, "$1 $2")]);

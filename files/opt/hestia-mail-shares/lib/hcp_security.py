@@ -2985,8 +2985,8 @@ def bl_ours(nets=None):
 
 
 def crowdsec_wide():
-    """[(network or address, origin)] of the bans standing in CrowdSec that its nginx hook doesn't
-    pass on: networks, IPv6, and the community list. Read from its database; [] when it can't be."""
+    """[(network or address, origin)] of every ban standing in CrowdSec, the community list's too.
+    Read from its database; [] when it can't be."""
     path = _crowdsec_db()
     if not path:
         return []
@@ -2997,12 +2997,81 @@ def crowdsec_wide():
         try:
             # (the community's end in tens of minutes: nginx isn't reloaded for each)
             return db.execute("SELECT DISTINCT value, origin FROM decisions WHERE type = 'ban' AND simulated = 0 AND "
-                              "((origin IN ('CAPI', 'lists') AND until > ?) OR (until > ? AND (value LIKE '%/%' OR value LIKE '%:%'))) "
+                              "((origin IN ('CAPI', 'lists') AND until > ?) OR until > ?) "
                               "ORDER BY value, origin", (tens, exact)).fetchall()
         finally:
             db.close()
     except sqlite3.Error:
         return []
+
+
+def own_bans():
+    """The addresses and networks this server banned itself (its traps, CrowdSec's own look at the
+    logs, an administrator), standing now. None when that can't be told."""
+    path = _crowdsec_db()
+    if not path:
+        return None
+    try:
+        db = sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=5)
+        try:
+            return {r[0] for r in db.execute("SELECT DISTINCT value FROM decisions WHERE type = 'ban' AND simulated = 0 AND "
+                                             "until > strftime('%Y-%m-%d %H:%M:%S', 'now') AND origin NOT IN ('CAPI', 'lists', 'cscli-import')")}
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+
+
+# ---- one chance for addresses on a blocklist (hcp_blocknotice, v-change-sys-blocklist-chance) ----
+CHANCE_REASON = 'hestia/last-chance'
+CHANCE_HITS = '/var/log/nginx/hestia-chance.hits'     # (not *.log: neither logrotate nor CrowdSec take it)
+
+
+def chance_run(ours=None):
+    """Bans for good who used up the one chance: a listed address that asked a website for something
+    only attackers want (nginx wrote it down and turned it away). Run at once on such a request
+    (hestia-block-notice-chance.path) and every 5 minutes. Returns how many were banned."""
+    import fcntl
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(os.path.join(STATE, 'chance.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pos_path = os.path.join(STATE, 'chance.pos')
+        try:
+            with open(pos_path, encoding='utf-8') as f:
+                inode, offset = (int(x) for x in f.read().split())
+        except (OSError, ValueError):
+            inode, offset = 0, 0
+        try:
+            with open(CHANCE_HITS, 'rb') as f:
+                st = os.fstat(f.fileno())
+                if st.st_ino != inode or st.st_size < offset:
+                    offset = 0
+                f.seek(offset)
+                data = f.read(8 * 1024 * 1024)
+            data = data[:data.rfind(b'\n') + 1]
+            offset += len(data)
+        except OSError:
+            data, st = b'', None
+        seen = dict.fromkeys(p[1] for p in (l.split('\t') for l in data.decode('utf-8', 'replace').splitlines()) if len(p) == 7)
+        banned = 0
+        db = connect()
+        try:
+            if seen or ours is not None:
+                is_ours = _ours(trusted() if ours is None else ours)
+            for ip in seen:
+                if _network(ip) is not None and not is_ours(ip):
+                    banned += _kit_ban(db, ip, CHANCE_REASON)
+            if ours is not None:
+                _kit_bans_keep(db, CHANCE_REASON, is_ours)
+        finally:
+            db.close()
+        if st is not None:
+            if offset >= st.st_size and st.st_size > 5 * 1024 * 1024:
+                os.truncate(CHANCE_HITS, 0)
+                offset = 0
+            with open(pos_path, 'w', encoding='utf-8') as p:
+                p.write('%d %d' % (st.st_ino, offset))
+        return banned
 
 
 def bl_rules(nets=None):
@@ -3049,6 +3118,13 @@ def bl_rules(nets=None):
         # prints it, so the comparison below matches.)
         want = ['-A %s -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN' % BL_CHAIN]
         want += ['-A %s -m set --match-set %s src -j RETURN' % (BL_CHAIN, trusted_set)]
+        try:
+            import hcp_blocknotice
+            own = hcp_blocknotice.chance_set(version)
+        except Exception:  # noqa: BLE001 - no chance, then
+            own = ''
+        if own:                               # one chance: the websites are for nginx to judge
+            want += ['-A %s -p tcp -m multiport --dports 80,443 -m set ! --match-set %s src -j RETURN' % (BL_CHAIN, own)]
         want += ['-A %s -m set --match-set %s src -j DROP' % (BL_CHAIN, s) for s in drops]
         code, out, _ = _run([tool, '-w', '5', '-S', BL_CHAIN])
         if code != 0:

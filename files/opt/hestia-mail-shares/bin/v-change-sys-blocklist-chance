@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: give addresses on a blocklist one chance on the websites
+# options: on|off
+#
+# example: v-change-sys-blocklist-chance on
+#
+# With this on, an address that is only on a blocklist (a list added here, a very large one, or
+# CrowdSec's community list) gets into the websites until it asks for something nobody but an
+# attacker wants: a .env or .git file, a web shell, an exploit, a scanner's name. That first request
+# is turned away with the block notice, and the address is banned for good. Webmail, the websites
+# of the administrator's own account, the panel, SSH and mail stay closed to listed addresses, and
+# an address this server banned itself gets no chance. It is part of the block notice
+# (v-change-sys-block-notice), which must be on. off: listed addresses are blocked at once again.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_blocknotice as bn
+
+try:
+    if os.geteuid() != 0:
+        raise bn.Fail(10, 'run as root')
+    if sys.argv[1:] not in (['on'], ['off']):
+        raise bn.Fail(1, 'usage: v-change-sys-blocklist-chance on|off')
+    bn.chance_change(sys.argv[1])
+    print('one chance for addresses on a blocklist: %s' % sys.argv[1])
+except bn.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

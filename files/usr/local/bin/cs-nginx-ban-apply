@@ -91,6 +91,19 @@ def notice(origins):
         print(f'the block notice was not told: {type(e).__name__}: {e}')
 
 
+def listed_only(lines):
+    """The addresses denied only because a blocklist holds them, when those have one chance
+    (v-change-sys-blocklist-chance)."""
+    if DRY:
+        return set()
+    try:
+        sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+        import hcp_blocknotice as bn
+        return bn.listed_only({m.group(1) for m in map(LINE.fullmatch, lines) if m})
+    except Exception:  # noqa: BLE001 - denied, then
+        return set()
+
+
 def take_notes():
     """The changes noted so far, after any that a run which stopped half way left."""
     work = os.path.join(RUN, 'queue.work')
@@ -160,6 +173,8 @@ def main():
                     kept.append(ip)
         elif nets is None:
             print(f'CrowdSec did not answer: the allowlist "{ALLOWLIST}" was not checked this time')
+        for ip in listed_only(lines):  # they have one chance on the websites (nginx's own map judges)
+            lines.pop(f'deny {ip};', None)
         after = list(lines)
         if after == before:
             try:

@@ -20,7 +20,7 @@ DECOYS = ('ssh-decoy', 'web-decoy', 'bait', 'tripwire', 'panel-decoy', 'mail-tra
 BAN_TABLES = (('decoy_bans', sec.DECOY_BAN_REASON), ('web_bans', sec.WEB_REASON), ('repeat_bans', 'hestia/repeat-offender'))
 REASONS = {sec.DECOY_BAN_REASON: 'Decoy SSH', sec.WEB_REASON: 'Decoy web path', 'hestia/repeat-offender': 'Repeat offender',
            sec.BAIT_REASON: 'Bait login used', sec.TRIP_REASON: 'Tripwire port', sec.PANEL_REASON: 'Decoy panel login',
-           sec.MAIL_REASON: 'Mail trap'}
+           sec.MAIL_REASON: 'Mail trap', sec.CHANCE_REASON: 'Used up its one chance'}
 FEED = 60
 DEVICE_FEED = 25
 
@@ -317,7 +317,15 @@ def address(ip):
                 name = scenario.split(':', 1)[1].split('#', 1)[0]
                 if name not in lists:
                     lists.append(name)
-    return {'IP': ip, 'COUNTRY': cn, 'NETWORK': network, 'RANGE': rng, 'METRO': metro, 'OURS': 'yes' if ours else 'no',
+    chance = 'no'                             # on a blocklist, and still let into the websites
+    try:
+        import hcp_blocknotice as bn
+        if (lists or (standing and standing[1] == 'cscli-import')) and not ours and bn.chance_set(net.version):
+            own = [n for n in map(sec._network, sec.own_bans() or [ip]) if n is not None and n.version == net.version]
+            chance = 'no' if any(net.subnet_of(n) for n in own) else 'yes'
+    except Exception:  # noqa: BLE001
+        pass
+    return {'IP': ip, 'CHANCE': chance, 'COUNTRY': cn, 'NETWORK': network, 'RANGE': rng, 'METRO': metro, 'OURS': 'yes' if ours else 'no',
             'BANNED': 'yes' if standing else 'no',
             'BAN': {'REASON': REASONS.get(standing[0], standing[0]), 'ORIGIN': standing[1], 'LEFT': standing[2]} if standing else {},
             'BANS': [{'TIME': time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)), 'REASON': REASONS.get(reason, reason),

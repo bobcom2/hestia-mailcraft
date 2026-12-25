@@ -167,7 +167,7 @@ class Fail(Exception):
 
 
 def conf():
-    out = {'ON': 'no', 'CONTACT': ''}
+    out = {'ON': 'no', 'CONTACT': '', 'CHANCE': 'no'}
     try:
         with open(CONF, encoding='utf-8') as f:
             out.update(dict(re.findall(r"^(\w+)='([^'\n]*)'$", f.read(), re.M)))
@@ -294,11 +294,12 @@ def _web(rule):
     return (words[words.index('-s') + 1] if '-s' in words else '', words[words.index('-i') + 1] if '-i' in words else '')
 
 
-def plan(input_rules, chains, v6=False):
+def plan(input_rules, chains, v6=False, own=''):
     """What HCP_NOTICE holds, from INPUT as iptables -S prints it and the chains it jumps to
     ({name: [rules]}): (rules of HCP_NOTICE without their "-A HCP_NOTICE ", addresses for the
     ban set). It follows INPUT in its order: a source INPUT lets in before a block is passed
-    over, and a block becomes a redirect to the port of its kind."""
+    over, and a block becomes a redirect to the port of its kind. OWN: the set of whom this server
+    banned itself, when the others on a blocklist have one chance (they go on to nginx)."""
     out, bans = [], []
     limit = ('-m hashlimit --hashlimit-upto %d/min --hashlimit-burst %d --hashlimit-mode srcip --hashlimit-name hcpnotice%s'
              % (PER_MINUTE, PER_MINUTE, '6' if v6 else '4'))
@@ -334,7 +335,8 @@ def plan(input_rules, chains, v6=False):
             elif s and j.group(1) in ('DROP', 'REJECT'):
                 origin = re.search(r'--comment "?CrowdSec: ([\w-]+)', line)
                 kind = ORIGINS.get(origin.group(1), 'other') if origin else ('lists' if not target.upper().startswith('CROWDSEC') else 'other')
-                send('-m set --match-set %s src%s' % (s.group(1), skip), kind)
+                only = ' -m set --match-set %s src' % own if own and kind in ('lists', 'community') else ''
+                send('-m set --match-set %s src%s%s' % (s.group(1), skip, only), kind)
             elif j.group(1) in ('DROP', 'REJECT'):
                 a = re.search(r'-s (\S+)', line)
                 if a and not s:
@@ -381,7 +383,7 @@ def rules(on=None):
                 if m and m.group(1) not in chains and m.group(1) not in ('ACCEPT', 'DROP', 'REJECT', 'RETURN', 'LOG'):
                     c2, o2, _ = ipt('-S', m.group(1))
                     chains[m.group(1)] = [x for x in o2.splitlines() if x.startswith('-A ')] if c2 == 0 else []
-            want, bans = plan([l for l in lines if COMMENT not in l], chains, v6)
+            want, bans = plan([l for l in lines if COMMENT not in l], chains, v6, chance_set(6 if v6 else 4))
         if not want:
             if has_jump:
                 ipt('-t', 'nat', '-D', 'PREROUTING', *jump)
@@ -549,6 +551,53 @@ location = /hcp-block-notice/ {
 }
 location @hcp_notice_plain { return 403; }
 '''
+# One chance (v-change-sys-blocklist-chance): on the websites, an address that is only on a
+# blocklist is let in until it asks for something nobody but an attacker wants. That request is
+# turned away and the address banned for good (hcp_security.chance_run). Everywhere else (webmail,
+# the administrator's own websites, the panel, SSH, mail) a listed address stays blocked, and one
+# this server banned itself has no chance. Whatever this rests on missing, it is blocked as before.
+CHANCE_MARK = '# one chance: on'
+CHANCE_OWN = 'hcp-notice-own'                 # + 4 or 6: whom this server banned itself
+CHANCE_COMMENT = 'hestia one chance'
+CHANCE_UNITS = {
+    'hestia-block-notice-chance.path': '''# HestiaCP kit (v-change-sys-blocklist-chance): a chance used up is acted on at once
+[Unit]
+Description=HestiaCP blocklists: watch for a listed address that used up its chance
+
+[Path]
+PathModified=/var/log/nginx/hestia-chance.hits
+Unit=hestia-block-notice-chance.service
+
+[Install]
+WantedBy=multi-user.target
+''',
+    'hestia-block-notice-chance.service': '''# HestiaCP kit (v-change-sys-blocklist-chance)
+[Unit]
+Description=HestiaCP blocklists: ban who used up the one chance
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# wait a moment so the requests of one burst are handled in one run
+ExecStartPre=/bin/sleep 1
+ExecStart=/usr/bin/python3 /opt/hestia-mail-shares/lib/hcp_blocknotice.py chance
+'''}
+BAD_PATHS = (
+    r'/\.(env|git|svn|hg|aws|ssh|docker|kube|vscode|idea|npmrc|htpasswd|htaccess|DS_Store|bash_history|my\.cnf)([/._~-]|$)',
+    r'/wp-config\.(php[^/]+|bak|old|txt|save|swp)', r'/wlwmanifest\.xml$', r'/wp-content/plugins/[^/]+/readme\.txt$',
+    r'/(info|phpinfo|php_info|phpversion|php-info|adminer|eval-stdin|shell|wso|alfa|alfacgiapi|c99|r57|cmd|webshell)\.php$',
+    r'/(phpmyadmin|pma|myadmin|phpunit|cgi-bin|_ignition|_profiler|actuator|boaform|GponForm|HNAP1|solr|telescope|server-status|jenkins|geoserver)(/|$)',
+    r'/(manager/html|owa/auth|ecp/|autodiscover/autodiscover\.json|remote/login|dana-na/|vpn/\.\./|_all_dbs|containers/json|druid/index)',
+    r'/(secrets?|credentials|docker-compose|appsettings|database|application)\.(json|ya?ml|ini|properties|env)$',
+    r'/(id_rsa|id_ed25519|id_ecdsa|\.?htpasswd|sftp-config\.json|google-credentials\.json|composer\.(json|lock)|web\.config|wp-content/debug\.log)$', r'\.(sql|sql\.gz|sql\.zip|bak|swp|php~|php\.old|php\.save)$',
+    r'/etc/(passwd|shadow)', r'\.\./\.\.')
+BAD_ARGS = (
+    r'(\.|%2e)(\.|%2e)(/|%2f)(\.|%2e)(\.|%2e)', r'etc(/|%2f)(passwd|shadow)', r'\$(\{|%7b)jndi', r'(\$|%24)(\{|%7b)jndi',
+    r'union(\+|%20|/\*.*\*/)+(all(\+|%20)+)?select', r'php(:|%3a)(/|%2f)(/|%2f)(input|filter)', r'allow_url_include', r'auto_prepend_file',
+    r'(<|%3c)script', r'base64_decode', r'(;|%3b|\||%7c|`|%60)(\+|%20)*(wget|curl|chmod|busybox|nc)(\+|%20)', r'invokefunction')
+BAD_AGENTS = (
+    r'sqlmap|nikto|nuclei|masscan|zgrab|wpscan|gobuster|dirbuster|feroxbuster|l9explore|l9tcpid|acunetix|nessus|openvas|fuzz faster',
+    r'\$\{jndi', r'\(\)\s*\{\s*:')
 OURS_SAVED = '/run/hestia-block-notice.ours'
 SITE_TEXT = '''# HestiaCP kit (v-change-sys-block-notice): a visitor nginx blocks is told so, and why
 set $hcp_nk "";
@@ -666,6 +715,154 @@ def _map_text(kinds=None):
     return '\n'.join(out) + '\n'
 
 
+def chance_on():
+    c = conf()
+    return c.get('ON') == 'yes' and c.get('CHANCE') == 'yes'
+
+
+def chance_set(version):
+    """The set of whom this server banned itself, when listed addresses have their chance and nginx
+    has taken its part in it; '' otherwise: the firewall then blocks them as before."""
+    if not chance_on() or CHANCE_MARK not in (_read(NGX_LISTS) or ''):
+        return ''
+    name = CHANCE_OWN + str(version)
+    return name if _run(['ipset', 'list', '-t', name])[0] == 0 else ''
+
+
+def _own_sets():
+    """Those sets filled anew. False when CrowdSec's database can't be read."""
+    import hcp_security as sec
+    own = sec.own_bans()
+    if own is None:
+        return False
+    for v, fam in ((4, 'inet'), (6, 'inet6')):
+        name, nets = CHANCE_OWN + str(v), set()
+        for value in own:
+            try:
+                n = ipaddress.ip_network(value, strict=False)
+                if n.version == v and n.prefixlen:
+                    nets.add(str(n))
+            except ValueError:
+                pass
+        _run(['ipset', 'create', '-exist', name, 'hash:net', 'family', fam])
+        _run(['ipset', 'destroy', name + '-new'])
+        code = _run(['ipset', 'restore'], data='\n'.join(['create %s-new hash:net family %s maxelem 262144' % (name, fam)] +
+                                                         ['add %s-new %s' % (name, n) for n in sorted(nets)]) + '\n')[0]
+        if code == 0:
+            code = _run(['ipset', 'swap', name + '-new', name])[0]
+        _run(['ipset', 'destroy', name + '-new'])
+        if code != 0:
+            return False
+    return True
+
+
+def chance_rules():
+    """The firewall's part of the one chance: connections of listed addresses to ports 80 and 443
+    pass its blocklist rules and reach nginx, unless this server banned the address itself.
+    Without the chance, or anything it needs, all of it is taken away."""
+    import hcp_security as sec
+    live = chance_on() and CHANCE_MARK in (_read(NGX_LISTS) or '') and _own_sets()
+    for v, tool in ((4, 'iptables'), (6, 'ip6tables')):
+        own = CHANCE_OWN + str(v)
+        code, out, _ = _run([tool, '-w', '5', '-S', 'CROWDSEC_CHAIN'])
+        lines = [l for l in out.splitlines() if l.startswith('-A ')] if code == 0 else []
+        mine = [l for l in lines if CHANCE_COMMENT in l]
+        sets = [m.group(1) for l in lines for m in [re.search(r'--match-set (\S+) src .*--comment "?CrowdSec: ([\w-]+)', l)]
+                if m and ORIGINS.get(m.group(2)) in ('lists', 'community')] if live else []
+        rule = lambda s, own=own: ['-p', 'tcp', '-m', 'multiport', '--dports', '80,443', '-m', 'set', '--match-set', s, 'src',
+                                   '-m', 'set', '!', '--match-set', own, 'src', '-m', 'comment', '--comment', CHANCE_COMMENT, '-j', 'RETURN']
+        have = [re.search(r'--match-set (\S+) src', l).group(1) for l in mine]
+        if sorted(have) != sorted(sets) or lines[:len(mine)] != mine:
+            for s in have:
+                _run([tool, '-w', '5', '-D', 'CROWDSEC_CHAIN'] + rule(s))
+            for s in sets:
+                _run([tool, '-w', '5', '-I', 'CROWDSEC_CHAIN', '1'] + rule(s))
+        code, out, _ = _run([tool, '-w', '5', '-S', sec.BL_CHAIN])
+        if code == 0 and (own in out) != bool(live):
+            if live:
+                sec.bl_rules()
+            else:                             # first the way in, whatever else goes wrong
+                _run([tool, '-w', '5', '-D', sec.BL_CHAIN, '-p', 'tcp', '-m', 'multiport', '--dports', '80,443',
+                      '-m', 'set', '!', '--match-set', own, 'src', '-j', 'RETURN'])
+    return bool(live)
+
+
+def listed_only(ips):
+    """Those of IPS that are banned only because a blocklist holds them, when such addresses have
+    their chance: nginx's deny file (cs-nginx-ban-apply) leaves them out."""
+    if not chance_on() or CHANCE_MARK not in (_read(NGX_LISTS) or ''):
+        return set()
+    import hcp_security as sec
+    own = sec.own_bans()
+    if own is None:
+        return set()
+    listed = {v for v, o in sec.crowdsec_wide() if ORIGINS.get(o) in ('lists', 'community')}
+    return {ip for ip in ips if ip in listed and ip not in own}
+
+
+def _deny_file(back=False):
+    """nginx's deny file put right after the chance was turned on, or (BACK) off: every address
+    CrowdSec has banned in it again."""
+    tool = '/usr/local/bin/cs-nginx-ban-apply'
+    if not os.path.exists(tool):
+        return
+    if back:
+        import fcntl
+        import hcp_security as sec
+        os.makedirs('/run/cs-nginx-ban', mode=0o700, exist_ok=True)
+        with open('/run/cs-nginx-ban/queue.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open('/run/cs-nginx-ban/queue', 'a', encoding='utf-8') as f:
+                f.writelines('add %s %s\n' % (v, o) for v, o in sec.crowdsec_wide()
+                             if o != 'CAPI' and re.fullmatch(r'[0-9.]+', v))
+    _run([tool, '--sweep'], 180)
+
+
+def chance_change(state):
+    """v-change-sys-blocklist-chance: on or off."""
+    c = conf()
+    if state == 'on' and c.get('ON') != 'yes':
+        raise Fail(4, 'the block notice is off (v-change-sys-block-notice on): the one chance is part of it')
+    c['CHANCE'] = 'yes' if state == 'on' else 'no'
+    write_conf(c)
+    if state == 'on':
+        for name, text in CHANCE_UNITS.items():
+            _put('/etc/systemd/system/' + name, text)
+        open('/var/log/nginx/hestia-chance.hits', 'a').close()
+        _run(['systemctl', 'daemon-reload'])
+        if nginx_sync(True) < 0:
+            chance_change('off')
+            raise Fail(4, 'nginx did not take it: listed addresses are blocked, as before')
+        _run(['systemctl', 'enable', '--now', 'hestia-block-notice-chance.path'])
+        _deny_file()
+        if not chance_rules():
+            chance_change('off')
+            raise Fail(4, 'CrowdSec\'s own bans could not be read: listed addresses are blocked, as before')
+        rules()
+        return
+    chance_rules()
+    rules()
+    nginx_sync(True)
+    _deny_file(back=True)
+    _run(['systemctl', 'disable', '--now', 'hestia-block-notice-chance.path'])
+    for name in CHANCE_UNITS:
+        _put('/etc/systemd/system/' + name, None)
+    _run(['systemctl', 'daemon-reload'])
+    for v in (4, 6):
+        _run(['ipset', 'destroy', CHANCE_OWN + str(v)])
+
+
+def chance_used():
+    """Run when a listed address used up its chance: banned, and everything told at once."""
+    import hcp_security as sec
+    n = sec.chance_run()
+    if n:
+        chance_rules()
+        nginx_sync(True)
+        panel_sync(True)
+    return n
+
+
 def _big_file():
     """The very large lists' IPv4 addresses as one file of ranges for nginx, made when a list
     changed; (its path or '', the lists' IPv6 entries)."""
@@ -735,12 +932,14 @@ def _lists_text():
     """nginx's part for the blocklists: whom they hold, whom they pass over, and what stays open."""
     import hcp_security as sec
     big, six = _big_file()
-    held = {}
+    held, denied = {}, set(re.findall(r'^deny ([0-9.]+);$', _read(BANS) or '', re.M))
     for value, kind in [(v, 'lists') for v in six] + [(v, ORIGINS.get(o, 'other')) for v, o in sec.crowdsec_wide()]:
         try:
             n = ipaddress.ip_network(value, strict=False)
         except ValueError:
             continue
+        if value in denied and kind not in ('lists', 'community'):
+            continue                          # $hcp_notice has it: nginx isn't reloaded twice for a ban
         if n.prefixlen and (n not in held or kind in ('detected', 'security')):
             held[n] = kind
     ours = {ipaddress.ip_network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7', 'fe80::/10')}
@@ -759,6 +958,14 @@ def _lists_text():
             '\t"~^/mdm/remote/" 1;', '}',
             'map $hcp_list_wide $hcp_list_any {', '\tdefault $hcp_list_wide;', '\t"" $hcp_list_big;', '}',
             'map "$hcp_list_ours$hcp_list_open" $hcp_listed {', '\tdefault "";', '\t"" $hcp_list_any;', '}']
+    if chance_on():
+        out.append(CHANCE_MARK + ': what nobody but an attacker asks a website for')
+        for name, source, bad in (('path', '$uri', BAD_PATHS), ('args', '$args', BAD_ARGS), ('agent', '$http_user_agent', BAD_AGENTS)):
+            out += ['map %s $hcp_bad_%s {' % (source, name), '\tdefault "";'] + ['\t"~*%s" 1;' % b.replace('"', '\\"') for b in bad] + ['}']
+        out += ['map "$hcp_bad_path$hcp_bad_args$hcp_bad_agent:$hcp_listed" $hcp_site_listed {', '\tdefault "";',
+                '\t"~^1+:(?<hcp_kind_bad>[a-z]+)$" $hcp_kind_bad;', '\t"~^:(?<hcp_kind_own>detected|security|signin|other)$" $hcp_kind_own;', '}',
+                'map "$hcp_site_listed" $hcp_chance_used {', '\tdefault 0;', '\tlists 1;', '\tcommunity 1;', '}',
+                "log_format hcp_chance '$time_iso8601\\t$remote_addr\\t$host\\t$request_method\\t$request_uri\\t$http_user_agent\\t$status';"]
     return '\n'.join(out) + '\n'
 
 
@@ -849,6 +1056,11 @@ def write_map(kinds=None):
             _put(NGX_MAP, text)
 
 
+def _root_user():
+    m = re.search(r"^ROOT_USER='([^']+)'", _read(os.path.join(HESTIA, 'conf', 'hestia.conf')) or '', re.M)
+    return m.group(1) if m else 'admin'
+
+
 def _site_files():
     """{path of the part: its text} for every website whose nginx configuration takes parts in,
     and every mail domain's webmail (an owner's blocks are for their websites only)."""
@@ -858,6 +1070,7 @@ def _site_files():
     firewall, users = _read(WEB_FIREWALL) or '', set(_panel_users())
     import hcp_browserblock
     browsers = _read(hcp_browserblock.MAP) or ''
+    chance, root = chance_on(), _root_user()
     for main in sorted(glob.glob('/home/*/conf/web/*/nginx.conf') + glob.glob('/home/*/conf/web/*/nginx.ssl.conf')):
         folder, name = os.path.split(main)
         user, domain = folder.split('/')[2], os.path.basename(folder)
@@ -869,7 +1082,11 @@ def _site_files():
             own += 'if ($%s) { set $hcp_nk site; }\n' % var
         if 'map $hcp_browser $%s {' % hcp_browserblock.var_of(user) in browsers:
             own += 'if ($%s) { set $hcp_nk browser; }\n' % hcp_browserblock.var_of(user)
-        out[os.path.join(folder, name + '_' + NGX_NAME)] = SITE_TEXT % {'own': own, 'burst': PER_MINUTE, 'port': PROXY_PORT}
+        text = SITE_TEXT % {'own': own, 'burst': PER_MINUTE, 'port': PROXY_PORT}
+        if chance and user != root:           # (the administrator's own websites give no chance)
+            text = text.replace('if ($hcp_listed) { set $hcp_nk $hcp_listed; }', 'if ($hcp_site_listed) { set $hcp_nk $hcp_site_listed; }')
+            text += 'access_log /var/log/nginx/hestia-chance.hits hcp_chance if=$hcp_chance_used;\n'
+        out[os.path.join(folder, name + '_' + NGX_NAME)] = text
     for main in sorted(glob.glob('/home/*/conf/mail/*/nginx.conf') + glob.glob('/home/*/conf/mail/*/nginx.ssl.conf')):
         folder, name = os.path.split(main)
         if folder.split('/')[2] in users and re.search(r'^\s*include\s+\S*/%s_\*;' % re.escape(name), _read(main) or '', re.M):
@@ -1080,8 +1297,13 @@ def change(state, contact=None):
             raise Fail(4, 'the notice service did not start (journalctl -u %s): blocks are silent, as before' % SERVICE)
         nginx_sync(True, _ban_kinds())
         panel_sync(True)
+        if c.get('CHANCE') == 'yes':
+            chance_change('on')
         return rules(True)
     _run(['systemctl', 'disable', '--now', TIMER, SERVICE])
+    if c.get('CHANCE') == 'yes':              # (nothing of it is left without the notice)
+        chance_rules()
+        _run(['systemctl', 'stop', 'hestia-block-notice-chance.path'])
     rules(False)
     panel_sync(False)
     nginx_sync(False)
@@ -1089,6 +1311,8 @@ def change(state, contact=None):
         if os.path.exists('/etc/systemd/system/' + name):
             os.remove('/etc/systemd/system/' + name)
     _run(['systemctl', 'daemon-reload'])
+    if c.get('CHANCE') == 'yes':
+        _deny_file(back=True)
     return 0
 
 
@@ -1233,7 +1457,10 @@ def unblock(code, what='address', allow=False):
 if __name__ == '__main__':
     if sys.argv[1:2] == ['serve']:
         serve()
+    elif sys.argv[1:2] == ['chance']:
+        print('one chance: %d used it up, banned' % chance_used())
     elif sys.argv[1:2] == ['rules']:
+        chance_rules()
         print('block notice: %d redirects in place' % rules())
         try:
             import hcp_browserblock           # a blocked browser may have a new cookie by now
@@ -1248,4 +1475,4 @@ if __name__ == '__main__':
             if n:
                 print('block notice: the panel\'s web server %s' % ('refused it' if n < 0 else 'reloaded, %d files changed' % n))
     else:
-        raise SystemExit('usage: hcp_blocknotice.py serve|rules')
+        raise SystemExit('usage: hcp_blocknotice.py serve|rules|chance')
