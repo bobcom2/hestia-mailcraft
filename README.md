@@ -228,6 +228,7 @@ git clone --depth 1 -b release https://github.com/hestiacp/hestiacp /tmp/hestiac
 | `v-change-sys-web-bait` | Makes the decoy files hold a made-up login per website; who tries it later is recorded and banned |
 | `v-change-sys-tripwire` | Tripwires on ports the server offers to nobody (Telnet, remote desktop, databases) |
 | `v-change-sys-panel-decoy` | A login page like the panel's on the port attackers expect it on (8083), which logs nobody in |
+| `v-add-user-browser-block`, `v-delete-user-browser-block`, `v-list-user-browser-blocks` | One browser kept from an account's websites, its panel sign-in or both, wherever it connects from |
 | `v-change-sys-block-notice`, `v-list-block-notice` | A page for blocked addresses: that they are blocked, why, and a reference code to ask with (on after the install); and what such a code stands for |
 | `v-change-sys-mail-traps`, `v-list-mail-traps` | Trap logins for mailboxes nobody would have, and trap addresses to hide in web pages |
 
@@ -629,8 +630,21 @@ fork, `sentinel@` is made together with the other role mailboxes when that domai
 password in the panel to read it.
 
 The page comes from `hestia-block-notice.service`, which runs as `nobody` and serves nothing else
-(ports 8910-8921, reachable only through the firewall's redirect). It does not cover the 403 nginx
-itself gives, as to a banned visitor who comes through Cloudflare.
+(ports 8910-8921, reachable only through the firewall's redirect, and 8922 on this machine for
+nginx). nginx sends it the visitors it turns away itself: a banned visitor who comes through
+Cloudflare, an address a user keeps from their websites (`v-add-web-domains-block`), the web firewall
+of a domain and a blocked browser. Every website gets a small part for that
+(`nginx.conf_00_block_notice`), new ones within a minute; the blocks hold without it too.
+
+### Blocking a browser
+
+`v-add-user-browser-block USER VISITOR [sites|signin|both] [DAYS]` keeps one browser away wherever it
+connects from: from USER's websites, from signing in to USER's account in the panel (a session it has
+ends), or both. VISITOR is its id in the visitor footprints; in the security dashboard, open the
+visitor and use **Block this browser**. A browser that clears its cookies is recognized by its
+fingerprint on the same network or in the same city, and blocked again within a minute. Another
+browser or device is not affected, and a device just like it on the same network can be taken for it.
+Mail apps and webmail are not covered. Nobody can block the browser they are using.
 
 ### Security dashboard
 
