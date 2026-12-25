@@ -2763,6 +2763,93 @@ def tachyon_security():
         say("turned on Tachyon's security plugin (%s)" % conf)
 
 
+TACHYON_DIR = '/var/lib/tachyon'
+TACHYON_SHARE = '/usr/local/share/hestia-tachyon/templates/nginx'      # hestia-tachyon-guard puts these back
+APACHE_NO_PHP = '/etc/apache2/conf.d/hestia-event.conf'
+WWW_POOLS = '/etc/php/*/fpm/pool.d/www.conf'
+HOMES = '/home'
+
+
+def _same_owner(path, text):
+    """TEXT into PATH, which keeps its owner and mode."""
+    st = os.stat(path)
+    with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+        f.write(text)
+    os.chown(path + '.new', st.st_uid, st.st_gid)
+    os.chmod(path + '.new', st.st_mode & 0o777)
+    os.replace(path + '.new', path)
+
+
+def tachyon_php():
+    """PHP for the Tachyon webmail. Since Hestia 1.10.11 Apache runs none outside the websites:
+    nginx serves webmail through the www pool. Tachyon's templates still passed it on to Apache
+    (503 on every page), and that pool may not read Tachyon's folder. The template becomes
+    Hestia's own for SnappyMail with Tachyon's folder in it, and the domains that use it are made
+    again. Whatever nginx or PHP refuses is put back."""
+    if not os.path.exists(os.path.join(TACHYON_DIR, 'index.php')):
+        return
+    for pool in [os.path.join(HESTIA, 'install/deb/php-fpm/www.conf')] + sorted(glob.glob(WWW_POOLS)):
+        text = read(pool) if os.path.exists(pool) else ''
+        held = re.search(r'(?m)^php_admin_value\[open_basedir\]\s*=\s*', text)
+        if not held or TACHYON_DIR + '/' in text[held.end():].split('\n', 1)[0]:
+            continue
+        if STATUS:
+            say("MISSING  Tachyon's folder in the www pool (%s)" % pool)
+            continue
+        _same_owner(pool, text[:held.end()] + TACHYON_DIR + '/:' + text[held.end():])
+        version = re.match(r'/etc/php/([0-9.]+)/', pool)
+        if version:
+            done = subprocess.run(['php-fpm' + version.group(1), '-t'], capture_output=True, text=True, timeout=60)
+            if done.returncode != 0:
+                _same_owner(pool, text)
+                once('tachyon-pool' + pool, "Tachyon: PHP %s did not take its folder in the www pool, put back: %s"
+                     % (version.group(1), done.stderr.strip()[-200:]))
+                continue
+            subprocess.run(['systemctl', 'reload', 'php%s-fpm' % version.group(1)], capture_output=True, timeout=60)
+        say("let the www pool into Tachyon's folder (%s)" % pool)
+    if not os.path.exists(APACHE_NO_PHP) or 'hestia-php-disabled.sock' not in read(APACHE_NO_PHP):
+        return                                # (an older Hestia: Apache still serves it)
+    templates = os.path.join(HESTIA, 'data/templates/mail/nginx')
+    for name in ('default_tachyon.tpl', 'default_tachyon.stpl'):
+        model = os.path.join(templates, name.replace('tachyon', 'snappymail'))
+        new = read(model).replace('snappymail', 'tachyon') if os.path.exists(model) else ''
+        for target in (os.path.join(templates, name), os.path.join(HESTIA, 'install/deb/templates/mail/nginx', name),
+                       os.path.join(TACHYON_SHARE, name)):
+            if not os.path.exists(target) or 'www.sock' in read(target):
+                continue
+            if 'www.sock' not in new:
+                once('tachyon-model', "Tachyon: no template of Hestia's to take over (%s): its webmail has no PHP" % model)
+                return
+            if STATUS:
+                say('MISSING  PHP through nginx in %s' % target)
+                continue
+            _same_owner(target, new)
+            say('Tachyon: nginx serves its PHP (%s)' % target)
+    made = False
+    for conf in sorted(glob.glob(os.path.join(HESTIA, 'data/users/*/mail.conf'))):
+        user = os.path.basename(os.path.dirname(conf))
+        for domain in re.findall(r"(?m)^DOMAIN='([^']+)'.*\bWEBMAIL='tachyon'", read(conf)):
+            files = [p for p in (os.path.join(HOMES, user, 'conf/mail', domain, n) for n in ('nginx.conf', 'nginx.ssl.conf')) if os.path.exists(p)]
+            before = {p: read(p) for p in files}
+            if not any('proxy_pass' in t and 'www.sock' not in t for t in before.values()):
+                continue
+            if STATUS:
+                say("MISSING  PHP in the Tachyon webmail of %s" % domain)
+                continue
+            done = subprocess.run([os.path.join(HESTIA, 'bin/v-add-mail-domain-webmail'), user, domain, 'tachyon', 'no', 'yes'],
+                                  capture_output=True, text=True, timeout=120)
+            if done.returncode != 0 or subprocess.run(['nginx', '-t'], capture_output=True, timeout=120).returncode != 0:
+                for p, t in before.items():
+                    _same_owner(p, t)
+                once('tachyon-domain' + domain, "Tachyon: the webmail of %s could not be made again, put back: %s"
+                     % (domain, (done.stdout + done.stderr).strip()[-200:]))
+                continue
+            made = True
+            say('Tachyon: the webmail of %s has its PHP again' % domain)
+    if made:
+        subprocess.run(['systemctl', 'reload', 'nginx'], capture_output=True, timeout=120)
+
+
 NGINX_CONNECTIONS = 16384    # per nginx worker (Hestia's own file says 1024)
 NGINX_FILES = 65536          # open files per nginx worker: two per proxied connection
 NGINX_CONF = '/etc/nginx/nginx.conf'
@@ -3223,7 +3310,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
