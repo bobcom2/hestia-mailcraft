@@ -250,10 +250,46 @@ fi
 """
 ROLE_BEFORE = '# Run extension trigger\nif [ -x "$HESTIA/data/extensions/add-mail-domain.sh" ]; then'
 
+SETUP_HOOK = """# Mail apps set themselves up (v-manage-mail-setup): the names and SRV records the apps ask for
+# are added now, not at the next hourly run. In the background: it looks names up in public DNS.
+if [ "$MAIL_SETUP_NAMES" = 'yes' ] && [ -x "$BIN/v-manage-mail-setup" ]; then
+	(nohup "$BIN/v-manage-mail-setup" apply "$domain" > /dev/null 2>&1 &)
+fi
 
+"""
+SETUP_AFTER = 'log_event "$OK" "$ARGUMENTS"\n\n'
+
+
+def setup_hook():
+    """New mail domains get the names mail apps look for at once (v-manage-mail-setup)."""
+    path = os.path.join(HESTIA, 'bin/v-add-mail-domain')
+    try:
+        text = read(path)
+    except OSError:
+        return
+    if 'v-manage-mail-setup' in text:
+        return
+    if STATUS:
+        say(f'MISSING  the mail apps hook in {path} (the hourly run covers for it)')
+        return
+    if text.count(SETUP_AFTER) != 1:
+        once('setup' + hashlib.sha256(text.encode()).hexdigest(),
+             f'{path} has changed in this Hestia: the mail apps hook was not put back (the hourly run covers for it)')
+        return
+    mode = os.stat(path).st_mode
+    with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+        f.write(text.replace(SETUP_AFTER, SETUP_AFTER + SETUP_HOOK))
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+    say(f'put the mail apps hook back into {path}')
+
+
+# The HestiaCP files a step here edits are named by their path (bin/...): the fork's copies of
+# those aren't published for the update manager (.github/scripts/hcp-installer-sync.py), which
+# would take the step's edit for somebody's own change.
 def role_hook():
     """New mail domains get their role mailboxes (v-add-mail-domain-role-accounts)."""
-    path = os.path.join(HESTIA, 'bin', 'v-add-mail-domain')
+    path = os.path.join(HESTIA, 'bin/v-add-mail-domain')
     try:
         text = read(path)
     except OSError:
@@ -276,7 +312,7 @@ def role_hook():
 
 
 def delete_hook():
-    path = os.path.join(HESTIA, 'bin', 'v-delete-mail-account')
+    path = os.path.join(HESTIA, 'bin/v-delete-mail-account')
     try:
         text = read(path)
     except OSError:
@@ -3316,7 +3352,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
