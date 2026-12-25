@@ -822,6 +822,8 @@ How each door asks:
 - **Tachyon**: the plugin `tachyon/hestia-security`, which `reapply.py` puts among Tachyon's plugins
   and turns on. Tachyon has no page that takes a code: a sign-in that owes one is told to sign in
   once at MailCraft from the same place. Its remembered sessions end when the password changes.
+  On Hestia 1.10.11, where Apache runs no PHP outside websites, `reapply.py` also has nginx serve
+  Tachyon's PHP: its webmail answered "503 Service Unavailable" there. SnappyMail's template is the model.
 
 Addresses on the server's allow list, private addresses and the server itself are never held. The
 data is kept with the authenticator's (`/var/lib/hestia-mfa/mfa.db`). Commands:
