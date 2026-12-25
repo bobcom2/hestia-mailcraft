@@ -80,7 +80,7 @@ def text(value):
 CACHE_DIR = '/var/cache/hestia-crowdsec'
 
 
-def cache_read(args, maxage=120):
+def cache_saved(args, maxage=120):
 	"""What v-update-crowdsec-cache saved for these cscli arguments, when it is recent
 	(None otherwise: then cscli is asked directly)."""
 	import hashlib
@@ -94,6 +94,20 @@ def cache_read(args, maxage=120):
 			return f.read()
 	except OSError:
 		return None
+
+
+def cache_read(args):
+	"""cache_saved(), made anew first when it is missing or old: every change of a ban or a list
+	deletes it, and v-update-crowdsec-cache is much quicker than cscli."""
+	saved = cache_saved(args)
+	job = '/usr/local/hestia/bin/v-update-crowdsec-cache'
+	if saved is None and args[0] in ('alerts', 'decisions') and args[1] == 'list' and os.path.exists(job):
+		try:
+			subprocess.run([job, '--wait'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+		except (OSError, subprocess.SubprocessError):
+			pass
+		saved = cache_saved(args)
+	return saved
 
 
 def cscli(args, parse=True, timeout=120, strict=True):

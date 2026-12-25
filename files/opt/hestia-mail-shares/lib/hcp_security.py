@@ -678,6 +678,72 @@ def standing_bans():
     return out
 
 
+def crowdsec_lists(since=168 * 3600, limit=3000):
+    """(alerts, decisions) as "cscli alerts list --since --limit" and "cscli decisions list" give
+    them, for v-update-crowdsec-cache: read from CrowdSec's database, only to read, or None when
+    it can't be. Without what no page reads: an imported blocklist's alert keeps one of its
+    decisions in the alerts (they are thousands, and only their origin is looked at), an event
+    only its meta values, each set of them once, and the decisions come without the alerts that
+    have none standing."""
+    path = _crowdsec_db()
+    if not path:
+        return None
+    utc = lambda c: "strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ', substr(%s, 1, 19) || substr(%s, -6))" % (c, c)
+    try:
+        db = sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=5)
+        try:
+            db.execute('BEGIN')            # one moment for all of it
+            now = time.time()
+            standing, seen = {}, set()
+            # banned twice: the newest alert's, as cscli shows
+            for r in db.execute("SELECT alert_decisions, id, origin, scenario, scope, type, value, CAST(strftime('%s', substr(until, 1, 19)) AS INTEGER) "
+                                "FROM decisions WHERE until > strftime('%Y-%m-%d %H:%M:%S', 'now') AND origin NOT IN ('CAPI', 'lists') "
+                                "AND simulated = 0 ORDER BY alert_decisions DESC, id DESC"):
+                if (r[5], r[6]) in seen or r[0] is None:
+                    continue
+                seen.add((r[5], r[6]))
+                left = max(0, int((r[7] or now) - now))
+                standing.setdefault(r[0], []).append({'duration': '%dh%dm%ds' % (left // 3600, left // 60 % 60, left % 60), 'id': r[1], 'origin': r[2],
+                                                      'scenario': r[3], 'scope': r[4], 'simulated': False, 'type': r[5], 'value': r[6]})
+            recent = [i for (i,) in db.execute(
+                "SELECT id FROM alerts a WHERE strftime('%s', substr(started_at, 1, 19) || substr(started_at, -6)) + 0 >= ? AND NOT EXISTS "
+                "(SELECT 1 FROM decisions d WHERE d.alert_decisions = a.id AND d.origin IN ('CAPI', 'lists')) AND COALESCE(kind, '') != 'capi' "
+                "ORDER BY created_at DESC LIMIT ?", (now - since, limit))]
+            db.execute('CREATE TEMP TABLE wanted (id INTEGER PRIMARY KEY)')
+            db.executemany('INSERT OR IGNORE INTO wanted VALUES (?)', [(i,) for i in set(recent) | set(standing)])
+            alerts = {}
+            for r in db.execute('SELECT id, %s, scenario, message, events_count, %s, %s, kind, simulated, uuid, source_scope, source_value, source_ip, '
+                                'source_range, source_as_number, source_as_name, source_country, source_latitude, source_longitude, remediation '
+                                'FROM alerts WHERE id IN (SELECT id FROM wanted)' % (utc('created_at'), utc('started_at'), utc('stopped_at'))):
+                source = {k: v for k, v in zip(('scope', 'value', 'ip', 'range', 'as_number', 'as_name', 'cn', 'latitude', 'longitude'), r[10:19])
+                          if v not in (None, '') and not (k in ('latitude', 'longitude') and v == 0)}
+                alerts[r[0]] = {'id': r[0], 'created_at': r[1], 'scenario': r[2], 'message': r[3] or '', 'events_count': r[4] or 0, 'start_at': r[5],
+                                'stop_at': r[6], 'kind': r[7] or '', 'simulated': bool(r[8]), 'uuid': r[9] or '', 'source': source,
+                                'remediation': bool(r[19]), 'events': [], 'decisions': []}
+            metas = set()
+            for i, text in db.execute('SELECT alert_events, serialized FROM events WHERE alert_events IN (SELECT id FROM wanted) ORDER BY id'):
+                try:
+                    meta = [m for m in json.loads(text) if isinstance(m, dict) and m.get('key') != 'timestamp']
+                except (ValueError, TypeError):
+                    continue
+                key = (i, tuple(sorted((str(m.get('key')), str(m.get('value'))) for m in meta)))
+                if key not in metas:
+                    metas.add(key)
+                    alerts[i]['events'].append({'meta': meta})
+            for i, key, value in db.execute('SELECT alert_metas, key, value FROM meta WHERE alert_metas IN (SELECT id FROM wanted) ORDER BY id'):
+                alerts[i].setdefault('meta', []).append({'key': key, 'value': value})
+            took = {}
+            for r in db.execute("SELECT alert_decisions, MAX(id), origin, scenario, scope, type, value FROM decisions "
+                                "WHERE alert_decisions IN (SELECT id FROM wanted) GROUP BY alert_decisions, origin"):
+                took.setdefault(r[0], []).append({'id': r[1], 'origin': r[2], 'scenario': r[3], 'scope': r[4], 'type': r[5], 'value': r[6]})
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    return ([dict(alerts[i], decisions=took.get(i, [])) for i in recent if i in alerts],
+            [dict(alerts[i], decisions=standing[i]) for i in sorted(standing, reverse=True) if i in alerts])
+
+
 def _active(reason):
     """The addresses our bans with this reason stand for in CrowdSec now (None: it could not be asked)."""
     code, out, _ = _run(['cscli', 'decisions', 'list', '--origin', 'cscli', '--limit', '0', '-o', 'json'], 60)
