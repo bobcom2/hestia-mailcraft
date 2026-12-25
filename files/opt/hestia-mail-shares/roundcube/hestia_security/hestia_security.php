@@ -65,10 +65,19 @@ class hestia_security extends rcube_plugin
         return [$status, is_array($data) ? $data : []];
     }
 
+    /** The sign-in went all the way: this browser gets past the server's blocklists from now on. */
+    private function known($known)
+    {
+        if (is_string($known) && preg_match('/^[0-9a-f]{32}$/', $known) && !headers_sent()) {
+            setcookie('hcp_kb', $known, ['expires' => time() + 400 * 86400, 'path' => '/', 'secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
+        }
+    }
+
     /** After the password was taken: is a code owed? Then the code page is where the sign-in lands. */
     public function login_after($args)
     {
-        [$status, $gate] = $this->ask(['op' => 'gate']);
+        [$status, $gate] = $this->ask(['op' => 'gate', 'known' => (string) ($_COOKIE['hcp_kb'] ?? '')]);
+        $this->known($gate['KNOWN'] ?? '');
         if ($status === 200 && ($gate['HELD'] ?? '') === 'yes') {
             // held: nothing opens. The session ends and a page says why.
             $user = (string) $this->rc->get_user_name();
@@ -213,8 +222,9 @@ class hestia_security extends rcube_plugin
                     if (!preg_match('/^\d{6}$/', $code)) {
                         $error = 'Type the 6 digits of the code.';
                     } else {
-                        [$status, $data] = $this->ask(['op' => 'prove', 'code' => $code, 'method' => $method]);
+                        [$status, $data] = $this->ask(['op' => 'prove', 'code' => $code, 'method' => $method, 'known' => (string) ($_COOKIE['hcp_kb'] ?? '')]);
                         if ($status === 200 && ($data['OK'] ?? '') === 'yes') {
+                            $this->known($data['KNOWN'] ?? '');
                             // (Roundcube's own way: a plain unset comes back when the session is saved)
                             $this->rc->session->remove('hcp_mfa_owed');
                             $this->rc->output->redirect(['_task' => 'mail']);

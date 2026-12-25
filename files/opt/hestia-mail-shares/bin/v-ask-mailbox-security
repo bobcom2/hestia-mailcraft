@@ -22,6 +22,15 @@ import hcp_mfa as mfa
 import hcp_hold as hold
 
 
+def known(box, q):
+    """The sign-in went all the way: the cookie that says so from now on (hcp_known), or ''."""
+    try:
+        import hcp_known
+        return hcp_known.mail_note(box, str(q.get('known') or '')[:64])
+    except Exception:  # (nobody's sign-in fails by this)
+        return ''
+
+
 def answer(q):
     op = str(q.get('op') or '')
     box = str(q.get('mailbox') or '')
@@ -32,6 +41,8 @@ def answer(q):
         g.update(hold.web(box, ip, agent, source, g))
         if g.get('ASK') == 'yes' or g.get('HELD') == 'yes':
             g['PAGE'] = mfa.page_url(box)   # (for a webmail that has no page of its own to take a code)
+        elif source != 'mailcraft':         # (MailCraft gets it with phrase_remember, once it is all the way in)
+            g['KNOWN'] = known(box, q)
         return g
     if op == 'prove':
         g = mfa.gate(box, ip, agent, source)
@@ -44,6 +55,8 @@ def answer(q):
                         q.get('trust') if isinstance(q.get('trust'), dict) else None, str(q.get('remember') or ''))
         if g['ASK'] == 'yes' and code and out.get('OK') == 'yes':
             hold.proved(box, ip, agent)
+        if out.get('OK') == 'yes' and source != 'mailcraft':
+            out['KNOWN'] = known(box, q)
         return out
     if op == 'app_check':
         return hold.check(box, ip, str(q.get('source') or 'imap'), agent)
@@ -110,7 +123,7 @@ def answer(q):
             if op == 'phrase_show':
                 return ph.show(who, token)
             if op == 'phrase_remember':
-                return {'TOKEN': ph.remember(who, token)}
+                return {'TOKEN': ph.remember(who, token), 'KNOWN': known(box, q)}
             if op == 'phrase_get':
                 return ph.get(who)
             if op == 'phrase_set':

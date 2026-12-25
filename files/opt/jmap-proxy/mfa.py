@@ -45,6 +45,7 @@ FIELDS = ('code', 'method', 'trust', 'remember', 'purpose', 'email', 'phone', 'i
 SOURCES = ('roundcube', 'tachyon')
 PHRASE_COOKIE = 'hcp_ph'
 PHRASE_DAYS = 400
+KNOWN_COOKIE = 'hcp_kb'   # a browser that signed in before (the helper's hcp_known): past the blocklists
 PHRASE_ASKS = 30    # questions for a phrase from one address in a minute, at most
 _phrase_asks = {}   # ip -> (minute, count)
 
@@ -220,6 +221,10 @@ async def endpoint(request):
     if op.startswith('phrase_'):
         # (the browser's own cookie, never one sent in the question)
         question['token'] = request.cookies.get(PHRASE_COOKIE, '')[:100]
+    if op in ('gate', 'prove', 'phrase_remember'):
+        # (another webmail on this server passes its visitor's cookie on, and sets it itself)
+        question['known'] = str((request.cookies if source == 'mailcraft' else body).get(
+            KNOWN_COOKIE if source == 'mailcraft' else 'known') or '')[:64]
     out = await ask(question)
     if out is None:
         return JSONResponse({'error': 'Security settings are not available on this server.'}, status_code=503)
@@ -227,6 +232,7 @@ async def endpoint(request):
         return JSONResponse({'error': str(out.get('error') or 'That could not be done.')}, status_code=422,
                             headers={'Cache-Control': 'no-store'})
     data = out.get('data') if isinstance(out.get('data'), dict) else {}
+    known = str(data.pop('KNOWN', '') or '') if source == 'mailcraft' else ''
     if op == 'gate' and data.get('ASK') != 'yes' and data.get('HELD') != 'yes':
         mark(mailbox, ip)
     if op == 'prove':
@@ -247,8 +253,11 @@ async def endpoint(request):
         if data.get('TOKEN'):
             r.set_cookie(PHRASE_COOKIE, str(data['TOKEN']), max_age=PHRASE_DAYS * 86400, path='/',
                          secure=True, httponly=True, samesite='lax')
-        return r
-    return JSONResponse(data, headers={'Cache-Control': 'no-store'})
+    else:
+        r = JSONResponse(data, headers={'Cache-Control': 'no-store'})
+    if known:
+        r.set_cookie(KNOWN_COOKIE, known, max_age=PHRASE_DAYS * 86400, path='/', secure=True, httponly=True, samesite='lax')
+    return r
 
 
 async def phrase(request, body):

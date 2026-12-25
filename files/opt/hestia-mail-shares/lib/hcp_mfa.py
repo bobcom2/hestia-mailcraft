@@ -92,6 +92,7 @@ def connect():
             id INTEGER PRIMARY KEY, mailbox TEXT NOT NULL, by TEXT, reason TEXT, requested INTEGER, due INTEGER,
             state TEXT DEFAULT 'waiting', done INTEGER DEFAULT 0, lifted_by TEXT DEFAULT '', lifted_check TEXT DEFAULT '',
             lifted_reason TEXT DEFAULT '', ended_by TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS known_browsers (token TEXT, mailbox TEXT, last INTEGER, PRIMARY KEY (token, mailbox));
         CREATE TABLE IF NOT EXISTS settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY (scope, key));
     ''')
     return db
@@ -940,6 +941,7 @@ def not_me(mailbox, ip='', agent=''):
     try:
         db.execute('DELETE FROM trust WHERE mailbox = ?', (mailbox,))
         db.execute('DELETE FROM approved WHERE mailbox = ?', (mailbox,))
+        db.execute('DELETE FROM known_browsers WHERE mailbox = ?', (mailbox,))
         n = db.execute("UPDATE resets SET state = 'cancelled', ended_by = 'owner', done = ? WHERE mailbox = ? AND state = 'waiting'",
                        (_now(), mailbox)).rowcount
         db.commit()
@@ -1049,7 +1051,7 @@ def forget_gone(db):
     if not have:
         return 0
     known = set()
-    for table in ('mfa', 'recovery', 'trust', 'approved'):
+    for table in ('mfa', 'recovery', 'trust', 'approved', 'known_browsers'):
         known.update(r[0] for r in db.execute('SELECT DISTINCT mailbox FROM %s' % table))
     known.update(r[0] for r in db.execute("SELECT DISTINCT mailbox FROM resets WHERE state = 'waiting'"))
     for table in ('networks', 'holds', 'locked', 'blocked'):  # (the holds: hcp_hold, where it is in use)
@@ -1068,7 +1070,7 @@ def forget_gone(db):
         if mailbox not in missing:
             db.execute('INSERT OR REPLACE INTO settings VALUES (?, ?, ?)', (GONE, mailbox, str(now)))
         elif now - missing[mailbox] >= GONE_AFTER:
-            for table in ('mfa', 'recovery', 'trust', 'approved', 'unlocked', 'codes', 'sent', 'challenges'):
+            for table in ('mfa', 'recovery', 'trust', 'approved', 'unlocked', 'codes', 'sent', 'challenges', 'known_browsers'):
                 db.execute('DELETE FROM %s WHERE mailbox = ?' % table, (mailbox,))
             db.execute("UPDATE resets SET state = 'cancelled', ended_by = 'the kit: mailbox deleted', done = ? "
                        "WHERE mailbox = ? AND state = 'waiting'", (now, mailbox))

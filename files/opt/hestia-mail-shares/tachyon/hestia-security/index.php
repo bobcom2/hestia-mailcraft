@@ -63,12 +63,17 @@ class HestiaSecurityPlugin extends \Tachyon\Plugins\AbstractPlugin
 			return;
 		}
 		try {
-			[$iStatus, $aGate] = $this->ask((string) $oAccount->Email(), (string) $oAccount->ImapPass(), ['op' => 'gate']);
+			[$iStatus, $aGate] = $this->ask((string) $oAccount->Email(), (string) $oAccount->ImapPass(), ['op' => 'gate', 'known' => (string) ($_COOKIE['hcp_kb'] ?? '')]);
 		} catch (\Throwable $oError) {
 			return;   // (nobody is locked out by this failing)
 		}
 		if (200 !== $iStatus) {
 			return;
+		}
+		// the sign-in went all the way: this browser gets past the server's blocklists from now on
+		$sKnown = $aGate['KNOWN'] ?? '';
+		if (\is_string($sKnown) && \preg_match('/^[0-9a-f]{32}$/', $sKnown) && !\headers_sent()) {
+			\setcookie('hcp_kb', $sKnown, ['expires' => \time() + 400 * 86400, 'path' => '/', 'secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
 		}
 		$sPage = (string) ($aGate['PAGE'] ?? '');
 		$sPage = \preg_match('#^https://[A-Za-z0-9.-]+/#', $sPage) ? \preg_replace('#/security\.html.*$#', '/', $sPage) : '';

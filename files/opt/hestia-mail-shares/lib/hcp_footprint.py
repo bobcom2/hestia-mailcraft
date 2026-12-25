@@ -1130,6 +1130,12 @@ def stitch(site, user, role, cookie, ip, ua=''):
         db.execute('INSERT INTO user_visitors (user, uuid, first, last) VALUES (?,?,?,?) '
                    'ON CONFLICT(user, uuid) DO UPDATE SET last = excluded.last', (user, vid, now, now))
         vid = same_browser(db, vid, user, now)
+        if site == 'panel':
+            try:                              # (the block notice lets this browser past the blocklists)
+                import hcp_known
+                hcp_known.signed_in(db, user, {unsign(c) for c in str(cookie or '').split(',')[:6] + [v['COOKIE']]}, now)
+            except Exception:  # noqa: BLE001 - nobody's sign-in fails by this
+                pass
         prof = db.execute('SELECT logins, last_place FROM profiles WHERE user = ?', (user,)).fetchone()
         first = not prof or not prof[0]
         place = {k: net.get(k) or '' for k in ('country', 'region', 'city', 'asn', 'as_org', 'tz', 'metro')}
