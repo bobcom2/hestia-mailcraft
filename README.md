@@ -648,6 +648,16 @@ lists, networks, IPv6 and CrowdSec's community list. This part goes when the not
 remote access of enrolled devices, stay open to everyone, and trusted addresses pass, as in the firewall; a device
 that checks in through a VPN or hosting network doesn't make that address trusted for the lists.
 
+### One chance for listed addresses
+
+`v-change-sys-blocklist-chance on` (off after an install) lets an address that is only on a blocklist
+into the websites until it asks for something nobody but an attacker wants: a `.env` or `.git` file, a
+web shell, a database dump, an exploit, or with a scanner's name. That first request gets the block
+notice and the address is banned for good, everywhere, within seconds. Webmail, the websites of the
+administrator's own account, the panel, SSH and mail stay closed to listed addresses, and an address
+this server banned itself gets no chance. The block notice must be on; without it, or anything else
+this rests on, listed addresses are blocked at once as before. `off` goes back to that.
+
 ### Blocking a browser
 
 `v-add-user-browser-block USER VISITOR [sites|signin|both] [DAYS]` keeps one browser away wherever it
