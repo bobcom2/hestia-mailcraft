@@ -444,7 +444,7 @@ def page(kind, ip, lang='en', contact='', now=None):
     stamp = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(now or time.time()))
     who = _esc(contact) if contact else t['owner']
     if re.fullmatch(r'[^@\s<>"]+@[^@\s<>"]+\.[A-Za-z]{2,}', contact or ''):
-        who = '<a href="mailto:%s">%s</a>' % (_esc(contact), _esc(contact))
+        who = '<!--email_off--><a href="mailto:%s">%s</a><!--/email_off-->' % (_esc(contact), _esc(contact))  # (Cloudflare hides it otherwise)
     elif re.fullmatch(r'https://[^\s<>"]+', contact or ''):
         who = '<a href="%s" rel="noreferrer">%s</a>' % (_esc(contact), _esc(contact))
     code = code_of(kind, ip)
@@ -495,7 +495,7 @@ def answer(kind, ip, head, contact=''):
     lang = re.search(r'^accept-language:\s*([a-z]{2})', text, re.I | re.M)
     body = page(kind, ip, 'es' if lang and lang.group(1).lower() == 'es' else 'en', contact).encode('utf-8')
     headers = ('HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\n'
-               'Cache-Control: no-store\r\nX-Robots-Tag: noindex, nofollow\r\nX-Content-Type-Options: nosniff\r\n'
+               'Cache-Control: no-store, no-transform\r\nX-Robots-Tag: noindex, nofollow\r\nX-Content-Type-Options: nosniff\r\n'
                "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n"
                'Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n' % len(body)).encode('ascii')
     return headers + (b'' if text[:5].upper() == 'HEAD ' else body)
@@ -522,6 +522,33 @@ NGX_REFUSED = '/run/hestia-block-notice.nginx-refused'
 # into a binary file once and reads in a moment from then on.
 NGX_LISTS = '/etc/nginx/conf.d/hestia-block-lists.conf'
 NGX_BIG = '/etc/nginx/hestia-lists'
+# The panel's own web server (port 2083), which knows neither the bans nor the lists for visitors
+# through Cloudflare. Its nginx.conf gets two includes that may match nothing.
+PANEL_DIR = os.path.join(HESTIA, 'nginx', 'conf')
+PANEL_BIN = os.path.join(HESTIA, 'nginx', 'sbin', 'hestia-nginx')
+PANEL_REFUSED = '/run/hestia-block-notice.panel-refused'
+PANEL_SERVER = '''# HestiaCP kit (v-change-sys-block-notice): a visitor on a blocklist or banned is told so, and why
+if ($hcp_listed) { rewrite ^ /hcp-block-notice/ last; }
+location = /hcp-block-notice/ {
+	internal;
+	limit_req zone=hcp_notice burst=%(burst)d nodelay;
+	limit_req_status 403;
+	error_page 403 502 504 = @hcp_notice_plain;
+	add_header X-Robots-Tag "noindex, nofollow" always;
+	proxy_method GET;
+	proxy_pass_request_body off;
+	proxy_set_header Content-Length "";
+	proxy_set_header Cookie "";
+	proxy_set_header Authorization "";
+	proxy_set_header Host $host;
+	proxy_set_header X-Real-IP $hcp_visitor;
+	proxy_set_header X-Notice-Kind $hcp_listed;
+	proxy_connect_timeout 3s;
+	proxy_read_timeout 8s;
+	proxy_pass http://127.0.0.1:%(port)d;
+}
+location @hcp_notice_plain { return 403; }
+'''
 OURS_SAVED = '/run/hestia-block-notice.ours'
 SITE_TEXT = '''# HestiaCP kit (v-change-sys-block-notice): a visitor nginx blocks is told so, and why
 set $hcp_nk "";
@@ -728,18 +755,81 @@ def _lists_text():
     out += ['geo $hcp_list_wide {', '\tdefault "";'] + ['\t%s %s;' % (n, held[n]) for n in sorted(held, key=order)] + ['}']
     out += ['geo $hcp_list_ours {', '\tdefault "";'] + ['\t%s 1;' % n for n in sorted(ours, key=order)] + ['}']
     out += ['# certificates are renewed, and enrolled devices check in, from wherever they are',
-            'map $uri $hcp_list_open {', '\tdefault "";', '\t"~^/\\.well-known/acme-challenge/" 1;', '\t"~^/mdm/(app|apple|windows)\\.php$" 1;', '}',
+            'map $uri $hcp_list_open {', '\tdefault "";', '\t"~^/\\.well-known/acme-challenge/" 1;', '\t"~^/mdm/(app|apple|windows)\\.php$" 1;',
+            '\t"~^/mdm/remote/" 1;', '}',
             'map $hcp_list_wide $hcp_list_any {', '\tdefault $hcp_list_wide;', '\t"" $hcp_list_big;', '}',
             'map "$hcp_list_ours$hcp_list_open" $hcp_listed {', '\tdefault "";', '\t"" $hcp_list_any;', '}']
     return '\n'.join(out) + '\n'
 
 
+def _panel_text(lists, bans):
+    """The same for the panel's web server, from nginx's two files (LISTS, BANS): the address is
+    taken from Cloudflare's header when the connection is from Cloudflare, and only then."""
+    import hcp_security as sec
+    denied = re.findall(r'^\t([0-9.]+) ([a-z]+);$', bans.partition('geo $hcp_notice {')[2].partition('\n}')[0], re.M)
+    held = set(re.findall(r'^\t([0-9.]+)/32 ', lists.partition('geo $hcp_list_wide {')[2].partition('\n}')[0], re.M))
+    text = lists.replace('geo $hcp_list_', 'geo $hcp_visitor $hcp_list_')
+    text = text.replace('geo $hcp_visitor $hcp_list_wide {\n\tdefault "";', 'geo $hcp_visitor $hcp_list_wide {\n\tdefault "";' +
+                        ''.join('\n\t%s/32 %s;' % (ip, kind) for ip, kind in denied if ip not in held))
+    head = ['geo $remote_addr $hcp_from_cloudflare {', '\tdefault 0;'] + ['\t%s 1;' % n for n in sec.cloudflare_nets()] + ['}']
+    head += ['map "$hcp_from_cloudflare:$http_cf_connecting_ip" $hcp_visitor {', '\tdefault $remote_addr;',
+             '\t"~^1:(?<hcp_told>[0-9A-Fa-f.:]+)$" $hcp_told;', '}',
+             'limit_req_zone $hcp_visitor zone=hcp_notice:1m rate=%dr/m;' % PER_MINUTE]
+    return text.replace('\n', '\n' + '\n'.join(head) + '\n', 1)
+
+
+def panel_sync(on=True):
+    """The panel's web server put right the same way, its nginx.conf too (a Hestia update brings a
+    new one). Checked before it is reloaded; refused, everything is put back. Returns how many
+    files changed, or -1."""
+    import hashlib
+    main = os.path.join(PANEL_DIR, 'nginx.conf')
+    text = _read(main)
+    if text is None or not os.path.exists(PANEL_BIN):
+        return 0
+    with _Lock():
+        lists, bans = _read(NGX_LISTS), _read(NGX_MAP)
+        want = {os.path.join(PANEL_DIR, 'hcp-lists.conf'): None, os.path.join(PANEL_DIR, 'hcp-lists-server.conf'): None}
+        if on and lists and bans:
+            want = {os.path.join(PANEL_DIR, 'hcp-lists.conf'): _panel_text(lists, bans),
+                    os.path.join(PANEL_DIR, 'hcp-lists-server.conf'): PANEL_SERVER % {'burst': PER_MINUTE, 'port': PROXY_PORT}}
+            if 'hcp-lists[.]conf' not in text:
+                new, n = re.subn(r'^(\t# Vhost\n)?(\tserver \{\n(?:.*\n)*?\t\tserver_name .*\n)',
+                                 lambda m: '\tinclude %s/hcp-lists[.]conf; # hestia kit: blocklists\n\n%s%s\t\tinclude %s/hcp-lists-server[.]conf; # hestia kit: blocklists\n'
+                                 % (PANEL_DIR, m.group(1) or '', m.group(2), PANEL_DIR), text, count=1, flags=re.M)
+                if n:
+                    want[main] = new
+                else:
+                    return -1
+        before = {p: _read(p) for p in want}
+        before = {p: t for p, t in before.items() if t != want[p]}
+        if not before:
+            return 0
+        mark = hashlib.sha256(repr(sorted(want.items(), key=str)).encode()).hexdigest()
+        if on and _read(PANEL_REFUSED) == mark:
+            return -1
+        mode = lambda p: 0o600 if p.endswith('hcp-lists.conf') else 0o644
+        for p in before:
+            _put(p, want[p], mode(p))
+        code, out, err = _run([PANEL_BIN, '-t', '-c', main], 120)
+        if code != 0:
+            for p, t in before.items():
+                _put(p, t, mode(p))
+            _put(PANEL_REFUSED, mark)
+            print('the panel\'s web server did not take the blocklists, everything was put back: %s' % (err or out).strip()[-300:], flush=True)
+            return -1
+        _put(PANEL_REFUSED, None)
+        _run([PANEL_BIN, '-s', 'reload', '-c', main], 60)
+        return len(before)
+
+
 def _big_clean():
-    """Takes away the files of ranges nginx no longer reads."""
+    """Takes away the files of ranges neither nginx nor the panel's web server reads any longer."""
     import glob
-    used = re.search(r'^\tinclude (\S+)\.conf;', _read(NGX_LISTS) or '', re.M)
+    used = [u + '.' for p in (NGX_LISTS, os.path.join(PANEL_DIR, 'hcp-lists.conf'))
+            for u in re.findall(r'^\tinclude (\S+)\.conf;', _read(p) or '', re.M)]
     for p in glob.glob(os.path.join(NGX_BIG, '*')):
-        if not (used and p.startswith(used.group(1) + '.')) and time.time() - os.path.getmtime(p) > 60:
+        if not p.startswith(tuple(used)) and time.time() - os.path.getmtime(p) > 60:
             os.unlink(p)
 
 
@@ -989,9 +1079,11 @@ def change(state, contact=None):
             nginx_sync(False)
             raise Fail(4, 'the notice service did not start (journalctl -u %s): blocks are silent, as before' % SERVICE)
         nginx_sync(True, _ban_kinds())
+        panel_sync(True)
         return rules(True)
     _run(['systemctl', 'disable', '--now', TIMER, SERVICE])
     rules(False)
+    panel_sync(False)
     nginx_sync(False)
     for name in UNITS:
         if os.path.exists('/etc/systemd/system/' + name):
@@ -1132,6 +1224,7 @@ def unblock(code, what='address', allow=False):
             if os.path.exists(OURS_SAVED):
                 os.remove(OURS_SAVED)
             nginx_sync(True)
+            panel_sync(True)
         except Exception:  # noqa: BLE001 - the timer puts it right within a minute
             pass
     return dict(lookup(code), ALLOWED=allowed)
@@ -1151,5 +1244,8 @@ if __name__ == '__main__':
             n = nginx_sync(True)
             if n:
                 print('block notice: nginx %s' % ('refused it' if n < 0 else 'reloaded, %d files changed' % n))
+            n = panel_sync(True)
+            if n:
+                print('block notice: the panel\'s web server %s' % ('refused it' if n < 0 else 'reloaded, %d files changed' % n))
     else:
         raise SystemExit('usage: hcp_blocknotice.py serve|rules')
