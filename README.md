@@ -39,13 +39,17 @@ get mailboxes on the server's mail domain once it is added). HestiaCP 1.10.11's 
 Ubuntu 22.04 and 26.04, and every package source it uses serves them.
 
 ```
+apt-get purge -y ufw        # Ubuntu's cloud images have it; HestiaCP brings its own firewall
 wget https://raw.githubusercontent.com/bobcom2/hestiacp/mailcraft-sharing/install/hst-install-ubuntu.sh
 bash hst-install-ubuntu.sh --apache yes --phpfpm yes --named yes --exim yes --dovecot yes \
     --mysql yes --postgresql yes --vsftpd yes --iptables yes --fail2ban yes
 ```
 
-It asks for the server's name, the administrator's email address and password, and takes 20 to
-30 minutes, most of it installing packages.
+It asks for the server's name, the administrator's email address and password, and takes 5 to
+30 minutes, most of it installing packages. Restart the server when it is done.
+
+- Tachyon, one of the webmails, isn't in HestiaCP's own package: the script gets its files from this
+  fork (`--tachyon no` leaves it out).
 
 - PostgreSQL comes from PostgreSQL's own repository, in its newest version (Ubuntu's own is 18).
   Dumps from an older PostgreSQL, such as a 22.04 server's 19, load into it.

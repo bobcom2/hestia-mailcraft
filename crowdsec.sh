@@ -197,12 +197,36 @@ EOF
 fi
 
 say "CrowdSec: starting"
-systemctl enable --now crowdsec crowdsec-firewall-bouncer crowdsec-custom-bouncer > /dev/null 2>&1
+systemctl enable --now crowdsec > /dev/null 2>&1
 if [ "$restart_crowdsec" = yes ]; then
 	systemctl restart crowdsec
-	sleep 3
 fi
+# Installed together with CrowdSec, the bouncers are set up before it can give them a key: their
+# packages then leave "<API_KEY>" in the configuration and never try again, and no ban is applied.
+for bouncer in firewall custom; do
+	conf=/etc/crowdsec/bouncers/crowdsec-$bouncer-bouncer.yaml
+	grep -qsE '^api_key:[[:space:]]*(<API_KEY>|\$\{?API_KEY\}?)?[[:space:]]*$' "$conf" || continue
+	key=''
+	for _ in $(seq 15); do
+		key=$(cscli bouncers add "cs-$bouncer-bouncer-$(date +%s)" -o raw 2> /dev/null | tail -n 1)
+		[[ "$key" =~ ^[A-Za-z0-9+/=_-]{16,}$ ]] && break
+		key=''
+		sleep 2
+	done
+	if [ -z "$key" ]; then
+		note "(CrowdSec gave the $bouncer bouncer no key: cscli bouncers add NAME, then put it in $conf)"
+		continue
+	fi
+	(umask 077; sed "s#^api_key:.*#api_key: $key#" "$conf" > "$conf.new") && chmod 600 "$conf.new" && mv -f "$conf.new" "$conf"
+	note "the $bouncer bouncer has its key"
+	systemctl reset-failed "crowdsec-$bouncer-bouncer" 2> /dev/null
+	systemctl restart "crowdsec-$bouncer-bouncer"
+	[ "$bouncer" = custom ] && restart_custom=no
+done
+systemctl enable --now crowdsec-firewall-bouncer crowdsec-custom-bouncer > /dev/null 2>&1
 [ "$restart_custom" = yes ] && systemctl restart crowdsec-custom-bouncer
+# A bouncer with a wrong setting starts and stops again a moment later: look after that
+sleep 5
 for unit in crowdsec crowdsec-firewall-bouncer crowdsec-custom-bouncer; do
 	systemctl is-active --quiet "$unit" || note "($unit isn't running: journalctl -u $unit)"
 done
