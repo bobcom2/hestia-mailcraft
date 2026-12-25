@@ -762,9 +762,10 @@ def install(sha, replace_local=False, actor=''):
             raise
         finally:
             shutil.rmtree(work, ignore_errors=True)
-    said = 'checked; %d HestiaCP files from the fork (%d replaced, %d new)' % (len(own), len(put), len(made)) if own else said
-    _log_run(sha, 'done', actor, said)
-    check(force=True)
+        # still under the lock: the page takes the end of it for the end of the update
+        said = 'checked; %d HestiaCP files from the fork (%d replaced, %d new)' % (len(own), len(put), len(made)) if own else said
+        _log_run(sha, 'done', actor, said)
+        check(force=True)
     return 'Commit %s is in place (what was here before is kept in %s).' % (sha[:12], saved)
 
 
