@@ -632,6 +632,52 @@ def _bannable(ip):
     return a.is_global
 
 
+CROWDSEC_CONF = ('/etc/crowdsec/config.yaml', '/etc/crowdsec/config.yaml.local')
+
+
+def _crowdsec_db():
+    """The path of CrowdSec's own database when it is SQLite; '' when it is another or can't be told."""
+    kind = path = ''
+    for name in CROWDSEC_CONF:
+        try:
+            with open(name, encoding='utf-8') as f:
+                part = re.search(r'^db_config:[ \t]*\n((?:[ \t]+.*\n|[ \t]*\n|#.*\n)*)', f.read() + '\n', re.M)
+        except OSError:
+            continue
+        for key, value in re.findall(r'^[ \t]+(type|db_path):[ \t]*["\']?([^"\'\s#]+)', part.group(1) if part else '', re.M):
+            if key == 'type':
+                kind = value
+            else:
+                path = value
+    return path if kind == 'sqlite' and os.path.isfile(path) else ''
+
+
+def standing_bans():
+    """The bans standing in CrowdSec now, as "cscli decisions list" gives them (without the
+    community list): {address: (reason, origin, time left)}. Read from CrowdSec's database, only
+    to read: cscli goes through every decision it ever took in, those of each refresh of the
+    blocklists too, and takes a quarter of a minute where this takes a fraction of a second.
+    None when it can't be read that way: ask cscli then."""
+    path = _crowdsec_db()
+    if not path:
+        return None
+    try:
+        db = sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=5)
+        try:
+            rows = db.execute("SELECT value, scenario, origin, CAST(strftime('%s', substr(until, 1, 19)) AS INTEGER) FROM decisions "
+                              "WHERE until > strftime('%Y-%m-%d %H:%M:%S', 'now') AND type = 'ban' AND origin != 'CAPI' AND simulated = 0 "
+                              "ORDER BY alert_decisions, id").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    now, out = time.time(), {}
+    for value, scenario, origin, until in rows:           # banned twice: the newest, as cscli shows
+        left = max(0, int((until or now) - now))
+        out[str(value)] = (scenario or '', origin or '', '%dh%dm%ds' % (left // 3600, left // 60 % 60, left % 60))
+    return out
+
+
 def _active(reason):
     """The addresses our bans with this reason stand for in CrowdSec now (None: it could not be asked)."""
     code, out, _ = _run(['cscli', 'decisions', 'list', '--origin', 'cscli', '--limit', '0', '-o', 'json'], 60)
@@ -1049,11 +1095,13 @@ class _Mmdb:
         at = self.b.rfind(self.MARK)
         if at < 0:
             raise ValueError('not a MaxMind database')
+        self.shared = {}      # what pointers lead to (a country, a city's names): asked for again and again
         meta = self._value(at + len(self.MARK), at + len(self.MARK))[0]
         self.nodes, self.size, self.version = meta['node_count'], meta['record_size'], meta['ip_version']
         if self.size not in (24, 28, 32):
             raise ValueError('record size %s' % self.size)
         self.data = self.nodes * self.size // 4 + 16
+        self.v4 = None        # where the IPv4 addresses begin: the same 96 steps for each of them
 
     def _next(self, node, bit):
         b, at = self.b, node * self.size // 4
@@ -1074,7 +1122,15 @@ class _Mmdb:
             n = (ctrl >> 3) & 3
             to = int.from_bytes(b[at:at + n + 1], 'big')
             to = (to if n == 3 else to | ((ctrl & 7) << (8 * (n + 1)))) + (0, 2048, 526336, 0)[n]
-            return self._value(base + to, base)[0], at + n + 1
+            try:
+                return self.shared[base + to], at + n + 1
+            except KeyError:
+                pass
+            value = self._value(base + to, base)[0]
+            if len(self.shared) > 100000:        # a service that runs for weeks
+                self.shared.clear()
+            self.shared[base + to] = value
+            return value, at + n + 1
         if kind == 0:
             kind = 7 + b[at]
             at += 1
@@ -1113,10 +1169,14 @@ class _Mmdb:
         length = 32 if a.version == 4 else 128
         node = 0
         if a.version == 4 and self.version == 6:
-            for _ in range(96):
-                node = self._next(node, 0)
-                if node >= self.nodes:
-                    return None
+            if self.v4 is None:
+                for _ in range(96):
+                    if node < self.nodes:
+                        node = self._next(node, 0)
+                self.v4 = node
+            node = self.v4
+            if node >= self.nodes:
+                return None
         elif a.version == 6 and self.version == 4:
             return None
         for i in range(length - 1, -1, -1):

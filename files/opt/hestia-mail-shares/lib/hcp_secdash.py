@@ -118,6 +118,9 @@ def _place(db, ips):
 
 def _standing():
     """The bans standing in CrowdSec now: {address: (reason, origin, until)}."""
+    bans = sec.standing_bans()
+    if bans is not None:
+        return bans
     code, out, _ = sec._run(['cscli', 'decisions', 'list', '--limit', '0', '-o', 'json'], 60)
     bans = {}
     try:
