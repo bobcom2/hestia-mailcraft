@@ -1,0 +1,679 @@
+#!/usr/bin/python3
+"""HestiaCP kit: a block notice for addresses the server's firewall turns away.
+
+An address CrowdSec, a blocklist or fail2ban has blocked gets no answer at all: a real person
+behind it (addresses are shared and change hands) sees a website that never loads and can't
+tell why, or whom to ask. With v-change-sys-block-notice on, the web connections (ports 80 and
+443) of a blocked address are answered by a small page instead: that the address is blocked,
+why in plain words, and a reference code to give when asking for it to be unblocked. Mail, SSH
+and every other port stay as silent as before.
+
+How it works:
+  - rules() (every minute, hestia-block-notice-rules.timer) reads the firewall's own INPUT
+    chain and keeps a chain of its own in the nat table (HCP_NOTICE) that follows it: where
+    INPUT would drop a web connection, HCP_NOTICE sends it to a port of the notice service.
+    Each kind of block has its own pair of ports (plain, TLS), so the service knows the reason
+    from the port alone and asks nothing of CrowdSec or the firewall.
+  - serve() (hestia-block-notice.service) answers every request on those ports with the notice
+    and nothing else: no files, no proxying, no state. It starts as root to read the websites'
+    certificates (the browser asked for https://the-website), then becomes "nobody" for good.
+    An address gets a few answers a minute; past that it is dropped as before.
+  - The reference code holds the kind of block and the address, so it needs no records:
+    v-list-block-notice CODE tells the administrator whose it is and what blocks it now.
+
+The page never names a rule, a list or a scenario: only the kind of block.
+"""
+import base64
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HESTIA = os.environ.get('HESTIA', '/usr/local/hestia')
+CONF = os.path.join(HESTIA, 'conf', 'block-notice.conf')
+CHAIN = 'HCP_NOTICE'
+BAN_SET = 'hcp-notice-ban'           # + 4 or 6: the addresses fail2ban blocks from the web
+COMMENT = 'hestia block notice'
+BASE_PORT = 8910                     # 12 ports: for each kind, plain and TLS
+CONTACT_NAMES = ('sentinel', 'abuse', 'postmaster')     # looked for on the main domain when no contact is set
+PER_MINUTE = 12                      # answers an address gets a minute; past that it is dropped
+SERVICE = 'hestia-block-notice.service'
+TIMER = 'hestia-block-notice-rules.timer'
+UNITS = {
+    SERVICE: '''# HestiaCP kit (v-change-sys-block-notice): tells a blocked address that it is blocked, and why.
+# Answers with one small page and nothing else. Starts as root to read the websites'
+# certificates, then becomes "nobody" (hcp_blocknotice.serve).
+[Unit]
+Description=HestiaCP block notice (a page for addresses the firewall turns away)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/hestia-mail-shares/lib/hcp_blocknotice.py serve
+Restart=always
+RestartSec=5
+# started again twice a day: renewed certificates are read at the start
+RuntimeMaxSec=12h
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_READ_SEARCH
+SystemCallFilter=@system-service
+MemoryMax=192M
+TasksMax=160
+
+[Install]
+WantedBy=multi-user.target
+''',
+    'hestia-block-notice-rules.service': '''# HestiaCP kit (v-change-sys-block-notice): keeps the firewall's part of the block notice right
+[Unit]
+Description=HestiaCP block notice: firewall rules
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/hestia-mail-shares/lib/hcp_blocknotice.py rules
+''',
+    TIMER: '''# HestiaCP kit (v-change-sys-block-notice): the firewall is built again now and then, and bans come and go
+[Unit]
+Description=HestiaCP block notice: firewall rules, every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+''',
+}
+
+# The kinds of block, in the order of their ports. What the page says of each: plain words, no
+# rule or list named.
+KINDS = ('community', 'lists', 'detected', 'security', 'signin', 'other')
+ORIGINS = {'CAPI': 'community', 'cscli-import': 'lists', 'lists': 'lists', 'crowdsec': 'detected', 'cscli': 'security'}
+REASON = {
+    'en': {
+        'community': 'Your address is on a community list of addresses reported for attacks on other servers.',
+        'lists': 'Your address is on a shared list of addresses caught attacking or probing servers.',
+        'detected': 'This server saw activity from your address that looked like an attack or a scan.',
+        'security': 'Your address touched something on this server that only an attack would, or an administrator blocked it.',
+        'signin': 'Too many failed sign-ins or refused requests came from your address.',
+        'other': "Your address is blocked by this server's security.",
+    },
+    'es': {
+        'community': 'Su dirección está en una lista comunitaria de direcciones denunciadas por ataques a otros servidores.',
+        'lists': 'Su dirección está en una lista compartida de direcciones sorprendidas atacando o sondeando servidores.',
+        'detected': 'Este servidor vio actividad desde su dirección que parecía un ataque o un escaneo.',
+        'security': 'Su dirección tocó algo en este servidor que solo un ataque tocaría, o un administrador la bloqueó.',
+        'signin': 'Desde su dirección llegaron demasiados inicios de sesión fallidos o solicitudes rechazadas.',
+        'other': 'Su dirección está bloqueada por la seguridad de este servidor.',
+    },
+}
+TEXT = {
+    'en': {'title': 'Access blocked', 'lead': 'This server is not accepting connections from your address.', 'address': 'Your address',
+           'reason': 'Reason', 'shared': 'Addresses are shared and change hands, so this may have nothing to do with you.',
+           'ask': 'To ask for it to be unblocked, contact %s and give this reference code:',
+           'owner': 'the administrator of this website', 'code': 'Reference code', 'when': 'Time'},
+    'es': {'title': 'Acceso bloqueado', 'lead': 'Este servidor no acepta conexiones desde su dirección.', 'address': 'Su dirección',
+           'reason': 'Motivo', 'shared': 'Las direcciones se comparten y cambian de manos, así que esto puede no tener nada que ver con usted.',
+           'ask': 'Para pedir que se desbloquee, póngase en contacto con %s e indique este código de referencia:',
+           'owner': 'el administrador de este sitio web', 'code': 'Código de referencia', 'when': 'Hora'},
+}
+
+
+class Fail(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def conf():
+    out = {'ON': 'no', 'CONTACT': ''}
+    try:
+        with open(CONF, encoding='utf-8') as f:
+            out.update(dict(re.findall(r"^(\w+)='([^'\n]*)'$", f.read(), re.M)))
+    except OSError:
+        pass
+    return out
+
+
+def main_domain():
+    """The server's main mail domain: SYSTEM_MAIL_DOMAIN, or its host name without the first label."""
+    import socket
+    try:
+        with open(os.path.join(HESTIA, 'conf', 'hestia.conf'), encoding='utf-8') as f:
+            m = re.search(r"^SYSTEM_MAIL_DOMAIN='([a-z0-9.-]+)'", f.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    name = socket.gethostname().lower()
+    name = name if '.' in name else socket.getfqdn().lower()
+    return name.partition('.')[2] if name.count('.') >= 2 else name
+
+
+def contact():
+    """Whom the notice says to contact: what was set, or else the first of sentinel@, abuse@ and
+    postmaster@ that is a mailbox on the server's main domain. '' (the page then says "the
+    administrator of this website") when there is none, or when it was set to none. Read as root."""
+    import glob
+    c = conf().get('CONTACT', '')
+    if c:
+        return '' if c == 'none' else c
+    domain = main_domain()
+    if not re.fullmatch(r'[a-z0-9.-]{1,253}', domain):
+        return ''
+    have = set()
+    for path in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'mail', domain + '.conf')):
+        try:
+            with open(path, encoding='utf-8') as f:
+                for line in f:
+                    v = dict(re.findall(r"(\w+)='([^']*)'", line))
+                    if v.get('SUSPENDED') != 'yes':
+                        have.add(v.get('ACCOUNT'))
+        except OSError:
+            continue
+    return next(('%s@%s' % (n, domain) for n in CONTACT_NAMES if n in have), '')
+
+
+def write_conf(c):
+    with open(CONF + '.new', 'w', encoding='utf-8') as f:
+        f.write(''.join("%s='%s'\n" % (k, str(c[k]).replace("'", '')) for k in sorted(c)))
+    os.chmod(CONF + '.new', 0o644)
+    os.replace(CONF + '.new', CONF)
+
+
+def port_of(kind, tls):
+    return BASE_PORT + 2 * KINDS.index(kind) + (1 if tls else 0)
+
+
+# ------------------------------------------------------------------ the reference code
+
+_B32 = 'ABCDEFGHJKMNPQRSTVWXYZ0123456789'    # no I, L, O or U: read aloud and typed without mix-ups
+
+
+def _b32(data):
+    n, bits = int.from_bytes(data, 'big'), len(data) * 8
+    pad = -bits % 5
+    n <<= pad
+    return ''.join(_B32[(n >> s) & 31] for s in range(bits + pad - 5, -1, -5))
+
+
+def code_of(kind, ip):
+    """The reference code a notice shows: the kind of block, the address and a check letter, as
+    BN3-XXXX-XXXX (longer for IPv6)."""
+    body = str(KINDS.index(kind)) + _b32(ipaddress.ip_address(ip).packed)
+    body += _B32[sum((i + 1) * _B32.index(c) for i, c in enumerate(body[1:])) % 32]
+    return 'BN' + body[0] + '-' + '-'.join(body[i:i + 4] for i in range(1, len(body), 4))
+
+
+def decode(code):
+    """(kind, address) of a reference code, however it was typed; Fail when it is not one."""
+    text = re.sub(r'[^A-Z0-9]', '', str(code or '').upper().replace('I', '1').replace('L', '1').replace('O', '0').replace('U', 'V'))
+    m = re.fullmatch(r'BN([0-%d])([%s]{8}|[%s]{27})' % (len(KINDS) - 1, _B32, _B32), text)
+    if not m:
+        raise Fail(3, 'not a reference code of a block notice')
+    body, check = m.group(2)[:-1], m.group(2)[-1]
+    if _B32[sum((i + 1) * _B32.index(c) for i, c in enumerate(body)) % 32] != check:
+        raise Fail(3, 'the reference code has a typing mistake in it')
+    size = 4 if len(body) == 7 else 16
+    n = 0
+    for c in body:
+        n = n << 5 | _B32.index(c)
+    n >>= len(body) * 5 - size * 8
+    return KINDS[int(m.group(1))], str(ipaddress.ip_address(n.to_bytes(size, 'big')))
+
+
+# ------------------------------------------------------------------ the firewall's part
+
+def _run(cmd, timeout=60, data=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=data)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, '', str(e)
+
+
+def _web(rule):
+    """Whether a rule of INPUT applies to a new TCP connection to port 80 or 443 from anywhere
+    (or from the networks it names: those are returned). None: it does not; else (source, interface)."""
+    words = rule.split()
+    if '!' in words or '-d' in words or '--sport' in words or '--sports' in words:
+        return None
+    if '-p' in words and words[words.index('-p') + 1] != 'tcp':
+        return None
+    for flag in ('--dport', '--dports'):
+        if flag in words:
+            hit = False
+            for part in words[words.index(flag) + 1].split(','):
+                lo, _, hi = part.partition(':')
+                hit = hit or any(int(lo) <= p <= int(hi or lo) for p in (80, 443))
+            if not hit:
+                return None
+    if '--state' in words or '--ctstate' in words:
+        return None
+    return (words[words.index('-s') + 1] if '-s' in words else '', words[words.index('-i') + 1] if '-i' in words else '')
+
+
+def plan(input_rules, chains, v6=False):
+    """What HCP_NOTICE holds, from INPUT as iptables -S prints it and the chains it jumps to
+    ({name: [rules]}): (rules of HCP_NOTICE without their "-A HCP_NOTICE ", addresses for the
+    ban set). It follows INPUT in its order: a source INPUT lets in before a block is passed
+    over, and a block becomes a redirect to the port of its kind."""
+    out, bans = [], []
+    limit = ('-m hashlimit --hashlimit-upto %d/min --hashlimit-burst %d --hashlimit-mode srcip --hashlimit-name hcpnotice%s'
+             % (PER_MINUTE, PER_MINUTE, '6' if v6 else '4'))
+
+    def send(match, kind):
+        for port, tls in ((80, False), (443, True)):
+            out.append('-p tcp -m tcp --dport %d %s %s -j REDIRECT --to-ports %d' % (port, match, limit, port_of(kind, tls)))
+
+    ban_sent = False
+    for rule in input_rules:
+        m = re.search(r' -j (\S+)', rule)
+        hit = _web(rule) if m else None
+        if hit is None:
+            continue
+        source, iface = hit
+        target = m.group(1)
+        if target == 'ACCEPT':
+            if source or iface:
+                out.append(' '.join(filter(None, ('-s ' + source if source else '', '-i ' + iface if iface else '', '-j RETURN'))))
+            else:
+                break                         # the web is open to everyone from here on: nothing below blocks it
+            continue
+        if source or iface or target in ('DROP', 'REJECT', 'RETURN', 'LOG'):
+            continue
+        skip = ''
+        for line in chains.get(target) or []:
+            s = re.search(r'-m set --match-set (\S+) src', line)
+            j = re.search(r' -j (\S+)', line)
+            if not j or ' ! ' in line or '--dport' in line or '-p ' in line:
+                continue
+            if s and j.group(1) == 'RETURN':
+                skip += ' -m set ! --match-set %s src' % s.group(1)
+            elif s and j.group(1) in ('DROP', 'REJECT'):
+                origin = re.search(r'--comment "?CrowdSec: ([\w-]+)', line)
+                kind = ORIGINS.get(origin.group(1), 'other') if origin else ('lists' if not target.upper().startswith('CROWDSEC') else 'other')
+                send('-m set --match-set %s src%s' % (s.group(1), skip), kind)
+            elif j.group(1) in ('DROP', 'REJECT'):
+                a = re.search(r'-s (\S+)', line)
+                if a and not s:
+                    bans.append(a.group(1))
+        if bans and not ban_sent:
+            # the ban set is one set: its redirect is given once, where the first chain with such bans stands
+            send('-m set --match-set %s%d src' % (BAN_SET, 6 if v6 else 4), 'signin')
+            ban_sent = True
+    return out, sorted(set(bans))
+
+
+def _first_block(lines):
+    """The place in INPUT of the first rule that is not a plain ACCEPT (the first block)."""
+    return next((i for i, l in enumerate(lines) if not l.endswith('-j ACCEPT')), len(lines))
+
+
+def rules(on=None):
+    """The firewall's part put right, for IPv4 and IPv6: HCP_NOTICE in the nat table, the jump to
+    it, the ports of the notice service open to connections that were sent there (and to no
+    others), the set of fail2ban's web bans. ON False (or the feature off, or its service not
+    running): all of it taken away. Returns the number of redirects in place."""
+    if on is None:
+        on = conf().get('ON') == 'yes' and _run(['systemctl', 'is-active', '--quiet', SERVICE])[0] == 0
+    count = 0
+    ports = '%d:%d' % (BASE_PORT, BASE_PORT + 2 * len(KINDS) - 1)
+    for tool, v6 in (('iptables', False), ('ip6tables', True)):
+        ipt = lambda *a, tool=tool: _run([tool, '-w', '5'] + list(a))
+        if ipt('-t', 'nat', '-S', 'PREROUTING')[0] != 0:
+            continue                          # no nat table for this family here
+        code, out, _ = ipt('-S', 'INPUT')
+        lines = [l for l in out.splitlines() if l.startswith('-A INPUT')]
+        accept = ['-p', 'tcp', '-m', 'multiport', '--dports', ports, '-m', 'conntrack', '--ctstate', 'DNAT',
+                  '-m', 'comment', '--comment', COMMENT, '-j', 'ACCEPT']
+        jump = ['-p', 'tcp', '-m', 'multiport', '--dports', '80,443', '-j', CHAIN]
+        state = '/run/hestia-block-notice.%s' % tool      # the rules as they were last put in
+        mine = [i for i, l in enumerate(lines) if COMMENT in l]
+        has_jump = ipt('-t', 'nat', '-C', 'PREROUTING', *jump)[0] == 0
+        name = '%s%d' % (BAN_SET, 6 if v6 else 4)
+        want, bans = [], []
+        if on:
+            chains = {}
+            for l in lines:
+                m = re.search(r' -j (\S+)', l)
+                if m and m.group(1) not in chains and m.group(1) not in ('ACCEPT', 'DROP', 'REJECT', 'RETURN', 'LOG'):
+                    c2, o2, _ = ipt('-S', m.group(1))
+                    chains[m.group(1)] = [x for x in o2.splitlines() if x.startswith('-A ')] if c2 == 0 else []
+            want, bans = plan([l for l in lines if COMMENT not in l], chains, v6)
+        if not want:
+            if has_jump:
+                ipt('-t', 'nat', '-D', 'PREROUTING', *jump)
+            if ipt('-t', 'nat', '-S', CHAIN)[0] == 0:
+                ipt('-t', 'nat', '-F', CHAIN)
+                ipt('-t', 'nat', '-X', CHAIN)
+            for _ in mine:
+                ipt('-D', 'INPUT', *accept)
+            _run(['ipset', 'destroy', name])
+            if os.path.exists(state):
+                os.remove(state)
+            continue
+        # fail2ban's web bans, as a set
+        fam = 'inet6' if v6 else 'inet'
+        _run(['ipset', 'create', '-exist', name, 'hash:net', 'family', fam])
+        _run(['ipset', 'destroy', name + '-new'])
+        _run(['ipset', 'restore'], data='\n'.join(['create %s-new hash:net family %s' % (name, fam)] +
+                                                 ['add %s-new %s' % (name, b) for b in bans]) + '\n')
+        _run(['ipset', 'swap', name + '-new', name])
+        _run(['ipset', 'destroy', name + '-new'])
+        # the service's ports, for connections that were sent there: before the first block
+        if len(mine) != 1 or mine[0] > _first_block(lines):
+            for _ in mine:
+                ipt('-D', 'INPUT', *accept)
+            ipt('-I', 'INPUT', '1', *accept)
+        code, out, _ = ipt('-t', 'nat', '-S', CHAIN)
+        if code != 0:
+            ipt('-t', 'nat', '-N', CHAIN)
+            out = ''
+        # (the firewall prints a rule in its own words, so what was put in is kept beside it)
+        try:
+            was = open(state, encoding='utf-8').read()
+        except OSError:
+            was = ''
+        if was != '\n'.join(want) or sum(l.startswith('-A ') for l in out.splitlines()) != len(want):
+            ipt('-t', 'nat', '-F', CHAIN)
+            for w in want:
+                if ipt('-t', 'nat', '-A', CHAIN, *w.split())[0] != 0:
+                    ipt('-t', 'nat', '-F', CHAIN)        # a rule the firewall refused: no notice, blocks as before
+                    want = []
+                    break
+            with open(state, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(want))
+        if want and not has_jump:
+            ipt('-t', 'nat', '-A', 'PREROUTING', *jump)
+        count += sum('REDIRECT' in w for w in want)
+    return count
+
+
+# ------------------------------------------------------------------ the page
+
+def _esc(s):
+    return str(s).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+
+
+def page(kind, ip, lang='en', contact='', now=None):
+    """The notice, as HTML."""
+    t, lang = (TEXT['es'], 'es') if lang == 'es' else (TEXT['en'], 'en')
+    stamp = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(now or time.time()))
+    who = _esc(contact) if contact else t['owner']
+    if re.fullmatch(r'[^@\s<>"]+@[^@\s<>"]+\.[A-Za-z]{2,}', contact or ''):
+        who = '<a href="mailto:%s">%s</a>' % (_esc(contact), _esc(contact))
+    elif re.fullmatch(r'https://[^\s<>"]+', contact or ''):
+        who = '<a href="%s" rel="noreferrer">%s</a>' % (_esc(contact), _esc(contact))
+    code = code_of(kind, ip)
+    return '''<!doctype html>
+<html lang="%(lang)s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>%(title)s</title>
+<style>
+html { color-scheme: light dark; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px; box-sizing: border-box;
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #f3f4f7; color: #1d2433; }
+main { box-sizing: border-box; width: min(560px, 100%%); padding: 28px 26px 24px; border-radius: 14px; background: #fff;
+  border: 1px solid #d0d5dd; border-top: 5px solid #b42318; }
+h1 { font-size: 22px; line-height: 1.3; margin: 0 0 8px; }
+p { margin: 0 0 14px; }
+dl { margin: 0 0 16px; padding: 14px 16px; border-radius: 10px; background: #f3f4f7; }
+dt { font-size: 13px; font-weight: 600; color: #5b6475; }
+dd { margin: 0 0 10px; overflow-wrap: anywhere; }
+dd:last-child { margin-bottom: 0; }
+.small { font-size: 14px; color: #5b6475; }
+.code { margin: 0 0 14px; padding: 12px 14px; border-radius: 10px; border: 1px dashed #98a2b3; text-align: center;
+  font: 600 20px/1.3 ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace; letter-spacing: .04em;
+  overflow-wrap: anywhere; user-select: all; }
+a { color: #1f5fd6; }
+@media (prefers-color-scheme: dark) {
+  body { background: #12151b; color: #e7eaf0; }
+  main { background: #1b1f27; border-color: #343b48; border-top-color: #f97066; }
+  dl { background: #12151b; }
+  dt, .small { color: #a3abba; }
+  .code { border-color: #5b6475; }
+  a { color: #8fb3ff; }
+}
+</style></head><body><main>
+<h1>%(title)s</h1>
+<p>%(lead)s</p>
+<dl><dt>%(reason_label)s</dt><dd>%(reason)s</dd><dt>%(address_label)s</dt><dd>%(ip)s</dd><dt>%(when_label)s</dt><dd>%(stamp)s</dd></dl>
+<p class="small">%(shared)s</p>
+<p>%(ask)s</p>
+<p class="code" aria-label="%(code_label)s">%(code)s</p>
+</main></body></html>
+''' % {'lang': lang, 'title': t['title'], 'lead': t['lead'], 'reason_label': t['reason'], 'reason': _esc(REASON[lang][kind]),
+       'address_label': t['address'], 'ip': _esc(ip), 'when_label': t['when'], 'stamp': stamp, 'shared': t['shared'],
+       'ask': t['ask'] % who, 'code_label': t['code'], 'code': code}
+
+
+def answer(kind, ip, head, contact=''):
+    """The bytes sent back for a request whose first lines are HEAD (bytes)."""
+    text = head.decode('latin-1', 'replace')
+    lang = re.search(r'^accept-language:\s*([a-z]{2})', text, re.I | re.M)
+    body = page(kind, ip, 'es' if lang and lang.group(1).lower() == 'es' else 'en', contact).encode('utf-8')
+    headers = ('HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\n'
+               'Cache-Control: no-store\r\nX-Robots-Tag: noindex, nofollow\r\nX-Content-Type-Options: nosniff\r\n'
+               "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n"
+               'Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n' % len(body)).encode('ascii')
+    return headers + (b'' if text[:5].upper() == 'HEAD ' else body)
+
+
+# ------------------------------------------------------------------ the service
+
+def web_certs():
+    """{name: (certificate file, key file)} of every website with a certificate, by its domain
+    and its aliases; '' is the server's own (for a name no website has)."""
+    import glob
+    out = {}
+    for path in sorted(glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'web.conf'))):
+        user = path.split(os.sep)[-2]
+        try:
+            lines = open(path, encoding='utf-8').read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            f = dict(re.findall(r"(\w+)='([^']*)'", line))
+            d = f.get('DOMAIN', '')
+            if f.get('SSL') != 'yes' or not re.fullmatch(r'[a-z0-9.-]{1,253}', d):
+                continue
+            base = os.path.join('/home', user, 'conf', 'web', d, 'ssl', d)
+            for name in [d] + [a.strip().lower() for a in f.get('ALIAS', '').split(',') if a.strip()]:
+                out[name] = (base + '.pem', base + '.key')
+    out[''] = (os.path.join(HESTIA, 'ssl', 'certificate.crt'), os.path.join(HESTIA, 'ssl', 'certificate.key'))
+    return out
+
+
+def _contexts():
+    """({name: SSLContext}, the default one or None), read now (as root)."""
+    import ssl
+    made, by_file = {}, {}
+    for name, (crt, key) in web_certs().items():
+        if crt not in by_file:
+            try:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                ctx.load_cert_chain(crt, key)
+                ctx.set_alpn_protocols(['http/1.1'])
+                by_file[crt] = ctx
+            except (OSError, ssl.SSLError, ValueError):
+                by_file[crt] = None
+        if by_file[crt]:
+            made[name] = by_file[crt]
+    default = made.pop('', None) or next(iter(made.values()), None)
+    return made, default
+
+
+def serve():
+    """The notice service: listens on the 12 ports (IPv4 and IPv6), answers each connection with
+    the notice of its port's kind, and closes it."""
+    import pwd
+    import socket
+    import threading
+    contexts, default = _contexts()
+    if default:
+        def pick(sock, name, _ctx):
+            name = (name or '').lower()
+            sock.context = contexts.get(name) or contexts.get('*.' + name.partition('.')[2]) or default
+        for ctx in list(contexts.values()) + [default]:
+            ctx.sni_callback = pick
+    listeners = []
+    for kind in KINDS:
+        for tls in (False, True):
+            if tls and not default:
+                continue
+            for family, host in ((socket.AF_INET, '0.0.0.0'), (socket.AF_INET6, '::')):
+                try:
+                    s = socket.socket(family, socket.SOCK_STREAM)
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    if family == socket.AF_INET6:
+                        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    s.bind((host, port_of(kind, tls)))
+                    s.listen(64)
+                    listeners.append((s, kind, tls))
+                except OSError as e:
+                    print('not listening on %s port %d: %s' % (host, port_of(kind, tls), e), flush=True)
+    if not listeners:
+        raise SystemExit('no port to listen on')
+    who_to_ask = contact()                    # (the settings are closed to "nobody")
+    if os.geteuid() == 0:                     # the certificates are read: root is not needed again
+        who = pwd.getpwnam('nobody')
+        os.setgroups([])
+        os.setgid(who.pw_gid)
+        os.setuid(who.pw_uid)
+    room = threading.BoundedSemaphore(96)     # connections answered at once; more are closed unanswered
+    told, lock = {}, threading.Lock()
+
+    def one(conn, addr, kind, tls):
+        try:
+            conn.settimeout(6)
+            if tls:
+                conn = default.wrap_socket(conn, server_side=True)
+            head = b''
+            while b'\r\n\r\n' not in head and len(head) < 4096:
+                part = conn.recv(2048)
+                if not part:
+                    break
+                head += part
+            ip = addr[0]
+            conn.sendall(answer(kind, ip, head, who_to_ask))
+            hour = int(time.time() // 3600)
+            with lock:                        # the journal says once an hour who was told what
+                if told.get(ip) != hour:
+                    if len(told) > 5000:
+                        told.clear()
+                    told[ip] = hour
+                    host = re.search(rb'^host:\s*([A-Za-z0-9.:\[\]-]{1,253})', head, re.I | re.M)
+                    print('told %s (%s) on %s: %s' % (ip, kind, host.group(1).decode() if host else '?', code_of(kind, ip)), flush=True)
+        except Exception:                     # whatever a blocked address sends: no answer, no noise
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            room.release()
+
+    def listen(s, kind, tls):
+        while True:
+            try:
+                conn, addr = s.accept()
+            except OSError:
+                time.sleep(0.2)
+                continue
+            if not room.acquire(blocking=False):
+                conn.close()
+                continue
+            threading.Thread(target=one, args=(conn, addr, kind, tls), daemon=True).start()
+
+    print('block notice: %d ports, %d certificates, contact %s' % (len(listeners), len(contexts), who_to_ask or '(none)'), flush=True)
+    for s, kind, tls in listeners[1:]:
+        threading.Thread(target=listen, args=(s, kind, tls), daemon=True).start()
+    listen(*listeners[0])
+
+
+# ------------------------------------------------------------------ for the administrator
+
+def change(state, contact=None):
+    """v-change-sys-block-notice: on or off, and whom the notice says to contact."""
+    c = conf()
+    if contact is not None:
+        contact = contact.strip()
+        if contact and not re.fullmatch(r'[^\x00-\x1f\'<>"]{1,120}', contact):
+            raise Fail(3, 'the contact: an email address, an https:// address or a few words, at most 120 characters')
+        c['CONTACT'] = contact
+    c['ON'] = 'yes' if state == 'on' else 'no'
+    write_conf(c)
+    if c['ON'] == 'yes':
+        for name, text in UNITS.items():
+            with open('/etc/systemd/system/' + name, 'w', encoding='utf-8') as f:
+                f.write(text)
+        _run(['systemctl', 'daemon-reload'])
+        _run(['systemctl', 'enable', SERVICE, TIMER])
+        _run(['systemctl', 'restart', SERVICE])
+        _run(['systemctl', 'start', TIMER])
+        time.sleep(1.5)
+        if _run(['systemctl', 'is-active', '--quiet', SERVICE])[0] != 0:
+            rules(False)
+            raise Fail(4, 'the notice service did not start (journalctl -u %s): blocks are silent, as before' % SERVICE)
+        return rules(True)
+    _run(['systemctl', 'disable', '--now', TIMER, SERVICE])
+    rules(False)
+    for name in UNITS:
+        if os.path.exists('/etc/systemd/system/' + name):
+            os.remove('/etc/systemd/system/' + name)
+    _run(['systemctl', 'daemon-reload'])
+    return 0
+
+
+def lookup(code):
+    """What a reference code stands for, for the administrator: the address, the kind the notice
+    gave, and what blocks the address now (CrowdSec's decisions, blocklist sets, fail2ban)."""
+    kind, ip = decode(code)
+    out = {'CODE': code_of(kind, ip), 'IP': ip, 'KIND': kind, 'TOLD': REASON['en'][kind], 'BLOCKS': []}
+    c, text, _ = _run(['cscli', 'decisions', 'list', '--ip', ip, '-o', 'json'])
+    try:
+        for a in (json.loads(text) or []) if c == 0 else []:
+            for d in a.get('decisions') or []:
+                out['BLOCKS'].append({'BY': 'CrowdSec', 'ORIGIN': d.get('origin', ''), 'WHY': d.get('scenario', ''),
+                                      'ENDS_IN': d.get('duration', ''), 'UNBLOCK': 'v-delete-crowdsec-decision %s' % ip})
+    except (ValueError, AttributeError, TypeError):
+        pass
+    c, text, _ = _run(['ipset', 'list', '-n'])
+    for name in text.split() if c == 0 else []:
+        if name.startswith(('crowdsec', BAN_SET)) or 'trusted' in name:
+            continue
+        if _run(['ipset', 'test', name, ip])[0] == 0:
+            out['BLOCKS'].append({'BY': 'blocklist', 'ORIGIN': name, 'WHY': 'on a blocklist this server uses', 'ENDS_IN': '',
+                                  'UNBLOCK': 'take the address off in Blocklists, or add it to the allowlist'})
+    v6 = ':' in ip
+    c, text, _ = _run(['ip6tables' if v6 else 'iptables', '-w', '5', '-S'])
+    for line in text.splitlines() if c == 0 else []:
+        m = re.fullmatch(r'-A (\S+) -s (\S+) .*-j (DROP|REJECT).*', line)
+        try:
+            if m and ipaddress.ip_address(ip) in ipaddress.ip_network(m.group(2), strict=False):
+                jail = m.group(1)
+                out['BLOCKS'].append({'BY': 'fail2ban', 'ORIGIN': jail, 'WHY': 'too many failed sign-ins or refused requests', 'ENDS_IN': '',
+                                      'UNBLOCK': 'fail2ban-client unban %s' % ip})
+        except ValueError:
+            pass
+    return out
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['serve']:
+        serve()
+    elif sys.argv[1:2] == ['rules']:
+        print('block notice: %d redirects in place' % rules())
+    else:
+        raise SystemExit('usage: hcp_blocknotice.py serve|rules')

@@ -5,7 +5,8 @@
 # example: v-add-mail-domain-role-accounts admin example.com
 #
 # Creates postmaster@, webmaster@ and abuse@ (RFC 2142) on the domain, plus
-# clamav@ when the domain is the server's SYSTEM_MAIL_DOMAIN. Mailboxes that
+# clamav@ and sentinel@ (whom a blocked visitor is told to write to, see
+# v-change-sys-block-notice) when the domain is the server's SYSTEM_MAIL_DOMAIN. Mailboxes that
 # already exist are left alone. Each new mailbox gets a long random password
 # that is not shown anywhere; the domain owner sets their own in the panel.
 #
@@ -37,7 +38,7 @@ format_domain
 format_domain_idn
 
 ROLE_ACCOUNTS="postmaster webmaster abuse"
-SYSTEM_ACCOUNTS="clamav"
+SYSTEM_ACCOUNTS="clamav sentinel"
 
 #----------------------------------------------------------#
 #                    Verifications                         #

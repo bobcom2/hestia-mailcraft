@@ -2872,6 +2872,26 @@ def ssh_decoy():
         once('sshdecoy' + done.stdout, 'the decoy SSH door could not be started: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+def block_notice():
+    """The block notice (v-change-sys-block-notice), given back when its settings say it is on and
+    its service or its timer is gone: a server built again keeps the settings, not the units."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-block-notice')
+    conf = os.path.join(HESTIA, 'conf', 'block-notice.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if all(subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0
+           for unit in ('hestia-block-notice.service', 'hestia-block-notice-rules.timer')):
+        return
+    if STATUS:
+        say('MISSING  the block notice (hestia-block-notice.service and its timer) is not running')
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('started the block notice (hestia-block-notice.service) again')
+    else:
+        once('blocknotice' + done.stdout, 'the block notice could not be started: ' + (done.stdout + done.stderr).strip()[:200])
+
+
 def web_decoy():
     """The decoy web paths (v-change-sys-web-decoy), given back when their settings say they are
     on and their watcher is gone: a server built again keeps the settings, not the units."""
@@ -3203,7 +3223,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

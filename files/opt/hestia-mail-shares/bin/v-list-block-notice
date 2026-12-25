@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+# info: what a block notice's reference code stands for
+# options: [CODE] [FORMAT]
+#
+# example: v-list-block-notice BN3-ABCD-EFGH
+# example: v-list-block-notice
+#
+# This function tells, for the reference code a blocked person read on the block notice
+# (v-change-sys-block-notice), which address it is, the kind of reason the page gave, and what
+# blocks the address now, with the way to lift each block. Without a code: whether the notice
+# is on and whom it says to contact.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_blocknotice as bn
+
+try:
+    if os.geteuid() != 0:
+        raise bn.Fail(10, 'run as root')
+    a = sys.argv[1:]
+    as_json = a[-1:] == ['json']
+    a = a[:-1] if as_json else a
+    if not a:
+        c = bn.conf()
+        out = {'ON': c.get('ON', 'no'), 'CONTACT': bn.contact(), 'SET': c.get('CONTACT') or 'auto'}
+        print(json.dumps(out, indent=4) if as_json else 'block notice: %s, contact: %s' % (
+            'on' if out['ON'] == 'yes' else 'off', out['CONTACT'] or 'the administrator of this website'))
+        sys.exit(0)
+    r = bn.lookup(a[0])
+    if as_json:
+        print(json.dumps(r, indent=4))
+        sys.exit(0)
+    print('code      %s\naddress   %s\nthe page  %s' % (r['CODE'], r['IP'], r['TOLD']))
+    if not r['BLOCKS']:
+        print('blocked   not any more: nothing blocks this address now')
+    for b in r['BLOCKS']:
+        print('blocked   by %s (%s): %s%s\n          to lift it: %s' % (b['BY'], b['ORIGIN'], b['WHY'], (', ends in ' + b['ENDS_IN']) if b['ENDS_IN'] else '', b['UNBLOCK']))
+except bn.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
