@@ -229,7 +229,7 @@ git clone --depth 1 -b release https://github.com/hestiacp/hestiacp /tmp/hestiac
 | `v-change-sys-tripwire` | Tripwires on ports the server offers to nobody (Telnet, remote desktop, databases) |
 | `v-change-sys-panel-decoy` | A login page like the panel's on the port attackers expect it on (8083), which logs nobody in |
 | `v-add-user-browser-block`, `v-delete-user-browser-block`, `v-list-user-browser-blocks` | One browser kept from an account's websites, its panel sign-in or both, wherever it connects from |
-| `v-change-sys-block-notice`, `v-list-block-notice` | A page for blocked addresses: that they are blocked, why, and a reference code to ask with (on after the install); and what such a code stands for |
+| `v-change-sys-block-notice`, `v-list-block-notice`, `v-delete-block-notice-block` | A page for blocked addresses: that they are blocked, why, and a reference code to ask with (on after the install); what such a code stands for, and lifting what blocks its address |
 | `v-change-sys-mail-traps`, `v-list-mail-traps` | Trap logins for mailboxes nobody would have, and trap addresses to hide in web pages |
 
 Personal accounts are off after the install. `v-change-mailcraft-accounts yes` allows them for the
@@ -621,6 +621,11 @@ page: that the address is blocked, the kind of reason in plain words (English or
 write to and a reference code. `v-list-block-notice CODE` tells whose the code is, what blocks the
 address now and how to lift it. Mail, SSH, the panel and every other port stay silent, and an address
 gets 12 answers a minute.
+
+In the security dashboard, **Protection › Reference codes** (administrators) does the same with a form
+and lifts the blocks (`v-delete-block-notice-block`). An address on a shared list also goes on the
+allowlist, or the list would block it again. A listed ban on a whole network can't be lifted for one
+address.
 
 `v-change-sys-block-notice on [CONTACT]` sets whom the page names: an email address, an `https://`
 link or a few words (`--notice-contact=` at the install). With `auto`, how it starts, it is `sentinel@`
