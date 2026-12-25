@@ -639,7 +639,13 @@ The page comes from `hestia-block-notice.service`, which runs as `nobody` and se
 nginx). nginx sends it the visitors it turns away itself: a banned visitor who comes through
 Cloudflare, an address a user keeps from their websites (`v-add-web-domains-block`), the web firewall
 of a domain and a blocked browser. Every website gets a small part for that
-(`nginx.conf_00_block_notice`), new ones within a minute; the blocks hold without it too.
+(`nginx.conf_00_block_notice`), new ones within a minute; those blocks hold without it too.
+
+The blocklists hold for visitors through Cloudflare the same way, on websites and webmail: very large
+lists, networks, IPv6 and CrowdSec's community list. This part goes when the notice is turned off
+(the firewall still blocks whoever connects directly). Certificate checks and the check-ins of
+enrolled devices stay open to everyone, and trusted addresses pass, as in the firewall; a device
+that checks in through a VPN or hosting network doesn't make that address trusted for the lists.
 
 ### Blocking a browser
 
