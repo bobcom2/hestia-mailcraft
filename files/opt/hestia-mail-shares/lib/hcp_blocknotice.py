@@ -53,6 +53,7 @@ CONTACT_NAMES = ('sentinel', 'abuse', 'postmaster')     # looked for on the main
 PER_MINUTE = 12                      # answers an address gets a minute; past that it is dropped
 SERVICE = 'hestia-block-notice.service'
 TIMER = 'hestia-block-notice-rules.timer'
+CERTS_SEEN = '/run/hestia-block-notice/certs'       # what the service read at its start (_certs_mark)
 UNITS = {
     SERVICE: '''# HestiaCP kit (v-change-sys-block-notice): tells a blocked address that it is blocked, and why.
 # Answers with one small page and nothing else. Starts as root to read the websites'
@@ -65,8 +66,9 @@ After=network.target
 ExecStart=/usr/bin/python3 /opt/hestia-mail-shares/lib/hcp_blocknotice.py serve
 Restart=always
 RestartSec=5
-# started again twice a day: renewed certificates are read at the start
-RuntimeMaxSec=12h
+# certificates are read at the start: the rules job starts it again when one changed
+# (never by a time limit: that reads as a service that keeps stopping)
+RuntimeDirectory=hestia-block-notice
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
@@ -1206,6 +1208,44 @@ def web_certs():
     return out
 
 
+def _certs_mark():
+    """A mark of the certificates as they are now: which names have one, and each file's time
+    and size. It changes when a certificate is renewed, added or taken away."""
+    import hashlib
+    rows = []
+    for name, files in sorted(web_certs().items()):
+        row = [name]
+        for path in files:
+            try:
+                st = os.stat(path)
+                row += [path, st.st_mtime_ns, st.st_size]
+            except OSError:
+                row += [path, 0, 0]
+        rows.append(row)
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def service_sync():
+    """The rules job's look at the service itself (every minute). Its unit put right when the kit
+    has a newer one, and the service started again when a certificate changed since it read
+    them: it can't read them again itself, it gave root up. Returns what was done, '' for nothing."""
+    changed = [n for n, text in UNITS.items() if _read('/etc/systemd/system/' + n) != text]
+    for n in changed:
+        _put('/etc/systemd/system/' + n, UNITS[n])
+    if changed or _run(['systemctl', 'show', SERVICE, '-p', 'NeedDaemonReload', '--value'])[1].strip() == 'yes':
+        _run(['systemctl', 'daemon-reload'])
+    if _run(['systemctl', 'is-active', '--quiet', SERVICE])[0] != 0:
+        return ''
+    if SERVICE in changed:
+        _run(['systemctl', 'restart', SERVICE])
+        return 'its unit was put right, started again'
+    seen = _read(CERTS_SEEN)
+    if seen and seen.strip() != _certs_mark():
+        _run(['systemctl', 'restart', SERVICE])
+        return 'a certificate changed, started again'
+    return ''
+
+
 def _contexts():
     """({name: SSLContext}, the default one or None), read now (as root)."""
     import ssl
@@ -1232,7 +1272,12 @@ def serve():
     import pwd
     import socket
     import threading
+    mark = _certs_mark()                      # (before they are read: a change meanwhile is seen next minute)
     contexts, default = _contexts()
+    try:
+        _put(CERTS_SEEN, mark + '\n')
+    except OSError:                           # no place for it: started again by hand after a renewal
+        pass
     if default:
         def pick(sock, name, _ctx):
             name = (name or '').lower()
@@ -1522,6 +1567,9 @@ if __name__ == '__main__':
         except Exception as e:  # noqa: BLE001 - the notice's own part goes on
             print('browser blocks: %s' % e)
         if conf().get('ON') == 'yes':
+            did = service_sync()
+            if did:
+                print('block notice: the service: %s' % did)
             n = nginx_sync(True)
             if n:
                 print('block notice: nginx %s' % ('refused it' if n < 0 else 'reloaded, %d files changed' % n))
