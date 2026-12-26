@@ -8,7 +8,8 @@
 # This function tells, for the reference code a blocked person read on the block notice
 # (v-change-sys-block-notice), which address it is, the kind of reason the page gave, and what
 # blocks the address now, with the way to lift each block. Without a code: whether the notice
-# is on and whom it says to contact.
+# is on and whom it says to contact. The dashboard's preview asks for the page itself, with
+# an example address: preview KIND LANGUAGE json.
 import json
 import os
 import sys
@@ -26,6 +27,12 @@ try:
         out = {'ON': c.get('ON', 'no'), 'CONTACT': bn.contact(), 'SET': c.get('CONTACT') or 'auto'}
         print(json.dumps(out, indent=4) if as_json else 'block notice: %s, contact: %s' % (
             'on' if out['ON'] == 'yes' else 'off', out['CONTACT'] or 'the administrator of this website'))
+        sys.exit(0)
+    if a[0] == 'preview':
+        kind, lang = (a[1:] + ['', ''])[:2]
+        if kind not in bn.KINDS or lang not in bn.TEXT:
+            raise bn.Fail(1, 'no such kind of block, or language')
+        print(json.dumps({'HTML': bn.page(kind, '203.0.113.9', lang, bn.contact())}))
         sys.exit(0)
     r = bn.lookup(a[0])
     if as_json:

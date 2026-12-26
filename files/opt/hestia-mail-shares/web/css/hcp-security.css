@@ -562,6 +562,10 @@ a.sm-pin:hover, a.sm-pin:focus-visible { filter: brightness(0.8); outline: 2px s
 .mdm-step { margin-bottom: 14px; }
 .mdm-step > div { margin-top: 4px; color: var(--ink-2); }
 .field input.wide { width: min(520px, 100%); }
+/* the block notice's preview (Reference codes) */
+.notice-preview { display: block; width: 100%; height: 640px; margin: 14px auto 0; border: 1px solid var(--line-2); border-radius: 8px; }
+.notice-preview.phone { width: min(375px, 100%); height: 720px; }
+.notice-preview[hidden], #bn-error[hidden] { display: none; }
 .field.pad { padding: 14px 16px 0; }
 .field label:not(.sr) { align-self: center; color: var(--ink-2); font-size: 0.9rem; }
 

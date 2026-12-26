@@ -1464,6 +1464,13 @@ if ($view === "codes") {
 	}
 	sd_out($out);
 }
+if ($view === "codespreview") {
+	// the block notice's page for a kind of block and a language (administrators only, as above)
+	if (!preg_match('/^([a-z]{2,12})\/([a-z]{2})$/', $arg, $m_)) {
+		sd_out(["error" => "Pick a reason and a language."], 400);
+	}
+	sd_out(sd_json("v-list-block-notice preview " . quoteshellarg($m_[1]) . " " . quoteshellarg($m_[2]) . " json"));
+}
 // the shared list of addresses the traps caught (v-list-trap-catches), and on the server that
 // publishes it, the kit's servers that send their catches
 if ($view === "trapcatches") {

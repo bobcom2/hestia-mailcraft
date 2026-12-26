@@ -4072,6 +4072,37 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			};
 		},
 		/* the shared list of addresses the traps caught (v-update-trap-catches, v-send-trap-catches) */
+		/* the block notice as visitors see it (v-list-block-notice preview): the server's own page, in a frame that runs nothing */
+		codesPreview() {
+			const frame = $("#bn-frame"), error = $("#bn-error");
+			let html = "", asked = 0;
+			const draw = () => {
+				/* the page follows the visitor's device: here the choice above stands in for it */
+				const dark = $("#bn-look").value === "dark";
+				frame.classList.toggle("phone", $("#bn-size").value === "phone");
+				frame.srcdoc = html.replace("color-scheme: light dark", `color-scheme: ${dark ? "dark" : "light"}`).replace("@media (prefers-color-scheme: dark)", dark ? "@media all" : "@media not all");
+			};
+			const load = async () => {
+				const mine = ++asked;
+				try {
+					const d = await get("codespreview", `${$("#bn-kind").value}/${$("#bn-lang").value}`);
+					if (mine !== asked || !frame.isConnected) return;
+					html = d.HTML;
+					error.hidden = true;
+					frame.hidden = false;
+					draw();
+				} catch (err) {
+					if (mine !== asked || !frame.isConnected) return;
+					error.textContent = err.message;
+					error.hidden = false;
+					frame.hidden = true;
+				}
+			};
+			$("#bn-form").onsubmit = (e) => e.preventDefault();
+			$("#bn-kind").onchange = $("#bn-lang").onchange = load;
+			$("#bn-look").onchange = $("#bn-size").onchange = () => html && draw();
+			load();
+		},
 		/* what a reference code of the block notice stands for, and lifting it (v-list-block-notice) */
 		async codes(arg) {
 			const mine = state.token;
@@ -4084,9 +4115,16 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			if (mine !== state.token) return;
 			const off = d.NOTICE.ON === "yes" ? "" : `<p class="note">The block notice is off on this server, so blocked visitors see no code now. Turn it on with <span class="mono">v-change-sys-block-notice on</span>.</p>`;
 			if (!arg) {
-				main.innerHTML = lede + form + (off || (d.NOTICE.CONTACT ? `<p class="note">The notice tells people to contact <b>${esc(d.NOTICE.CONTACT)}</b>.</p>` : ""));
+				const pick = (id, name, options, now) => `<label for="${id}">${name}</label><select id="${id}">${options.map(([v, t]) => `<option value="${v}"${v === now ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+				main.innerHTML = lede + form + (off || (d.NOTICE.CONTACT ? `<p class="note">The notice tells people to contact <b>${esc(d.NOTICE.CONTACT)}</b>.</p>` : "")) +
+					`<div class="grid">${block(`<h2>Preview the notice</h2><p>the page a blocked visitor sees, with an example address</p>`, `<div class="body"><form class="field" id="bn-form">${pick("bn-kind", "Reason", [
+						["signin", "Too many failed sign-ins"], ["detected", "Looked like an attack or a scan"], ["security", "Trap, or an administrator's block"], ["lists", "On a shared blocklist"], ["community", "On the community list"],
+						["other", "Any other firewall block"], ["site", "Address blocked by a website's owner"], ["browser", "Browser blocked by a website's owner"], ["account", "Browser blocked from an account"]], "signin")}${
+						pick("bn-lang", "Language", [["en", "English"], ["es", "Spanish"]], "en")}${pick("bn-look", "Colors", [["light", "Light"], ["dark", "Dark"]], document.documentElement.dataset.theme)}${
+						pick("bn-size", "Screen", [["wide", "Computer"], ["phone", "Phone"]], "wide")}</form><p class="error" id="bn-error" role="alert" hidden></p><iframe id="bn-frame" class="notice-preview" title="Preview of the block notice" sandbox=""></iframe></div>`)}</div>`;
 				bind();
-				$("#code-in").focus();
+				this.codesPreview();
+				$("#code-in").focus({ preventScroll: true });
 				return;
 			}
 			if (d.WRONG) {
