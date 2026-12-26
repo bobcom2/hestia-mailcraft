@@ -622,7 +622,17 @@ def overview():
                        'REBOOT_FOR': srv.get('REBOOT_FOR', []), 'UNATTENDED': _unattended(), 'RUNNING': 'yes' if os.path.exists(JOB) else 'no',
                        'RUNS': s['runs'][:15], 'HISTORY': _history(), 'RESTARTED': s['restarted'][:30]},
             'APP': {'VERSION': latest, 'SEEN': app_first, 'EVERYONE_FROM': (_due(app_first, s, 'everyone', now) or 0) if app_first else 0},
-            'DEVICES': devices, 'LOG': s.get('log', [])[:40], 'KIT': _kit(), 'KEYS': _keys()}
+            'DEVICES': devices, 'LOG': s.get('log', [])[:40], 'KIT': _kit(), 'KEYS': _keys(), 'PROGRAMS': _programs()}
+
+
+def _programs():
+    """How many programs the devices have, and how many are older on one than on another (lib/hcp_inventory.py)."""
+    try:
+        import hcp_inventory as inventory
+        return inventory.summary()
+    except Exception as e:
+        _log('the programs for the update view failed: %s' % e)
+        return {}
 
 
 def _keys():

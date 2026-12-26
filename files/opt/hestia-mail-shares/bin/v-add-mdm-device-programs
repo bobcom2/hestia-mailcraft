@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# info: take the list of programs a computer check sends
+# options: USER ID SECRET [ask]
+#
+# example: v-add-mdm-device-programs alice 0123456789abcdef SECRET ask
+#
+# This function is called by the panel's page for the computer check (web/device-check). ID and
+# SECRET are the registered computer's own. With ask it says whether the server wants the list
+# (only for a computer of the organization's own, never a personal one). Without it, the list is
+# read from standard input as JSON: programs, Store apps and browser extensions with their versions.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_inventory as inventory
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + ['', '', '', '']
+    if not a[2]:
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-device-programs USER ID SECRET [ask]')
+    data = None
+    if a[3] != 'ask':
+        body = sys.stdin.buffer.read(inventory.MAX_BODY + 1)
+        if len(body) > inventory.MAX_BODY:
+            raise mdm.Fail(mdm.sec.E_INVALID, 'the list is too long')
+        try:
+            data = json.loads(body.decode('utf-8'))
+        except ValueError:
+            raise mdm.Fail(mdm.sec.E_INVALID, 'the list is not JSON')
+        if data is None:
+            raise mdm.Fail(mdm.sec.E_INVALID, 'the list is empty')
+    print(json.dumps(inventory.from_check(a[0], a[1], a[2], data)))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -2,6 +2,8 @@
 // HestiaCP kit: the computer check (v-add-user-device). GET ?script=windows|unix[&code=CODE]
 // serves the check script with this server (and a waiting one-time code) filled in; the script
 // POSTs here, as JSON, {action: register, code, info} or {action: check, user, id, secret, info}.
+// The answer's WANT says whether the server wants the computer's list of programs too (only for one
+// that belongs to the organization): {action: programs, user, id, secret, programs, extensions}.
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
@@ -26,6 +28,28 @@ function dc_run($cmd) {
 	$output = [];
 	exec("/usr/bin/timeout 15 " . HESTIA_CMD . $cmd . " 2>&1", $output, $code);
 	return [implode("\n", $output), $code];
+}
+
+// the same, with something on its standard input (too long for an argument)
+function dc_feed($cmd, $input) {
+	$proc = proc_open("/usr/bin/timeout 60 " . HESTIA_CMD . $cmd . " 2>&1", [0 => ["pipe", "r"], 1 => ["pipe", "w"]], $pipes);
+	if (!is_resource($proc)) {
+		return ["", 1];
+	}
+	fwrite($pipes[0], $input);
+	fclose($pipes[0]);
+	$text = (string) stream_get_contents($pipes[1]);
+	fclose($pipes[1]);
+	return [trim($text), proc_close($proc)];
+}
+
+// whether a registered computer's list of programs is wanted: yes or no
+function dc_want($user, $id, $secret) {
+	if (!is_file("/usr/local/hestia/bin/v-add-mdm-device-programs")) {
+		return "no";
+	}
+	[$text, $rc] = dc_run("v-add-mdm-device-programs " . quoteshellarg($user) . " " . quoteshellarg($id) . " " . quoteshellarg($secret) . " ask");
+	return $rc === 0 && (json_decode($text, true)["WANT"] ?? "") === "yes" ? "yes" : "no";
 }
 
 function dc_error($text) {
@@ -92,9 +116,27 @@ $origin = (string) ($_SERVER["HTTP_ORIGIN"] ?? "");
 if ($origin !== "" && strtolower((string) parse_url($origin, PHP_URL_HOST)) !== $host) {
 	dc_out(["error" => "Not from a web page."], 422);
 }
-$body = (string) file_get_contents("php://input", false, null, 0, 32769);
-$req = strlen($body) <= 32768 ? json_decode($body, true) : null;
-if (!is_array($req) || !is_array($req["info"] ?? null)) {
+$most = 1536 * 1024;
+$body = (string) file_get_contents("php://input", false, null, 0, $most + 1);
+$req = strlen($body) <= $most ? json_decode($body, true) : null;
+if (is_array($req) && ($req["action"] ?? "") === "programs") {
+	// what is installed on the computer (v-add-mdm-device-programs), after its check
+	$user = (string) ($req["user"] ?? "");
+	$id = (string) ($req["id"] ?? "");
+	$secret = (string) ($req["secret"] ?? "");
+	if (!preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $user) || !preg_match('/^[0-9a-f]{16}$/', $id) || !preg_match('/^[A-Za-z0-9_-]{20,100}$/', $secret) || !is_file("/usr/local/hestia/bin/v-add-mdm-device-programs")) {
+		dc_out(["error" => "This computer is not registered (or was removed): register it again."], 422);
+	}
+	$list = json_encode(["programs" => $req["programs"] ?? [], "extensions" => $req["extensions"] ?? []], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+	[$text, $rc] = dc_feed("v-add-mdm-device-programs " . quoteshellarg($user) . " " . quoteshellarg($id) . " " . quoteshellarg($secret), (string) $list);
+	$r = $rc === 0 ? json_decode($text, true) : null;
+	if (!is_array($r)) {
+		sleep(2);
+		dc_out(["error" => dc_error($text)], 422);
+	}
+	dc_out(["ok" => "programs"] + $r);
+}
+if (strlen($body) > 32768 || !is_array($req) || !is_array($req["info"] ?? null)) {
 	dc_out(["error" => "Send the computer check's JSON."], 400);
 }
 $info = base64_encode(json_encode($req["info"], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
@@ -128,4 +170,5 @@ if (!is_array($r)) {
 if ($action === "register" && is_file("/usr/local/hestia/bin/v-add-mdm-device-computer") && preg_match('/^[0-9a-f]{16}$/', (string) ($r["ID"] ?? ""))) {
 	dc_run("v-add-mdm-device-computer " . quoteshellarg(substr($code, 0, 20)) . " " . quoteshellarg((string) $r["ID"]));
 }
-dc_out(["ok" => $action === "register" ? "registered" : "checked"] + $r);
+$want = $action === "register" ? dc_want((string) ($r["USER"] ?? ""), (string) ($r["ID"] ?? ""), (string) ($r["SECRET"] ?? "")) : dc_want($user, $id, $secret);
+dc_out(["ok" => $action === "register" ? "registered" : "checked", "WANT" => $want] + $r);

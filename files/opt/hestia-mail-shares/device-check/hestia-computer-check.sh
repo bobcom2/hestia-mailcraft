@@ -4,6 +4,8 @@
 # the hardware (MAC) addresses of its network adapters and how it is protected
 # (disk encryption, screen lock, firewall, updates), shows them, and with your consent registers
 # the computer to your account on __SERVER__ (or checks it in again).
+# From a computer that belongs to the organization it also sends the names and versions of the
+# programs and (on Linux) browser extensions on it; from a personal computer it never does.
 # Nothing is installed and nothing runs in the background unless you answer yes to "check in by
 # itself every day": then a copy of this script is kept in ~/.config/hestia-computer-check and run
 # once a day as you (a LaunchAgent on a Mac; a systemd user timer or a crontab line on Linux).
@@ -202,6 +204,93 @@ else
 fi
 SHOWN="$H_SHOWN$SHOWN$P_SHOWN"
 
+# What is installed on this computer, one line a thing: kind, name, version, publisher, "yes" for a
+# part of the system, the day it came, where (a browser), what of the web it may read, its own name.
+# Sent only when the server says this computer is the organization's. Of a browser only the
+# extensions' own description files are read, never its history, passwords or settings.
+UHOME="$HOME"
+[ -n "${SUDO_USER:-}" ] && UHOME="$(eval echo "~$SUDO_USER")"
+list_software() {
+	if [ "$PLATFORM" = macos ]; then
+		for a in /Applications/*.app /Applications/Utilities/*.app "$UHOME"/Applications/*.app; do
+			[ -d "$a" ] || continue
+			printf 'program\t%s\t%s\t\t\t\t\t\t%s\n' "$(basename "$a" .app)" "$(defaults read "$a/Contents/Info" CFBundleShortVersionString 2>/dev/null | head -1)" "$(defaults read "$a/Contents/Info" CFBundleIdentifier 2>/dev/null | head -1)"
+		done
+		return
+	fi
+	if command -v dpkg-query > /dev/null 2>&1; then
+		{ apt-mark showmanual 2>/dev/null | sed 's/^/manual\t/'
+		dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\t${Maintainer}\n' 2>/dev/null; } |
+			awk -F'\t' '$1 == "manual" {sub(/:.*/, "", $2); m[$2] = 1; next} $1 ~ /^.i/ {sub(/ *<.*/, "", $4); print "program\t" $2 "\t" $3 "\t" $4 "\t" ($2 in m ? "" : "yes") "\t\t\t\t" $2}'
+	elif command -v rpm > /dev/null 2>&1; then
+		rpm -qa --qf 'program\t%{NAME}\t%{VERSION}-%{RELEASE}\t%{VENDOR}\t\t\t\t\t%{NAME}\n' 2>/dev/null
+	elif command -v pacman > /dev/null 2>&1; then
+		{ pacman -Qeq 2>/dev/null | sed 's/^/manual /'; pacman -Q 2>/dev/null; } |
+			awk '$1 == "manual" {m[$2] = 1; next} {print "program\t" $1 "\t" $2 "\t\t" ($1 in m ? "" : "yes") "\t\t\t\t" $1}'
+	fi
+	command -v snap > /dev/null 2>&1 && snap list 2>/dev/null |
+		awk 'NR > 1 {print "store\t" $1 "\t" $2 "\t" $5 "\t" ($NF ~ /base|snapd|core/ ? "yes" : "") "\t\t\t\tsnap:" $1}'
+	command -v flatpak > /dev/null 2>&1 && flatpak list --app --columns=name,version,application 2>/dev/null |
+		awk -F'\t' '{print "store\t" $1 "\t" $2 "\t\t\t\t\t\tflatpak:" $3}'
+	command -v python3 > /dev/null 2>&1 && python3 - "$UHOME" 2>/dev/null <<'PY'
+import glob, json, os, re, sys
+home = sys.argv[1]
+def reach(rules):
+    s = [r for r in rules if isinstance(r, str) and (r == '<all_urls>' or '://' in r)]
+    return 'all' if any(re.match(r'(<all_urls>|(\*|https?|http\*)://\*/)', r) for r in s) else 'some' if s else 'none'
+def read(p):
+    with open(p, encoding='utf-8-sig') as f:
+        return json.load(f)
+def out(name, version, browser, access, ref):
+    print('\t'.join(re.sub(r'\s+', ' ', str(x or '')) for x in ('extension', name or ref, version, '', '', '', browser, access, ref)))
+for browser, base in (('Chrome', '.config/google-chrome'), ('Chromium', '.config/chromium'), ('Chromium', 'snap/chromium/common/chromium'),
+                      ('Brave', '.config/BraveSoftware/Brave-Browser'), ('Edge', '.config/microsoft-edge'), ('Vivaldi', '.config/vivaldi')):
+    for e in glob.glob(os.path.join(glob.escape(os.path.join(home, base)), '*', 'Extensions', '*')):
+        if not re.fullmatch('[a-p]{32}', os.path.basename(e)):
+            continue
+        try:
+            d = max(glob.glob(os.path.join(glob.escape(e), '*', 'manifest.json')), key=os.path.getmtime)
+            m = read(d)
+            if 'theme' in m:
+                continue
+            name = str(m.get('name') or '')
+            k = re.fullmatch('__MSG_(.+)__', name)
+            if k:
+                try:
+                    t = read(os.path.join(os.path.dirname(d), '_locales', str(m.get('default_locale')), 'messages.json'))
+                    name = {a.lower(): b for a, b in t.items()}[k[1].lower()]['message']
+                except (OSError, ValueError, KeyError):
+                    name = ''
+            rules = list(m.get('permissions') or []) + list(m.get('host_permissions') or [])
+            for c in m.get('content_scripts') or []:
+                rules += c.get('matches') or []
+            out(name, m.get('version'), browser, reach(rules), os.path.basename(e))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+for base in ('.mozilla/firefox', 'snap/firefox/common/.mozilla/firefox', '.config/mozilla/firefox'):
+    for p in glob.glob(os.path.join(glob.escape(os.path.join(home, base)), '*', 'extensions.json')):
+        try:
+            for a in read(p).get('addons') or []:
+                if a.get('type') == 'extension' and not re.match('app-(builtin|system)', str(a.get('location'))):
+                    out((a.get('defaultLocale') or {}).get('name'), a.get('version'), 'Firefox', reach((a.get('userPermissions') or {}).get('origins') or []), a.get('id'))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+PY
+}
+SOFTWARE=$(list_software | tr -d '\000-\010\013-\037' | head -5000)
+software_count() { printf '%s\n' "$SOFTWARE" | awk -F'\t' -v k="$1" '$1 == k {n++} END {print n + 0}'; }
+# the list as JSON, short names for its parts
+software_json() {
+	printf '%s\n' "$SOFTWARE" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk -F'\t' '
+		$1 == "extension" {e = e (e == "" ? "" : ",") "{\"n\":\"" $2 "\",\"v\":\"" $3 "\",\"b\":\"" $7 "\",\"a\":\"" $8 "\",\"r\":\"" $9 "\"}"; next}
+		$1 != "" {p = p (p == "" ? "" : ",") "{\"k\":\"" $1 "\",\"n\":\"" $2 "\",\"v\":\"" $3 "\",\"p\":\"" $4 "\",\"s\":\"" $5 "\",\"i\":\"" $6 "\",\"r\":\"" $9 "\"}"}
+		END {print "\"programs\":[" p "],\"extensions\":[" e "]"}'
+}
+send_software() { # user id secret
+	{ printf '{"action":"programs","user":%s,"id":%s,"secret":%s,' "$(js "$1")" "$(js "$2")" "$(js "$3")"; software_json; printf '}'; } |
+		curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- "$SERVER/device-check/" 2>/dev/null
+}
+
 # The daily check: whether it is on, turning it on, turning it off
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 UNITS="$HOME/.config/systemd/user"
@@ -271,8 +360,12 @@ else
 
 	printf '\nThis will be sent to %s for the account %s\n' "$SERVER" "$WHO"
 	printf '  Name:    %s\n  Maker:   %s\n  Model:   %s\n  Serial:  %s\n  System:  %s%s\n\n' "$HOST" "$MAKER" "$MODEL" "${SERIAL:-(run with sudo to include it)}" "$OS" "$SHOWN"
-	if [ -n "$S_ID" ]; then printf 'Check this computer in again? (y/N) '; else printf 'Register this computer? (y/N) '; fi
-	tty_read
+	printf 'Only if this computer belongs to the organization, and never from a personal one:\n  Names and versions of %s programs, %s apps from a store and %s browser extensions\n\n' "$(software_count program)" "$(software_count store)" "$(software_count extension)"
+	while :; do
+		if [ -n "$S_ID" ]; then printf 'Check this computer in again? (y/N, or l to list the programs) '; else printf 'Register this computer? (y/N, or l to list the programs) '; fi
+		tty_read
+		case "$REPLY" in l|L|list) printf '%s\n' "$SOFTWARE" | awk -F'\t' '$1 != "" {print "  " ($7 != "" ? $7 " extension: " : "") $2 "  " $3}' ;; *) break ;; esac
+	done
 	case "$REPLY" in y|Y|yes|YES) ;; *) echo 'Nothing was sent.'; exit 0 ;; esac
 	# the daily check belongs to the person, not to root: with sudo it is left as it is
 	if [ -z "${SUDO_USER:-}" ]; then
@@ -290,7 +383,7 @@ else
 	fi
 fi
 
-INFO="{\"host\":$(js "$HOST"),\"maker\":$(js "$MAKER"),\"model\":$(js "$MODEL"),\"serial\":$(js "$SERIAL"),\"os\":$(js "$OS"),\"platform\":\"$PLATFORM\",\"agent\":\"sh/4\",\"scheduled\":\"$SCHED\",\"adapters\":[$ADAPTERS],\"posture\":{$POSTURE},\"hardware\":{$HARDWARE}}"
+INFO="{\"host\":$(js "$HOST"),\"maker\":$(js "$MAKER"),\"model\":$(js "$MODEL"),\"serial\":$(js "$SERIAL"),\"os\":$(js "$OS"),\"platform\":\"$PLATFORM\",\"agent\":\"sh/5\",\"scheduled\":\"$SCHED\",\"adapters\":[$ADAPTERS],\"posture\":{$POSTURE},\"hardware\":{$HARDWARE}}"
 
 if [ -n "$S_ID" ]; then
 	BODY="{\"action\":\"check\",\"user\":$(js "$S_USER"),\"id\":$(js "$S_ID"),\"secret\":$(js "$S_SECRET"),\"info\":$INFO}"
@@ -298,7 +391,11 @@ else
 	BODY="{\"action\":\"register\",\"code\":$(js "$CODE"),\"info\":$INFO}"
 fi
 ANSWER=$(printf '%s' "$BODY" | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- "$SERVER/device-check/" 2>/dev/null)
-[ -n "$AUTO" ] && exit 0
+WANT_LIST=$(field "$ANSWER" WANT)
+if [ -n "$AUTO" ]; then
+	[ "$WANT_LIST" = yes ] && send_software "$S_USER" "$S_ID" "$S_SECRET" > /dev/null
+	exit 0
+fi
 ERR=$(field "$ANSWER" error)
 if [ -n "$ERR" ] || [ -z "$(field "$ANSWER" ok)" ]; then
 	echo "The server refused it: ${ERR:-$ANSWER}"
@@ -306,12 +403,18 @@ if [ -n "$ERR" ] || [ -z "$(field "$ANSWER" ok)" ]; then
 fi
 if [ -n "$S_ID" ]; then
 	echo 'Checked in.'
+	N_USER=$S_USER; N_ID=$S_ID; N_SECRET=$S_SECRET
 else
+	N_USER=$(field "$ANSWER" USER); N_ID=$(field "$ANSWER" ID); N_SECRET=$(field "$ANSWER" SECRET)
 	umask 077
 	mkdir -p "$DIR"
 	printf "S_USER='%s'\nS_ID='%s'\nS_SECRET='%s'\n" "$(field "$ANSWER" USER)" "$(field "$ANSWER" ID)" "$(field "$ANSWER" SECRET)" > "$STATE"
 	[ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER" "$DIR" 2>/dev/null
 	echo "Registered to $(field "$ANSWER" USER). Run this again at any time to check in."
+fi
+if [ "$WANT_LIST" = yes ]; then
+	if [ -n "$(field "$(send_software "$N_USER" "$N_ID" "$N_SECRET")" ok)" ]; then echo 'This computer belongs to the organization: the list of its programs was sent too.'
+	else echo 'The list of programs could not be sent.'; fi
 fi
 if [ -n "$WANT" ]; then
 	if schedule_on; then echo 'It will check in by itself every day. Run this again and answer no to stop that.'

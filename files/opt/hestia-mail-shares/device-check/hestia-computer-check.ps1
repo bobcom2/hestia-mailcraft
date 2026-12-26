@@ -3,6 +3,8 @@
 # security chip), the hardware (MAC) addresses of its network adapters and how it is protected
 # (disk encryption, sign-in, firewall, antivirus, updates, Secure Boot), shows them, and with
 # your consent registers the computer to your account on __SERVER__ (or checks it in again).
+# From a computer that belongs to the organization it also sends the names and versions of the
+# programs, Store apps and browser extensions on it; from a personal computer it never does.
 # Nothing is installed and nothing runs in the background unless you answer yes to "check in by
 # itself every day": then a copy of this script is kept in %LOCALAPPDATA%\HestiaComputerCheck and
 # a task named "Hestia computer check" (Task Scheduler) runs it once a day as you. The secret that
@@ -71,7 +73,7 @@ function Get-ComputerInfo2 {
 	}
 	return [ordered]@{
 		host = $env:COMPUTERNAME; maker = $maker; model = $model; serial = $serial
-		os = "$($os.Caption) $($os.Version)"; platform = 'windows'; agent = 'ps1/4'; adapters = $adapters
+		os = "$($os.Caption) $($os.Version)"; platform = 'windows'; agent = 'ps1/5'; adapters = $adapters
 		posture = (Get-Posture $os); hardware = (Get-Hardware $cs)
 	}
 }
@@ -189,9 +191,87 @@ function Get-Posture($os) {
 	return $p
 }
 
+# What is installed on this computer: programs (as Settings, Apps lists them), Store apps, and the
+# extensions of its browsers. Sent only when the server says this computer is the organization's.
+# Of a browser only the extensions' own description files are read, never its history, passwords
+# or settings.
+function Get-Programs {
+	$out = @()
+	foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') {
+		foreach ($k in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
+			try {
+				$name = "$($k.GetValue('DisplayName'))".Trim()
+				# parts of another program, and updates to one, are not programs of their own
+				if (-not $name -or "$($k.GetValue('SystemComponent'))" -eq '1' -or $k.GetValue('ParentKeyName') -or "$($k.GetValue('ReleaseType'))" -match 'Update|Hotfix') { continue }
+				$out += [ordered]@{ n = $name; v = "$($k.GetValue('DisplayVersion'))".Trim(); p = "$($k.GetValue('Publisher'))".Trim(); k = 'program'; r = $k.PSChildName; i = "$($k.GetValue('InstallDate'))".Trim() }
+			} catch { }
+		}
+	}
+	try {
+		foreach ($a in @(Get-AppxPackage -ErrorAction Stop | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage })) {
+			$by = $(if ("$($a.Publisher)" -match '^CN="?([^",]+)' -and $Matches[1] -notmatch '^[0-9A-Fa-f-]{36}$') { $Matches[1] } else { '' })
+			$out += [ordered]@{ n = "$($a.Name)"; v = "$($a.Version)"; p = $by; k = 'store'; r = "$($a.PackageFamilyName)"; s = $(if ("$($a.SignatureKind)" -eq 'System' -or $a.NonRemovable) { 'yes' } else { '' }) }
+		}
+	} catch { }
+	return , @($out | Select-Object -First 4000)
+}
+
+function Read-Json([string]$file) {
+	return [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json
+}
+
+# how much of the web an extension may read: every site, some, or none
+function Get-Reach($rules) {
+	$sites = @($rules | Where-Object { "$_" -eq '<all_urls>' -or "$_" -match '://' })
+	if (@($sites | Where-Object { "$_" -match '^(<all_urls>|(\*|https?|http\*)://\*/)' }).Count) { return 'all' }
+	return $(if ($sites.Count) { 'some' } else { 'none' })
+}
+
+function Get-Extensions {
+	$out = @()
+	$homes = [ordered]@{
+		'Chrome' = "$env:LOCALAPPDATA\Google\Chrome\User Data"; 'Edge' = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
+		'Brave' = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data"; 'Vivaldi' = "$env:LOCALAPPDATA\Vivaldi\User Data"
+		'Chromium' = "$env:LOCALAPPDATA\Chromium\User Data"; 'Opera' = "$env:APPDATA\Opera Software"
+	}
+	foreach ($b in $homes.Keys) {
+		foreach ($folder in @(Get-ChildItem -LiteralPath $homes[$b] -Directory -ErrorAction SilentlyContinue)) {
+			foreach ($e in @(Get-ChildItem -LiteralPath (Join-Path $folder.FullName 'Extensions') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[a-p]{32}$' })) {
+				try {
+					# the newest of the versions kept
+					$dir = @(Get-ChildItem -LiteralPath $e.FullName -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'manifest.json') } | Sort-Object LastWriteTime)[-1]
+					if (-not $dir) { continue }
+					$m = Read-Json (Join-Path $dir.FullName 'manifest.json')
+					if ($m.theme) { continue }
+					$name = "$($m.name)"
+					if ($name -match '^__MSG_(.+)__$') {
+						# its name in its own language file
+						$key = $Matches[1]
+						try { $name = "$((Read-Json (Join-Path $dir.FullName "_locales\$($m.default_locale)\messages.json")).$key.message)" } catch { $name = '' }
+					}
+					$rules = @($m.permissions) + @($m.host_permissions) + @($m.content_scripts | ForEach-Object { $_.matches })
+					$out += [ordered]@{ b = $b; r = $e.Name; n = $(if ($name) { $name } else { $e.Name }); v = "$($m.version)"; a = (Get-Reach $rules) }
+				} catch { }
+			}
+		}
+	}
+	foreach ($f in @(Get-ChildItem "$env:APPDATA\Mozilla\Firefox\Profiles\*\extensions.json" -ErrorAction SilentlyContinue)) {
+		try {
+			foreach ($a in @((Read-Json $f.FullName).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notmatch '^app-(builtin|system)' })) {
+				$out += [ordered]@{ b = 'Firefox'; r = "$($a.id)"; n = "$($a.defaultLocale.name)"; v = "$($a.version)"; a = (Get-Reach @($a.userPermissions.origins)) }
+			}
+		} catch { }
+	}
+	return , @($out | Select-Object -First 1000)
+}
+
+function Send-Programs($user, $id, $secret) {
+	Send @{ action = 'programs'; user = $user; id = $id; secret = $secret; programs = $programs; extensions = $extensions } | Out-Null
+}
+
 function Send([hashtable]$body) {
 	try {
-		return Invoke-RestMethod -Method Post -Uri "$Server/device-check/" -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 5 -Compress)
+		return Invoke-RestMethod -Method Post -Uri "$Server/device-check/" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Depth 5 -Compress)))
 	} catch {
 		$msg = $_.ErrorDetails.Message
 		try { $msg = ($msg | ConvertFrom-Json).error } catch { }
@@ -200,6 +280,8 @@ function Send([hashtable]$body) {
 }
 
 $info = Get-ComputerInfo2
+$programs = Get-Programs
+$extensions = Get-Extensions
 $saved = $null
 if (Test-Path $State) { try { $saved = Get-Content $State -Raw | ConvertFrom-Json } catch { $saved = $null } }
 $who = if ($saved) { $saved.user } else { $ForUser }
@@ -208,7 +290,8 @@ if ($Auto) {
 	try {
 		$info.scheduled = 'yes'
 		$secret = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR(($saved.secret | ConvertTo-SecureString)))
-		Send @{ action = 'check'; user = $saved.user; id = $saved.id; secret = $secret; info = $info } | Out-Null
+		$r = Send @{ action = 'check'; user = $saved.user; id = $saved.id; secret = $secret; info = $info }
+		if ($r.WANT -eq 'yes') { Send-Programs $saved.user $saved.id $secret }
 	} catch { }
 	return
 }
@@ -226,7 +309,17 @@ $parts = [ordered]@{ form = 'Kind'; sku = 'Product number'; cpu = 'Processor'; c
 foreach ($k in $parts.Keys) { if ($info.hardware.Contains($k)) { Write-Host ("  {0}: {1}" -f $parts[$k], $info.hardware[$k]) } }
 foreach ($k in $words.Keys) { if ($info.posture.Contains($k)) { Write-Host ("  {0}: {1}" -f $words[$k], $info.posture[$k]) } }
 Write-Host ''
-$answer = Read-Host ($(if ($saved) { 'Check this computer in again? (y/N)' } else { 'Register this computer? (y/N)' }))
+Write-Host "Only if this computer belongs to the organization, and never from a personal one:" -ForegroundColor Cyan
+Write-Host ("  Names and versions of {0} programs, {1} Store apps and {2} browser extensions" -f @($programs | Where-Object { $_.k -ne 'store' }).Count, @($programs | Where-Object { $_.k -eq 'store' }).Count, $extensions.Count)
+Write-Host ''
+do {
+	$answer = Read-Host ($(if ($saved) { 'Check this computer in again? (y/N, or l to list the programs)' } else { 'Register this computer? (y/N, or l to list the programs)' }))
+	$list = $answer -match '^(l|list)$'
+	if ($list) {
+		foreach ($a in $programs) { Write-Host "  $($a.n)  $($a.v)" }
+		foreach ($a in $extensions) { Write-Host "  $($a.b) extension: $($a.n)  $($a.v)" }
+	}
+} while ($list)
 if ($answer -notmatch '^(y|yes)$') { Write-Host 'Nothing was sent.'; return }
 $was = Test-Scheduled
 $daily = Read-Host ($(if ($was) { 'It checks in by itself every day. Keep that? (Y/n)' } else { 'Check in by itself every day from now on? (y/N)' }))
@@ -237,12 +330,20 @@ if ($saved) {
 	$secret = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR(($saved.secret | ConvertTo-SecureString)))
 	$r = Send @{ action = 'check'; user = $saved.user; id = $saved.id; secret = $secret; info = $info }
 	Write-Host 'Checked in.' -ForegroundColor Green
+	$secretNow = $secret; $userNow = $saved.user; $idNow = $saved.id
 	if ($r.CHANGES) { $r.CHANGES | ForEach-Object { Write-Host "  Changed: $_" -ForegroundColor Yellow } }
 } else {
 	$r = Send @{ action = 'register'; code = $Code; info = $info }
 	New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 	[ordered]@{ user = $r.USER; id = $r.ID; secret = ($r.SECRET | ConvertTo-SecureString -AsPlainText -Force | ConvertFrom-SecureString) } | ConvertTo-Json | Set-Content -Path $State -Encoding UTF8
 	Write-Host "Registered to $($r.USER). Run this again at any time to check in." -ForegroundColor Green
+	$secretNow = $r.SECRET; $userNow = $r.USER; $idNow = $r.ID
+}
+if ($r.WANT -eq 'yes') {
+	try {
+		Send-Programs $userNow $idNow $secretNow
+		Write-Host 'This computer belongs to the organization: the list of its programs was sent too.'
+	} catch { Write-Host "The list of programs could not be sent: $($_.Exception.Message)" -ForegroundColor Yellow }
 }
 try {
 	if ($want) {

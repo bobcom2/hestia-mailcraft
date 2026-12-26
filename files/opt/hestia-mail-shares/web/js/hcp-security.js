@@ -405,6 +405,57 @@
 		};
 		draw();
 	}
+	/* the programs on a computer (v-list-mdm-device-apps): what Windows management and the computer
+	   check read, browser extensions with how much of the web each may read */
+	const PROG_KIND = { program: "Program", store: "Store app", extension: "Browser extension", app: "Phone app" };
+	const reach = (a) => (a === "all" ? pill("warn", "warn", "Reads every website") : a === "some" ? "Reads some websites" : a === "none" ? "Reads no website" : "");
+	/* rows of values saved as a spreadsheet; one that starts like a formula is kept as text */
+	const saveCsv = (name, lines) => {
+		const q = (v) => { const t = String(v == null ? "" : v); return '"' + (/^[=+\-@]/.test(t) ? "'" + t : t).replace(/"/g, '""') + '"'; };
+		const link = document.createElement("a");
+		link.href = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
+		link.download = name;
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+	};
+	async function showPrograms(x, pollHours) {
+		const box = $("#md-apps");
+		let d = {};
+		try {
+			const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-apps", user: x.USER, id: x.ID }) });
+			d = await r.json();
+		} catch (e) { d = { error: "The list could not be read." }; }
+		if (!box.isConnected) return;
+		if (d.error || !d.APPS) { box.innerHTML = `<p class="empty">${esc(d.error || "The list could not be read.")}</p>`; return; }
+		const all = d.APPS.APPS || [], list = (e) => (d.APPS.LISTS || []).find((l) => l.EVIDENCE === e) || {};
+		const led = list("managed"), check = list("reported"), when = (t) => esc(new Date(t * 1000).toLocaleString());
+		const again = x.PLATFORM === "windows" ? `irm "${location.origin}/device-check/?script=windows" | iex` : `curl -fsSL "${location.origin}/device-check/?script=unix" | sh`;
+		const check_how = x.LINKS.COMPUTER
+			? `Run the computer check on it once more (a check from before this was added sends no list): <span class="mono">${esc(again)}</span>`
+			: `Run the computer check on it: make a code under <a href="#mdm/enrol">Enroll a device</a>, Computer.`;
+		const told = [
+			led.REPORTED ? `Windows management read it ${when(led.REPORTED)}, and asks again about once a day.` : x.PROVIDER === "apple" ? "Apple's management asks for it about once a day." : x.PROVIDER === "windows" ? `Windows management asks for it at the PC's next call: within ${esc(pollHours)} hours, or at once when Sync is pressed on the PC.${led.NOTE ? ` Last time: ${esc(led.NOTE)}.` : ""}` : "",
+			check.REPORTED ? `The computer check read it ${when(check.REPORTED)}.` : `Browser extensions, and programs installed for one person only, come from the computer check. ${check_how}`,
+		].filter(Boolean).join(" ");
+		if (!all.length) { box.innerHTML = `<p class="empty"><b>No list yet.</b>${told}</p>`; return; }
+		const kinds = ["program", "store", "extension"].filter((k) => all.some((a) => a.KIND === k));
+		const parts = all.filter((a) => a.SYSTEM).length;
+		box.innerHTML = `<form class="vi-tools" onsubmit="return false"><label class="sr" for="md-apps-q">Find a program</label><input class="vi-q" id="md-apps-q" type="search" placeholder="Find by name, maker or browser" autocomplete="off">
+			<label class="sr" for="md-apps-k">Kind</label><select id="md-apps-k" class="vi-q as-s"><option value="">Every kind</option>${kinds.map((k) => `<option value="${k}">${PROG_KIND[k]}s (${num(all.filter((a) => a.KIND === k && !a.SYSTEM).length)})</option>`).join("")}</select>
+			${parts ? `<label><input type="checkbox" id="md-apps-sys"> Also parts of the system (${num(parts)})</label>` : ""}<span class="note" id="md-apps-n"></span></form>
+			<p class="note pad">${told} What comes and goes is written to its history.</p>
+			<div class="scroll"><table><thead><tr><th>What</th><th>Kind</th><th>Version</th><th>Installed</th><th>How it is known</th></tr></thead><tbody id="md-apps-rows"></tbody></table></div>`;
+		const draw = () => {
+			const words = $("#md-apps-q").value.toLowerCase().split(/\s+/).filter(Boolean), k = $("#md-apps-k").value, sys = $("#md-apps-sys") && $("#md-apps-sys").checked;
+			const rows = all.filter((a) => (sys || !a.SYSTEM) && (!k || a.KIND === k) && words.every((w) => `${a.NAME} ${a.PUBLISHER} ${a.PLACE} ${a.REF}`.toLowerCase().includes(w)));
+			$("#md-apps-rows").innerHTML = rows.slice(0, 500).map((a) => `<tr><td><b>${esc(a.NAME)}</b><span class="sub">${esc(a.PUBLISHER || (a.KIND === "extension" ? a.REF : ""))}</span></td><td>${esc(PROG_KIND[a.KIND])}${a.PLACE ? `<span class="sub">${esc(a.PLACE)}</span>` : ""}${a.ACCESS ? `<span class="sub">${reach(a.ACCESS)}</span>` : ""}</td><td class="mono">${esc(a.VERSION)}</td><td class="when">${a.INSTALLED ? esc(ymd(a.INSTALLED)) : a.FIRST ? `seen since ${esc(new Date(a.FIRST * 1000).toLocaleDateString())}` : ""}</td><td>${a.EVIDENCE === "managed" ? "Device management" : "Computer check"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">None match.</td></tr>`;
+			$("#md-apps-n").textContent = rows.length > 500 ? `the first 500 of ${num(rows.length)}` : `${num(rows.length)} of ${num(all.length)}`;
+		};
+		$("#md-apps-q").oninput = draw;
+		$("#md-apps-k").onchange = draw;
+		if ($("#md-apps-sys")) $("#md-apps-sys").onchange = draw;
+		draw();
+	}
 	/* remote control of a phone (v-add-mdm-remote-session): its screen in a window over the page,
 	   video through WebCodecs, or pictures where the browser has no video decoder */
 	function openRemote(r, name) {
@@ -1945,7 +1996,7 @@
 			const andro = d.ANDROID || {};
 			const win = d.WINDOWS || {};
 			const apl = d.APPLE || {};
-			const tabs = [["", "Inventory"], ["assets", "Assets"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["updates", "Updates"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
+			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["updates", "Updates"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
 			const nav = `<nav class="mdm-tabs" aria-label="Parts of Devices">${tabs.map(([k, t]) => `<a class="btn" href="#mdm${k ? "/" + k : ""}"${tab === k || (tab === "d" && !k) || (!tab && !k) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 			const lede = `<p class="lede">Every phone, tablet and computer that is enrolled, whose it is, and whether it keeps to the device policy. Nothing here can lock or erase a device from afar: marking one lost or retiring it takes away its access.</p>`;
 			const eventsTable = (list, withDevice) => (list.length
@@ -2116,12 +2167,12 @@
 						["rules", "Rules", given ? `<div class="grid">${block(`<h2>Rules it was given</h2><p>by ${x.PROVIDER === "app" ? "the Hestia app" : x.PROVIDER === "apple" ? "Apple management" : "Windows management"}, from the device policy</p>`, given)}</div>` : ""],
 						["health", "Health", appHealth(x)],
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
-						["apps", "Apps", (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
+						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
 						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
 						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
 						["history", "History", `<div class="grid">${sightBox}${block(`<h2>What happened to it</h2><p>last 90 days</p>`, deviceHistory(ev.EVENTS.filter((e) => e.DEVICE === x.ID)))}</div>`],
 					])}`;
-				if ($("#md-apps")) showApps(x, canPush);
+				if ($("#md-apps")) x.KIND === "computer" ? showPrograms(x, Math.round((win.POLL_MINUTES || 480) / 60)) : showApps(x, canPush);
 				const assetForm = $("#md-asset");
 				if (assetForm) assetForm.onsubmit = async (e) => {
 					e.preventDefault();
@@ -2562,7 +2613,7 @@
 					</div>${rows ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>State</th><th>What</th><th>Kind and size</th><th>Dates</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}`)}</div>`;
 				};
 				const hours = [["", "Windows decides"]].concat(Array.from({ length: 24 }, (_, h) => [h, `${h}:00`]));
-				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.</p>
+				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.${(u.PROGRAMS || {}).BEHIND ? ` Programs are not updated from here: ${plural(u.PROGRAMS.BEHIND, "is older on one device than on another", "are older on one device than on another")}, see <a href="#mdm/software">Software</a>.` : ""}</p>
 					<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${srv.REBOOT === "yes" ? `<li>${pill("warn", "warn", "The server needs a restart")}</li>` : ""}${H.ON === "yes" ? `<li>${pill("warn", "warn", "Updates held until " + day(H.UNTIL))}</li>` : ""}</ul>
 					<div class="grid">${block(`<h2>Rings and the hold</h2><p>${H.ON === "yes" ? `Held since ${day(H.FROM)}, until ${day(H.UNTIL)}` : "Nothing is held"}</p>`, `<div class="body">
 						<p>${H.ON === "yes" ? "While held, Windows PCs pause their updates, phones postpone system updates, and the Hestia app and the server's non-security packages wait. The test ring goes on." : "Hold the updates of everyone but the test ring when a test device shows a problem. Windows lets a hold last 35 days at most."}</p>
@@ -2636,6 +2687,46 @@
 					route();
 				};
 				if (srv.RUNNING === "yes" || (u.KIT || {}).RUNNING === "yes") setTimeout(() => { if (mine === state.token && location.hash === "#mdm/updates") route(); }, 15000);
+				return;
+			}
+			if (tab === "software") {
+				/* every program on the organization's devices, once each, with who has it and in which version */
+				const s = await get("mdmsoftware");
+				if (mine !== state.token) return;
+				const dev = Object.fromEntries(all.map((x) => [x.ID, x]));
+				const progs = (s.PROGRAMS || []).map((p) => ({ ...p, ON: p.ON.filter((o) => dev[o.ID]) })).filter((p) => p.ON.length);
+				const own = progs.filter((p) => !p.SYSTEM);
+				const silent = (s.DEVICES || []).filter((q) => !q.SEEN && dev[q.ID]).map((q) => dev[q.ID]);
+				const count = (k) => own.filter((p) => p.KIND === k).length;
+				const wide = own.filter((p) => p.ACCESS === "all").length, old = own.filter((p) => p.BEHIND).length;
+				const facts = [[count("program"), "programs"], [count("store"), "Store apps"], [count("extension"), "browser extensions"], [count("app"), "phone apps"]].filter(([n]) => n);
+				const devLink = (x) => `<a href="#mdm/d/${esc(x.ID)}/apps">${x.NUMBER > 0 ? "#" + x.NUMBER + " " : ""}${esc(x.NAME)}</a>`;
+				const quiet = silent.length ? `<p>${pill("off", "off", "No list yet")} ${silent.map(devLink).join(", ")}. Open one to see how its list comes.</p>` : "";
+				main.innerHTML = nav + `<p class="lede">Every program, Store app, browser extension and phone app on the devices that belong to the organization. Personal devices are never listed. A version is marked <b>older</b> when another device here has a newer one; this page does not know whether a newer one exists elsewhere.</p>`
+					+ (progs.length ? `<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${old ? `<li>${pill("warn", "warn", plural(old, "is older on one device than on another", "are older on one device than on another"))}</li>` : ""}${wide ? `<li>${pill("warn", "warn", plural(wide, "extension reads every website", "extensions read every website"))}</li>` : ""}</ul>
+						<div class="grid">${block(`<h2>Software</h2><p>on ${plural((s.DEVICES || []).length - silent.length, "device", "devices")}</p>`, `<form class="vi-tools" onsubmit="return false"><label class="sr" for="sw-q">Find a program</label><input class="vi-q" id="sw-q" type="search" placeholder="Find by name, maker, browser or device" autocomplete="off">
+							<label class="sr" for="sw-k">Kind</label><select id="sw-k" class="vi-q as-s"><option value="">Every kind</option>${["program", "store", "extension", "app"].filter(count).map((k) => `<option value="${k}">${PROG_KIND[k]}s</option>`).join("")}</select>
+							<label class="sr" for="sw-s">Show</label><select id="sw-s" class="vi-q as-s"><option value="">Everything</option><option value="old">Older on some device</option><option value="wide">Extensions that read every website</option></select>
+							<label><input type="checkbox" id="sw-sys"> Also parts of the system</label><button class="btn" id="sw-csv" type="button">Download as CSV</button><span class="note" id="sw-n" aria-live="polite"></span></form>
+							${quiet ? `<div class="body">${quiet}</div>` : ""}
+							<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Kind</th><th>Newest here</th><th>Devices</th></tr></thead><tbody id="sw-rows"></tbody></table></div></div>`)}</div>`
+						: `<div class="grid">${block("<h2>Software</h2>", `<p class="empty"><b>No lists yet.</b>A PC under Windows management gives its list at its next call, a computer with the computer check when the check is run once more, and a phone the Hestia app owns at its next check-in.</p>${quiet ? `<div class="body">${quiet}</div>` : ""}`)}</div>`);
+				if (!progs.length) return;
+				const picked = () => {
+					const words = $("#sw-q").value.toLowerCase().split(/\s+/).filter(Boolean), k = $("#sw-k").value, st = $("#sw-s").value, sys = $("#sw-sys").checked;
+					return (sys ? progs : own).filter((p) => (!k || p.KIND === k) && (!st || (st === "old" ? p.BEHIND : p.ACCESS === "all")) && words.every((w) => `${p.NAME} ${p.PUBLISHER} ${p.PLACE} ${p.REF} ${p.ON.map((o) => dev[o.ID].NAME).join(" ")}`.toLowerCase().includes(w)));
+				};
+				const draw = () => {
+					const rows = picked();
+					$("#sw-rows").innerHTML = rows.slice(0, 400).map((p) => `<tr><td><b>${esc(p.NAME)}</b><span class="sub">${esc(p.PUBLISHER || p.REF)}</span></td><td>${esc(PROG_KIND[p.KIND])}<span class="sub">${esc(p.PLACE || SYS[p.PLATFORM] || "")}</span>${p.ACCESS ? `<span class="sub">${reach(p.ACCESS)}</span>` : ""}</td><td class="mono">${esc(p.NEWEST)}</td>
+						<td><ul class="sw-on">${p.ON.slice(0, 6).map((o) => `<li>${devLink(dev[o.ID])}${o.BEHIND === "yes" || o.VERSIONS.length > 1 ? ` <span class="mono">${esc(o.VERSIONS.join(", "))}</span>` : ""}${o.BEHIND === "yes" ? " " + pill("warn", "warn", "Older") : ""}</li>`).join("")}${p.ON.length > 6 ? `<li class="muted">and ${num(p.ON.length - 6)} more</li>` : ""}</ul></td></tr>`).join("") || `<tr><td colspan="4" class="empty">None match.</td></tr>`;
+					$("#sw-n").textContent = rows.length > 400 ? `the first 400 of ${num(rows.length)}: type a few letters to narrow it down` : `${num(rows.length)} shown`;
+				};
+				$("#sw-q").oninput = draw;
+				["#sw-k", "#sw-s", "#sw-sys"].forEach((q) => { $(q).onchange = draw; });
+				$("#sw-csv").onclick = () => saveCsv("software.csv", [["Name", "Publisher", "Kind", "Browser", "System", "Reads websites", "Newest here", "Device number", "Device", "Account", "Version", "Older than another device here"]]
+					.concat(picked().flatMap((p) => p.ON.flatMap((o) => o.VERSIONS.map((v) => [p.NAME, p.PUBLISHER, PROG_KIND[p.KIND], p.PLACE, p.PLATFORM, p.ACCESS, p.NEWEST, dev[o.ID].NUMBER, dev[o.ID].NAME, dev[o.ID].USER, v, o.BEHIND])))));
+				draw();
 				return;
 			}
 			if (tab === "assets") {
@@ -2859,7 +2950,7 @@
 			if (tab === "enrol") {
 				const kept = (o) => (o === "byod"
 					? ["Its kind, maker, model and system version", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "When it was last seen", "Phones and tablets: the IMEI, if its owner types it in", "Not kept: serial number, hardware details, network adapters, address, location, apps, files"]
-					: ["Its kind, maker, model, serial number and system version", "Its hardware: processor, memory, storage, screen, graphics, firmware and security chip, as far as they can be read", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "Computers: their network adapters. Phones and tablets: their IMEI", "When and from which address it was last seen", "Where it was: when its browser shares a position with the panel at sign-in, and for a phone the Hestia app owns when it is asked to find itself", "A phone the Hestia app owns: its list of apps", "Not kept: files"]);
+					: ["Its kind, maker, model, serial number and system version", "Its hardware: processor, memory, storage, screen, graphics, firmware and security chip, as far as they can be read", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "Computers: their network adapters. Phones and tablets: their IMEI", "When and from which address it was last seen", "Where it was: when its browser shares a position with the panel at sign-in, and for a phone the Hestia app owns when it is asked to find itself", "A phone the Hestia app owns: its list of apps", "Computers: the names and versions of their programs, Store apps and browser extensions", "Not kept: files"]);
 				main.innerHTML = nav + `<p class="lede">Enrolling takes a one-time code, good for 10 minutes. A phone or tablet opens the enroll page in its own browser; a computer runs a short check script.</p>
 					<div class="grid">${block("<h2>Make a code</h2>", `<div class="body"><form class="field" id="md-code">
 						<label for="md-kind">Device</label><select id="md-kind"><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="computer">Computer</option></select>
@@ -2955,12 +3046,12 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						<form class="field" id="md-rules" style="margin-top:12px"><label for="md-rules-to">Send the rules to</label><select id="md-rules-to"><option value="off"${(win.RULES || "off") === "off" ? " selected" : ""}>No PC</option>${(win.PCS || []).map((p) => `<option value="${esc(p.ID)}"${win.RULES === "one" && win.RULES_DEVICE === p.ID ? " selected" : ""}>Only ${esc(p.NAME)} (${esc(p.USER)})</option>`).join("")}<option value="all"${win.RULES === "all" ? " selected" : ""}>Every managed PC</option></select><label class="sr" for="md-rules-pass">Your password</label><input id="md-rules-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn">Save</button></form>
 						<p class="note" style="margin-top:10px">A PC gets the rules at its next call, and each PC's page shows what it answered. Back to “No PC” takes the settings back at the next call, except the firewall, which Windows leaves on.</p></div>`)}</div>` : ""}
 					<div class="grid">${block("<h2>What it does and does not do</h2>", `<div class="body"><ul class="plain-list">
-						<li><b>Reads by itself:</b> maker, model, serial number, Windows edition and version, whether the disk is encrypted (BitLocker), whether antivirus and the firewall are on, Secure Boot, the security chip, memory and storage size.</li>
+						<li><b>Reads by itself:</b> maker, model, serial number, Windows edition and version, whether the disk is encrypted (BitLocker), whether antivirus and the firewall are on, Secure Boot, the security chip, memory and storage size. About once a day also the names and versions of its programs and Store apps, unless the PC is a personal one.</li>
 						<li><b>When:</b> the PC calls in every ${esc(Math.round((win.POLL_MINUTES || 480) / 60))} hours and when someone signs in on it. Sync on the PC (Settings, Accounts, Access work or school) calls in at once.</li>
 						<li><b>From here:</b> restart it, erase it, or take it out of management. Each happens at the PC's next call. There is no lock from afar for a PC.</li>
 						<li><b>Rules:</b> off unless switched on above. Without them the PCs are only asked to report, and whether a PC keeps to your policy is judged here.</li>
 						<li><b>The owner stays in charge:</b> anyone with administrator rights on the PC can take it out of management under Settings, Accounts, Access work or school. That shows here.</li>
-						<li><b>A PC already added with the computer check</b> keeps its record: the two are joined by its name or network adapter.</li>
+						<li><b>A PC already added with the computer check</b> keeps its record: the two are joined by its name or network adapter. The other way round too: run on a managed PC, the check adds its browser extensions to the same record.</li>
 						<li><b>Windows Home</b> enrolls and reports, but ignores most rules. Rules need Pro, Enterprise or Education.</li></ul></div>`)}</div>`;
 				if ($("#md-rules")) $("#md-rules").onsubmit = async (e) => {
 					e.preventDefault();
@@ -3236,7 +3327,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						["A device without a screen lock", "A rule; proven on phones by a passkey.", "c"],
 						["People's privacy", "Less is kept for personal devices, and their owners see who looked.", "c"],
 						["Work data copied to personal cloud", "", "l"],
-						["Devices and apps the administrator never approved", "The inventory shows what is enrolled; apps are not looked at.", "p"],
+						["Devices and apps the administrator never approved", "The inventory shows what is enrolled, and Software what is installed on the organization's own devices. Nothing is refused by itself.", "p"],
 					]))}</div>
 					<div class="grid">${block("<h2>Risks to this system itself</h2>", table([
 						["Flaws in the management system", "Keep the server and the panel updated.", "p"],
@@ -3253,7 +3344,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						["Retire", "Access is taken away and the record kept. The device is erased by hand: see below.", "p"],
 					]))}</div>
 					<div class="grid two">${block("<h2>Before retiring a device</h2>", `<div class="body"><ol class="plain-list"><li>Sign out of the panel, mail and other accounts on it.</li><li>Remove the mail accounts from it.</li><li>Erase it. iPhone and iPad: Settings, General, Transfer or Reset, Erase All Content and Settings. Android: Settings, System, Reset options, Erase all data. Windows: Settings, System, Recovery, Reset this PC, Remove everything. Mac: System Settings, General, Transfer or Reset, Erase All Content and Settings.</li><li>Take out the SIM and any memory card, and remove an eSIM.</li><li>Press Retire on its page here.</li></ol></div>`)}
-					${block("<h2>What people agree to</h2>", `<div class="body"><ul class="plain-list"><li><b>Administrator's own and handed-out devices:</b> they belong to the administrator, who may see their serial number, system, address and state, and take their access away.</li><li><b>Personal devices:</b> only what the policy needs is kept. No location, apps or files. The owner sees when somebody else looked, and can ask for the device to be retired at any time.</li><li>Everybody: keep a screen lock, install updates, and say at once when a device is lost.</li></ul></div>`)}</div>`;
+					${block("<h2>What people agree to</h2>", `<div class="body"><ul class="plain-list"><li><b>Administrator's own and handed-out devices:</b> they belong to the administrator, who may see their serial number, system, address, state and installed programs, and take their access away.</li><li><b>Personal devices:</b> only what the policy needs is kept. No location, apps or files. The owner sees when somebody else looked, and can ask for the device to be retired at any time.</li><li>Everybody: keep a screen lock, install updates, and say at once when a device is lost.</li></ul></div>`)}</div>`;
 				return;
 			}
 
@@ -5083,7 +5174,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			<td><button class="btn" data-pc-drop="${esc(c.ID)}" data-user="${esc(u.USER)}">Remove</button></td></tr>`;
 		const has = pcs.USERS.filter((u) => u.DEVICES.length);
 		return `<div class="grid">${block(`<h2>Register a computer</h2><p>its hardware addresses and serial number, with the owner's consent</p>`,
-			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read and asks before sending. It keeps nothing running unless its owner lets it check in by itself once a day.</p>
+			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read and asks before sending. It keeps nothing running unless its owner lets it check in by itself once a day. From a computer that belongs to the organization it also sends the names and versions of its programs and browser extensions, never from a personal one.</p>
 			<form class="field" id="pc-code"><label class="sr" for="pc-user">Account</label><select id="pc-user">${users.map((u) => `<option${u === pcs.ME ? " selected" : ""}>${esc(u)}</option>`).join("")}</select><button class="btn primary">Make a code</button></form><div id="pc-howto" class="howto"></div></div>`)}</div>
 			${has.length ? has.map((u) => `<div class="grid">${block(`<h2>${u.USER === pcs.ME ? esc(u.USER) : uLink(u.USER)}</h2><p>${plural(u.DEVICES.length, "registered computer", "registered computers")}</p>`,
 				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>Serial number</th><th>Network adapters</th><th>Browsers on it</th><th>Last check</th><th></th></tr></thead><tbody>${u.DEVICES.map((c) => row(u, c)).join("")}</tbody></table></div></div>`)}</div>`).join("")

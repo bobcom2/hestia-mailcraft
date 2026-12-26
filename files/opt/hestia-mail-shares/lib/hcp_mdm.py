@@ -1334,6 +1334,17 @@ def _platform(text, os_text=''):
     return 'other'
 
 
+def _led_already(db, user, c):
+    """The record of a computer that was under management before its check was first run: the one with
+    its serial number, else the only one with its name."""
+    rows = _rows(db, "WHERE user = ? AND kind = 'computer' AND state = 'active' AND computer = '' AND provider != ''", (user,))
+    serial, host = _text(c.get('SERIAL'), 80).lower(), _text(c.get('HOST'), 60).lower()
+    same = [d for d in rows if serial and (d['serial'] or '').lower() == serial]
+    if not same:
+        same = [d for d in rows if host and (d['name'] or '').lower() == host and not (serial and d['serial'])]
+    return same[0] if len(same) == 1 else None
+
+
 def sync(db=None):
     """Every registered computer has a device record, with what its last check reported."""
     db = db or connect()
@@ -1355,8 +1366,12 @@ def sync(db=None):
                 continue
             seen.add((u, cid))
             post = c.get('POSTURE') if isinstance(c.get('POSTURE'), dict) else {}
-            dev = have.get((u, cid))
+            dev = have.get((u, cid)) or _led_already(db, u, c)
             with db:
+                if dev and dev['computer'] != cid:
+                    _set(db, dev['id'], computer=cid)
+                    dev = _one(db, u, dev['id'])
+                    _event(db, u, dev, 'changed', 'the computer check runs on it too')
                 if not dev:
                     did = secrets.token_hex(8)
                     db.execute('INSERT INTO devices (id, user, name, kind, ownership, state, enrolled, compliance, since, computer) '
@@ -1727,6 +1742,9 @@ def enrol_computer(code, computer):
         if c['OWNERSHIP'] == 'byod':
             _set(db, rows[0]['id'], serial='', last_ip='', details={k: v for k, v in rows[0]['details'].items() if k in BYOD_DETAILS})
         _event(db, c['USER'], rows[0], 'changed', 'enrolled as %s' % OWNERSHIP_WORDS[c['OWNERSHIP']], c['ACTOR'])
+    inventory = _mod('hcp_inventory')
+    if inventory:
+        inventory.tidy(db)
     check_all(tell=False)
     return {'ID': rows[0]['id'], 'USER': c['USER']}
 
@@ -2179,6 +2197,9 @@ def change(user, did, what, value='', actor=''):
             _set(db, did, ownership=value)
             if value == 'byod':
                 _set(db, did, serial='', last_ip='', details={k: v for k, v in dev['details'].items() if k in BYOD_DETAILS})
+        inventory = _mod('hcp_inventory')
+        if inventory:
+            inventory.tidy(db)      # what is installed on a personal device is not kept
         said = 'is now %s' % OWNERSHIP_WORDS[value]
     elif what == 'allow-root':
         if value not in ('yes', 'no'):
@@ -2279,6 +2300,9 @@ def delete(user, did, actor=''):
         db.execute('DELETE FROM posture WHERE device = ?', (did,))
         db.execute('DELETE FROM devices WHERE id = ?', (did,))
         _event(db, user, dev, 'deleted', 'record deleted', actor)
+    inventory = _mod('hcp_inventory')
+    if inventory:
+        inventory.tidy(db)
     watch = _mod('hcp_mdm_watch')
     if watch:
         watch.forget(db, did)

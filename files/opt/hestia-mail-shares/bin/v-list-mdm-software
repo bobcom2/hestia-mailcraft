@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: list the programs on the organization's devices
+# options: [USER|all] [json]
+#
+# example: v-list-mdm-software all json
+#
+# This function lists every program, Store app, browser extension and phone app on the devices
+# that belong to the organization, once each, with the devices that have it and in which version
+# (lib/hcp_inventory.py). Personal devices are never in it. A device is behind when another one
+# here has a newer version; whether a newer one exists elsewhere is not known.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_inventory as inventory
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['all']
+    d = inventory.everywhere('' if a[0] == 'all' else a[0])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(d))
+    else:
+        for p in d['PROGRAMS']:
+            print('%-9s %-50s %-24s %3d devices%s' % (p['KIND'], p['NAME'][:50], p['NEWEST'][:24], len(p['ON']),
+                                                      ', %d behind' % p['BEHIND'] if p['BEHIND'] else ''))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

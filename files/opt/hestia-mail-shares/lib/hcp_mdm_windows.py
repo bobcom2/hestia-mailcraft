@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 import hcp_security as sec
 import hcp_mdm as mdm
 import hcp_patch as patch
+import hcp_inventory as inventory
 
 Fail = mdm.Fail
 DIR = os.path.join(mdm.STATE, 'windows')
@@ -387,7 +388,11 @@ def _log(way, text):
                 old = f.read()[-200000:]
         except OSError:
             pass
-        _write(LOG, old + '\n===== %s %s\n%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), way, text[:60000]))
+        # a list of programs is long, and kept elsewhere: only the beginning of it
+        most = 12000 if 'AppInventory' in text or 'ModernAppManagement' in text else 60000
+        if len(text) > most:
+            text = '%s\n(%d characters more)' % (text[:most], len(text) - most)
+        _write(LOG, old + '\n===== %s %s\n%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), way, text))
     except Exception:
         pass
 
@@ -615,6 +620,10 @@ def _status(n, msg, ref, cmd, code, more=''):
         n, escape(msg), escape(ref), escape(cmd), more, code)
 
 
+def _get(n, uri):
+    return '<Get><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target></Item></Get>' % (n, escape(uri))
+
+
 def _fill(db, row, got):
     """What the PC answered, put on its device record as read by device management."""
     devs = mdm._rows(db, 'WHERE id = ?', (row['mdm'],))
@@ -697,6 +706,7 @@ def _gone(db, row, why, actor=''):
             # what management read is no longer kept up: the computer check may fill it in again
             db.execute("DELETE FROM posture WHERE device = ? AND evidence = 'managed'", (devs[0]['id'],))
             mdm._event(db, devs[0]['user'], devs[0], 'changed', why, actor)
+    inventory.left_management(db, row['mdm'])
 
 
 def manage(body, base, ip=''):
@@ -742,7 +752,7 @@ def manage(body, base, ip=''):
         pass
     now = int(time.time())
     parts = [_status(1, msg, '0', 'SyncHdr', 200, refs)]
-    got, left, opening = {}, False, False
+    got, left, opening, found = {}, False, False, []
     for el in list(sync_body):
         kind = _name(el)
         ref = _say(_kid(el, 'CmdID'))
@@ -761,6 +771,8 @@ def manage(body, base, ip=''):
                 key = TOLD.get(uri) or dict(ASK).get(uri)
                 if key:
                     got[key] = _say(_kid(item, 'Data'))
+                elif inventory.is_ours(uri):
+                    found.append((uri, _say(_kid(item, 'Data'))))
         elif kind == 'Status':
             done = _say(_kid(el, 'CmdRef'))
             said = _say(_kid(el, 'Data'))[:10]
@@ -794,7 +806,10 @@ def manage(body, base, ip=''):
         # the opening of a call: the rules, every question, and the orders that wait
         parts.extend(_rules(db, row, now))
         for uri, _ in ASK:
-            parts.append('<Get><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target></Item></Get>' % (len(parts) + 1, uri))
+            parts.append(_get(len(parts) + 1, uri))
+        # what is installed on it, about once a day (hcp_inventory)
+        for uri in inventory.windows_open(db, row):
+            parts.append(_get(len(parts) + 1, uri))
         for oid, what in db.execute('SELECT id, what FROM win_orders WHERE device_id = ? AND done = 0 ORDER BY id', (device_id,)).fetchall():
             if what == 'signin-cert':
                 # a new one each time it is sent: one that was sent and not answered is never used
@@ -808,11 +823,18 @@ def manage(body, base, ip=''):
                          '<Data>%s</Data></Item></Exec>' % (ORDER_BASE + oid, uri, escape(data)))
             with db:
                 db.execute('UPDATE win_orders SET sent = ? WHERE id = ?', (now, oid))
-    elif got:
-        try:
-            mdm.check_all(tell=False)
-        except Exception:
-            pass
+    else:
+        whole = _kid(sync_body, 'Final') is not None
+        for uri in inventory.windows_next(db, row, found, whole):
+            parts.append(_get(len(parts) + 1, uri))
+        if not whole:
+            # it has more to say than fits in one message: go on
+            parts.append('<Alert><CmdID>%d</CmdID><Data>1222</Data></Alert>' % (len(parts) + 1))
+        if got:
+            try:
+                mdm.check_all(tell=False)
+            except Exception:
+                pass
     return answer(parts)
 
 

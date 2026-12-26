@@ -1,18 +1,21 @@
 #!/usr/bin/python3
-# info: list the apps on a phone the Hestia app manages
+# info: list the apps on a managed phone or the programs on a computer
 # options: USER ID [json]
 #
 # example: v-list-mdm-device-apps alice 0123456789abcdef json
 #
 # This function lists the apps installed on an Android phone of which the Hestia app is the
 # device owner (the organization's own phones only), as the phone last reported them: name,
-# package, version, where it came from, and whether it came with the phone.
+# package, version, where it came from, and whether it came with the phone. For a computer of the
+# organization's own it lists the programs, Store apps and browser extensions, as Windows
+# management or the computer check last read them (lib/hcp_inventory.py).
 import json
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_mdm as mdm
 import hcp_mdm_app as app
+import hcp_inventory as inventory
 
 try:
     if os.geteuid() != 0:
@@ -22,9 +25,13 @@ try:
     a = [x for x in a if x != 'json'] + [''] * 2
     if not a[1]:
         raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-device-apps USER ID [json]')
-    d = app.list_apps(a[0], a[1])
+    computer = mdm._one(mdm.connect(), mdm._user(a[0]), a[1])['kind'] == 'computer'
+    d = inventory.of_device(a[0], a[1]) if computer else app.list_apps(a[0], a[1])
     if as_json:
         print(json.dumps(d))
+    elif computer:
+        for x in d['APPS']:
+            print('%-9s %-50s %-24s %s' % (x['KIND'], x['NAME'][:50], x['VERSION'][:24], x['PLACE'] or x['PUBLISHER'][:40]))
     else:
         for x in d['APPS']:
             print('%-40s %-50s %-16s %s%s' % (x['NAME'][:40], x['PACKAGE'][:50], x['VERSION'][:16], x['SOURCE'],

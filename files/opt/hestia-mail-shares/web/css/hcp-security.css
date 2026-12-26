@@ -677,7 +677,9 @@ a.sm-pin:hover, a.sm-pin:focus-visible { filter: brightness(0.8); outline: 2px s
 .asset-warn.soon::before { content: "⚠ "; }
 .asset-warn.gone::before { content: "✕ "; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-.vi-tools select.as-s { flex: 0 0 auto; width: auto; }
+.vi-tools select.as-s { flex: 0 0 auto; width: auto; max-width: 100%; }
+.sw-on { list-style: none; margin: 0; padding: 0; }
+.sw-on li { margin: 0 0 3px; }
 @media (max-width: 640px) { .asset-dl { grid-template-columns: 1fr; } .asset-dl dd { margin-bottom: 6px; } }
 /* asset management: check-out, acceptance, repairs (as in Snipe-IT) */
 .asset-form .asset-check, .lb-pick .asset-check { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; font-size: 0.92rem; color: var(--ink); }
