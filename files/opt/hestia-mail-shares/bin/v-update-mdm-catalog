@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: fetch the catalog that says which programs have a newer version
+# options: [json]
+#
+# example: v-update-mdm-catalog
+#
+# This function fetches Microsoft's public package catalog (the one winget uses) now, instead of at
+# its daily time. The Software page and the devices' program lists are held against it here on the
+# server (lib/hcp_catalog.py); nothing about the devices is sent out.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_inventory as inventory
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    s = inventory.refresh_catalog(force=True)
+    if s.get('ERROR'):
+        raise mdm.Fail(mdm.sec.E_CONNECT, 'the catalog could not be fetched: %s' % s['ERROR'])
+    print(json.dumps(inventory.catalog.state()) if 'json' in sys.argv[1:] else 'The catalog holds %d packages.' % s.get('PACKAGES', 0))
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

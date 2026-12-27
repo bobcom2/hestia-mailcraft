@@ -9,6 +9,8 @@ device is held to that:
 - Android (phones the Hestia app owns): system updates installed at once (test) or at night
   (everyone); a hold postpones them (Android allows 30 days). Phones report their security patch
   date and a waiting system update.
+- Programs on the PCs: held against Microsoft's public catalog, fetched here once a day
+  (hcp_inventory, hcp_catalog); shown, not installed.
 - The Hestia app: a new version is given to test phones at once and to the others after the wait.
 - The server: packages waiting are listed; security ones are put in at the nightly hour, the
   others once they have waited DELAY_DAYS, a jump to a new major version never by itself. After
@@ -550,6 +552,12 @@ def tick():
             kit.check()
     except Exception as e:
         _log('looking for control panel updates failed: %s' % e)
+    # which programs have a newer version out: Microsoft's catalog, about once a day
+    try:
+        import hcp_inventory as inventory
+        inventory.refresh_catalog()
+    except Exception as e:
+        _log('fetching the package catalog failed: %s' % e)
     return out
 
 
@@ -626,7 +634,7 @@ def overview():
 
 
 def _programs():
-    """How many programs the devices have, and how many are older on one than on another (lib/hcp_inventory.py)."""
+    """How many programs the devices have, and how many have a newer version out (lib/hcp_inventory.py)."""
     try:
         import hcp_inventory as inventory
         return inventory.summary()

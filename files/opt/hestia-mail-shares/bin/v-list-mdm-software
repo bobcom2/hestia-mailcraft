@@ -7,7 +7,8 @@
 # This function lists every program, Store app, browser extension and phone app on the devices
 # that belong to the organization, once each, with the devices that have it and in which version
 # (lib/hcp_inventory.py). Personal devices are never in it. A device is behind when another one
-# here has a newer version; whether a newer one exists elsewhere is not known.
+# here has a newer version; "out" is a newer version in Microsoft's public package catalog, for the
+# Windows programs it knows (lib/hcp_catalog.py, v-update-mdm-catalog).
 import json
 import os
 import sys
@@ -24,8 +25,8 @@ try:
         print(json.dumps(d))
     else:
         for p in d['PROGRAMS']:
-            print('%-9s %-50s %-24s %3d devices%s' % (p['KIND'], p['NAME'][:50], p['NEWEST'][:24], len(p['ON']),
-                                                      ', %d behind' % p['BEHIND'] if p['BEHIND'] else ''))
+            print('%-9s %-50s %-24s %3d devices%s%s' % (p['KIND'], p['NAME'][:50], p['NEWEST'][:24], len(p['ON']),
+                                                        ', %d behind' % p['BEHIND'] if p['BEHIND'] else '', ', %s is out' % p['LATEST'] if p['OUT'] else ''))
 except mdm.sec.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

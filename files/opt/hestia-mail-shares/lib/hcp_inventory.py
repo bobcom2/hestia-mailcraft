@@ -11,6 +11,9 @@ Two ways it is read, kept apart because each sees something the other does not:
             wants one. It also sees what was installed for one person only, and the extensions of
             the browsers.
 
+Windows programs and Store apps are held against Microsoft's public catalog (hcp_catalog), which says
+whether a newer version is out.
+
 In mdm.db: programs (one row a program), program_state (when each way last answered) and
 win_programs (a PC's answers while a call is under way).
 """
@@ -23,6 +26,7 @@ from urllib.parse import unquote
 
 import hcp_security as sec
 import hcp_mdm as mdm
+import hcp_catalog as catalog
 
 Fail = mdm.Fail
 KINDS = ('program', 'store', 'extension')
@@ -34,6 +38,11 @@ ASK_HOURS = 20
 BATCH = 150
 
 WIN32 = './Vendor/MSFT/Win32AppInventory/Win32InstalledProgram'
+LEAVES = ('Name', 'Version', 'Publisher', 'RegKey')
+# the whole branch in one question, as the management protocol has it. Not in Microsoft's page about
+# this list; asked when a PC names its programs and then answers "not found" about each (Windows 11
+# 10.0.26300 does)
+WHOLE = '?list=StructData'
 STORE = './Device/Vendor/MSFT/EnterpriseModernAppManagement/AppManagement/'
 STORES = (STORE + 'AppStore', STORE + 'nonStore')
 # parts other Store apps are built on, which nobody installs by hand
@@ -239,14 +248,17 @@ def windows_next(db, row, found, whole=True):
         return []
     kids = lambda text: [k for k in str(text or '').split('/') if k.strip()]
     for uri, text in found:
+        uri = uri.partition('?')[0]
         low = uri.lower()
         if low == WIN32.lower():
-            job['todo'] += [['p', k] for k in kids(text)[:MAX_ITEMS]]
             job['answered'] = True
+            if not job.get('whole'):
+                job['todo'] += [['p', k] for k in kids(text)[:MAX_ITEMS]]
+                job['named'] = job.get('named', 0) + len(kids(text))
         elif low.startswith(WIN32.lower() + '/'):
             # by the name as the PC writes it now: it may encode one character more or less than before
             child, _, leaf = uri[len(WIN32) + 1:].rpartition('/')
-            if child and leaf.lower() in ('name', 'version', 'publisher'):
+            if child and '/' not in child and leaf in LEAVES:
                 job['programs'].setdefault(unquote(child).lower(), {})[leaf.lower()] = mdm._text(text, 160)
         else:
             for n, top in enumerate(STORES):
@@ -259,9 +271,16 @@ def windows_next(db, row, found, whole=True):
         _save_job(db, row['device_id'], job)
         return []
     ask = []
-    while job['todo'] and len(ask) <= BATCH - 3:
+    if job.get('asked') and not job['programs'] and not job.get('whole'):
+        # it named them and says "not found" about each one: the other way of asking
+        job['whole'] = True
+        job['todo'] = [t for t in job['todo'] if t[0] != 'p']
+        ask.append(WIN32 + WHOLE)
+    while job['todo'] and len(ask) <= BATCH - len(LEAVES):
         t = job['todo'].pop(0)
-        ask += ['%s/%s/%s' % (WIN32, t[1], leaf) for leaf in ('Name', 'Version', 'Publisher')] if t[0] == 'p' else ['%s/%s' % (STORES[t[2]], t[1])]
+        if t[0] == 'p':
+            job['asked'] = True
+        ask += ['%s/%s/%s' % (WIN32, t[1], leaf) for leaf in LEAVES] if t[0] == 'p' else ['%s/%s' % (STORES[t[2]], t[1])]
     if ask:
         _save_job(db, row['device_id'], job)
         return ask
@@ -270,13 +289,19 @@ def windows_next(db, row, found, whole=True):
     items = []
     for ref, p in job['programs'].items():
         if p.get('name'):
-            items.append(('program', mdm._text(ref, 160), '', p['name'][:120], p.get('version', '')[:60], p.get('publisher', '')[:100], '', '', ''))
+            # its entry in Windows' list of programs, which the catalog knows it by; else the PC's own number for it
+            entry = p.get('regkey', '').rstrip('\\').rpartition('\\')[2]
+            items.append(('program', mdm._text(entry or ref, 160), '', p['name'][:120], p.get('version', '')[:60], p.get('publisher', '')[:100], '', '', ''))
     for family, fulls in job['store'].items():
         got = _package(family, fulls)
         if got:
             items.append(got)
     if devs and items:
         keep(db, devs[0], 'managed', items)
+        if job.get('named') and not job['programs']:
+            with db:
+                db.execute("UPDATE program_state SET note = ? WHERE device = ? AND evidence = 'managed'",
+                           ('Windows gave its Store apps, but not the names of its %d programs' % job['named'], row['mdm']))
     elif devs:
         # an edition without these lists, or a call that broke off: the list before stands
         with db:
@@ -329,33 +354,70 @@ def _of(db, did):
     return sorted(out, key=lambda r: (r['NAME'].lower(), r['VERSION']))
 
 
+def _catalog():
+    """The catalog opened, or None while there is none."""
+    try:
+        return catalog.Catalog() if catalog.state()['AT'] else None
+    except Exception:
+        return None
+
+
+def _against(rows, cat):
+    """One PC's programs held against the catalog: PACKAGE and LATEST for those it knows, and OUT:
+    yes when a newer version is out, no, or '' when that is not known."""
+    top = {}
+    for r in rows:
+        r.update(PACKAGE='', LATEST='', OUT='')
+        got = cat.look(r['KIND'], r['REF'], r['NAME'], r['VERSION'], r['PUBLISHER']) if cat and r['KIND'] in ('program', 'store') else None
+        if got:
+            r.update(PACKAGE=got['ID'], LATEST=got['NEWEST'], OUT=got['OLDER'])
+            if got['ID'] not in top or _newer(r['VERSION'], top[got['ID']]['VERSION']):
+                top[got['ID']] = r
+    for r in rows:
+        # an old one left beside the newest is not something an update would change
+        if r['OUT'] == 'yes' and top[r['PACKAGE']]['OUT'] == 'no':
+            r['OUT'] = 'no'
+    return rows
+
+
+def refresh_catalog(force=False):
+    """The regular fetch (v-update-sys-patches): only where some computer has given a list."""
+    if not force and not connect().execute('SELECT 1 FROM program_state WHERE reported > 0 LIMIT 1').fetchone():
+        return {}
+    return catalog.refresh(force)
+
+
 def of_device(user, did):
     """The programs, Store apps and browser extensions on one computer."""
     db = connect()
     dev = mdm._one(db, mdm._user(user), did)
     if dev['ownership'] == 'byod' or dev['kind'] != 'computer':
         return {'COMPUTER': 'yes', 'WANTED': 'no', 'LISTS': [], 'APPS': [], 'SEEN': 0}
-    apps = _of(db, did)
+    cat = _catalog() if dev['platform'] == 'windows' else None
+    apps = _against(_of(db, did), cat)
+    if cat:
+        cat.close()
     lists = [{'EVIDENCE': e, 'ASKED': a or 0, 'REPORTED': r or 0, 'NOTE': n or ''} for e, a, r, n in
              db.execute('SELECT evidence, asked, reported, note FROM program_state WHERE device = ? ORDER BY evidence', (did,))]
-    return {'COMPUTER': 'yes', 'WANTED': 'yes' if wanted(dev) else 'no', 'LISTS': lists, 'APPS': apps,
+    return {'COMPUTER': 'yes', 'WANTED': 'yes' if wanted(dev) else 'no', 'LISTS': lists, 'APPS': apps, 'CATALOG': catalog.state(),
             'SEEN': max([l['REPORTED'] for l in lists] + [a['SEEN'] for a in apps] + [0])}
 
 
 def everywhere(user=None):
     """Every program on the organization's devices, once, with who has it and in which version. The
     phones' apps are in it too (those that somebody installed). BEHIND counts the devices on which it
-    is older than on another device here; nothing says that the newest here is the newest there is."""
+    is older than on another device here, OUT those for which a newer version (LATEST) is out, as far
+    as the catalog knows the program."""
     db = connect()
     tidy(db)
     # as the Devices page: a record left by an account that is gone is not listed
     users = [mdm._user(user)] if user else mdm.all_users()
     devs = [d for d in mdm._rows(db, "WHERE state != 'retired' AND ownership != 'byod'") if d['user'] in users]
     phones = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'apps'").fetchone())
-    fam, seen = {}, {}
+    fam, seen, cat = {}, {}, _catalog()
     for dev in devs:
         if dev['kind'] == 'computer':
-            rows = _of(db, dev['id'])
+            rows = _against(_of(db, dev['id']), cat if dev['platform'] == 'windows' else None)
         elif phones:
             rows = [dict(zip(ROW, ('managed', 'app', p, '', n or p, v, '', '', '', '', 0, at))) for p, n, v, at in
                     db.execute("SELECT package, name, version, seen FROM apps WHERE device = ? AND system = ''", (dev['id'],))]
@@ -368,13 +430,20 @@ def everywhere(user=None):
             what = r['REF'].lower() if r['KIND'] in ('app', 'extension', 'store') else _family(r['NAME'], r['VERSION']).lower()
             f = fam.setdefault((r['KIND'], dev['platform'] or '', what, r['PLACE']), {
                 'KIND': r['KIND'], 'PLATFORM': dev['platform'] or '', 'PLACE': r['PLACE'], 'REF': r['REF'] if r['KIND'] != 'program' else '',
-                'NAME': _family(r['NAME'], r['VERSION']) if r['KIND'] == 'program' else r['NAME'], 'PUBLISHER': '', 'ACCESS': '', 'SYSTEM': 'yes', 'ON': {}})
+                'NAME': _family(r['NAME'], r['VERSION']) if r['KIND'] == 'program' else r['NAME'], 'PUBLISHER': '', 'ACCESS': '', 'SYSTEM': 'yes', 'ON': {},
+                'PACKAGE': '', 'LATEST': '', 'OUT': set()})
             f['PUBLISHER'] = f['PUBLISHER'] or r['PUBLISHER']
             if r['ACCESS'] and (not f['ACCESS'] or ACCESS.index(r['ACCESS']) < ACCESS.index(f['ACCESS'])):
                 f['ACCESS'] = r['ACCESS']
             if not r['SYSTEM']:
                 f['SYSTEM'] = ''
             f['ON'].setdefault(dev['id'], []).append(r['VERSION'])
+            if r.get('LATEST') and (not f['LATEST'] or (r['OUT'] == 'yes' and not f['OUT'])):
+                f['PACKAGE'], f['LATEST'] = r['PACKAGE'], r['LATEST']
+            if r.get('OUT') == 'yes':
+                f['OUT'].add(dev['id'])
+    if cat:
+        cat.close()
     out = []
     for f in fam.values():
         # side by side, a program's newest version on a device is the one that counts
@@ -390,15 +459,22 @@ def everywhere(user=None):
             if v and (not newest or _newer(v, newest)):
                 newest = v
         behind = [did for did, v in best.items() if v and _newer(newest, v)]
-        f['ON'] = [{'ID': did, 'VERSIONS': sorted(set(vs), key=_version, reverse=True), 'BEHIND': 'yes' if did in behind else 'no'} for did, vs in f['ON'].items()]
-        out.append(dict(f, NEWEST=newest, BEHIND=len(behind)))
+        f['ON'] = [{'ID': did, 'VERSIONS': sorted(set(vs), key=_version, reverse=True), 'BEHIND': 'yes' if did in behind else 'no',
+                    'OUT': 'yes' if did in f['OUT'] else 'no'} for did, vs in f['ON'].items()]
+        out.append(dict(f, NEWEST=newest, BEHIND=len(behind), OUT=len(f['OUT'])))
     out.sort(key=lambda f: (f['NAME'].lower(), f['KIND'], f['PLACE']))
-    return {'PROGRAMS': out, 'COMPUTERS': sum(1 for d in devs if d['kind'] == 'computer'),
+    return {'PROGRAMS': out, 'CATALOG': catalog.state(), 'COMPUTERS': sum(1 for d in devs if d['kind'] == 'computer'),
             'DEVICES': [{'ID': d['id'], 'SEEN': seen.get(d['id'], 0)} for d in devs if d['kind'] == 'computer' or d['id'] in seen]}
 
 
 def summary():
-    """For the Updates page: how many programs are older on one device than on another."""
-    all_ = everywhere()
+    """For the Updates page: how many programs have a newer version out, and on which devices; and how
+    many are older on one device than on another."""
+    all_, on = everywhere(), {}
+    for p in all_['PROGRAMS']:
+        for o in p['ON']:
+            if o['OUT'] == 'yes' and not p['SYSTEM']:
+                on[o['ID']] = on.get(o['ID'], 0) + 1
     return {'PROGRAMS': sum(1 for p in all_['PROGRAMS'] if not p['SYSTEM']), 'BEHIND': sum(1 for p in all_['PROGRAMS'] if p['BEHIND'] and not p['SYSTEM']),
-            'LISTED': sum(1 for d in all_['DEVICES'] if d['SEEN'])}
+            'LISTED': sum(1 for d in all_['DEVICES'] if d['SEEN']), 'OUT': sum(1 for p in all_['PROGRAMS'] if p['OUT'] and not p['SYSTEM']),
+            'ON': on, 'CATALOG': all_['CATALOG']}

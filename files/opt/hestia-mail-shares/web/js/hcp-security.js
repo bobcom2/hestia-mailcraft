@@ -418,6 +418,9 @@
 		link.click();
 		setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 	};
+	/* where "a newer version is out" comes from (lib/hcp_catalog.py) */
+	const catalogNote = (c) => (c && c.AT ? `Newer versions: from Microsoft's public catalog of ${num(c.PACKAGES)} packages, fetched ${esc(stamp(c.AT))}. Nothing about your devices is sent there. A program it does not know has no mark.`
+		: `Whether a newer version is out is not known yet: Microsoft's public catalog is fetched once a day${c && c.ERROR ? `, and the last try failed (${esc(c.ERROR)})` : ""}.`);
 	async function showPrograms(x, pollHours) {
 		const box = $("#md-apps");
 		let d = {};
@@ -434,26 +437,27 @@
 			? `Run the computer check on it once more (a check from before this was added sends no list): <span class="mono">${esc(again)}</span>`
 			: `Run the computer check on it: make a code under <a href="#mdm/enrol">Enroll a device</a>, Computer.`;
 		const told = [
-			led.REPORTED ? `Windows management read it ${when(led.REPORTED)}, and asks again about once a day.` : x.PROVIDER === "apple" ? "Apple's management asks for it about once a day." : x.PROVIDER === "windows" ? `Windows management asks for it at the PC's next call: within ${esc(pollHours)} hours, or at once when Sync is pressed on the PC.${led.NOTE ? ` Last time: ${esc(led.NOTE)}.` : ""}` : "",
+			led.REPORTED ? `Windows management read it ${when(led.REPORTED)}, and asks again about once a day.${led.NOTE ? ` <b>${esc(led.NOTE)}</b>: those come from the computer check.` : ""}` : x.PROVIDER === "apple" ? "Apple's management asks for it about once a day." : x.PROVIDER === "windows" ? `Windows management asks for it at the PC's next call: within ${esc(pollHours)} hours, or at once when Sync is pressed on the PC.${led.NOTE ? ` Last time: ${esc(led.NOTE)}.` : ""}` : "",
 			check.REPORTED ? `The computer check read it ${when(check.REPORTED)}.` : `Browser extensions, and programs installed for one person only, come from the computer check. ${check_how}`,
 		].filter(Boolean).join(" ");
 		if (!all.length) { box.innerHTML = `<p class="empty"><b>No list yet.</b>${told}</p>`; return; }
 		const kinds = ["program", "store", "extension"].filter((k) => all.some((a) => a.KIND === k));
-		const parts = all.filter((a) => a.SYSTEM).length;
+		const parts = all.filter((a) => a.SYSTEM).length, outs = all.filter((a) => a.OUT === "yes" && !a.SYSTEM).length;
 		box.innerHTML = `<form class="vi-tools" onsubmit="return false"><label class="sr" for="md-apps-q">Find a program</label><input class="vi-q" id="md-apps-q" type="search" placeholder="Find by name, maker or browser" autocomplete="off">
 			<label class="sr" for="md-apps-k">Kind</label><select id="md-apps-k" class="vi-q as-s"><option value="">Every kind</option>${kinds.map((k) => `<option value="${k}">${PROG_KIND[k]}s (${num(all.filter((a) => a.KIND === k && !a.SYSTEM).length)})</option>`).join("")}</select>
-			${parts ? `<label><input type="checkbox" id="md-apps-sys"> Also parts of the system (${num(parts)})</label>` : ""}<span class="note" id="md-apps-n"></span></form>
-			<p class="note pad">${told} What comes and goes is written to its history.</p>
+			${outs ? `<label><input type="checkbox" id="md-apps-out"> Only with a newer version out (${num(outs)})</label>` : ""}${parts ? `<label><input type="checkbox" id="md-apps-sys"> Also parts of the system (${num(parts)})</label>` : ""}<span class="note" id="md-apps-n"></span></form>
+			<p class="note pad">${told} What comes and goes is written to its history.${x.PLATFORM === "windows" ? " " + catalogNote(d.APPS.CATALOG) : ""}</p>
 			<div class="scroll"><table><thead><tr><th>What</th><th>Kind</th><th>Version</th><th>Installed</th><th>How it is known</th></tr></thead><tbody id="md-apps-rows"></tbody></table></div>`;
 		const draw = () => {
-			const words = $("#md-apps-q").value.toLowerCase().split(/\s+/).filter(Boolean), k = $("#md-apps-k").value, sys = $("#md-apps-sys") && $("#md-apps-sys").checked;
-			const rows = all.filter((a) => (sys || !a.SYSTEM) && (!k || a.KIND === k) && words.every((w) => `${a.NAME} ${a.PUBLISHER} ${a.PLACE} ${a.REF}`.toLowerCase().includes(w)));
-			$("#md-apps-rows").innerHTML = rows.slice(0, 500).map((a) => `<tr><td><b>${esc(a.NAME)}</b><span class="sub">${esc(a.PUBLISHER || (a.KIND === "extension" ? a.REF : ""))}</span></td><td>${esc(PROG_KIND[a.KIND])}${a.PLACE ? `<span class="sub">${esc(a.PLACE)}</span>` : ""}${a.ACCESS ? `<span class="sub">${reach(a.ACCESS)}</span>` : ""}</td><td class="mono">${esc(a.VERSION)}</td><td class="when">${a.INSTALLED ? esc(ymd(a.INSTALLED)) : a.FIRST ? `seen since ${esc(new Date(a.FIRST * 1000).toLocaleDateString())}` : ""}</td><td>${a.EVIDENCE === "managed" ? "Device management" : "Computer check"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">None match.</td></tr>`;
+			const words = $("#md-apps-q").value.toLowerCase().split(/\s+/).filter(Boolean), k = $("#md-apps-k").value, sys = $("#md-apps-sys") && $("#md-apps-sys").checked, late = $("#md-apps-out") && $("#md-apps-out").checked;
+			const rows = all.filter((a) => (sys || !a.SYSTEM) && (!k || a.KIND === k) && (!late || a.OUT === "yes") && words.every((w) => `${a.NAME} ${a.PUBLISHER} ${a.PLACE} ${a.REF}`.toLowerCase().includes(w)));
+			$("#md-apps-rows").innerHTML = rows.slice(0, 500).map((a) => `<tr><td><b>${esc(a.NAME)}</b><span class="sub">${esc(a.PUBLISHER || (a.KIND === "extension" ? a.REF : ""))}</span></td><td>${esc(PROG_KIND[a.KIND])}${a.PLACE ? `<span class="sub">${esc(a.PLACE)}</span>` : ""}${a.ACCESS ? `<span class="sub">${reach(a.ACCESS)}</span>` : ""}</td><td><span class="mono">${esc(a.VERSION)}</span>${a.OUT === "yes" ? `<span class="sub">${pill("warn", "warn", a.LATEST + " is out")}</span>` : ""}</td><td class="when">${a.INSTALLED ? esc(ymd(a.INSTALLED)) : a.FIRST ? `seen since ${esc(new Date(a.FIRST * 1000).toLocaleDateString())}` : ""}</td><td>${a.EVIDENCE === "managed" ? "Device management" : "Computer check"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">None match.</td></tr>`;
 			$("#md-apps-n").textContent = rows.length > 500 ? `the first 500 of ${num(rows.length)}` : `${num(rows.length)} of ${num(all.length)}`;
 		};
 		$("#md-apps-q").oninput = draw;
 		$("#md-apps-k").onchange = draw;
 		if ($("#md-apps-sys")) $("#md-apps-sys").onchange = draw;
+		if ($("#md-apps-out")) $("#md-apps-out").onchange = draw;
 		draw();
 	}
 	/* remote control of a phone (v-add-mdm-remote-session): its screen in a window over the page,
@@ -2542,6 +2546,7 @@
 						if (x.PATCH) bits.push(`Security update of ${esc(x.PATCH)}${a !== null ? ` (${plural(a, "day", "days")} old)` : ""}`);
 						if (x.SYSTEM_UPDATE) bits.push(pill("warn", "warn", `A system update waits since ${day(x.SYSTEM_UPDATE)}`));
 					}
+					if (((u.PROGRAMS || {}).ON || {})[x.ID]) bits.push(`<a href="#mdm/d/${esc(x.ID)}/apps">${plural(u.PROGRAMS.ON[x.ID], "program has", "programs have")} a newer version out</a>`);
 					if (x.APP) bits.push(x.APP === u.APP.VERSION || !u.APP.VERSION ? `Hestia app ${esc(x.APP)}` : pill("warn", "warn", `Hestia app ${x.APP}: ${u.APP.VERSION} is out`));
 					return bits.join("<br>") || `<span class="muted">Nothing reported</span>`;
 				};
@@ -2613,7 +2618,7 @@
 					</div>${rows ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>State</th><th>What</th><th>Kind and size</th><th>Dates</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}`)}</div>`;
 				};
 				const hours = [["", "Windows decides"]].concat(Array.from({ length: 24 }, (_, h) => [h, `${h}:00`]));
-				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.${(u.PROGRAMS || {}).BEHIND ? ` Programs are not updated from here: ${plural(u.PROGRAMS.BEHIND, "is older on one device than on another", "are older on one device than on another")}, see <a href="#mdm/software">Software</a>.` : ""}</p>
+				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.${(u.PROGRAMS || {}).OUT ? ` Programs on the PCs are not installed from here: ${plural(u.PROGRAMS.OUT, "has", "have")} a newer version out, see <a href="#mdm/software">Software</a>.` : ""}</p>
 					<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${srv.REBOOT === "yes" ? `<li>${pill("warn", "warn", "The server needs a restart")}</li>` : ""}${H.ON === "yes" ? `<li>${pill("warn", "warn", "Updates held until " + day(H.UNTIL))}</li>` : ""}</ul>
 					<div class="grid">${block(`<h2>Rings and the hold</h2><p>${H.ON === "yes" ? `Held since ${day(H.FROM)}, until ${day(H.UNTIL)}` : "Nothing is held"}</p>`, `<div class="body">
 						<p>${H.ON === "yes" ? "While held, Windows PCs pause their updates, phones postpone system updates, and the Hestia app and the server's non-security packages wait. The test ring goes on." : "Hold the updates of everyone but the test ring when a test device shows a problem. Windows lets a hold last 35 days at most."}</p>
@@ -2698,34 +2703,34 @@
 				const own = progs.filter((p) => !p.SYSTEM);
 				const silent = (s.DEVICES || []).filter((q) => !q.SEEN && dev[q.ID]).map((q) => dev[q.ID]);
 				const count = (k) => own.filter((p) => p.KIND === k).length;
-				const wide = own.filter((p) => p.ACCESS === "all").length, old = own.filter((p) => p.BEHIND).length;
+				const wide = own.filter((p) => p.ACCESS === "all").length, old = own.filter((p) => p.BEHIND).length, out = own.filter((p) => p.OUT).length;
 				const facts = [[count("program"), "programs"], [count("store"), "Store apps"], [count("extension"), "browser extensions"], [count("app"), "phone apps"]].filter(([n]) => n);
 				const devLink = (x) => `<a href="#mdm/d/${esc(x.ID)}/apps">${x.NUMBER > 0 ? "#" + x.NUMBER + " " : ""}${esc(x.NAME)}</a>`;
 				const quiet = silent.length ? `<p>${pill("off", "off", "No list yet")} ${silent.map(devLink).join(", ")}. Open one to see how its list comes.</p>` : "";
-				main.innerHTML = nav + `<p class="lede">Every program, Store app, browser extension and phone app on the devices that belong to the organization. Personal devices are never listed. A version is marked <b>older</b> when another device here has a newer one; this page does not know whether a newer one exists elsewhere.</p>`
-					+ (progs.length ? `<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${old ? `<li>${pill("warn", "warn", plural(old, "is older on one device than on another", "are older on one device than on another"))}</li>` : ""}${wide ? `<li>${pill("warn", "warn", plural(wide, "extension reads every website", "extensions read every website"))}</li>` : ""}</ul>
+				main.innerHTML = nav + `<p class="lede">Every program, Store app, browser extension and phone app on the devices that belong to the organization. Personal devices are never listed. A version is marked <b>older</b> when another device here has a newer one. ${catalogNote(s.CATALOG)}</p>`
+					+ (progs.length ? `<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${out ? `<li>${pill("warn", "warn", plural(out, "program has a newer version out", "programs have a newer version out"))}</li>` : ""}${old ? `<li>${pill("warn", "warn", plural(old, "is older on one device than on another", "are older on one device than on another"))}</li>` : ""}${wide ? `<li>${pill("warn", "warn", plural(wide, "extension reads every website", "extensions read every website"))}</li>` : ""}</ul>
 						<div class="grid">${block(`<h2>Software</h2><p>on ${plural((s.DEVICES || []).length - silent.length, "device", "devices")}</p>`, `<form class="vi-tools" onsubmit="return false"><label class="sr" for="sw-q">Find a program</label><input class="vi-q" id="sw-q" type="search" placeholder="Find by name, maker, browser or device" autocomplete="off">
 							<label class="sr" for="sw-k">Kind</label><select id="sw-k" class="vi-q as-s"><option value="">Every kind</option>${["program", "store", "extension", "app"].filter(count).map((k) => `<option value="${k}">${PROG_KIND[k]}s</option>`).join("")}</select>
-							<label class="sr" for="sw-s">Show</label><select id="sw-s" class="vi-q as-s"><option value="">Everything</option><option value="old">Older on some device</option><option value="wide">Extensions that read every website</option></select>
+							<label class="sr" for="sw-s">Show</label><select id="sw-s" class="vi-q as-s"><option value="">Everything</option><option value="out">A newer version is out</option><option value="old">Older on some device</option><option value="wide">Extensions that read every website</option></select>
 							<label><input type="checkbox" id="sw-sys"> Also parts of the system</label><button class="btn" id="sw-csv" type="button">Download as CSV</button><span class="note" id="sw-n" aria-live="polite"></span></form>
 							${quiet ? `<div class="body">${quiet}</div>` : ""}
-							<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Kind</th><th>Newest here</th><th>Devices</th></tr></thead><tbody id="sw-rows"></tbody></table></div></div>`)}</div>`
+							<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Kind</th><th>Version</th><th>Devices</th></tr></thead><tbody id="sw-rows"></tbody></table></div></div>`)}</div>`
 						: `<div class="grid">${block("<h2>Software</h2>", `<p class="empty"><b>No lists yet.</b>A PC under Windows management gives its list at its next call, a computer with the computer check when the check is run once more, and a phone the Hestia app owns at its next check-in.</p>${quiet ? `<div class="body">${quiet}</div>` : ""}`)}</div>`);
 				if (!progs.length) return;
 				const picked = () => {
 					const words = $("#sw-q").value.toLowerCase().split(/\s+/).filter(Boolean), k = $("#sw-k").value, st = $("#sw-s").value, sys = $("#sw-sys").checked;
-					return (sys ? progs : own).filter((p) => (!k || p.KIND === k) && (!st || (st === "old" ? p.BEHIND : p.ACCESS === "all")) && words.every((w) => `${p.NAME} ${p.PUBLISHER} ${p.PLACE} ${p.REF} ${p.ON.map((o) => dev[o.ID].NAME).join(" ")}`.toLowerCase().includes(w)));
+					return (sys ? progs : own).filter((p) => (!k || p.KIND === k) && (!st || (st === "old" ? p.BEHIND : st === "out" ? p.OUT : p.ACCESS === "all")) && words.every((w) => `${p.NAME} ${p.PUBLISHER} ${p.PLACE} ${p.REF} ${p.ON.map((o) => dev[o.ID].NAME).join(" ")}`.toLowerCase().includes(w)));
 				};
 				const draw = () => {
 					const rows = picked();
-					$("#sw-rows").innerHTML = rows.slice(0, 400).map((p) => `<tr><td><b>${esc(p.NAME)}</b><span class="sub">${esc(p.PUBLISHER || p.REF)}</span></td><td>${esc(PROG_KIND[p.KIND])}<span class="sub">${esc(p.PLACE || SYS[p.PLATFORM] || "")}</span>${p.ACCESS ? `<span class="sub">${reach(p.ACCESS)}</span>` : ""}</td><td class="mono">${esc(p.NEWEST)}</td>
+					$("#sw-rows").innerHTML = rows.slice(0, 400).map((p) => `<tr><td><b>${esc(p.NAME)}</b><span class="sub">${esc(p.PUBLISHER || p.REF)}</span></td><td>${esc(PROG_KIND[p.KIND])}<span class="sub">${esc(p.PLACE || SYS[p.PLATFORM] || "")}</span>${p.ACCESS ? `<span class="sub">${reach(p.ACCESS)}</span>` : ""}</td><td><span class="mono">${esc(p.NEWEST)}</span>${p.OUT ? `<span class="sub">${pill("warn", "warn", p.LATEST + " is out")}</span>` : ""}</td>
 						<td><ul class="sw-on">${p.ON.slice(0, 6).map((o) => `<li>${devLink(dev[o.ID])}${o.BEHIND === "yes" || o.VERSIONS.length > 1 ? ` <span class="mono">${esc(o.VERSIONS.join(", "))}</span>` : ""}${o.BEHIND === "yes" ? " " + pill("warn", "warn", "Older") : ""}</li>`).join("")}${p.ON.length > 6 ? `<li class="muted">and ${num(p.ON.length - 6)} more</li>` : ""}</ul></td></tr>`).join("") || `<tr><td colspan="4" class="empty">None match.</td></tr>`;
 					$("#sw-n").textContent = rows.length > 400 ? `the first 400 of ${num(rows.length)}: type a few letters to narrow it down` : `${num(rows.length)} shown`;
 				};
 				$("#sw-q").oninput = draw;
 				["#sw-k", "#sw-s", "#sw-sys"].forEach((q) => { $(q).onchange = draw; });
-				$("#sw-csv").onclick = () => saveCsv("software.csv", [["Name", "Publisher", "Kind", "Browser", "System", "Reads websites", "Newest here", "Device number", "Device", "Account", "Version", "Older than another device here"]]
-					.concat(picked().flatMap((p) => p.ON.flatMap((o) => o.VERSIONS.map((v) => [p.NAME, p.PUBLISHER, PROG_KIND[p.KIND], p.PLACE, p.PLATFORM, p.ACCESS, p.NEWEST, dev[o.ID].NUMBER, dev[o.ID].NAME, dev[o.ID].USER, v, o.BEHIND])))));
+				$("#sw-csv").onclick = () => saveCsv("software.csv", [["Name", "Publisher", "Kind", "Browser", "System", "Reads websites", "Newest here", "Newest released", "Device number", "Device", "Account", "Version", "Older than another device here", "Newer version out"]]
+					.concat(picked().flatMap((p) => p.ON.flatMap((o) => o.VERSIONS.map((v) => [p.NAME, p.PUBLISHER, PROG_KIND[p.KIND], p.PLACE, p.PLATFORM, p.ACCESS, p.NEWEST, p.LATEST, dev[o.ID].NUMBER, dev[o.ID].NAME, dev[o.ID].USER, v, o.BEHIND, o.OUT])))));
 				draw();
 				return;
 			}
