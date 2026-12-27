@@ -4,6 +4,7 @@
 	const $ = (s, r = document) => r.querySelector(s);
 	const main = $("#main"), title = $("#title"), tip = $("#tip"), toast = $("#toast");
 	const TOKEN = document.body.dataset.token;
+	const MADE = new URL(document.currentScript.src).search;	// ?v=…: for what is loaded later
 	/* a user (not an administrator): only what their role allows (the sections the page lists) */
 	const USER_MODE = document.body.dataset.role === "user";
 	const CAPS = (document.body.dataset.caps || "").split(",");
@@ -511,6 +512,86 @@
 		};
 	}
 	const updRun = (r) => `<tr><td class="when">${esc(stamp(r.DONE || r.SENT))}</td><td>${esc(r.NAME)}</td><td class="mono">${esc(r.WAS)}<span class="sub">to ${esc(r.VERSION)}</span></td><td>${!r.DONE ? pill("warn", "warn", "Going in now") : r.OK === "yes" ? pill("good", "ok", r.REBOOT ? "In, after a restart" : "Updated") : pill("bad", "ban", "Failed") + `<span class="sub">${esc([r.STATUS, r.CODE].filter(Boolean).join(", "))}</span>`}</td><td>${esc(r.BY)}</td></tr>`;
+	/* remote desktop on a PC or Mac (lib/hcp_desk.py): how it stands, setting it up, opening a session */
+	const DESK_WHY = {
+		off: (pc) => (pc ? "Remote Desktop is turned off on it. Turn it on in Settings, System, Remote Desktop." : "Screen Sharing is turned off on it. Turn it on in System Settings, General, Sharing."),
+		edition: () => "It has Windows Home, which has no Remote Desktop to connect to. Windows Pro is needed.",
+		policy: () => "A policy on it keeps Remote Desktop off.",
+		silent: (pc) => (pc ? "Remote Desktop is on, but does not answer." : "Screen Sharing does not answer."),
+	};
+	async function showDesk(x, d, code) {
+		const box = $("#md-desk");
+		if (!box) return;
+		const pc = x.PLATFORM === "windows", it = pc ? "PC" : "Mac";
+		const ask = (what, more = {}) => act({ action: "mdm-desktop" + what, user: x.USER, id: x.ID, ...more });
+		const look = async () => {
+			try {
+				const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-desktop", user: x.USER, id: x.ID }) });
+				return await r.json();
+			} catch (e) { return { error: "How it stands could not be read. Reload the page to try again." }; }
+		};
+		if (!d) {
+			d = await look();
+			if (!box.isConnected) return;
+			if (!d.DESKTOP) { box.innerHTML = `<p class="empty">${esc(d.error || "How it stands could not be read.")}</p>`; return; }
+			d = d.DESKTOP;
+		}
+		// told as it happens: set up, connected, turned on
+		const words = JSON.stringify([d.SETUP, d.ONLINE, d.READY, d.WHY, d.LEAVING]);
+		const follow = async () => {
+			for (let i = 0; i < 300 && box.isConnected; i++) {
+				await new Promise((r) => setTimeout(r, i < 100 ? 4000 : 15000));
+				if (!box.isConnected || box.dataset.at !== mine) return;
+				if (document.hidden || !box.offsetParent) continue;	// nobody is looking at it
+				const n = (await look()).DESKTOP;
+				if (box.dataset.at !== mine) return;
+				// (someone typing here is not interrupted)
+				if (n && JSON.stringify([n.SETUP, n.ONLINE, n.READY, n.WHY, n.LEAVING]) !== words && !(document.activeElement && box.contains(document.activeElement) && document.activeElement.value)) { showDesk(x, n, n.SETUP === "yes" && n.ONLINE === "yes" ? null : code); return; }
+			}
+		};
+		const mine = box.dataset.at = String(Math.random());
+		if (d.ON !== "yes") {
+			box.innerHTML = `<div class="body"><p>${pill("off", "off", "Off")} Remote access is off on this server. An administrator turns it on with <span class="mono">v-change-sys-mdm-remote on</span>.</p></div>`;
+			return;
+		}
+		if (d.SETUP !== "yes" || d.LEAVING) {
+			box.innerHTML = `<div class="body">${d.LEAVING ? `<p>The helper takes itself off this ${it} as soon as it is connected.</p>` : `<p>See and use this ${it}'s screen from here, wherever it is. It uses ${pc ? "Windows' own Remote Desktop" : "the Mac's own Screen Sharing"}, which asks for a user name and password of the ${it} each time.</p>
+				<p>Setting it up puts a small helper on the ${it}, which keeps a connection to this server open. No port has to be opened on its network.${pc ? " If Remote Desktop is off, it is turned on. Windows Home can't be controlled this way." : " Screen Sharing is turned on by hand, in System Settings, General, Sharing."}</p>`}
+				<form class="field" id="md-desk-new"><label class="sr" for="md-desk-pass">Your password</label><input id="md-desk-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn primary">Set this ${it} up</button></form><div id="md-desk-code" aria-live="polite">${code || ""}</div></div>`;
+			$("#md-desk-new").onsubmit = async (e) => {
+				e.preventDefault();
+				const r = await ask("-code", { password: $("#md-desk-pass").value });
+				if (!r) return;
+				$("#md-desk-pass").value = "";
+				const url = `${esc(location.origin)}/device-check/?script=desktop${pc ? "" : "-mac"}&amp;code=${esc(r.DESKTOP.CODE)}`;
+				$("#md-desk-code").innerHTML = code = `<p>On ${esc(x.NAME)}, open ${pc ? "PowerShell as an administrator" : "Terminal, as an administrator of the Mac,"} and run this within ${esc(r.DESKTOP.MINUTES)} minutes. It works once, on this ${it} only.${pc ? "" : " It asks for the Mac's password."}</p><pre class="cmd" tabindex="0">${pc ? `irm "${url}" | iex` : `curl -fsSL "${url}" | sudo perl -`}</pre>`;
+			};
+			follow();
+			return;
+		}
+		const up = d.ONLINE === "yes", ready = up && d.READY === "yes";
+		box.innerHTML = `<div class="body"><p>${ready ? pill("good", "ok", "Ready") + ` The ${it} is connected.` : up ? pill("warn", "warn", "Can't be controlled now") + " " + esc((DESK_WHY[d.WHY] || (() => ""))(pc)) : pill("off", "off", "Not connected") + ` ${d.SEEN ? `Last heard of ${esc(stamp(d.SEEN))}. ` : ""}It may be off, asleep or without a network.`}</p>
+			<form class="field" id="md-desk-open"><label class="sr" for="md-desk-pass">Your password</label><input id="md-desk-pass" type="password" placeholder="Your password" autocomplete="current-password" required${ready ? "" : " disabled"}><button class="btn primary"${ready ? "" : " disabled"}>Open a session</button></form>
+			<p class="note" style="margin-top:10px">Your password here first, then a user name and password of the ${it}. ${pc ? "Windows locks the PC's own screen while you are connected, so open it from another device, not from the PC itself." : "Whoever is at the Mac sees what you do."} A session is written to the ${it}'s history, and ends after 15 minutes without anything being done, or an hour. The picture passes through this server and is not saved.</p>
+			<p class="actions" style="margin-top:14px"><button class="btn" id="md-desk-off">Take the helper off</button></p></div>`;
+		$("#md-desk-open").onsubmit = async (e) => {
+			e.preventDefault();
+			const b = $("#md-desk-open button"), p = $("#md-desk-pass");
+			b.disabled = true;
+			const r = await act({ action: "mdm-remote", user: x.USER, id: x.ID, password: p.value });
+			b.disabled = false;
+			if (!r || !r.REMOTE) { p.focus(); return; }
+			p.value = "";
+			try { (await import("/js/hcp-desk.js" + MADE)).openDesk(r.REMOTE, () => showDesk(x)); } catch (err) { say("The session window could not be loaded. Reload the page and try again.", true); }
+		};
+		$("#md-desk-off").onclick = async (e) => {
+			const b = e.currentTarget;
+			if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "Yes, take it off"; return; }
+			b.disabled = true;
+			if (await ask("-remove")) showDesk(x); else b.disabled = false;
+		};
+		follow();
+	}
 	/* remote control of a phone (v-add-mdm-remote-session): its screen in a window over the page,
 	   video through WebCodecs, or pictures where the browser has no video decoder */
 	function openRemote(r, name) {
@@ -2332,12 +2413,14 @@
 						["health", "Health", appHealth(x)],
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
 						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${manage && x.PLATFORM === "windows" && x.STATE !== "retired" ? block("<h2>Program updates</h2><p>from Microsoft's public catalog</p>", `<div class="flush" id="md-upd"><p class="empty">Reading the updates…</p></div>`) : ""}${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
+						["desk", "Remote desktop", manage && ["windows", "macos"].includes(x.PLATFORM) && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block(`<h2>Remote desktop</h2><p>${x.PLATFORM === "macos" ? "Screen Sharing" : "Windows Remote Desktop"}, in this browser</p>`, `<div class="flush" id="md-desk"><p class="empty">Looking for the computer…</p></div>`)}</div>` : ""],
 						["usb", "USB drives", manage && ["windows", "macos"].includes(x.PLATFORM) && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid" id="md-usb">${block("<h2>USB drives</h2>", `<p class="empty">Reading the list…</p>`)}</div>` : ""],
 						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
 						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
 						["history", "History", `<div class="grid">${sightBox}${block(`<h2>What happened to it</h2><p>last 90 days</p>`, deviceHistory(ev.EVENTS.filter((e) => e.DEVICE === x.ID)))}</div>`],
 					])}`;
 				if ($("#md-upd")) showUpdates(x);
+				if ($("#md-desk")) showDesk(x, x.REMOTE && x.REMOTE.SETUP ? x.REMOTE : null);
 				if ($("#md-usb")) (async () => {
 					let c;
 					try { c = await get("mdmcontrol"); } catch (err) { c = null; }

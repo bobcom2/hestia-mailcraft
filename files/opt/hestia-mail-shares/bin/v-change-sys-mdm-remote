@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# info: turn remote control of phones on or off
+# info: turn remote control of phones and computers on or off
 # options: on|off|status [json]
 #
 # example: v-change-sys-mdm-remote on
@@ -7,12 +7,14 @@
 # This function runs (on) or stops (off) the remote access relay, hestia-mdm-remote.service on
 # 127.0.0.1:8796, and hands it /mdm/remote/ in the panel's nginx. With it on, an administrator
 # can see and control the screen of an organization's phone that reports through the Hestia app,
-# once remote access is turned on in the app. Personal phones are never reachable.
+# once remote access is turned on in the app, or of its PC or Mac, once that is set up for it
+# (v-change-mdm-desktop). Personal devices are never reachable.
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_mdm as mdm
 import hcp_mdm_remote as remote
@@ -35,7 +37,7 @@ BLOCK = '''		%s
 
 ''' % (MARK, remote.PORT)
 SERVICE = '''[Unit]
-Description=HestiaCP kit: remote access to phones (the Hestia app)
+Description=HestiaCP kit: remote access to phones (the Hestia app) and computers
 After=network.target
 
 [Service]
@@ -82,15 +84,23 @@ def status():
     with open(NGINX, encoding='utf-8') as f:
         routed = MARK in f.read()
     return {'ON': 'yes' if remote.on() else 'no', 'RUNNING': 'yes' if active else 'no', 'ROUTED': 'yes' if routed else 'no',
-            'PORT': remote.PORT, 'PHONES': connected()}
+            'PORT': remote.PORT, 'PHONES': connected(), 'COMPUTERS': computers()}
 
 
 def connected():
     """How many phones keep their remote access link open now."""
-    import time
     try:
         db = remote.connect()
         return db.execute('SELECT COUNT(*) FROM app_devices WHERE remote_seen > ?', (int(time.time()) - remote.ONLINE_SECONDS,)).fetchone()[0]
+    except Exception:
+        return 0
+
+
+def computers():
+    """How many computers are connected for remote desktop now."""
+    try:
+        db = remote.desk.connect()
+        return db.execute("SELECT COUNT(*) FROM desk_agents WHERE link = 'yes' AND seen > ?", (int(time.time()) - remote.ONLINE_SECONDS,)).fetchone()[0]
     except Exception:
         return 0
 
@@ -127,7 +137,7 @@ try:
     else:
         print('Remote access: %s; relay %s; panel route %s' % (
             'on' if s['ON'] == 'yes' else 'off', 'running' if s['RUNNING'] == 'yes' else 'stopped',
-            'in place' if s['ROUTED'] == 'yes' else 'not there') + '; phones connected: %d' % s['PHONES'])
+            'in place' if s['ROUTED'] == 'yes' else 'not there') + '; phones connected: %d, computers: %d' % (s['PHONES'], s['COMPUTERS']))
 except mdm.sec.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

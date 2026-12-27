@@ -1,5 +1,6 @@
-"""HestiaCP kit: remote control of an organization's phones through the Hestia app
-(v-change-sys-mdm-remote, v-add-mdm-remote-session).
+"""HestiaCP kit: remote control of an organization's phones through the Hestia app, and of its PCs
+and Macs through their own Remote Desktop or Screen Sharing (v-change-sys-mdm-remote,
+v-add-mdm-remote-session).
 
 The relay is a small websocket service on 127.0.0.1:8796; the panel's nginx hands it
 /mdm/remote/ (what an enrollment looks like as it happens goes the same way: /mdm/remote/enroll,
@@ -12,7 +13,16 @@ to the browser and the browser's taps, swipes and keys to the phone.
 
 Only phones enrolled as the organization's own (own or cope) are reachable: a personal phone is
 refused whatever the app says. Every session is written to the device's history, and the phone
-shows a red frame and a notification for as long as it lasts."""
+shows a red frame and a notification for as long as it lasts.
+
+Computers (hcp_desk) go through here the same way, over four more addresses:
+- /mdm/remote/computer: the helper on the computer keeps this one open, proven by its secret. All it is
+  ever told is "open a way to your own Remote Desktop (or Screen Sharing) port", with a one-time word.
+- /mdm/remote/pipe: that way, opened by the helper with the word. Bytes, both ways.
+- /mdm/remote/desk: the administrator's page, with its one-time token. It asks for the way and is told
+  how things stand; the session lasts as long as this one is open.
+- /mdm/remote/screen: the screen itself, from the page's Remote Desktop or VNC client, with a one-time
+  key. The computer asks for a user name and password of its own; they pass here and are kept nowhere."""
 import asyncio
 import base64
 import hashlib
@@ -26,6 +36,8 @@ import time
 
 import hcp_mdm as mdm
 import hcp_mdm_app as app
+import hcp_desk as desk
+import hcp_desk_rdp as rdp
 import hcp_security as sec
 from hcp_mdm import Fail
 
@@ -39,6 +51,9 @@ OWNERSHIPS = ('own', 'cope')
 GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_PHONE = 4 * 1024 * 1024
 MAX_VIEW = 8 * 1024
+MAX_SCREEN = 4 * 1024 * 1024
+WAY_SECONDS = 25        # how long a computer may take to open the way, and a page to use it
+DESK_TRIES = 6          # sign-ins in one session: fewer than what locks an account
 KEYS = ('back', 'home', 'recents', 'notifications', 'lock', 'backspace', 'enter')
 
 
@@ -61,7 +76,9 @@ def connect():
 
 
 def state(dev):
-    """Whether a device can be reached: {ALLOWED, ON, READY, ONLINE, SEEN}."""
+    """Whether a device can be reached: {ALLOWED, ON, READY, ONLINE, SEEN}, and more for a computer."""
+    if dev['kind'] == 'computer':
+        return desk.state(dev, on())
     db = connect()
     try:
         r = db.execute('SELECT remote_ready, remote_seen FROM app_devices WHERE device_id = ?', (dev['id'],)).fetchone()
@@ -74,7 +91,7 @@ def state(dev):
 
 
 def new_session(user, did, actor=''):
-    """A one-time token for the browser of ACTOR to open a session with a phone."""
+    """A one-time token for the browser of ACTOR to open a session with a phone or a computer."""
     db = connect()
     try:
         return _new_session(db, user, did, actor)
@@ -84,6 +101,9 @@ def new_session(user, did, actor=''):
 
 def _new_session(db, user, did, actor):
     dev = mdm._one(db, mdm._user(user), did)
+    if dev['kind'] == 'computer':
+        speaks = desk.may_open(dev, on())['SPEAKS']
+        return dict(_token(db, user, did, actor), NAME=dev['name'] or 'Computer', SPEAKS=speaks)
     if not on():
         raise Fail(sec.E_INVALID, 'remote access is off on this server (v-change-sys-mdm-remote on)')
     if dev['provider'] != 'app' or dev['state'] != 'active':
@@ -95,13 +115,17 @@ def _new_session(db, user, did, actor):
         raise Fail(sec.E_INVALID, 'remote access is not turned on on the phone: in the Hestia app, under Remote access')
     if s['ONLINE'] != 'yes':
         raise Fail(sec.E_INVALID, 'the phone is not connected right now: it may be off, or without a network')
+    return dict(_token(db, user, did, actor), NAME=dev['name'])
+
+
+def _token(db, user, did, actor):
     token = secrets.token_urlsafe(24)
     now = int(time.time())
     with db:
         db.execute('DELETE FROM remote_sessions WHERE expires < ?', (now - 86400,))
         db.execute('INSERT INTO remote_sessions (token, device, user, actor, created, expires) VALUES (?,?,?,?,?,?)',
                    (hashlib.sha256(token.encode()).hexdigest(), did, user, mdm._text(actor, 40), now, now + TOKEN_SECONDS))
-    return {'TOKEN': token, 'EXPIRES': now + TOKEN_SECONDS, 'ID': did, 'USER': user, 'NAME': dev['name']}
+    return {'TOKEN': token, 'EXPIRES': now + TOKEN_SECONDS, 'ID': did, 'USER': user}
 
 
 def _take(token):
@@ -217,6 +241,9 @@ class Socket:
 
     async def binary(self, data):
         await self._send(0x2, data)
+
+    async def ping(self):
+        await self._send(0x9, b'')
 
     async def close(self):
         if not self.closed:
@@ -405,6 +432,291 @@ async def _view(sock, head):
                                                                 max(1, round((time.time() - started) / 60))), s['actor'])
 
 
+# ------------------------------------------------------------------ computers
+
+def _sha(word):
+    return hashlib.sha256(str(word or '').encode()).hexdigest()
+
+
+async def _aside(fn, *args):
+    """What reads or writes the records runs beside the relay: a screen on its way doesn't wait for it."""
+    return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+
+class Way:
+    """The bytes to and from a computer's own port, through its helper."""
+    def __init__(self, sock):
+        self.sock = sock
+        self.done = asyncio.get_running_loop().create_future()
+
+    async def read(self):
+        while True:
+            msg = await self.sock.recv()
+            if isinstance(msg, str):
+                raise Closed('the computer ended it')
+            if msg:
+                return msg
+
+    async def write(self, data):
+        for i in range(0, len(data), 65536):
+            await self.sock.binary(data[i:i + 65536])
+
+    async def close(self):
+        if not self.done.done():
+            self.done.set_result(None)
+        await self.sock.close()
+
+
+class Desk:
+    """An administrator's session with a computer."""
+    def __init__(self, did, speaks, sock):
+        self.did, self.speaks, self.sock = did, speaks, sock
+        self.way = None
+        self.key = ''
+        self.screen = None
+        self.over = False
+
+    async def drop(self):
+        """Whatever carries the screen now ends."""
+        way, screen, self.way, self.screen = self.way, self.screen, None, None
+        SCREENS.pop(self.key, None)
+        for one in (screen, way):
+            if one:
+                await one.close()
+
+
+class Computer:
+    def __init__(self, did, speaks, sock):
+        self.did, self.speaks, self.sock = did, speaks, sock
+
+
+COMPUTERS = {}      # device: its helper's connection
+DESKS = {}          # device: the session open with it
+WANTED = {}         # a way asked for: {hash of its word: (device, future)}
+SCREENS = {}        # a way ready for a page: {hash of its key: (session, way)}
+
+
+def _same_page(head):
+    return bool(head.get('host')) and head.get('origin', '') == 'https://' + head['host']
+
+
+async def _computer(sock, ip):
+    hello = json.loads(await asyncio.wait_for(sock.recv(), 20))
+    if not isinstance(hello, dict) or hello.get('hello') != 'computer':
+        raise Closed('no hello')
+    text = lambda m, k: m[k] if isinstance(m.get(k), str) else ''
+    try:
+        r = await _aside(desk.hello, text(hello, 'id'), text(hello, 'secret'), text(hello, 'version'), text(hello, 'ready'), text(hello, 'why'), ip)
+    except Fail as e:
+        await sock.text({'error': str(e)})
+        raise Closed('refused')
+    if r.get('GONE'):
+        await sock.text({'gone': 'yes'})
+        return
+    did = r['ID']
+    old, pc = COMPUTERS.get(did), Computer(did, r['SPEAKS'], sock)
+    COMPUTERS[did] = pc
+    if old:
+        await old.sock.close()
+    await sock.text({'ok': 'yes', 'every': 40})
+    try:
+        while True:
+            m = json.loads(await asyncio.wait_for(sock.recv(), 130))
+            if not isinstance(m, dict):
+                continue
+            if not await _aside(desk.here, did, text(m, 'ready'), text(m, 'why')):
+                await sock.text({'gone': 'yes'})
+                return
+            await sock.text({'here': 'yes'})
+    finally:
+        if COMPUTERS.get(did) is pc:
+            del COMPUTERS[did]
+            await _aside(desk.left, did)
+
+
+async def _pipe(sock):
+    """The way a helper opens, with the word it was given. It is held until the session is done with it."""
+    hello = json.loads(await asyncio.wait_for(sock.recv(), 20))
+    want = WANTED.pop(_sha(hello.get('pipe')), None) if isinstance(hello, dict) and hello.get('pipe') else None
+    if not want or want[1].done():
+        return
+    if hello.get('failed'):
+        want[1].set_result(None)
+        return
+    way = Way(sock)
+    want[1].set_result(way)
+    await way.done
+
+
+async def _reach(did):
+    """Asks a computer for a way to its own port: a Way, or why not in words."""
+    pc = COMPUTERS.get(did)
+    if not pc:
+        return None, 'It is not connected right now: it may be off, asleep or without a network.'
+    word, answer = secrets.token_urlsafe(24), asyncio.get_running_loop().create_future()
+    WANTED[_sha(word)] = (did, answer)
+    try:
+        await pc.sock.text({'open': word})
+        way = await asyncio.wait_for(answer, WAY_SECONDS)
+    except (asyncio.TimeoutError, Closed, OSError):
+        return None, 'The computer did not answer.'
+    finally:
+        WANTED.pop(_sha(word), None)
+    return (way, '') if way else (None, ('Remote Desktop' if pc.speaks == 'rdp' else 'Screen Sharing') + ' does not answer on the computer.')
+
+
+async def _unused(key):
+    """A way no page came for is closed again."""
+    await asyncio.sleep(WAY_SECONDS)
+    left = SCREENS.pop(key, None)
+    if left:
+        await left[1].close()
+
+
+async def _desk(sock, head):
+    """The administrator's page: opens ways to the computer, one at a time, and says how it stands."""
+    if not _same_page(head):
+        await sock.text({'ended': 'Refused: opened from another page.'})
+        raise Closed('origin')
+    hello = json.loads(await asyncio.wait_for(sock.recv(), 20))
+    s = await _aside(_take, hello.get('token') if isinstance(hello, dict) else '')
+    if not s:
+        await sock.text({'ended': 'The link has expired: open the session again from the device page.'})
+        raise Closed('token')
+    did, who = s['device'], s['actor'] or 'an administrator'
+    pc = COMPUTERS.get(did)
+    if not pc:
+        await sock.text({'ended': 'The computer is not connected right now.'})
+        raise Closed('offline')
+    if did in DESKS:
+        await sock.text({'ended': 'Someone else has a session with this computer open.'})
+        raise Closed('busy')
+    me = DESKS[did] = Desk(did, pc.speaks, sock)
+    started = last = looked = time.time()
+    tries, why, coming = 0, 'closed', None
+    try:
+        await _aside(_event, did, 'remote desktop opened by %s' % who, s['actor'])
+        await sock.text({'state': 'ready', 'speaks': pc.speaks})
+        coming = asyncio.ensure_future(sock.recv())
+        while True:
+            now = time.time()
+            if now - started >= SESSION_SECONDS:
+                why = 'it reached %d minutes' % (SESSION_SECONDS // 60)
+            elif now - last >= IDLE_SECONDS:
+                why = 'nothing was done for %d minutes' % (IDLE_SECONDS // 60)
+            elif now - looked >= 30:
+                looked = now
+                if not on() or not await _aside(desk.allowed, did):
+                    why = 'this computer may not be controlled from here any more'
+            if why != 'closed':
+                await sock.text({'ended': 'The session ended: ' + why + '.'})
+                break
+            # (one read at a time, never cut off: a message half read would be lost)
+            await asyncio.wait({coming}, timeout=max(0.05, min(15, SESSION_SECONDS - (now - started), IDLE_SECONDS - (now - last))))
+            if not coming.done():
+                continue
+            msg = coming.result()
+            coming = asyncio.ensure_future(sock.recv())
+            m = json.loads(msg) if isinstance(msg, str) else None
+            what = m.get('in') if isinstance(m, dict) else ''
+            if what == 'end':
+                break
+            if what == 'busy':              # someone moves the mouse or types
+                last = time.time()
+            elif what == 'signed':          # the page says who it is signed in as
+                last = time.time()
+                await _aside(_event, did, 'remote desktop: signed in on it as %s' % (mdm._text(m.get('as'), 60) or 'someone'), s['actor'])
+            elif what == 'open':
+                last = time.time()
+                tries += 1
+                if tries > DESK_TRIES:
+                    why = 'too many tries to sign in'
+                    continue
+                await me.drop()
+                way, no = await _reach(did)
+                if not way:
+                    await sock.text({'no': no})
+                    continue
+                key = secrets.token_urlsafe(24)
+                me.way, me.key = way, _sha(key)
+                SCREENS[me.key] = (me, way)
+                asyncio.ensure_future(_unused(me.key))
+                await sock.text({'key': key})
+    finally:
+        me.over = True
+        if coming:
+            coming.cancel()
+            await asyncio.gather(coming, return_exceptions=True)
+        await me.drop()
+        if DESKS.get(did) is me:
+            del DESKS[did]
+        await _aside(_event, did, 'remote desktop %s after %d min' % ('closed' if why == 'closed' else 'stopped: ' + why,
+                                                                       max(1, round((time.time() - started) / 60))), s['actor'])
+
+
+async def _screen(sock, head):
+    """The screen, between the page's client and the computer."""
+    if not _same_page(head):
+        raise Closed('origin')
+    first = await asyncio.wait_for(sock.recv(), 20)
+    windows, x224 = isinstance(first, bytes), b''
+    if windows:
+        key, x224 = rdp.request(first)
+    else:
+        m = json.loads(first)
+        key = m.get('key') if isinstance(m, dict) else ''
+    me, way = SCREENS.pop(_sha(key), (None, None))
+    if not me or me.over or me.way is not way or (me.speaks == 'rdp') != windows:
+        if windows:
+            await sock.binary(rdp.refusal(rdp.GENERAL))
+        if way:
+            await way.close()
+        return
+    me.screen = sock
+    tasks = []
+    try:
+        far = way
+        if windows:
+            try:
+                said, far = await rdp.begin(way, x224)
+            except rdp.Refused as e:
+                await sock.binary(rdp.refusal(e.code, e.x224))
+                return
+            await sock.binary(rdp.answer(said, far.chain(), '127.0.0.1:3389'))
+        else:
+            await sock.text({'ok': 'yes'})
+
+        async def down():
+            while True:
+                data = await far.read()
+                if not data:
+                    return
+                await sock.binary(data)
+
+        async def up():
+            while True:
+                msg = await sock.recv()
+                if isinstance(msg, bytes) and msg:
+                    await far.write(msg)
+
+        async def awake():
+            # a still screen sends nothing, and what is between here and there ends a quiet connection
+            while True:
+                await asyncio.sleep(30)
+                await sock.ping()
+                await way.sock.ping()
+
+        tasks = [asyncio.ensure_future(t()) for t in (down, up, awake)]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await way.close()
+        if me.screen is sock:
+            me.screen = me.way = None
+
+
 FOLLOWERS = set()
 MAX_FOLLOWERS = 40
 
@@ -460,6 +772,18 @@ async def _serve(reader, writer):
         elif path == '/mdm/remote/enroll':
             sock = Socket(reader, writer, MAX_VIEW)
             await _enroll(sock, head)
+        elif path == '/mdm/remote/computer':
+            sock = Socket(reader, writer, MAX_VIEW)
+            await _computer(sock, ip)
+        elif path == '/mdm/remote/pipe':
+            sock = Socket(reader, writer, MAX_SCREEN)
+            await _pipe(sock)
+        elif path == '/mdm/remote/desk':
+            sock = Socket(reader, writer, MAX_VIEW)
+            await _desk(sock, head)
+        elif path == '/mdm/remote/screen':
+            sock = Socket(reader, writer, MAX_SCREEN)
+            await _screen(sock, head)
     except (Closed, asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, ConnectionError, ValueError, OSError):
         pass
     finally:
@@ -503,7 +827,8 @@ async def _nudge():
 
 
 async def main():
-    server = await asyncio.start_server(_serve, '127.0.0.1', PORT, limit=16384)
+    desk.left()         # no helper is connected to a relay that just started
+    server = await asyncio.start_server(_serve, '127.0.0.1', PORT, limit=65536)
     asyncio.ensure_future(_nudge())
     async with server:
         await server.serve_forever()

@@ -234,7 +234,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
 			"mdm-enrollment" => "mdm", "mdm-merge" => "mdm", "mdm-separate" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
-			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
+			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
 			"mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
 			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
@@ -554,7 +554,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
 		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
-			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code",
+			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code", "mdm-desktop-code",
 			"mdm-fw-add", "mdm-fw-change", "mdm-fw-on", "mdm-fw-off", "mdm-fw-delete", "mdm-usb", "mdm-drive-add", "mdm-drive-delete",
 			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
 			$fp = tmpfile();
@@ -689,7 +689,21 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			][$what];
 			sd_out(["ok" => $done, "UPDATES" => $data]);
 		}
-		// remote control of a phone (v-add-mdm-remote-session): a one-time token for this browser
+		// remote desktop on a PC or Mac (v-change-mdm-desktop): how it stands, a one-time code that sets
+		// it up, and taking it off
+		if (str_starts_with($action, "mdm-desktop")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-mdm-desktop")) {
+				sd_out(["error" => "Remote desktop is not installed."], 404);
+			}
+			$what = ["mdm-desktop" => "status", "mdm-desktop-code" => "code", "mdm-desktop-remove" => "remove"][$action] ?? "";
+			$text = $what === "" ? "" : sd_run("v-change-mdm-desktop " . $what . " " . quoteshellarg($who) . " " . quoteshellarg($id) . ($what === "status" ? "" : " " . quoteshellarg($actor)) . " json", $code);
+			$data = $what !== "" && $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			sd_out(["ok" => ["status" => "", "code" => "The command for this computer is ready.", "remove" => "The computer takes the helper off itself, within a minute if it is on."][$what], "DESKTOP" => $data]);
+		}
+		// remote control of a phone or a computer (v-add-mdm-remote-session): a one-time token for this browser
 		if ($action === "mdm-remote") {
 			if (!is_file("/usr/local/hestia/bin/v-add-mdm-remote-session")) {
 				sd_out(["error" => "Remote access is not installed."], 404);
@@ -697,7 +711,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$text = sd_run("v-add-mdm-remote-session " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor) . " json", $code);
 			$data = $code === 0 ? json_decode($text, true) : null;
 			if (is_array($data)) {
-				sd_out(["ok" => "Connecting to the phone.", "REMOTE" => $data]);
+				sd_out(["ok" => isset($data["SPEAKS"]) ? "Opening the session." : "Connecting to the phone.", "REMOTE" => $data]);
 			}
 			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
 		}

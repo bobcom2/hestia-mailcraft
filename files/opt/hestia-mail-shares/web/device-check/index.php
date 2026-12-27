@@ -6,6 +6,8 @@
 // that belongs to the organization): {action: programs, user, id, secret, programs, extensions, usb}.
 // ?script=updates[&code=CODE] is the program that updates a PC's programs (v-change-mdm-updates code);
 // it POSTs {action: updates-setup|updates-list|updates-done, ...} (v-check-mdm-updates).
+// ?script=desktop|desktop-mac[&code=CODE] is the helper that lets a PC or Mac be controlled from the
+// dashboard (v-change-mdm-desktop code); it POSTs {action: desktop-setup, ...} once (v-check-mdm-desktop).
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
@@ -69,7 +71,8 @@ $dir = "/opt/hestia-mail-shares/device-check/";
 
 if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 	$kind = (string) ($_GET["script"] ?? "");
-	$file = ["windows" => "hestia-computer-check.ps1", "unix" => "hestia-computer-check.sh", "updates" => "hestia-updates.ps1"][$kind] ?? "";
+	$file = ["windows" => "hestia-computer-check.ps1", "unix" => "hestia-computer-check.sh", "updates" => "hestia-updates.ps1",
+		"desktop" => "hestia-desktop.ps1", "desktop-mac" => "hestia-desktop.pl"][$kind] ?? "";
 	if ($file === "" || !is_file($dir . $file)) {
 		http_response_code(404);
 		header("Content-Type: text/plain; charset=utf-8");
@@ -84,6 +87,16 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 			sleep(1);
 			header("Content-Type: text/plain; charset=utf-8");
 			echo "Write-Host 'That code is wrong, was used already or has expired (codes last 15 minutes): make a new one in the security dashboard.' -ForegroundColor Yellow\r\n";
+			exit();
+		}
+	} elseif ($code !== "" && ($kind === "desktop" || $kind === "desktop-mac")) {
+		$mac = $kind === "desktop-mac";
+		[$text, $rc] = dc_feed("v-check-mdm-desktop", (string) json_encode(["action" => "lookup", "code" => substr($code, 0, 20), "kind" => $mac ? "macos" : "windows"]));
+		if ($rc !== 0) {
+			sleep(1);
+			$why = "That code is wrong, was used already or has expired (codes last 15 minutes): make a new one in the security dashboard.";
+			header("Content-Type: text/plain; charset=utf-8");
+			echo $mac ? "print '" . $why . "', qq(\n); exit 1;\n" : "Write-Host '" . $why . "' -ForegroundColor Yellow\r\n";
 			exit();
 		}
 	} elseif ($code !== "") {
@@ -103,7 +116,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 		"__CODE__" => $code,
 		"__USER__" => preg_replace("/[^A-Za-z0-9._-]/", "", $user),
 	]);
-	if ($kind !== "unix") {
+	if ($kind !== "unix" && $kind !== "desktop-mac") {
 		// no byte order mark: irm | iex would take it for the first word of the script (the
 		// script is plain ASCII, so a saved copy reads the same in any encoding)
 		header("Content-Type: text/plain; charset=utf-8");
@@ -111,7 +124,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 		echo str_replace("\n", "\r\n", str_replace("\r\n", "\n", $script));
 	} else {
 		header("Content-Type: text/plain; charset=utf-8");
-		header('Content-Disposition: inline; filename="hestia-computer-check.sh"');
+		header('Content-Disposition: inline; filename="' . $file . '"');
 		echo $script;
 	}
 	exit();
@@ -146,10 +159,12 @@ if (is_array($req) && ($req["action"] ?? "") === "programs") {
 	}
 	dc_out(["ok" => "programs"] + $r);
 }
-if (is_array($req) && in_array($req["action"] ?? "", ["updates-setup", "updates-list", "updates-done"], true) && is_file("/usr/local/hestia/bin/v-check-mdm-updates")) {
-	// the program that updates a PC's programs
+$feeds = ["updates-setup" => "v-check-mdm-updates", "updates-list" => "v-check-mdm-updates", "updates-done" => "v-check-mdm-updates", "desktop-setup" => "v-check-mdm-desktop"];
+$feed = is_array($req) && is_string($req["action"] ?? null) ? $feeds[$req["action"]] ?? "" : "";
+if ($feed !== "" && is_file("/usr/local/hestia/bin/" . $feed)) {
+	// the program that updates a PC's programs, or a computer being set up for remote desktop
 	$req["ip"] = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : (string) ($_SERVER["REMOTE_ADDR"] ?? "");
-	[$text, $rc] = dc_feed("v-check-mdm-updates", (string) json_encode($req, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+	[$text, $rc] = dc_feed($feed, (string) json_encode($req, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
 	$r = $rc === 0 ? json_decode($text, true) : null;
 	if (!is_array($r)) {
 		sleep(2);

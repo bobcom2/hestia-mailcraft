@@ -1,0 +1,45 @@
+#!/usr/bin/python3
+# info: set up remote desktop on a computer, or take it off
+# options: code USER DEVICE [ACTOR] | remove USER DEVICE [ACTOR] | status USER DEVICE [json]
+#
+# example: v-change-mdm-desktop code alice 0123456789abcdef
+#
+# code makes a one-time code, good for 15 minutes, that sets a Windows PC or a Mac of the organization
+# up to be controlled from the security dashboard (the dashboard shows the command to run on it, as an
+# administrator of the computer). A small helper there keeps a connection to this server open and joins
+# a session to the computer's own Remote Desktop or Screen Sharing, which asks for a user name and
+# password of the computer. remove lets it go: the helper takes itself off, within a minute if the
+# computer is on. v-add-mdm-remote-session opens a session; v-change-sys-mdm-remote turns the relay on.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_desk as desk
+import hcp_mdm as mdm
+import hcp_mdm_remote as remote
+
+try:
+    if os.geteuid() != 0:
+        raise desk.Fail(desk.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    if a[0] == 'code' and a[2]:
+        if not remote.on():
+            raise desk.Fail(desk.sec.E_INVALID, 'remote access is off on this server (v-change-sys-mdm-remote on)')
+        r = desk.new_code(a[1], a[2], a[3])
+        said = 'Code %s, for %d minutes.' % (r['CODE'], r['MINUTES'])
+    elif a[0] == 'remove' and a[2]:
+        r = {'DONE': desk.remove(a[1], a[2], a[3])}
+        said = 'Done: %s.' % r['DONE']
+    elif a[0] == 'status' and a[2]:
+        db = mdm.connect()
+        r = desk.state(mdm._one(db, mdm._user(a[1]), a[2]), remote.on())
+        db.close()
+        said = ('Not a computer that can be controlled from here.' if not r else 'Not set up.' if r['SETUP'] != 'yes' else
+                '%s; %s' % ('Connected' if r['ONLINE'] == 'yes' else 'Not connected',
+                            'ready' if r['READY'] == 'yes' else desk.SAYS.get(r['WHY'], {}).get(r['SPEAKS']) or 'not ready'))
+    else:
+        raise desk.Fail(desk.sec.E_ARGS, 'usage: v-change-mdm-desktop code|remove|status USER DEVICE [ACTOR] [json]')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else said)
+except desk.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# info: open a remote control session with a phone
+# info: open a remote control session with a phone or a computer
 # options: USER ID [ACTOR] [json]
 #
 # example: v-add-mdm-remote-session alice 0123456789abcdef admin json
@@ -7,7 +7,8 @@
 # This function makes a one-time token, good for two minutes, with which ACTOR's browser opens a
 # session with the phone through the remote access relay (v-change-sys-mdm-remote). The phone
 # must be the organization's own, report through the Hestia app with remote access turned on in
-# it, and be connected now.
+# it, and be connected now. A Windows PC or Mac of the organization's own is reached the same way once
+# it is set up for it (v-change-mdm-desktop), and then asks for a user name and password of its own.
 import json
 import os
 import sys

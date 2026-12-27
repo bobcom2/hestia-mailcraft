@@ -41,7 +41,7 @@ HISTORY = (('events', 'device'), ('asset_log', 'device'), ('asset_accept', 'devi
 NOW = (('posture', 'item'), ('programs', 'evidence'), ('program_state', 'evidence'), ('apps', ''), ('patch_status', ''), ('track', ''))
 # belongs to the ID a program on the device calls in with: goes when that ID goes
 CLIENT = (('app_devices', 'device_id'), ('app_commands', 'device_id'), ('pc_agents', 'device'), ('pc_agent_codes', 'device'),
-          ('pc_updates', 'device'), ('pc_orders', 'device'), ('remote_sessions', 'device'))
+          ('pc_updates', 'device'), ('pc_orders', 'device'), ('remote_sessions', 'device'), ('desk_agents', 'device'), ('desk_codes', 'device'))
 
 
 def tables(db):
@@ -94,9 +94,9 @@ def _told(dev, key):
 def _reported(db, did, have):
     """When something on the device last called in with this record."""
     last = [0]
-    for t, col in (('win_devices', 'mdm'), ('apple_devices', 'mdm'), ('app_devices', 'device_id'), ('pc_agents', 'device')):
+    for t, col in (('win_devices', 'mdm'), ('apple_devices', 'mdm'), ('app_devices', 'device_id'), ('pc_agents', 'device'), ('desk_agents', 'device')):
         if t in have:
-            r = db.execute('SELECT MAX(%s) FROM %s WHERE %s = ?' % ('seen' if t == 'pc_agents' else 'last_seen', t, col), (did,)).fetchone()
+            r = db.execute('SELECT MAX(%s) FROM %s WHERE %s = ?' % ('seen' if t in ('pc_agents', 'desk_agents') else 'last_seen', t, col), (did,)).fetchone()
             last.append(int(r[0] or 0))
     return max(last)
 
@@ -204,7 +204,7 @@ def _stays(db, old, new, have):
     call that is going on may be about."""
     def client(did):
         return max([int(db.execute('SELECT MAX(%s) FROM %s WHERE %s = ?' % (seen, t, col), (did,)).fetchone()[0] or 0)
-                    for t, col, seen in (('app_devices', 'device_id', 'last_seen'), ('pc_agents', 'device', 'seen')) if t in have] or [0])
+                    for t, col, seen in (('app_devices', 'device_id', 'last_seen'), ('pc_agents', 'device', 'seen'), ('desk_agents', 'device', 'seen')) if t in have] or [0])
     return old if client(old['id']) > client(new['id']) else new
 
 

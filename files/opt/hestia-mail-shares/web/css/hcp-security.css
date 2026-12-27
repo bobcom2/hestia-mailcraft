@@ -603,6 +603,33 @@ a.sm-pin:hover, a.sm-pin:focus-visible { filter: brightness(0.8); outline: 2px s
 .remote-stage canvas { max-width: 100%; max-height: 100%; background: #000; border-radius: 12px; touch-action: none; cursor: pointer; outline-offset: 3px; }
 .remote-stage canvas:focus-visible { outline: 3px solid #e5484d; }
 
+/* remote desktop on a PC or Mac: the screen takes all the room there is */
+.desk-view { background: #0a0c10; }
+.desk-body { position: relative; flex: 1; min-height: 0; }
+.desk-stage { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.desk-stage iron-remote-desktop { width: 100%; height: 100%; }
+.desk-over { max-width: 44ch; margin: 0; padding: 24px; text-align: center; font-size: 1.05rem; line-height: 1.5; }
+.desk-form { position: absolute; inset: 0; margin: auto; width: min(26rem, calc(100% - 32px)); height: fit-content; max-height: calc(100% - 32px); overflow: auto; padding: 24px; border-radius: 12px; background: #171b22; border: 1px solid rgba(255, 255, 255, 0.14); display: grid; gap: 6px; }
+.desk-form[hidden], .desk-view .remote-keys[hidden] { display: none; }
+.desk-form h2 { margin: 0 0 8px; font-size: 1.15rem; color: #fff; overflow-wrap: anywhere; }
+.desk-form label { font-weight: 600; margin-top: 8px; }
+.desk-form .text { width: 100%; min-height: 40px; padding: 8px 10px; border-radius: 8px; background: #0c0f14; border: 1px solid #7d8894; color: #fff; }
+.desk-form .btn { margin-top: 12px; min-height: 40px; justify-content: center; background: #fff; border-color: #fff; color: #14181f; }
+.desk-form .btn:hover { background: #dfe4ea; }
+.desk-form .btn:disabled { opacity: 0.55; }
+.desk-hint { margin: 0; color: #b9c2cc; font-size: 0.875rem; line-height: 1.45; }
+.desk-error { margin: 0 0 4px; padding: 10px 12px; border-radius: 8px; background: #3b1518; color: #ffd9db; line-height: 1.45; }
+.desk-end { margin-left: auto; }
+/* there for a phone's keyboard to write into, not to be seen (16px: iPhones zoom in on less) */
+.desk-type { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
+@media (max-width: 760px) {
+	/* the name and the way out on one line, the rest on one that scrolls: the screen needs the room */
+	.desk-view .remote-bar { gap: 8px; }
+	.desk-view .remote-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.desk-view .remote-keys { order: 3; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
+	.desk-view .remote-keys .btn { flex: none; }
+}
+
 /* the device report */
 .rp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .rp-tools .mdm-tabs.sub { margin: 0; padding: 0; border: 0; }

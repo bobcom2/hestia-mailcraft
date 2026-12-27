@@ -2133,8 +2133,8 @@ def address(user, did):
 
 
 def _remote_state(dev):
-    """Whether a phone with the Hestia app can be reached for remote control."""
-    rm = _mod('hcp_mdm_remote') if dev['provider'] == 'app' else None
+    """Whether a phone with the Hestia app, or a computer, can be reached for remote control."""
+    rm = _mod('hcp_mdm_remote') if dev['provider'] == 'app' or dev['kind'] == 'computer' else None
     try:
         return rm.state(dev) if rm else {}
     except Exception:
