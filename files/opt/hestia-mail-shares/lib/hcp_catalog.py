@@ -218,9 +218,11 @@ class Catalog:
         return None
 
     def look(self, kind, ref, name, version, publisher):
-        """{ID, NEWEST, HOW, OLDER: yes, no or '' when it can't be told}, or None when it is not known."""
+        """{ID, NEWEST, HOW, OLDER: yes, no or '' when it can't be told}, or None when it is not known.
+        NEWEST is written the way Windows shows it on the PC, where the catalog says how that is."""
         p = self.find(kind, ref, name, publisher)
         if not p:
             return None
-        o = older(version, p['SHOWN'] or p['NEWEST'])
-        return {'ID': p['ID'], 'NEWEST': p['NEWEST'], 'HOW': p['HOW'], 'OLDER': '' if o is None else 'yes' if o else 'no'}
+        newest = p['SHOWN'] or p['NEWEST']
+        o = older(version, newest)
+        return {'ID': p['ID'], 'NEWEST': newest, 'HOW': p['HOW'], 'OLDER': '' if o is None else 'yes' if o else 'no'}

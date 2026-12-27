@@ -460,6 +460,57 @@
 		if ($("#md-apps-out")) $("#md-apps-out").onchange = draw;
 		draw();
 	}
+	/* program updates on a Windows PC (lib/hcp_pcupdate.py): what has an update, when it goes in, and what a person asks for */
+	const UPD = {
+		ordered: (p) => pill("warn", "warn", "Asked for") + `<span class="sub">goes in at its next call</span>`,
+		ready: () => pill("good", "ok", "Ready") + `<span class="sub">goes in when nobody is using the PC</span>`,
+		waits: (p) => `Waits until ${esc(stamp(p.UNTIL))}${p.WHY ? `<span class="sub">the last try failed: ${esc(p.WHY)}</span>` : ""}`,
+		held: (p) => pill("off", "off", "On hold") + `<span class="sub">until ${esc(stamp(p.UNTIL))}</span>`,
+		off: () => "Only when you ask",
+		never: () => pill("off", "off", "Left alone") + `<span class="sub">on every PC</span>`,
+		restart: () => pill("warn", "warn", "Needs a restart") + `<span class="sub">it is in, and counts after that</span>`,
+		failed: (p) => pill("bad", "ban", "Failed 3 times") + `<span class="sub">${esc(p.WHY)}</span>`,
+		running: () => pill("warn", "warn", "Going in now"),
+		itself: () => `By hand<span class="sub">the updater itself runs on it</span>`,
+	};
+	async function showUpdates(x) {
+		const box = $("#md-upd");
+		const ask = async (what, more = {}) => act({ action: "mdm-updates" + what, user: x.USER, id: x.ID, ...more });
+		let u = null;
+		try {
+			const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-updates", user: x.USER, id: x.ID }) });
+			u = await r.json();
+		} catch (e) { u = { error: "The updates could not be read." }; }
+		if (!box.isConnected) return;
+		if (!u.UPDATES) { box.innerHTML = `<p class="empty">${esc(u.error || "The updates could not be read.")}</p>`; return; }
+		u = u.UPDATES;
+		if (u.ON !== "yes" || u.LEAVING) {
+			box.innerHTML = `<div class="body">${u.LEAVING ? `<p>The updater takes itself off this PC at its next call.</p>` : `<p>This PC does not take program updates from here yet. Setting it up puts a small updater on it, which runs as Windows itself. It can only update programs the PC already has, to versions in Microsoft's public catalog. It needs PowerShell 7.</p>`}
+				<form class="field" id="md-upd-new"><label class="sr" for="md-upd-pass">Your password</label><input id="md-upd-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn primary" type="submit">Set this PC up</button></form><div id="md-upd-code" aria-live="polite"></div></div>`;
+			$("#md-upd-new").onsubmit = async (e) => {
+				e.preventDefault();
+				const r = await ask("-code", { password: $("#md-upd-pass").value });
+				if (!r) return;
+				$("#md-upd-pass").value = "";
+				$("#md-upd-code").innerHTML = `<p>On ${esc(x.NAME)}, open PowerShell as an administrator and run this within ${esc(r.UPDATES.MINUTES)} minutes. It works once, on this PC only.</p><pre class="cmd" tabindex="0">irm "${esc(location.origin)}/device-check/?script=updates&amp;code=${esc(r.UPDATES.CODE)}" | iex</pre>`;
+			};
+			return;
+		}
+		const list = u.UPDATES || [], can = (p) => ["ready", "waits", "held", "off", "failed", "never"].includes(p.STATE), some = list.filter((p) => can(p) && p.STATE !== "never");
+		const late = u.SEEN && Date.now() / 1000 - u.SEEN > 3 * 86400;
+		box.innerHTML = `<div class="body"><p>${u.SEEN ? `${late ? pill("warn", "warn", "Not heard of lately") + " " : ""}It last called ${esc(stamp(u.SEEN))}, and calls every hour while it is on.` : "Set up. Its first call has not come yet."} ${u.PROGRAMS === "on" ? (u.RING === "test" ? "It is in the test ring: updates go in as soon as they are out." : "Updates go in once they have waited, like everyone's.") : `Updates by themselves are off (<a href="#mdm/updates">Updates</a>): only what you ask for goes in.`} It sees what is installed for everyone on the PC, not what one person installed for themselves.</p>${u.ERROR ? `<p>${pill("bad", "ban", "It could not read its programs")} ${esc(u.ERROR)}</p>` : ""}</div>
+			${list.length ? `<div class="scroll"><table><thead><tr><th>Program</th><th>Has</th><th>Update</th><th>When</th><th></th></tr></thead><tbody>${list.map((p) => `<tr><td><b>${esc(p.NAME)}</b><span class="sub mono">${esc(p.PACKAGE)}</span></td><td class="mono">${esc(p.HAVE)}</td><td class="mono">${esc(p.VERSION)}${p.VERSION !== p.NEWEST ? `<span class="sub">${esc(p.NEWEST)} is out and still waits</span>` : ""}</td><td>${(UPD[p.STATE] || (() => ""))(p)}</td><td><p class="actions">${can(p) ? `<button class="btn" data-upd="-order" data-value="${esc(p.PACKAGE)}" aria-label="Update ${esc(p.NAME)} now">Update now</button>` : ""}${p.STATE === "ordered" ? `<button class="btn" data-upd="-cancel" data-value="${esc(p.PACKAGE)}" aria-label="Take back the update of ${esc(p.NAME)}">Take back</button>` : ""}${p.STATE === "never" ? `<button class="btn" data-upd="-allow" data-value="${esc(p.PACKAGE)}" aria-label="Update ${esc(p.NAME)} again">Stop leaving alone</button>` : can(p) ? `<button class="btn" data-upd="-never" data-value="${esc(p.PACKAGE)}" aria-label="Leave ${esc(p.NAME)} alone on every PC">Leave alone</button>` : ""}</p></td></tr>`).join("")}</tbody></table></div>` : u.SEEN ? `<p class="empty"><b>Nothing to update.</b>Every program it can see is at the newest version it knows of.</p>` : ""}
+			<div class="body"><p class="actions">${some.length > 1 ? `<button class="btn primary" data-upd="-order" data-value="all" data-sure="Yes, all ${num(some.length)} now">Update all ${num(some.length)} now</button>` : ""}<button class="btn" data-upd="-remove" data-sure="Yes, take it off">Take the updater off</button></p>${list.length ? `<p class="note">Update now goes in even while someone is using the PC, and may close the program.</p>` : ""}</div>
+			${(u.RUNS || []).length ? `<div class="scroll"><table><thead><tr><th>When</th><th>Program</th><th>From, to</th><th>Result</th><th>By</th></tr></thead><tbody>${u.RUNS.map(updRun).join("")}</tbody></table></div>` : ""}`;
+		box.onclick = async (e) => {
+			const b = e.target.closest("[data-upd]");
+			if (!b) return;
+			if (b.dataset.sure && b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = b.dataset.sure; return; }
+			b.disabled = true;
+			if (await ask(b.dataset.upd, { value: b.dataset.value || "" })) showUpdates(x); else b.disabled = false;
+		};
+	}
+	const updRun = (r) => `<tr><td class="when">${esc(stamp(r.DONE || r.SENT))}</td><td>${esc(r.NAME)}</td><td class="mono">${esc(r.WAS)}<span class="sub">to ${esc(r.VERSION)}</span></td><td>${!r.DONE ? pill("warn", "warn", "Going in now") : r.OK === "yes" ? pill("good", "ok", r.REBOOT ? "In, after a restart" : "Updated") : pill("bad", "ban", "Failed") + `<span class="sub">${esc([r.STATUS, r.CODE].filter(Boolean).join(", "))}</span>`}</td><td>${esc(r.BY)}</td></tr>`;
 	/* remote control of a phone (v-add-mdm-remote-session): its screen in a window over the page,
 	   video through WebCodecs, or pictures where the browser has no video decoder */
 	function openRemote(r, name) {
@@ -2171,11 +2222,12 @@
 						["rules", "Rules", given ? `<div class="grid">${block(`<h2>Rules it was given</h2><p>by ${x.PROVIDER === "app" ? "the Hestia app" : x.PROVIDER === "apple" ? "Apple management" : "Windows management"}, from the device policy</p>`, given)}</div>` : ""],
 						["health", "Health", appHealth(x)],
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
-						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
+						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${manage && x.PLATFORM === "windows" && x.STATE !== "retired" ? block("<h2>Program updates</h2><p>from Microsoft's public catalog</p>", `<div class="flush" id="md-upd"><p class="empty">Reading the updates…</p></div>`) : ""}${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
 						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
 						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
 						["history", "History", `<div class="grid">${sightBox}${block(`<h2>What happened to it</h2><p>last 90 days</p>`, deviceHistory(ev.EVENTS.filter((e) => e.DEVICE === x.ID)))}</div>`],
 					])}`;
+				if ($("#md-upd")) showUpdates(x);
 				if ($("#md-apps")) x.KIND === "computer" ? showPrograms(x, Math.round((win.POLL_MINUTES || 480) / 60)) : showApps(x, canPush);
 				const assetForm = $("#md-asset");
 				if (assetForm) assetForm.onsubmit = async (e) => {
@@ -2547,6 +2599,9 @@
 						if (x.SYSTEM_UPDATE) bits.push(pill("warn", "warn", `A system update waits since ${day(x.SYSTEM_UPDATE)}`));
 					}
 					if (((u.PROGRAMS || {}).ON || {})[x.ID]) bits.push(`<a href="#mdm/d/${esc(x.ID)}/apps">${plural(u.PROGRAMS.ON[x.ID], "program has", "programs have")} a newer version out</a>`);
+					const pc = ((u.PCS || {}).PCS || []).find((p) => p.ID === x.ID), c = (pc && pc.COUNT) || {};
+					if (pc && pc.ON === "yes") bits.push(pc.LEAVING ? "The program updater is being taken off" : c.failed ? pill("bad", "ban", `${plural(c.failed, "program update failed", "program updates failed")}`) : c.restart ? pill("warn", "warn", `${plural(c.restart, "program waits", "programs wait")} for a restart`) : `Takes program updates${c.ready ? `: ${num(c.ready)} ready` : ""}`);
+					else if (pc && S.PROGRAMS === "on") bits.push(`<a href="#mdm/d/${esc(x.ID)}/apps">Not set up for program updates</a>`);
 					if (x.APP) bits.push(x.APP === u.APP.VERSION || !u.APP.VERSION ? `Hestia app ${esc(x.APP)}` : pill("warn", "warn", `Hestia app ${x.APP}: ${u.APP.VERSION} is out`));
 					return bits.join("<br>") || `<span class="muted">Nothing reported</span>`;
 				};
@@ -2618,7 +2673,7 @@
 					</div>${rows ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>State</th><th>What</th><th>Kind and size</th><th>Dates</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div></div>` : ""}`)}</div>`;
 				};
 				const hours = [["", "Windows decides"]].concat(Array.from({ length: 24 }, (_, h) => [h, `${h}:00`]));
-				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.${(u.PROGRAMS || {}).OUT ? ` Programs on the PCs are not installed from here: ${plural(u.PROGRAMS.OUT, "has", "have")} a newer version out, see <a href="#mdm/software">Software</a>.` : ""}</p>
+				main.innerHTML = nav + `<p class="lede">Updates go to the devices in the <b>test ring</b> first and to <b>everyone</b> else ${plural(S.DELAY_DAYS, "day", "days")} later, unless you hold them. The server's own packages are listed below, with what goes in by itself and what waits for you.${(u.PROGRAMS || {}).OUT ? ` Of the programs on the PCs, ${plural(u.PROGRAMS.OUT, "has", "have")} a newer version out: see <a href="#mdm/software">Software</a>.` : ""}</p>
 					<ul class="tags mdm-counts">${facts.map(([n, t]) => `<li><b>${num(n)}</b> ${t}</li>`).join("")}${srv.REBOOT === "yes" ? `<li>${pill("warn", "warn", "The server needs a restart")}</li>` : ""}${H.ON === "yes" ? `<li>${pill("warn", "warn", "Updates held until " + day(H.UNTIL))}</li>` : ""}</ul>
 					<div class="grid">${block(`<h2>Rings and the hold</h2><p>${H.ON === "yes" ? `Held since ${day(H.FROM)}, until ${day(H.UNTIL)}` : "Nothing is held"}</p>`, `<div class="body">
 						<p>${H.ON === "yes" ? "While held, Windows PCs pause their updates, phones postpone system updates, and the Hestia app and the server's non-security packages wait. The test ring goes on." : "Hold the updates of everyone but the test ring when a test device shows a problem. Windows lets a hold last 35 days at most."}</p>
@@ -2631,6 +2686,7 @@
 							${sel("WINDOWS", { t: "Windows updates", o: [["on", "By ring"], ["off", "Windows' own choice"]] })}
 							${sel("ANDROID", { t: "Android system updates", o: [["on", "By ring"], ["off", "As the device policy says"]] })}
 							${sel("APPS", { t: "Hestia app updates", o: [["on", "By ring"], ["off", "By hand"]] })}
+							${sel("PROGRAMS", { t: "Programs on the PCs set up for it", o: [["on", "By ring, when nobody is using the PC"], ["off", "Only when you ask"]] })}
 							${sel("SERVER", { t: "The server's packages", o: [["ring", "Security at once, the rest after the wait"], ["off", "Only by hand"]] })}
 							${sel("SERVER_HOUR", { t: "Server packages go in at", o: Array.from({ length: 24 }, (_, h) => [h, `${h}:00 (server time)`]) })}
 						</div><p class="actions"><button class="btn primary" type="submit">Save the settings</button><span class="note">Asks for your password above. Devices take it at their next check-in.</span></p></form>
@@ -2653,6 +2709,7 @@
 					${keysBox(u.KEYS || {})}
 					<div class="grid">${block("<h2>Package runs</h2><p>the last ones on this server</p>", srv.HISTORY.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>By</th><th class="num">Packages</th><th>Which</th></tr></thead><tbody>${srv.HISTORY.map((r) => `<tr><td class="when">${esc(r.START)}</td><td>${r.AUTOMATIC === "yes" ? "Ubuntu's automatic updates" : esc(r.COMMAND)}${r.ERROR === "yes" ? " " + pill("bad", "ban", "Error") : ""}</td><td class="num">${num(r.COUNT)}</td><td>${esc(r.NAMES.slice(0, 6).join(", "))}${r.NAMES.length > 6 ? ` and ${num(r.NAMES.length - 6)} more` : ""}</td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty">No package runs yet.</p>`)}
 					${block("<h2>Services started again</h2><p>after package runs</p>", srv.RESTARTED.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Service</th><th>After</th><th>Result</th></tr></thead><tbody>${srv.RESTARTED.map((r) => `<tr><td class="when">${esc(stamp(r.AT))}</td><td>${esc(r.SERVICE)}</td><td>${esc(r.WHY)}</td><td>${r.OK === "yes" ? pill("good", "ok", "Running") : pill("bad", "ban", "Did not stay up")}</td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty"><b>None so far.</b>A service that stops during a package run is started again and shows here.</p>`)}</div>
+					${((u.PCS || {}).RUNS || []).length ? `<div class="grid">${block("<h2>Program updates</h2><p>the last ones on the PCs</p>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Program</th><th>From, to</th><th>Result</th><th>By</th></tr></thead><tbody>${u.PCS.RUNS.map(updRun).join("")}</tbody></table></div></div>`)}</div>` : ""}
 					${u.LOG.length ? `<div class="grid">${block("<h2>Changes</h2><p>to the update manager</p>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>By</th></tr></thead><tbody>${u.LOG.map((l) => `<tr><td class="when">${esc(stamp(l.AT))}</td><td>${esc(l.WHAT)}</td><td>${esc(l.BY)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
 				const pass = () => { const p = $("#up-pass"); if (!p.value) { say("Type your password first.", true); p.focus(); return null; } return p.value; };
 				main.onchange = async (e) => {

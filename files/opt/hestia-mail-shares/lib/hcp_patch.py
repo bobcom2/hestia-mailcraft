@@ -10,7 +10,8 @@ device is held to that:
   (everyone); a hold postpones them (Android allows 30 days). Phones report their security patch
   date and a waiting system update.
 - Programs on the PCs: held against Microsoft's public catalog, fetched here once a day
-  (hcp_inventory, hcp_catalog); shown, not installed.
+  (hcp_inventory, hcp_catalog). With PROGRAMS on, the PCs set up for it put the updates in by
+  themselves, in the same rings (hcp_pcupdate).
 - The Hestia app: a new version is given to test phones at once and to the others after the wait.
 - The server: packages waiting are listed; security ones are put in at the nightly hour, the
   others once they have waited DELAY_DAYS, a jump to a new major version never by itself. After
@@ -36,8 +37,8 @@ LOCK = os.path.join(STATE, 'run.lock')
 LOG = '/var/log/hestia/patch.log'
 HOLD_MAX_DAYS = 35
 DEFAULTS = {'DELAY_DAYS': 7, 'FEATURE_DELAY_DAYS': 30, 'ACTIVE_START': '', 'ACTIVE_END': '',
-            'WINDOWS': 'on', 'ANDROID': 'on', 'APPS': 'on', 'SERVER': 'ring', 'SERVER_HOUR': 4}
-CHOICES = {'WINDOWS': ('on', 'off'), 'ANDROID': ('on', 'off'), 'APPS': ('on', 'off'), 'SERVER': ('ring', 'off')}
+            'WINDOWS': 'on', 'ANDROID': 'on', 'APPS': 'on', 'PROGRAMS': 'off', 'SERVER': 'ring', 'SERVER_HOUR': 4}
+CHOICES = {'WINDOWS': ('on', 'off'), 'ANDROID': ('on', 'off'), 'APPS': ('on', 'off'), 'PROGRAMS': ('on', 'off'), 'SERVER': ('ring', 'off')}
 NUMBERS = {'DELAY_DAYS': (0, 30), 'FEATURE_DELAY_DAYS': (0, 365), 'SERVER_HOUR': (0, 23)}
 HOURS = ('ACTIVE_START', 'ACTIVE_END')
 RINGS = ('test', 'everyone')
@@ -630,7 +631,7 @@ def overview():
                        'REBOOT_FOR': srv.get('REBOOT_FOR', []), 'UNATTENDED': _unattended(), 'RUNNING': 'yes' if os.path.exists(JOB) else 'no',
                        'RUNS': s['runs'][:15], 'HISTORY': _history(), 'RESTARTED': s['restarted'][:30]},
             'APP': {'VERSION': latest, 'SEEN': app_first, 'EVERYONE_FROM': (_due(app_first, s, 'everyone', now) or 0) if app_first else 0},
-            'DEVICES': devices, 'LOG': s.get('log', [])[:40], 'KIT': _kit(), 'KEYS': _keys(), 'PROGRAMS': _programs()}
+            'DEVICES': devices, 'LOG': s.get('log', [])[:40], 'KIT': _kit(), 'KEYS': _keys(), 'PROGRAMS': _programs(), 'PCS': _pcs()}
 
 
 def _programs():
@@ -640,6 +641,16 @@ def _programs():
         return inventory.summary()
     except Exception as e:
         _log('the programs for the update view failed: %s' % e)
+        return {}
+
+
+def _pcs():
+    """The PCs that take program updates, and what waits on each (lib/hcp_pcupdate.py)."""
+    try:
+        import hcp_pcupdate as pcs
+        return pcs.overview()
+    except Exception as e:
+        _log('the program updates of the PCs for the update view failed: %s' % e)
         return {}
 
 

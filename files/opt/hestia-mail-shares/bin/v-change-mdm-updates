@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+# info: update the programs on a PC, or leave some alone
+# options: code USER DEVICE [ACTOR] | order USER DEVICE PACKAGE|all [ACTOR] | cancel USER DEVICE PACKAGE |
+#          never PACKAGE [ACTOR] | allow PACKAGE [ACTOR] | remove USER DEVICE [ACTOR]
+#
+# example: v-change-mdm-updates order alice 0123456789abcdef 7zip.7zip
+#
+# code makes a one-time code that sets a Windows PC of the organization up for program updates (run
+# once on the PC by an administrator; the dashboard shows the command). order asks for an update now:
+# it goes in at the PC's next call, whatever ring the PC is in. never leaves a program as it is on
+# every PC, allow ends that. remove lets the PC go: its program takes itself off at its next call.
+# Updates by themselves are turned on with v-change-sys-patches setting PROGRAMS on.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_pcupdate as pcs
+
+try:
+    if os.geteuid() != 0:
+        raise pcs.Fail(pcs.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 5
+    if a[0] == 'code' and a[2]:
+        r = pcs.new_code(a[1], a[2], a[3])
+        said = 'code %s, for %d minutes' % (r['CODE'], r['MINUTES'])
+    elif a[0] == 'order' and a[3]:
+        n = pcs.order(a[1], a[2], a[3], a[4])
+        said, r = '%d asked for' % n, {'ASKED': n}
+    elif a[0] == 'cancel' and a[3]:
+        n = pcs.cancel(a[1], a[2], a[3])
+        said, r = '%d taken back' % n, {'BACK': n}
+    elif a[0] in ('never', 'allow') and a[1]:
+        said = pcs.never(a[1], a[0] == 'never', a[2])
+        r = {'DONE': said}
+    elif a[0] == 'remove' and a[2]:
+        said = pcs.remove(a[1], a[2], a[3])
+        r = {'DONE': said}
+    else:
+        raise pcs.Fail(pcs.sec.E_ARGS, 'usage: v-change-mdm-updates code|order|cancel|never|allow|remove ...')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s.' % said)
+except pcs.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

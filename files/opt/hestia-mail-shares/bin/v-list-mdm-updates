@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: list the program updates of the PCs
+# options: [USER DEVICE] [json]
+#
+# example: v-list-mdm-updates alice 0123456789abcdef
+#
+# This function shows the programs of one PC that have an update and what becomes of each (ready,
+# waits, held, left alone, failed ...), or every PC that is or could be set up for it.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_pcupdate as pcs
+
+try:
+    if os.geteuid() != 0:
+        raise pcs.Fail(pcs.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    r = pcs.of_device(a[0], a[1]) if len(a) > 1 else pcs.overview()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    elif len(a) > 1:
+        print('set up: %s; updates by themselves: %s; ring: %s' % (r['ON'], r['PROGRAMS'], r['RING']))
+        for p in r.get('UPDATES', []):
+            print('%-44s %-22s %-22s %s %s' % (p['NAME'][:44], p['HAVE'][:22], p['VERSION'][:22], p['STATE'], p['WHY']))
+    else:
+        for p in r['PCS']:
+            print('%s set up: %-3s %s' % (p['ID'], p['ON'], ', '.join('%d %s' % (n, k) for k, n in sorted(p['COUNT'].items()))))
+except pcs.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

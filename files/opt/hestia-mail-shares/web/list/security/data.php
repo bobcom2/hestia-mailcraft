@@ -233,7 +233,8 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-repair-change" => "mdm_manage", "mdm-repair-delete" => "mdm_manage", "mdm-asset-settings" => "mdm_manage",
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
-			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-apps" => "mdm", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
+			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
+			"mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
 			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
 			"mdm-windows-on" => "mdm_manage", "mdm-windows-off" => "mdm_manage", "mdm-windows-rules" => "mdm_manage",
@@ -551,7 +552,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
 		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
-			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout",
+			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code",
 			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
 			$fp = tmpfile();
 			fwrite($fp, (string) ($_POST["password"] ?? "") . "\n");
@@ -648,6 +649,42 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				sd_out(["ok" => "", "APPS" => $data]);
 			}
 			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		// program updates on a Windows PC (v-list-mdm-updates, v-change-mdm-updates): what waits on it, a
+		// one-time code that sets it up, and what a person asks for
+		if (str_starts_with($action, "mdm-updates")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-mdm-updates")) {
+				sd_out(["error" => "Program updates are not installed."], 404);
+			}
+			$what = substr($action, 12);
+			$pc = quoteshellarg($who) . " " . quoteshellarg($id);
+			if (in_array($what, ["order", "cancel", "never", "allow"], true) && !preg_match('/^[A-Za-z0-9][A-Za-z0-9.+_\-]{0,127}$/', $value)) {
+				sd_out(["error" => "Unknown program."], 400);
+			}
+			$cmd = [
+				"" => "v-list-mdm-updates " . $pc,
+				"code" => "v-change-mdm-updates code " . $pc . " " . quoteshellarg($actor),
+				"order" => "v-change-mdm-updates order " . $pc . " " . quoteshellarg($value) . " " . quoteshellarg($actor),
+				"cancel" => "v-change-mdm-updates cancel " . $pc . " " . quoteshellarg($value),
+				"never" => "v-change-mdm-updates never " . quoteshellarg($value) . " " . quoteshellarg($actor),
+				"allow" => "v-change-mdm-updates allow " . quoteshellarg($value) . " " . quoteshellarg($actor),
+				"remove" => "v-change-mdm-updates remove " . $pc . " " . quoteshellarg($actor),
+			][$what] ?? "";
+			$text = $cmd === "" ? "" : sd_run($cmd . " json", $code);
+			$data = $cmd !== "" && $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			$done = [
+				"" => "",
+				"code" => "The command for this PC is ready.",
+				"order" => "Asked for: it goes in at the PC's next call, within the hour.",
+				"cancel" => "Taken back.",
+				"never" => "Left as it is, on every PC.",
+				"allow" => "Updated again, on every PC.",
+				"remove" => "The PC takes the updater off itself at its next call, within the hour.",
+			][$what];
+			sd_out(["ok" => $done, "UPDATES" => $data]);
 		}
 		// remote control of a phone (v-add-mdm-remote-session): a one-time token for this browser
 		if ($action === "mdm-remote") {

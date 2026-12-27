@@ -11,7 +11,8 @@
 # This function changes the update manager (lib/hcp_patch.py). Settings: DELAY_DAYS (how long the
 # "everyone" ring waits after the test ring, 0-30), FEATURE_DELAY_DAYS (new Windows versions,
 # 0-365), ACTIVE_START and ACTIVE_END (Windows active hours, no restarts then; "" for Windows' own
-# choice), WINDOWS, ANDROID and APPS (on or off), SERVER (ring: security packages at the nightly
+# choice), WINDOWS, ANDROID and APPS (on or off), PROGRAMS (on: PCs set up for it update their
+# programs, see v-change-mdm-updates; off), SERVER (ring: security packages at the nightly
 # hour and the others once they waited; off) and SERVER_HOUR (0-23). A device in the test ring
 # takes updates at once. hold stops the updates of everyone but the test ring for DAYS (at most
 # 35, Windows' limit); release ends it. server-now puts packages in on the server now (in the

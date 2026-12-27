@@ -4,6 +4,8 @@
 // POSTs here, as JSON, {action: register, code, info} or {action: check, user, id, secret, info}.
 // The answer's WANT says whether the server wants the computer's list of programs too (only for one
 // that belongs to the organization): {action: programs, user, id, secret, programs, extensions}.
+// ?script=updates[&code=CODE] is the program that updates a PC's programs (v-change-mdm-updates code);
+// it POSTs {action: updates-setup|updates-list|updates-done, ...} (v-check-mdm-updates).
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
@@ -67,7 +69,7 @@ $dir = "/opt/hestia-mail-shares/device-check/";
 
 if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 	$kind = (string) ($_GET["script"] ?? "");
-	$file = ["windows" => "hestia-computer-check.ps1", "unix" => "hestia-computer-check.sh"][$kind] ?? "";
+	$file = ["windows" => "hestia-computer-check.ps1", "unix" => "hestia-computer-check.sh", "updates" => "hestia-updates.ps1"][$kind] ?? "";
 	if ($file === "" || !is_file($dir . $file)) {
 		http_response_code(404);
 		header("Content-Type: text/plain; charset=utf-8");
@@ -76,7 +78,15 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 	}
 	$code = strtoupper(preg_replace("/[^A-Za-z0-9]/", "", (string) ($_GET["code"] ?? "")));
 	$user = "";
-	if ($code !== "") {
+	if ($code !== "" && $kind === "updates") {
+		[$text, $rc] = dc_feed("v-check-mdm-updates", (string) json_encode(["action" => "lookup", "code" => substr($code, 0, 20)]));
+		if ($rc !== 0) {
+			sleep(1);
+			header("Content-Type: text/plain; charset=utf-8");
+			echo "Write-Host 'That code is wrong, was used already or has expired (codes last 15 minutes): make a new one in the security dashboard.' -ForegroundColor Yellow\r\n";
+			exit();
+		}
+	} elseif ($code !== "") {
 		[$text, $rc] = dc_run("v-add-user-device-code lookup " . quoteshellarg(substr($code, 0, 20)));
 		$user = $rc === 0 ? (string) (json_decode($text, true)["USER"] ?? "") : "";
 		if ($user === "") {
@@ -93,11 +103,11 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 		"__CODE__" => $code,
 		"__USER__" => preg_replace("/[^A-Za-z0-9._-]/", "", $user),
 	]);
-	if ($kind === "windows") {
+	if ($kind !== "unix") {
 		// no byte order mark: irm | iex would take it for the first word of the script (the
 		// script is plain ASCII, so a saved copy reads the same in any encoding)
 		header("Content-Type: text/plain; charset=utf-8");
-		header('Content-Disposition: inline; filename="hestia-computer-check.ps1"');
+		header('Content-Disposition: inline; filename="' . $file . '"');
 		echo str_replace("\n", "\r\n", str_replace("\r\n", "\n", $script));
 	} else {
 		header("Content-Type: text/plain; charset=utf-8");
@@ -135,6 +145,17 @@ if (is_array($req) && ($req["action"] ?? "") === "programs") {
 		dc_out(["error" => dc_error($text)], 422);
 	}
 	dc_out(["ok" => "programs"] + $r);
+}
+if (is_array($req) && in_array($req["action"] ?? "", ["updates-setup", "updates-list", "updates-done"], true) && is_file("/usr/local/hestia/bin/v-check-mdm-updates")) {
+	// the program that updates a PC's programs
+	$req["ip"] = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : (string) ($_SERVER["REMOTE_ADDR"] ?? "");
+	[$text, $rc] = dc_feed("v-check-mdm-updates", (string) json_encode($req, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+	$r = $rc === 0 ? json_decode($text, true) : null;
+	if (!is_array($r)) {
+		sleep(2);
+		dc_out(["error" => dc_error($text)], 422);
+	}
+	dc_out($r);
 }
 if (strlen($body) > 32768 || !is_array($req) || !is_array($req["info"] ?? null)) {
 	dc_out(["error" => "Send the computer check's JSON."], 400);
