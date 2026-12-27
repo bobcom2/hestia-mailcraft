@@ -4299,7 +4299,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", outside: "Seen from outside" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", outside: "Seen from outside", vulnerability: "Known hole in software" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -4874,6 +4874,61 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				}
 				b.disabled = true;
 				if (await act({ action: "trapcatch", key: b.dataset.tc, id: b.dataset.id || "", to: b.dataset.to })) route(); else b.disabled = false;
+			};
+		},
+		/* software with a known hole (v-update-sys-vulnerabilities) */
+		async vulnerabilities(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Vulnerabilities</h2>", wait());
+			const one = /^(server|sites|devices)\|/.test(arg || "");
+			const r = await get("vulnerabilities", one ? arg : "");
+			if (mine !== state.token) return;
+			const LEVEL = { now: pill("bad", "ban", "Attacked now"), high: pill("bad", "ban", "Urgent"), medium: pill("warn", "off", "Serious"), low: pill("off", "off", "Minor") };
+			const WAY = { apt: `Install it under <a href="#mdm/updates">Updates</a>.`, restart: "Restart the server: the fixed one is installed, but the old one is still running.", npm: "Run npm update in its folder.", pip: "Run pip install --upgrade in its environment.",
+				composer: "Run composer update in its folder.", app: "Update it in the app itself.", pro: "Only with Ubuntu Pro, which is free for five computers.", pc: "Update it on the computer." };
+			const evil = (x) => x.HOLES.some((h) => h.EVIL);
+			const todo = (x) => evil(x) ? "Remove it, and change every password and key it could reach." : x.FIX ? `Update to ${esc(x.FIX)}${x.FIX.includes(",") ? "" : " or later"}. ${WAY[x.WITH] || ""}` : x.LATEST ? `The list names no fixed version. The newest is ${esc(x.LATEST)}.` : "No fix is out yet.";
+			const why = (h) => h.EVIL ? "made to do harm" : h.NOW ? `attacked since at least ${esc(h.NOW)}${h.RANSOM ? ", also by ransomware" : ""}` : h.CHANCE >= .01 ? `${Math.round(h.CHANCE * 100)}% chance of attacks within 30 days` : "attacks unlikely within 30 days";
+			const link = (h) => /^CVE-/.test(h.CVE) ? `<a href="https://www.cve.org/CVERecord?id=${esc(h.CVE)}" target="_blank" rel="noopener noreferrer">${esc(h.CVE)}</a>` : `<a href="https://osv.dev/vulnerability/${esc(h.CVE)}" target="_blank" rel="noopener noreferrer">${esc(h.CVE)}</a>`;
+			const place = (x) => `${esc(x.WHERE)}${x.WHO ? `<span class="sub">${esc(x.WHO)}</span>` : ""}`;
+			if (one) {
+				if (!r.KEY) { main.innerHTML = `<div class="grid">${block("<h2>Not found</h2>", `<p class="empty"><b>This finding is no longer kept.</b><a href="#vulnerabilities">All findings</a></p>`)}</div>`; return; }
+				const hole = (h) => `<tr><td>${h.EVIL ? pill("bad", "ban", "Malicious") : LEVEL[h.LEVEL]}</td><td><b>${link(h)}</b><span class="sub">${esc(h.ABOUT)}</span></td><td>${h.SCORE ? h.SCORE.toFixed(1) : `<span class="sub">none</span>`}</td><td><span class="sub">${why(h)}</span></td><td>${h.FIX ? esc(h.FIX) : `<span class="sub">not yet</span>`}${h.PRO ? `<span class="sub">Ubuntu Pro</span>` : ""}</td></tr>`;
+				main.innerHTML = `<p class="lede">${esc(r.NAME)} ${esc(r.VERSION)}, ${esc(r.KIND)} on ${esc(r.WHERE)}. ${todo(r)}</p>
+					<div class="grid">${block(`<h2>Where it is</h2>`, `<div class="body">${(r.FOLDERS || []).length ? r.FOLDERS.map((f) => `<p class="mono" style="margin:0 0 4px;overflow-wrap:anywhere">${esc(f)}</p>`).join("") : `<p style="margin:0">${esc((r.PACKAGES || []).join(", ") || r.WHERE)}</p>`}${r.RUNS ? `<p class="note" style="margin:8px 0 0">${r.RUNS === "yes" ? "A program is running from here." : "Nothing was running from here at the last check."}</p>` : ""}${r.SURE === "maybe" ? `<p class="note" style="margin:8px 0 0">Matched by its name only, so it may be another program.</p>` : ""}</div>`)}</div>
+					<div class="grid">${block(`<h2>Known holes</h2><p>${r.COUNT > r.HOLES.length ? `the worst ${r.HOLES.length} of ${r.COUNT}` : plural(r.COUNT, "hole", "holes")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>How urgent</th><th>What</th><th>Score</th><th>Attacks</th><th>Fixed in</th></tr></thead><tbody>${r.HOLES.map(hole).join("")}</tbody></table></div></div><div class="body"><a href="#vulnerabilities">All findings</a></div>`)}</div>`;
+				return;
+			}
+			const last = r.LAST, busy = r.BUSY === "yes", all = arg === "all", unfixed = arg === "unfixed";
+			const live = r.FOUND.filter((x) => !x.GONE && !x.FINE), fine = r.FOUND.filter((x) => !x.GONE && x.FINE), gone = r.FOUND.filter((x) => x.GONE);
+			const first = live.filter((x) => x.LEVEL === "now" || (x.LEVEL === "high" && x.FIX && x.WITH !== "pro"));
+			const can = live.filter((x) => !first.includes(x) && x.FIX), not = live.filter((x) => !first.includes(x) && !x.FIX);
+			const row = (x) => `<tr><td>${x.GONE ? pill("good", "ok", "Gone") : LEVEL[x.LEVEL]}${x.SURE === "maybe" ? `<span class="sub">possible match</span>` : ""}</td>
+				<td><b>${esc(x.NAME)}</b> ${esc(x.VERSION)}<span class="sub">${esc(x.KIND)}${x.RUNS === "yes" ? ", running" : x.RUNS === "no" ? ", not running" : ""}</span></td><td>${place(x)}</td>
+				<td><a href="#vulnerabilities/${esc(encodeURIComponent(x.KEY))}">${plural(x.COUNT, "hole", "holes")}</a><span class="sub">${x.HOLES[0] ? `${esc(x.HOLES[0].CVE)}: ${why(x.HOLES[0])}` : ""}</span></td>
+				<td>${x.GONE ? esc(stamp(x.GONE)) : `<span class="sub">${todo(x)}</span>`}${x.FINE ? `<span class="sub">set aside by ${esc(x.FINE)}</span>` : ""}</td>
+				<td><span class="actions">${x.GONE ? "" : `<button class="btn" data-vk="${esc(x.KEY)}" data-to="${x.FINE ? "open" : "fine"}">${x.FINE ? "Put back" : "It's fine"}</button>`}</span></td></tr>`;
+			const table = (xs, end) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>How urgent</th><th>Software</th><th>Where</th><th>Known holes</th><th>${end || "What to do"}</th><th></th></tr></thead><tbody>${xs.map(row).join("")}</tbody></table></div></div>`;
+			const failed = r.LISTS.filter((l) => l.ERROR), c = r.COUNT || {};
+			const NAMES = { ubuntu: "Ubuntu", nvd: "NVD", kev: "attacked now (CISA)", epss: "chance of attack (EPSS)", npm: "JavaScript", PyPI: "Python", Packagist: "PHP" };
+			const status = busy ? pill("warn", "off", "Checking now") : r.OVERDUE === "yes" ? pill("bad", "ban", "Overdue") : last ? (r.ON === "yes" ? pill("good", "ok", "On") : pill("off", "off", "Nightly check off")) : pill("off", "off", "Not checked yet");
+			const looked = [c.server && plural(c.server, "package", "packages") + " on the server", c.sites && plural(c.sites, "piece", "pieces") + " of software in the websites", c.devices !== undefined && plural(c.devices, "program", "programs") + " on the computers"].filter(Boolean).join(", ");
+			main.innerHTML = `<p class="lede">Every night the software on this server, in its websites and on your computers is held against the public lists of known holes. The lists are kept here, so nothing about you is sent out. The check changes nothing by itself.</p>
+				<div class="grid">${block("<h2>Nightly check</h2>", `<div class="body"><p style="margin:0">${status} ${last ? `Last check ${esc(stamp(last.AT))}: ${looked}.` : "Nothing has been checked yet."}</p>
+					${failed.length ? `<p class="note" style="margin:8px 0 0">Not renewed, so an older copy was used: ${failed.map((l) => `${esc(NAMES[l.NAME] || l.NAME)} (${esc(l.ERROR)})`).join(", ")}.</p>` : ""}
+					${last && !c.devices ? `<p class="note" style="margin:8px 0 0">No computer has sent its programs yet. They come from the computer check on the <a href="#mdm">Devices</a> page.</p>` : ""}
+					${r.UNKNOWN.length ? `<p class="note" style="margin:8px 0 0">On no list, so not checked: ${esc(r.UNKNOWN.join(", "))}.</p>` : ""}
+					<p class="actions" style="margin:12px 0 0"><button class="btn" data-vc${busy ? " disabled" : ""}>Check now</button></p></div>`)}</div>
+				${last ? `<div class="grid">${block(`<h2>Do these first</h2><p>${first.length}</p>`, first.length ? table(first) : `<p class="empty"><b>Nothing urgent.</b>No hole here is known to be attacked, and nothing urgent is waiting for an update.</p>`)}</div>` : ""}
+				${can.length ? `<div class="grid">${block(`<h2>Can be updated</h2><p>${can.length}</p>`, table(all ? can : can.slice(0, 15)) + (can.length > 15 ? `<div class="body"><a href="#vulnerabilities${all ? "" : "/all"}">${all ? "Show fewer" : `Show all ${can.length}`}</a></div>` : ""))}</div>` : ""}
+				${not.length ? `<div class="grid">${block(`<h2>No fix out yet</h2><p>${not.length}</p>`, `<p class="note" style="margin:12px 0 0">There is nothing to install for these yet. They move up by themselves when a fix comes out or attacks start.</p>${unfixed ? table(not) : ""}<div class="body"><a href="#vulnerabilities${unfixed ? "" : "/unfixed"}">${unfixed ? "Hide them" : `Show all ${not.length}`}</a></div>`)}</div>` : ""}
+				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
+				${gone.length ? `<div class="grid">${block(`<h2>Gone</h2><p>in the last 60 days</p>`, table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20), "Gone since"))}</div>` : ""}`;
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-vk],[data-vc]");
+				if (!b) return;
+				b.disabled = true;
+				if (await act(b.dataset.vk ? { action: "vulnerability-mark", key: b.dataset.vk, state: b.dataset.to } : { action: "vulnerability-check" })) route(); else b.disabled = false;
 			};
 		},
 		/* this server as the internet sees it (v-update-outside-scan) */
@@ -5811,9 +5866,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

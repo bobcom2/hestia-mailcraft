@@ -2408,11 +2408,49 @@ WantedBy=timers.target
 }
 
 
+VULNERABILITY_UNITS = {
+    '/etc/systemd/system/hestia-vulnerabilities.service': f"""# HestiaCP kit (hcp_vuln): the software here held against the public lists of known holes
+[Unit]
+Description=HestiaCP vulnerability check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sys-vulnerabilities
+Nice=15
+IOSchedulingClass=idle
+MemoryHigh=1200M
+MemoryMax=2G
+TimeoutStartSec=5400
+""",
+    '/etc/systemd/system/hestia-vulnerabilities.timer': """# HestiaCP kit (hcp_vuln): every night, once turned on (v-change-sys-vulnerability-check)
+[Unit]
+Description=HestiaCP vulnerability check, every night
+
+[Timer]
+OnCalendar=*-*-* 05:10
+RandomizedDelaySec=40min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
 def outside():
-    """The outside view's nightly look. Its timer is started by v-change-sys-outside-scan; here it is
-    only started again when a scan point is set and it was lost."""
+    _nightly(OUTSIDE_UNITS, 'outside.conf', 'hestia-outside.timer', 'this server is not looked at from outside')
+
+
+def vulnerabilities():
+    _nightly(VULNERABILITY_UNITS, 'vulnerabilities.conf', 'hestia-vulnerabilities.timer', 'the software here is not checked for known holes')
+
+
+def _nightly(units, settings, timer, off):
+    """A nightly job with an on/off command of its own: its units, and its timer started again where
+    it is on and was lost."""
     changed = False
-    for path, text in OUTSIDE_UNITS.items():
+    for path, text in units.items():
         if os.path.exists(path) and read(path) == text:
             continue
         if STATUS:
@@ -2425,16 +2463,16 @@ def outside():
         changed = True
     if changed:
         subprocess.run(['systemctl', 'daemon-reload'])
-        say("put the outside view's units in place")
-    conf = os.path.join(HESTIA, 'conf', 'outside.conf')
+        say('put %s in place' % timer)
+    conf = os.path.join(HESTIA, 'conf', settings)
     if not os.path.exists(conf) or "ON='yes'" not in read(conf):
         return
-    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-outside.timer']).returncode != 0:
+    if subprocess.run(['systemctl', 'is-active', '--quiet', timer]).returncode != 0:
         if STATUS:
-            say('MISSING  this server is not looked at from outside (hestia-outside.timer is not active)')
+            say('MISSING  %s (%s is not active)' % (off, timer))
             return
-        subprocess.run(['systemctl', 'enable', '--now', 'hestia-outside.timer'], capture_output=True)
-        say('started hestia-outside.timer')
+        subprocess.run(['systemctl', 'enable', '--now', timer], capture_output=True)
+        say('started ' + timer)
 
 
 def crypto_pq():
@@ -3503,7 +3541,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, outside, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, outside, vulnerabilities, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

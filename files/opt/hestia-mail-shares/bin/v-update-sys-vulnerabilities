@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: check the software here against the public lists of known holes
+# options: [offline]
+#
+# example: v-update-sys-vulnerabilities
+#
+# This function brings the lists up to date and holds against them what is installed: the server's
+# packages, the websites' code and the programs on the computers (lib/hcp_vuln.py). Nothing about
+# them leaves the server. "offline" checks with the lists that are here already.
+import fcntl
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_vuln as v
+
+try:
+    if os.geteuid() != 0:
+        raise v.Fail('run as root')
+    if sys.argv[1:] not in ([], ['offline']):
+        raise v.Fail('usage: v-update-sys-vulnerabilities [offline]')
+    lock = open('/run/hestia-vulnerabilities.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise v.Fail('it is checking already') from None
+    r = v.run(renew=not sys.argv[1:], say=lambda t: print(t, flush=True))
+    print('Found: %d pieces of software with a known hole, %d to tell about.' % (r['FOUND'], r['NEW']))
+except v.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)

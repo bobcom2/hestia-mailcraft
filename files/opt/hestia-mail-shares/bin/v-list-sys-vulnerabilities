@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: list the software here that has a known hole
+# options: [json] [KEY]
+#
+# example: v-list-sys-vulnerabilities
+#
+# This function lists what v-update-sys-vulnerabilities found, the most urgent first. With "json" and
+# the KEY of one finding: everything known about that one.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_vuln as v
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+r = v.listing()
+a = [x for x in sys.argv[1:] if x != 'json']
+if 'json' in sys.argv[1:]:
+    if a:
+        print(json.dumps(next((x for x in r['FOUND'] if x['KEY'] == a[0]), {})))
+    else:
+        for x in r['FOUND']:
+            x['HOLES'] = x['HOLES'][:1]
+            x.pop('FOLDERS', None)
+            x.pop('PACKAGES', None)
+        print(json.dumps(r))
+    sys.exit()
+print('Last check  %s' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(r['LAST']['AT'])) if r['LAST'] else 'never'))
+for x in r['LISTS']:
+    if x['ERROR']:
+        print('%s could not be renewed: %s' % (x['NAME'], x['ERROR']))
+live = [x for x in r['FOUND'] if not x['GONE'] and not x['FINE']]
+for x in live:
+    if x['FIX'] or x['LEVEL'] == 'now':
+        print('%-7s %s %s, %s: %d known, %s' % (x['LEVEL'], x['NAME'], x['VERSION'], x['WHERE'], x['COUNT'], 'fixed in ' + x['FIX'] if x['FIX'] else 'no fix yet'))
+print('%d more have a hole with no fix out yet.' % sum(1 for x in live if not x['FIX'] and x['LEVEL'] != 'now'))

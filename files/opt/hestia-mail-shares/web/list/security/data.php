@@ -197,6 +197,23 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	}
 	// a look-alike domain marked mine, ignored, seen or new: administrators, and users whose role
 	// has the websites (only names that look like their own domains, unless every website)
+	if ($action === "vulnerability-mark" || $action === "vulnerability-check") {
+		// a finding set aside or put back, or a check now (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if ($action === "vulnerability-check") {
+			sd_run("v-change-sys-vulnerability-check now", $code);
+			sd_out($code === 0 ? ["ok" => "Checking now. This takes a few minutes."] : ["error" => "The check could not be started."], $code === 0 ? 200 : 400);
+		}
+		$key = (string) ($_POST["key"] ?? "");
+		$state = (string) ($_POST["state"] ?? "");
+		if (!preg_match('/^(server|sites|devices)\|[^\x00-\x1f]{1,500}$/', $key) || !in_array($state, ["fine", "open"], true)) {
+			sd_out(["error" => "Pick a finding."], 400);
+		}
+		sd_run("v-change-sys-vulnerability " . quoteshellarg($key) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]), $code);
+		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. You'll hear if it becomes more urgent." : "Back on the list."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
+	}
 	if ($action === "outside-mark" || $action === "outside-look") {
 		// the outside view: a finding set aside or put back, or a look now (administrators only)
 		if ($sd_user !== "") {
@@ -1629,6 +1646,13 @@ if ($view === "trapcatches") {
 	$out = sd_json("v-list-trap-catches json");
 	$out["SERVERS"] = $out["PUBLISH"] === "yes" ? sd_json("v-list-trap-catches-servers json") : [];
 	sd_out($out);
+}
+// software with a known hole (v-update-sys-vulnerabilities; administrators only: not in $sd_view_needs)
+if ($view === "vulnerabilities") {
+	if (preg_match('/^(server|sites|devices)\|[^\x00-\x1f]{1,500}$/', $arg)) {
+		sd_out(sd_json("v-list-sys-vulnerabilities json " . quoteshellarg($arg)));
+	}
+	sd_out(sd_json("v-list-sys-vulnerabilities json"));
 }
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
 if ($view === "outside") {
