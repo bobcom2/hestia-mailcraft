@@ -1,7 +1,9 @@
 /* A remote desktop session with a PC or a Mac, in a window over the security dashboard (loaded by
-   hcp-security.js when one opens). A PC is shown by IronRDP, a Mac by noVNC, both kept in remote/.
+   hcp-security.js when one opens). A PC's Remote Desktop is shown by IronRDP; a Mac, and a PC whose
+   screen is shared with the person at it, by noVNC. Both are kept in remote/.
    Three connections to this server's relay (lib/hcp_mdm_remote.py): "desk" says how the session stands
-   and lasts as long as it does; "screen" is the computer's own Remote Desktop or Screen Sharing.
+   and lasts as long as it does; "screen" is the computer's own Remote Desktop or Screen Sharing,
+   or the program that shares a PC's screen (device-check/hestia-screen.cs).
    The computer's user name and password go into that second one and are kept nowhere. */
 const HERE = new URL("remote/", import.meta.url);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -89,35 +91,69 @@ async function windows(stage, key, who, name, hooks) {
 	};
 }
 
-/* A Mac: noVNC on a connection this page opened, with the Mac's own sign-in (user name and password) */
-async function mac(stage, key, who, name, hooks) {
+/* A PC whose screen is shared speaks as a Mac does, and two keys that no keyboard has ask it for more.
+   Its clipboard text is UTF-8 behind a 1 (VNC's own is Latin only) */
+const NEXT_SCREEN = 0x0100f8e1, ITS_CLIPBOARD = 0x0100f8e2;
+const pack = (t) => {
+	const b = new TextEncoder().encode(t);
+	if (b.length > 1000000) throw new Error("too much");
+	return "\x01" + Array.from(b, (n) => String.fromCharCode(n)).join("");
+};
+const unpack = (t) => (t[0] === "\x01" ? new TextDecoder().decode(Uint8Array.from(t.slice(1), (c) => c.charCodeAt(0))) : t);
+const NOT_IN = {
+	login: "The PC did not accept that user name and password. A PIN does not work here: it has to be the account's password.",
+	rights: "The PC knows this person, but does not let them use its screen. Administrators, members of “Remote Desktop Users” and whoever is signed in on it may.",
+	start: "The user name and password are right, but the PC could not start sharing its screen. Try again.",
+};
+
+/* A Mac, or with SHARE a PC's screen: noVNC on a connection this page opened, with the computer's own
+   sign-in (user name and password) */
+async function vnc(stage, key, who, it, share, hooks) {
 	const { default: RFB } = await load("novnc-1.7.0/core/rfb.js");
 	const ws = new WebSocket(socket("screen"));
 	ws.binaryType = "arraybuffer";
 	return new Promise((good, bad) => {
-		let rfb = null, up = false, why = "", over, text = "";
+		let rfb = null, up = false, why = "", over, text = "", came = null;
 		const ended = new Promise((r) => { over = r; });
-		const lost = () => bad(new Error("The connection to the Mac was lost. Try again."));
+		const lost = () => bad(new Error(`The connection to the ${it} was lost. Try again.`));
 		ws.onclose = ws.onerror = lost;
 		ws.onopen = () => ws.send(JSON.stringify({ key }));
 		ws.onmessage = () => {
-			// it says it is ready, and what follows is the Mac: noVNC takes over from here at once
+			// it says it is ready, and what follows is the computer: noVNC takes over from here at once
 			stage.replaceChildren();
 			rfb = new RFB(stage, ws, { shared: true, credentials: { username: who.user, password: who.password } });
 			rfb.scaleViewport = true;
 			rfb.background = "transparent";
-			rfb.addEventListener("credentialsrequired", () => { why = "The Mac asks for something else than a user name and password."; rfb.disconnect(); });
-			rfb.addEventListener("securityfailure", () => { why = "The Mac did not accept that user name and password, or does not let this person use Screen Sharing (System Settings, General, Sharing)."; });
-			rfb.addEventListener("clipboard", (e) => { text = e.detail.text; hooks.clip(); });
-			rfb.addEventListener("disconnect", () => { over(""); if (!up) bad(new Error(why || "The Mac ended the connection. Try again.")); });
+			rfb.showDotCursor = share;	// (its own pointer is in the picture, and comes a moment later)
+			rfb.addEventListener("credentialsrequired", () => { why = `The ${it} asks for something else than a user name and password.`; rfb.disconnect(); });
+			rfb.addEventListener("securityfailure", (e) => { why = share ? NOT_IN[e.detail.reason] || NOT_IN.start : "The Mac did not accept that user name and password, or does not let this person use Screen Sharing (System Settings, General, Sharing)."; });
+			rfb.addEventListener("clipboard", (e) => { text = share ? unpack(e.detail.text) : e.detail.text; if (came) came(text); hooks.clip(); });
+			rfb.addEventListener("desktopname", (e) => { if (share) hooks.screens(Number(e.detail.name.split("|")[1]) || 1); });
+			rfb.addEventListener("disconnect", () => { over(""); if (!up) bad(new Error(why || `The ${it} ended the connection. Try again.`)); });
 			rfb.addEventListener("connect", () => {
 				up = true;
 				rfb.focus({ preventScroll: true });
+				if (share) hooks.clip();
+				// asked for when it is wanted, never sent by itself
+				const theirs = () => new Promise((r, no) => {
+					const late = setTimeout(() => no(new Error("none")), 4000);
+					came = (t) => { came = null; clearTimeout(late); if (t) r(t); else no(new Error("none")); };
+					rfb.sendKey(ITS_CLIPBOARD, null);
+				});
 				good({
-					over: ended, focus: () => rfb.focus({ preventScroll: true }), keys: {},
+					over: ended, focus: () => rfb.focus({ preventScroll: true }),
+					keys: { win: () => rfb.sendKey(0xffeb, "MetaLeft"), next: () => rfb.sendKey(NEXT_SCREEN, null) },
+					// as large as it really is, moved about with a finger; or all of it in the window
+					zoom: (on) => { rfb.scaleViewport = !on; rfb.clipViewport = rfb.dragViewport = on; },
 					type: (c) => { const n = c.codePointAt(0); rfb.sendKey({ "\b": 0xff08, "\n": 0xff0d }[c] || (n < 256 ? n : 0x1000000 | n), null); },
-					give: async () => rfb.clipboardPasteFrom(await navigator.clipboard.readText()),
-					take: async () => { if (!text) throw new Error("none"); await navigator.clipboard.writeText(text); },
+					give: async () => { const t = await navigator.clipboard.readText(); rfb.clipboardPasteFrom(share ? pack(t) : t); },
+					take: async () => {
+						// (a browser that wants to hear about it at the click gets a promise of the text)
+						if (share && window.ClipboardItem) await navigator.clipboard.write([new ClipboardItem({ "text/plain": theirs().then((t) => new Blob([t], { type: "text/plain" })) })]);
+						else if (share) await navigator.clipboard.writeText(await theirs());
+						else if (text) await navigator.clipboard.writeText(text);
+						else throw new Error("none");
+					},
 					stop: () => { try { rfb.disconnect(); } catch (e) { /* gone already */ } },
 				});
 			});
@@ -125,26 +161,26 @@ async function mac(stage, key, who, name, hooks) {
 	});
 }
 
-/* R: what v-add-mdm-remote-session gave (TOKEN, NAME, SPEAKS). DONE is called when the window closes */
+/* R: what v-add-mdm-remote-session gave (TOKEN, NAME, SPEAKS, MODE). DONE is called when the window closes */
 export function openDesk(r, done) {
-	const pc = r.SPEAKS === "rdp", it = pc ? "PC" : "Mac", before = document.activeElement, touch = matchMedia("(pointer: coarse)").matches;
+	const pc = r.SPEAKS === "rdp", share = r.MODE === "share", it = pc || share ? "PC" : "Mac", before = document.activeElement, touch = matchMedia("(pointer: coarse)").matches;
 	const box = document.createElement("div");
 	box.className = "remote-view desk-view";
 	box.setAttribute("role", "dialog");
 	box.setAttribute("aria-modal", "true");
-	box.setAttribute("aria-label", "Remote desktop on " + r.NAME);
+	box.setAttribute("aria-label", (share ? "The screen of " : "Remote desktop on ") + r.NAME);
 	box.innerHTML = `<div class="remote-bar"><b>${esc(r.NAME)}</b><span class="remote-state" role="status">Connecting…</span>
-		<span class="remote-keys" hidden>${touch ? `<button class="btn" type="button" data-type="1">Keyboard</button>` : ""}${pc ? `<button class="btn" type="button" data-k="cad">Ctrl Alt Del</button><button class="btn" type="button" data-k="win">Windows key</button>` : ""}<button class="btn" type="button" data-c="give">Send my clipboard</button><button class="btn" type="button" data-c="take" disabled>Get its clipboard</button><button class="btn" type="button" data-full="1">Full screen</button></span>
+		<span class="remote-keys" hidden>${touch ? `<button class="btn" type="button" data-type="1">Keyboard</button>` : ""}${touch && !pc ? `<button class="btn" type="button" data-zoom="1" aria-pressed="false">Real size</button>` : ""}${share ? `<button class="btn" type="button" data-k="next" hidden>Next screen</button>` : ""}${pc ? `<button class="btn" type="button" data-k="cad">Ctrl Alt Del</button>` : ""}${it === "PC" ? `<button class="btn" type="button" data-k="win">Windows key</button>` : ""}<button class="btn" type="button" data-c="give">Send my clipboard</button><button class="btn" type="button" data-c="take" disabled>Get its clipboard</button><button class="btn" type="button" data-full="1">Full screen</button></span>
 		<button class="btn danger desk-end" type="button">End session</button></div>
 		${touch ? `<textarea class="desk-type" tabindex="-1" aria-label="Type on ${esc(r.NAME)}" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>` : ""}
 		<div class="desk-body"><div class="desk-stage"></div>
 		<form class="desk-form" hidden><h2>Sign in to ${esc(r.NAME)}</h2><p class="desk-error" role="alert" hidden></p>
 			<label for="dk-user">User name</label><input id="dk-user" class="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="120" required>
-			${pc ? `<p class="desk-hint">For a Microsoft account, its email address. For a work domain, DOMAIN\\name.</p>` : ""}
+			${it === "PC" ? `<p class="desk-hint">For a Microsoft account, its email address. For a work domain, DOMAIN\\name.</p>` : ""}
 			<label for="dk-pass">Password</label><input id="dk-pass" class="text" type="password" autocomplete="off" maxlength="256" required>
-			<p class="desk-hint">${pc ? "The account's password, not its PIN." : "The password of an account on the Mac."} It goes to the ${it} and is kept nowhere.</p>
+			<p class="desk-hint">${it === "PC" ? "The account's password, not its PIN." : "The password of an account on the Mac."} It goes to the ${it} and is kept nowhere.</p>
 			<button class="btn primary">Connect</button>
-			<p class="desk-hint">${pc ? "Windows locks the PC's own screen while you are connected, so do this from another device. If somebody else is signed in, Windows asks them first." : "Whoever is at the Mac sees what you do."}</p></form></div>`;
+			<p class="desk-hint">${pc ? "Windows locks the PC's own screen while you are connected, so do this from another device. If somebody else is signed in, Windows asks them first." : share ? "The person at the PC goes on working: you both see and use the same screen. A bar on it shows your name and lets them end this." : "Whoever is at the Mac sees what you do."}</p></form></div>`;
 	document.body.appendChild(box);
 	const $ = (s) => box.querySelector(s), state = $(".remote-state"), form = $(".desk-form"), stage = $(".desk-stage"), keys = $(".remote-keys"), user = $("#dk-user"), pass = $("#dk-pass");
 	let live = null, over = false, wanted = null, last = Date.now(), told = 0, warned = false;
@@ -215,7 +251,8 @@ export function openDesk(r, done) {
 			const key = await way();
 			say("Signing in…");
 			// (the picture needs its room before it is asked for; the form lies over it until then)
-			mine = await (pc ? windows : mac)(stage, key, who, r.NAME, { clip: () => { $('[data-c="take"]').disabled = false; } });
+			const hooks = { clip: () => { $('[data-c="take"]').disabled = false; }, screens: (n) => { $('[data-k="next"]').hidden = n < 2; } };
+			mine = await (pc ? windows(stage, key, who, r.NAME, hooks) : vnc(stage, key, who, it, share, hooks));
 			who.password = "";
 		} catch (err) {
 			who.password = "";
@@ -225,6 +262,8 @@ export function openDesk(r, done) {
 		if (over) { mine.stop(); return; }
 		live = mine;
 		form.hidden = true;
+		const zoom = $("[data-zoom]");
+		if (zoom) { zoom.setAttribute("aria-pressed", "false"); zoom.textContent = "Real size"; }
 		keys.inert = false;
 		say("Connected as " + who.user);
 		send({ in: "signed", as: who.user });
@@ -279,6 +318,12 @@ export function openDesk(r, done) {
 		if (!b || !live) return;
 		if (b.dataset.type) { field.focus({ preventScroll: true }); field.setSelectionRange(field.value.length, field.value.length); return; }
 		if (b.dataset.k) live.keys[b.dataset.k]();
+		else if (b.dataset.zoom) {
+			const on = b.getAttribute("aria-pressed") !== "true";
+			live.zoom(on);
+			b.setAttribute("aria-pressed", on);
+			b.textContent = on ? "Whole screen" : "Real size";
+		}
 		else if (b.dataset.full) {
 			// in full screen the browser may leave Alt+Tab and the like to the computer
 			if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});

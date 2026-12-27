@@ -620,6 +620,10 @@ a.sm-pin:hover, a.sm-pin:focus-visible { filter: brightness(0.8); outline: 2px s
 .desk-hint { margin: 0; color: #b9c2cc; font-size: 0.875rem; line-height: 1.45; }
 .desk-error { margin: 0 0 4px; padding: 10px 12px; border-radius: 8px; background: #3b1518; color: #ffd9db; line-height: 1.45; }
 .desk-end { margin-left: auto; }
+.desk-ways { margin: 14px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; max-width: 80ch; line-height: 1.5; }
+.desk-ways dt { font-weight: 600; }
+.desk-ways dd { margin: 0; }
+@media (max-width: 640px) { .desk-ways { grid-template-columns: 1fr; gap: 2px; } .desk-ways dd { margin-bottom: 10px; } }
 /* there for a phone's keyboard to write into, not to be seen (16px: iPhones zoom in on less) */
 .desk-type { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
 @media (max-width: 760px) {

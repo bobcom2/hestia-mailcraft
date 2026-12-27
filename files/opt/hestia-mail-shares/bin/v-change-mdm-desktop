@@ -8,7 +8,7 @@
 # up to be controlled from the security dashboard (the dashboard shows the command to run on it, as an
 # administrator of the computer). A small helper there keeps a connection to this server open and joins
 # a session to the computer's own Remote Desktop or Screen Sharing, which asks for a user name and
-# password of the computer. remove lets it go: the helper takes itself off, within a minute if the
+# password of the computer; on a PC it can also share the screen with the person who is using it. remove lets it go: the helper takes itself off, within a minute if the
 # computer is on. v-add-mdm-remote-session opens a session; v-change-sys-mdm-remote turns the relay on.
 import json
 import os
@@ -36,7 +36,8 @@ try:
         db.close()
         said = ('Not a computer that can be controlled from here.' if not r else 'Not set up.' if r['SETUP'] != 'yes' else
                 '%s; %s' % ('Connected' if r['ONLINE'] == 'yes' else 'Not connected',
-                            'ready' if r['READY'] == 'yes' else desk.SAYS.get(r['WHY'], {}).get(r['SPEAKS']) or 'not ready'))
+                            'ready' if r['READY'] == 'yes' else desk.SAYS.get(r['WHY'], {}).get(r['SPEAKS']) or 'not ready') +
+                {'yes': '; its screen can be shared', 'old': '; set it up again to share its screen', 'no': '; its screen can not be shared'}.get(r.get('SHARE'), ''))
     else:
         raise desk.Fail(desk.sec.E_ARGS, 'usage: v-change-mdm-desktop code|remove|status USER DEVICE [ACTOR] [json]')
     print(json.dumps(r) if 'json' in sys.argv[1:] else said)

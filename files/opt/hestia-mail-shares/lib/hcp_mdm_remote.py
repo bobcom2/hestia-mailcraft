@@ -70,8 +70,10 @@ def connect():
     db.executescript('''
         CREATE TABLE IF NOT EXISTS remote_sessions (
             token TEXT PRIMARY KEY, device TEXT, user TEXT, actor TEXT, created INTEGER, expires INTEGER,
-            used INTEGER DEFAULT 0);
+            used INTEGER DEFAULT 0, mode TEXT DEFAULT '');
     ''')
+    if 'mode' not in [r[1] for r in db.execute('PRAGMA table_info(remote_sessions)')]:
+        db.execute("ALTER TABLE remote_sessions ADD COLUMN mode TEXT DEFAULT ''")
     return db
 
 
@@ -90,20 +92,25 @@ def state(dev):
             'SEEN': seen}
 
 
-def new_session(user, did, actor=''):
-    """A one-time token for the browser of ACTOR to open a session with a phone or a computer."""
+def new_session(user, did, actor='', mode=''):
+    """A one-time token for the browser of ACTOR to open a session with a phone or a computer. MODE share: the
+    screen of a Windows PC, together with whoever is using it."""
+    if mode not in ('', 'share'):
+        raise Fail(sec.E_ARGS, 'share, or nothing')
     db = connect()
     try:
-        return _new_session(db, user, did, actor)
+        return _new_session(db, user, did, actor, mode)
     finally:
         db.close()
 
 
-def _new_session(db, user, did, actor):
+def _new_session(db, user, did, actor, mode):
     dev = mdm._one(db, mdm._user(user), did)
     if dev['kind'] == 'computer':
-        speaks = desk.may_open(dev, on())['SPEAKS']
-        return dict(_token(db, user, did, actor), NAME=dev['name'] or 'Computer', SPEAKS=speaks)
+        speaks = desk.may_open(dev, on(), mode == 'share')['SPEAKS']
+        return dict(_token(db, user, did, actor, mode), NAME=dev['name'] or 'Computer', SPEAKS='vnc' if mode else speaks, MODE=mode)
+    if mode:
+        raise Fail(sec.E_INVALID, 'only the screen of a Windows PC is shared this way')
     if not on():
         raise Fail(sec.E_INVALID, 'remote access is off on this server (v-change-sys-mdm-remote on)')
     if dev['provider'] != 'app' or dev['state'] != 'active':
@@ -118,18 +125,18 @@ def _new_session(db, user, did, actor):
     return dict(_token(db, user, did, actor), NAME=dev['name'])
 
 
-def _token(db, user, did, actor):
+def _token(db, user, did, actor, mode=''):
     token = secrets.token_urlsafe(24)
     now = int(time.time())
     with db:
         db.execute('DELETE FROM remote_sessions WHERE expires < ?', (now - 86400,))
-        db.execute('INSERT INTO remote_sessions (token, device, user, actor, created, expires) VALUES (?,?,?,?,?,?)',
-                   (hashlib.sha256(token.encode()).hexdigest(), did, user, mdm._text(actor, 40), now, now + TOKEN_SECONDS))
+        db.execute('INSERT INTO remote_sessions (token, device, user, actor, created, expires, mode) VALUES (?,?,?,?,?,?,?)',
+                   (hashlib.sha256(token.encode()).hexdigest(), did, user, mdm._text(actor, 40), now, now + TOKEN_SECONDS, mode))
     return {'TOKEN': token, 'EXPIRES': now + TOKEN_SECONDS, 'ID': did, 'USER': user}
 
 
 def _take(token):
-    """The session a token opens, once: {device, user, actor} or None."""
+    """The session a token opens, once: {device, user, actor, mode} or None."""
     # Closed by hand, here and in every function the service calls: Python frees a dropped
     # sqlite3 connection only when its garbage collector next runs, which in a quiet service
     # can be days away, and each one holds memory and two open files until then.
@@ -140,8 +147,8 @@ def _take(token):
             c = db.execute('UPDATE remote_sessions SET used = 1 WHERE token = ? AND used = 0 AND expires > ?', (h, int(time.time())))
             if c.rowcount != 1:
                 return None
-        r = db.execute('SELECT device, user, actor FROM remote_sessions WHERE token = ?', (h,)).fetchone()
-        return {'device': r[0], 'user': r[1], 'actor': r[2]} if r else None
+        r = db.execute('SELECT device, user, actor, mode FROM remote_sessions WHERE token = ?', (h,)).fetchone()
+        return {'device': r[0], 'user': r[1], 'actor': r[2], 'mode': r[3]} if r else None
     finally:
         db.close()
 
@@ -444,15 +451,17 @@ async def _aside(fn, *args):
 
 
 class Way:
-    """The bytes to and from a computer's own port, through its helper."""
+    """The bytes to and from a computer's own port or its shared screen, through its helper."""
     def __init__(self, sock):
         self.sock = sock
+        self.stopped = False        # the person at the computer ended it
         self.done = asyncio.get_running_loop().create_future()
 
     async def read(self):
         while True:
             msg = await self.sock.recv()
             if isinstance(msg, str):
+                self.stopped = '"stopped"' in msg
                 raise Closed('the computer ended it')
             if msg:
                 return msg
@@ -475,6 +484,7 @@ class Desk:
         self.key = ''
         self.screen = None
         self.over = False
+        self.halt = asyncio.get_running_loop().create_future()      # done when the person at the computer ends it
 
     async def drop(self):
         """Whatever carries the screen now ends."""
@@ -486,8 +496,8 @@ class Desk:
 
 
 class Computer:
-    def __init__(self, did, speaks, sock):
-        self.did, self.speaks, self.sock = did, speaks, sock
+    def __init__(self, did, speaks, sock, share=False):
+        self.did, self.speaks, self.sock, self.share = did, speaks, sock, share
 
 
 COMPUTERS = {}      # device: its helper's connection
@@ -506,7 +516,7 @@ async def _computer(sock, ip):
         raise Closed('no hello')
     text = lambda m, k: m[k] if isinstance(m.get(k), str) else ''
     try:
-        r = await _aside(desk.hello, text(hello, 'id'), text(hello, 'secret'), text(hello, 'version'), text(hello, 'ready'), text(hello, 'why'), ip)
+        r = await _aside(desk.hello, text(hello, 'id'), text(hello, 'secret'), text(hello, 'version'), text(hello, 'ready'), text(hello, 'why'), ip, text(hello, 'share'))
     except Fail as e:
         await sock.text({'error': str(e)})
         raise Closed('refused')
@@ -514,7 +524,7 @@ async def _computer(sock, ip):
         await sock.text({'gone': 'yes'})
         return
     did = r['ID']
-    old, pc = COMPUTERS.get(did), Computer(did, r['SPEAKS'], sock)
+    old, pc = COMPUTERS.get(did), Computer(did, r['SPEAKS'], sock, hello.get('share') == 'yes')
     COMPUTERS[did] = pc
     if old:
         await old.sock.close()
@@ -524,7 +534,8 @@ async def _computer(sock, ip):
             m = json.loads(await asyncio.wait_for(sock.recv(), 130))
             if not isinstance(m, dict):
                 continue
-            if not await _aside(desk.here, did, text(m, 'ready'), text(m, 'why')):
+            pc.share = m.get('share') == 'yes'
+            if not await _aside(desk.here, did, text(m, 'ready'), text(m, 'why'), text(m, 'share')):
                 await sock.text({'gone': 'yes'})
                 return
             await sock.text({'here': 'yes'})
@@ -541,28 +552,33 @@ async def _pipe(sock):
     if not want or want[1].done():
         return
     if hello.get('failed'):
-        want[1].set_result(None)
+        want[1].set_result('nobody' if hello['failed'] == 'nobody' else 'silent')
         return
     way = Way(sock)
     want[1].set_result(way)
     await way.done
 
 
-async def _reach(did):
-    """Asks a computer for a way to its own port: a Way, or why not in words."""
+async def _reach(did, share=False, who=''):
+    """Asks a computer for a way to its own port, or with SHARE to its screen, where it is told WHO is
+    coming: a Way, or why not in words."""
     pc = COMPUTERS.get(did)
     if not pc:
         return None, 'It is not connected right now: it may be off, asleep or without a network.'
     word, answer = secrets.token_urlsafe(24), asyncio.get_running_loop().create_future()
     WANTED[_sha(word)] = (did, answer)
     try:
-        await pc.sock.text({'open': word})
+        await pc.sock.text({'open': word, 'what': 'share', 'who': who} if share else {'open': word})
         way = await asyncio.wait_for(answer, WAY_SECONDS)
     except (asyncio.TimeoutError, Closed, OSError):
         return None, 'The computer did not answer.'
     finally:
         WANTED.pop(_sha(word), None)
-    return (way, '') if way else (None, ('Remote Desktop' if pc.speaks == 'rdp' else 'Screen Sharing') + ' does not answer on the computer.')
+    if isinstance(way, Way):
+        return way, ''
+    if way == 'nobody':
+        return None, 'Nobody is signed in on the PC right now, so there is no screen to share. Remote Desktop works without anyone there.'
+    return None, ('Screen sharing' if share else 'Remote Desktop' if pc.speaks == 'rdp' else 'Screen Sharing') + ' does not answer on the computer.'
 
 
 async def _unused(key):
@@ -583,20 +599,21 @@ async def _desk(sock, head):
     if not s:
         await sock.text({'ended': 'The link has expired: open the session again from the device page.'})
         raise Closed('token')
-    did, who = s['device'], s['actor'] or 'an administrator'
+    did, who, share = s['device'], s['actor'] or 'an administrator', s['mode'] == 'share'
+    called = 'screen sharing' if share else 'remote desktop'
     pc = COMPUTERS.get(did)
-    if not pc:
+    if not pc or (share and not pc.share):
         await sock.text({'ended': 'The computer is not connected right now.'})
         raise Closed('offline')
     if did in DESKS:
         await sock.text({'ended': 'Someone else has a session with this computer open.'})
         raise Closed('busy')
-    me = DESKS[did] = Desk(did, pc.speaks, sock)
+    me = DESKS[did] = Desk(did, 'vnc' if share else pc.speaks, sock)
     started = last = looked = time.time()
     tries, why, coming = 0, 'closed', None
     try:
-        await _aside(_event, did, 'remote desktop opened by %s' % who, s['actor'])
-        await sock.text({'state': 'ready', 'speaks': pc.speaks})
+        await _aside(_event, did, '%s opened by %s' % (called, who), s['actor'])
+        await sock.text({'state': 'ready', 'speaks': me.speaks})
         coming = asyncio.ensure_future(sock.recv())
         while True:
             now = time.time()
@@ -608,11 +625,14 @@ async def _desk(sock, head):
                 looked = now
                 if not on() or not await _aside(desk.allowed, did):
                     why = 'this computer may not be controlled from here any more'
+            if me.halt.done():
+                why = 'the person at the PC ended it'
             if why != 'closed':
                 await sock.text({'ended': 'The session ended: ' + why + '.'})
                 break
             # (one read at a time, never cut off: a message half read would be lost)
-            await asyncio.wait({coming}, timeout=max(0.05, min(15, SESSION_SECONDS - (now - started), IDLE_SECONDS - (now - last))))
+            await asyncio.wait({coming, me.halt}, timeout=max(0.05, min(15, SESSION_SECONDS - (now - started), IDLE_SECONDS - (now - last))),
+                               return_when=asyncio.FIRST_COMPLETED)
             if not coming.done():
                 continue
             msg = coming.result()
@@ -625,7 +645,7 @@ async def _desk(sock, head):
                 last = time.time()
             elif what == 'signed':          # the page says who it is signed in as
                 last = time.time()
-                await _aside(_event, did, 'remote desktop: signed in on it as %s' % (mdm._text(m.get('as'), 60) or 'someone'), s['actor'])
+                await _aside(_event, did, '%s: signed in on it as %s' % (called, mdm._text(m.get('as'), 60) or 'someone'), s['actor'])
             elif what == 'open':
                 last = time.time()
                 tries += 1
@@ -633,7 +653,7 @@ async def _desk(sock, head):
                     why = 'too many tries to sign in'
                     continue
                 await me.drop()
-                way, no = await _reach(did)
+                way, no = await _reach(did, share, s['actor'])
                 if not way:
                     await sock.text({'no': no})
                     continue
@@ -650,8 +670,8 @@ async def _desk(sock, head):
         await me.drop()
         if DESKS.get(did) is me:
             del DESKS[did]
-        await _aside(_event, did, 'remote desktop %s after %d min' % ('closed' if why == 'closed' else 'stopped: ' + why,
-                                                                       max(1, round((time.time() - started) / 60))), s['actor'])
+        await _aside(_event, did, '%s %s after %d min' % (called, 'closed' if why == 'closed' else 'stopped: ' + why,
+                                                           max(1, round((time.time() - started) / 60))), s['actor'])
 
 
 async def _screen(sock, head):
@@ -709,6 +729,8 @@ async def _screen(sock, head):
         tasks = [asyncio.ensure_future(t()) for t in (down, up, awake)]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        if way.stopped and not me.halt.done():
+            me.halt.set_result(None)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

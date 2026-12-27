@@ -703,12 +703,13 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			}
 			sd_out(["ok" => ["status" => "", "code" => "The command for this computer is ready.", "remove" => "The computer takes the helper off itself, within a minute if it is on."][$what], "DESKTOP" => $data]);
 		}
-		// remote control of a phone or a computer (v-add-mdm-remote-session): a one-time token for this browser
+		// remote control of a phone or a computer (v-add-mdm-remote-session): a one-time token for this browser.
+		// mode=share is a PC's screen, together with whoever is using it
 		if ($action === "mdm-remote") {
 			if (!is_file("/usr/local/hestia/bin/v-add-mdm-remote-session")) {
 				sd_out(["error" => "Remote access is not installed."], 404);
 			}
-			$text = sd_run("v-add-mdm-remote-session " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor) . " json", $code);
+			$text = sd_run("v-add-mdm-remote-session " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor) . (($_POST["mode"] ?? "") === "share" ? " share" : "") . " json", $code);
 			$data = $code === 0 ? json_decode($text, true) : null;
 			if (is_array($data)) {
 				sd_out(["ok" => isset($data["SPEAKS"]) ? "Opening the session." : "Connecting to the phone.", "REMOTE" => $data]);

@@ -8,6 +8,7 @@
 // it POSTs {action: updates-setup|updates-list|updates-done, ...} (v-check-mdm-updates).
 // ?script=desktop|desktop-mac[&code=CODE] is the helper that lets a PC or Mac be controlled from the
 // dashboard (v-change-mdm-desktop code); it POSTs {action: desktop-setup, ...} once (v-check-mdm-desktop).
+// ?script=desktop-screen is the source of the program that shares a PC's screen; the helper builds it.
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
@@ -72,7 +73,7 @@ $dir = "/opt/hestia-mail-shares/device-check/";
 if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 	$kind = (string) ($_GET["script"] ?? "");
 	$file = ["windows" => "hestia-computer-check.ps1", "unix" => "hestia-computer-check.sh", "updates" => "hestia-updates.ps1",
-		"desktop" => "hestia-desktop.ps1", "desktop-mac" => "hestia-desktop.pl"][$kind] ?? "";
+		"desktop" => "hestia-desktop.ps1", "desktop-mac" => "hestia-desktop.pl", "desktop-screen" => "hestia-screen.cs"][$kind] ?? "";
 	if ($file === "" || !is_file($dir . $file)) {
 		http_response_code(404);
 		header("Content-Type: text/plain; charset=utf-8");
@@ -99,7 +100,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 			echo $mac ? "print '" . $why . "', qq(\n); exit 1;\n" : "Write-Host '" . $why . "' -ForegroundColor Yellow\r\n";
 			exit();
 		}
-	} elseif ($code !== "") {
+	} elseif ($code !== "" && $kind !== "desktop-screen") {
 		[$text, $rc] = dc_run("v-add-user-device-code lookup " . quoteshellarg(substr($code, 0, 20)));
 		$user = $rc === 0 ? (string) (json_decode($text, true)["USER"] ?? "") : "";
 		if ($user === "") {

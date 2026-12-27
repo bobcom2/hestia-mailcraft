@@ -7,24 +7,33 @@
 #     Windows itself can open;
 #  2. turns Windows' own Remote Desktop on if it is off, asking for the sign-in before the desktop
 #     (NLA). It does not open Windows' firewall for it: only this script, on the PC itself, needs it;
-#  3. adds a task (Task Scheduler, "Hestia remote desktop", as Windows' system account) that runs from
+#  3. builds the small program that shares the screen (hestia-screen.cs, whose beginning says what it
+#     does) with the compiler that comes with Windows, in %ProgramFiles%\Hestia Screen Sharing;
+#  4. adds a task (Task Scheduler, "Hestia remote desktop", as Windows' system account) that runs from
 #     the moment the PC starts.
 # What the task does: it keeps one connection open to __SERVER__. When an administrator opens a session
-# in the dashboard, it joins that session to this PC's own Remote Desktop port (on 127.0.0.1, never
-# another computer or port). Windows then asks for a user name and password of this PC, as always, and
-# locks its own screen while someone is connected. The script sees no screen, no password, and takes no
-# other order: it never runs commands it is sent, and never updates itself.
+# in the dashboard, it does one of two things:
+#  - Remote Desktop: it joins the session to this PC's own Remote Desktop port (on 127.0.0.1, never
+#    another computer or port). Windows asks for a user name and password of this PC, as always, and
+#    locks its own screen while someone is connected.
+#  - Share the screen: it starts the program above, which asks for a user name and password of this PC
+#    too and has Windows check them. Then the administrator and the person at the PC use the same screen,
+#    under a bar that says who is connected and has a button that ends it.
+# It takes no other order: it never runs commands it is sent, and never updates itself. Without a session
+# nothing looks at the screen.
 # To take it away: run the copy with -Remove as an administrator, or let the PC go in the dashboard.
 param([switch]$Run, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Server = '__SERVER__'
 $Code = '__CODE__'
-$Version = '1'
+$Version = '2'
 $Dir = Join-Path $env:ProgramFiles 'Hestia Remote Desktop'
 $Copy = Join-Path $Dir 'hestia-desktop.ps1'
 $State = Join-Path $Dir 'state.json'
 $Log = Join-Path $Dir 'log.txt'
+$ShareDir = Join-Path $env:ProgramFiles 'Hestia Screen Sharing'
+$Screen = Join-Path $ShareDir 'hestia-screen.exe'
 $Task = 'Hestia remote desktop'
 $Terminal = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
 $GONE = 9
@@ -42,14 +51,15 @@ function Write-Log([string]$text) {
 	} catch { }
 }
 
-function Set-Private([string]$path) {
-	# Windows itself and administrators only, nothing inherited
+function Set-Private([string]$path, [switch]$Readable) {
+	# Windows itself and administrators only, nothing inherited (and with -Readable, everyone else may read)
 	$acl = New-Object Security.AccessControl.DirectorySecurity
 	$acl.SetAccessRuleProtection($true, $false)
 	foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
 		$who = New-Object Security.Principal.SecurityIdentifier $sid
 		$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $who, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
 	}
+	if ($Readable) { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545'), 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')) }
 	Set-Acl -LiteralPath $path -AclObject $acl
 }
 
@@ -81,12 +91,37 @@ function Get-Why {
 	return ''
 }
 
+# ---- the program that shares the screen
+function Stop-Screen {
+	Get-Process -Name 'hestia-screen' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Screen } | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+# Built here from its source, by the compiler of .NET Framework, which every Windows 10 and 11 has
+function Build-Screen {
+	$csc = @('FrameworkArm64', 'Framework64', 'Framework' | ForEach-Object { Join-Path $env:windir "Microsoft.NET\$_\v4.0.30319\csc.exe" } | Where-Object { Test-Path -LiteralPath $_ })[0]
+	if (-not $csc) { throw 'this Windows has no compiler (.NET Framework 4)' }
+	$source = Join-Path $Dir 'hestia-screen.cs'
+	Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=desktop-screen" -OutFile $source
+	Stop-Screen
+	New-Item -ItemType Directory -Force -Path $ShareDir | Out-Null
+	Set-Private $ShareDir -Readable
+	Remove-Item -LiteralPath $Screen -Force -ErrorAction SilentlyContinue
+	$said = & $csc /nologo /noconfig /target:winexe /optimize+ /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Numerics.dll /r:System.Windows.Forms.dll "/out:$Screen" $source
+	if ($LASTEXITCODE -ne 0) { throw "$(@($said)[0])" }
+	if (-not (Test-Path -LiteralPath $Screen)) { throw 'it is gone again right after it was made (an antivirus?)' }
+}
+
+# whether the screen can be shared: yes or no
+function Get-Share { return $(if (Test-Path -LiteralPath $Screen) { 'yes' } else { 'no' }) }
+
 # ---- setting it up (an administrator, once), and taking it away
 function Remove-All {
 	try {
 		# turned on by this script, so turned off with it
 		if ((Get-Content -LiteralPath $State -Raw | ConvertFrom-Json).turned_on) { Set-ItemProperty -LiteralPath $Terminal -Name 'fDenyTSConnections' -Value 1 }
 	} catch { }
+	Stop-Screen
+	if ((Split-Path -Leaf $ShareDir) -eq 'Hestia Screen Sharing') { Remove-Item -LiteralPath $ShareDir -Recurse -Force -ErrorAction SilentlyContinue }
 	if ((Split-Path -Leaf $Dir) -eq 'Hestia Remote Desktop') { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue }
 	Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
 }
@@ -115,8 +150,8 @@ function Install-All {
 	if (-not (Test-Admin)) { throw 'Open PowerShell as an administrator and run the command there.' }
 	if ($Code -notmatch '^[A-Z0-9]{12}$') { throw 'Get the command in the security dashboard: Devices, this PC, Remote desktop.' }
 	$why = Get-Why
-	if ($why -eq 'edition') { throw 'This PC has Windows Home, which has no Remote Desktop to connect to. Windows Pro is needed.' }
-	if ($why -eq 'policy') { throw 'A policy on this PC keeps Remote Desktop off. Change the policy first.' }
+	if ($why -eq 'edition') { Write-Host 'This PC has Windows Home, which has no Remote Desktop. Its screen can be shared.' }
+	if ($why -eq 'policy') { Write-Host 'A policy on this PC keeps Remote Desktop off. Its screen can be shared.' }
 	Write-Host "This PC will be reachable from $Server, with a user name and password of this PC." -ForegroundColor Cyan
 	# one that is there already gives way
 	Stop-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue
@@ -132,6 +167,7 @@ function Install-All {
 		Set-ItemProperty -LiteralPath $Terminal -Name 'fDenyTSConnections' -Value 0
 		Write-Host 'Remote Desktop was off: it is on now. Windows'' firewall is left as it was, so it does not open to the network.'
 	}
+	try { Build-Screen } catch { Write-Host "The program that shares the screen could not be built: $($_.Exception.Message). Remote Desktop works without it." -ForegroundColor Yellow }
 	Remove-Item -LiteralPath $Log -Force -ErrorAction SilentlyContinue
 	Install-Task
 	Start-ScheduledTask -TaskName $Task
@@ -215,13 +251,28 @@ $Join = {
 	}
 }
 
-# the main connection: says this PC is there, and opens a way to its Remote Desktop when asked
+# one session that shares the screen: a program of its own, which opens its way to the server itself. What
+# it is to do comes on its standard input, so that the word for it is on no command line.
+function Start-Share([string]$word, [string]$who) {
+	$how = New-Object Diagnostics.ProcessStartInfo $Screen, '--gate'
+	$how.UseShellExecute = $false
+	$how.CreateNoWindow = $true
+	$how.RedirectStandardInput = $true
+	$p = [Diagnostics.Process]::Start($how)
+	$who = ($who -replace '[^\w .@-]', '').Trim()
+	$b = [Text.Encoding]::UTF8.GetBytes((($Server -replace '^http', 'ws') + "/mdm/remote/pipe`n$word`n$($who.Substring(0, [Math]::Min(40, $who.Length)))`n"))
+	$p.StandardInput.BaseStream.Write($b, 0, $b.Length)
+	$p.StandardInput.BaseStream.Close()
+	return $p
+}
+
+# the main connection: says this PC is there, and opens a way to its Remote Desktop or its screen when asked
 function Invoke-Link($me) {
 	$none = [Threading.CancellationToken]::None
 	$ws = Open-Socket 'computer'
 	try {
 		$why = Get-Why
-		Send-Text $ws @{ hello = 'computer'; id = $me.id; secret = $me.secret; version = $Version; ready = $(if ($why) { 'no' } else { 'yes' }); why = $why }
+		Send-Text $ws @{ hello = 'computer'; id = $me.id; secret = $me.secret; version = $Version; ready = $(if ($why) { 'no' } else { 'yes' }); why = $why; share = (Get-Share) }
 		$buf = New-Object byte[] 8192
 		$all = [ArraySegment[byte]]::new($buf)
 		$heard = [Diagnostics.Stopwatch]::StartNew()
@@ -232,7 +283,7 @@ function Invoke-Link($me) {
 				if ($heard.Elapsed.TotalSeconds -gt 130) { throw 'nothing heard from the server for two minutes' }
 				if ($said.Elapsed.TotalSeconds -ge 40) {
 					$why = Get-Why
-					Send-Text $ws @{ ready = $(if ($why) { 'no' } else { 'yes' }); why = $why }
+					Send-Text $ws @{ ready = $(if ($why) { 'no' } else { 'yes' }); why = $why; share = (Get-Share) }
 					$said.Restart()
 				}
 				continue
@@ -248,8 +299,14 @@ function Invoke-Link($me) {
 			if ($m.ok) { Write-Log 'connected' }
 			if ("$($m.open)" -cmatch '^[A-Za-z0-9_-]{20,64}$') {
 				foreach ($j in @($script:Joined | Where-Object { $_.done.IsCompleted })) { $j.shell.Dispose(); [void]$script:Joined.Remove($j) }
+				foreach ($p in @($script:Shared | Where-Object { $_.HasExited })) { $p.Dispose(); [void]$script:Shared.Remove($p) }
 				# one session at a time: a second one only while the first is ending
-				if ($script:Joined.Count -lt 3) {
+				if ("$($m.what)" -eq 'share') {
+					if ($script:Shared.Count -lt 3) {
+						Write-Log "the screen is asked for by $($m.who -replace '[^\w .@-]', '')"
+						try { [void]$script:Shared.Add((Start-Share "$($m.open)" "$($m.who)")) } catch { Write-Log "it could not be started: $($_.Exception.Message)" }
+					}
+				} elseif ($script:Joined.Count -lt 3) {
 					Write-Log 'a session was opened'
 					$shell = [PowerShell]::Create().AddScript($Join.ToString()).AddArgument([Uri](($Server -replace '^http', 'ws') + '/mdm/remote/pipe')).AddArgument("$($m.open)").AddArgument((Get-Port))
 					[void]$script:Joined.Add(@{ shell = $shell; done = $shell.BeginInvoke() })
@@ -263,6 +320,7 @@ function Invoke-Helper {
 	$one = New-Object Threading.Mutex($false, 'Global\HestiaRemoteDesktop')
 	try { if (-not $one.WaitOne(0)) { return 0 } } catch [Threading.AbandonedMutexException] { }
 	$script:Joined = New-Object Collections.ArrayList
+	$script:Shared = New-Object Collections.ArrayList
 	$me = Get-Content -LiteralPath $State -Raw | ConvertFrom-Json
 	$pause = 5
 	while ($true) {

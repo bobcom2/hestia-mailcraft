@@ -1,11 +1,14 @@
 """Remote desktop to the organization's own computers (v-change-mdm-desktop, v-check-mdm-desktop).
 
 Windows PCs and Macs bring their own way of being controlled from afar: Remote Desktop, and Screen
-Sharing. Nothing is added to them that can see or take a screen. What is added is a small helper
-(device-check/hestia-desktop.ps1, hestia-desktop.pl): it keeps one connection open to this server,
-from wherever the computer is, and when an administrator opens a session it joins that session to the
-computer's own port for it (3389 or 5900, on the computer itself, never another one). It takes no
-other order and runs no command it is sent.
+Sharing. A small helper is added (device-check/hestia-desktop.ps1, hestia-desktop.pl): it keeps one
+connection open to this server, from wherever the computer is, and when an administrator opens a session
+it joins that session to the computer's own port for it (3389 or 5900, on the computer itself, never
+another one). It takes no other order and runs no command it is sent.
+
+Remote Desktop locks the PC's own screen. So that someone can be helped while they go on working, a PC's
+screen can be shared as well: for that a second small program is on it (hestia-screen.cs), which runs
+only during such a session, under a bar that says so to the person at the PC and lets them end it.
 
 Who gets in: the administrator gives their dashboard password to open a session, then a user name and
 password of the computer itself, which go to the computer and are kept nowhere. This file keeps the
@@ -32,12 +35,17 @@ ONLINE_SECONDS = 150
 SPEAKS = {'windows': 'rdp', 'macos': 'vnc'}
 # why a computer that is connected can't be controlled (its helper says which)
 WHY = ('off', 'edition', 'policy', 'silent')
+# where the screen can be shared while someone uses it (a Mac's own Screen Sharing always does that)
+SHARES = ('windows',)
 
 
 def connect():
     db = inventory.connect()
     db.execute('''CREATE TABLE IF NOT EXISTS desk_agents (device TEXT PRIMARY KEY, secret TEXT, created INTEGER, seen INTEGER DEFAULT 0,
-                  link TEXT DEFAULT '', ip TEXT DEFAULT '', version TEXT DEFAULT '', ready TEXT DEFAULT '', why TEXT DEFAULT '', leaving TEXT DEFAULT '')''')
+                  link TEXT DEFAULT '', ip TEXT DEFAULT '', version TEXT DEFAULT '', ready TEXT DEFAULT '', why TEXT DEFAULT '', leaving TEXT DEFAULT '',
+                  share TEXT DEFAULT '')''')
+    if 'share' not in [r[1] for r in db.execute('PRAGMA table_info(desk_agents)')]:
+        db.execute("ALTER TABLE desk_agents ADD COLUMN share TEXT DEFAULT ''")
     db.execute('CREATE TABLE IF NOT EXISTS desk_codes (code TEXT PRIMARY KEY, device TEXT, expires INTEGER, actor TEXT)')
     return db
 
@@ -136,7 +144,7 @@ def _stays(db, did):
     return rows[0] if rows and fits(rows[0]) else None
 
 
-def hello(did, secret, version='', ready='', why='', ip=''):
+def hello(did, secret, version='', ready='', why='', ip='', share=''):
     """A helper that connects: its computer {ID, USER, NAME, SPEAKS}, or {GONE} when it is to take itself
     off. A wrong secret is a Fail: nothing is told to whoever it is."""
     db = connect()
@@ -151,18 +159,19 @@ def hello(did, secret, version='', ready='', why='', ip=''):
                 db.execute('DELETE FROM desk_agents WHERE device = ?', (did,))
                 return {'GONE': 'yes'}
             db.execute('UPDATE desk_agents SET version = ?, ip = ? WHERE device = ?', (mdm._text(version, 20), mdm._text(ip, 64), did))
-            _said(db, did, ready, why)
+            _said(db, did, ready, why, share)
         return {'ID': did, 'USER': dev['user'], 'NAME': dev['name'] or '', 'SPEAKS': SPEAKS[dev['platform']]}
     finally:
         db.close()
 
 
-def _said(db, did, ready, why):
-    db.execute("UPDATE desk_agents SET link = 'yes', seen = ?, ready = ?, why = ? WHERE device = ?",
-               (int(time.time()), 'yes' if ready == 'yes' else 'no', why if why in WHY and ready != 'yes' else '', did))
+def _said(db, did, ready, why, share=''):
+    db.execute("UPDATE desk_agents SET link = 'yes', seen = ?, ready = ?, why = ?, share = ? WHERE device = ?",
+               (int(time.time()), 'yes' if ready == 'yes' else 'no', why if why in WHY and ready != 'yes' else '',
+                share if share in ('yes', 'no') else '', did))
 
 
-def here(did, ready='', why=''):
+def here(did, ready='', why='', share=''):
     """A connected helper's word that it is still there. False when it is to take itself off."""
     db = connect()
     try:
@@ -170,7 +179,7 @@ def here(did, ready='', why=''):
             if not _stays(db, did):
                 db.execute('DELETE FROM desk_agents WHERE device = ?', (did,))
                 return False
-            _said(db, did, ready, why)
+            _said(db, did, ready, why, share)
         return True
     finally:
         db.close()
@@ -198,18 +207,21 @@ def left(did=''):
 # ------------------------------------------------------------------ what the dashboard shows
 
 def state(dev, on=True):
-    """One computer: {ALLOWED, ON, SETUP, ONLINE, READY, WHY, SEEN, SINCE, LEAVING, SPEAKS}."""
+    """One computer: {ALLOWED, ON, SETUP, ONLINE, READY, WHY, SEEN, SINCE, LEAVING, SPEAKS}, and for a PC
+    SHARE: whether its screen can be shared (yes, no, or old: its helper is from before that)."""
     if not fits(dev):
         return {}
     db = connect()
     try:
-        r = db.execute('SELECT created, seen, link, ready, why, leaving FROM desk_agents WHERE device = ?', (dev['id'],)).fetchone()
+        r = db.execute('SELECT created, seen, link, ready, why, leaving, share, version FROM desk_agents WHERE device = ?', (dev['id'],)).fetchone()
     finally:
         db.close()
     out = {'ALLOWED': 'yes', 'ON': 'yes' if on else 'no', 'SPEAKS': SPEAKS[dev['platform']], 'SETUP': 'yes' if r else 'no'}
     if r:
         out.update({'SINCE': r[0], 'SEEN': r[1], 'ONLINE': 'yes' if r[2] and time.time() - r[1] < ONLINE_SECONDS else 'no',
                     'READY': 'yes' if r[3] == 'yes' else 'no', 'WHY': r[4], 'LEAVING': r[5]})
+        if dev['platform'] in SHARES:
+            out['SHARE'] = r[6] or ('old' if r[7] else 'no')
     return out
 
 
@@ -219,8 +231,9 @@ SAYS = {'off': {'rdp': 'Remote Desktop is turned off on it', 'vnc': 'Screen Shar
         'silent': {'rdp': 'Remote Desktop is on, but does not answer on it', 'vnc': 'Screen Sharing does not answer on it'}}
 
 
-def may_open(dev, on=True):
-    """Fails, in words for the administrator, when no session can be opened with it now."""
+def may_open(dev, on=True, share=False):
+    """Fails, in words for the administrator, when no session can be opened with it now: one of its own, or
+    with SHARE one that shares the screen."""
     s = state(dev, on)
     if not s:
         raise Fail(sec.E_FORBIDEN, 'only a Windows PC or a Mac that belongs to the organization can be controlled from here')
@@ -230,6 +243,9 @@ def may_open(dev, on=True):
         raise Fail(sec.E_INVALID, 'remote desktop is not set up on it yet')
     if s['ONLINE'] != 'yes':
         raise Fail(sec.E_INVALID, 'it is not connected right now: it may be off, asleep or without a network')
-    if s['READY'] != 'yes':
+    if share:
+        if s.get('SHARE') != 'yes':
+            raise Fail(sec.E_INVALID, 'its screen can not be shared yet: set it up again first' if s.get('SHARE') else 'only the screen of a Windows PC is shared this way')
+    elif s['READY'] != 'yes':
         raise Fail(sec.E_INVALID, SAYS.get(s['WHY'], {}).get(s['SPEAKS']) or 'it can not be controlled right now')
     return s
