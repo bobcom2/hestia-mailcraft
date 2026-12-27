@@ -40,6 +40,7 @@ $sd_needs = [
 	"connected" => ["connected"],
 	"mailrules" => ["mailrules"],
 	"lookalikes" => ["sites", "sites_all"],
+	"outside" => [],
 	"trapcatches" => ["traps"],
 	"codes" => [],
 	"profile" => ["*"],
@@ -80,6 +81,7 @@ $sd_menu = [
 		"traps" => ["Traps", '<path d="M5 19l5.500-12L16 19M7.300 14h6.400M17 5v4M15 7h4"/>'],
 		"trapcatches" => ["Trap catches", '<path d="M5 6h14M5 12h14M5 18h8"/><path d="M16 18l2 2 3.500-4"/>'],
 		"response" => ["Response", '<path d="M13 3L5 13.500h6L10 21l8-10.500h-6z"/>'],
+		"outside" => ["Outside view", '<path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.800"/>'],
 		"status" => ["Status", '<path d="M3 12h4l2.500-6 5 12 2.500-6h4"/>'],
 	]],
 	["sites", "Websites &amp; visitors", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/>', "Websites", [

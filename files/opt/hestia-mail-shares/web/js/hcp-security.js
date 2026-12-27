@@ -4299,7 +4299,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", outside: "Seen from outside" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -4874,6 +4874,54 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				}
 				b.disabled = true;
 				if (await act({ action: "trapcatch", key: b.dataset.tc, id: b.dataset.id || "", to: b.dataset.to })) route(); else b.disabled = false;
+			};
+		},
+		/* this server as the internet sees it (v-update-outside-scan) */
+		async outside(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Outside view</h2>", wait());
+			const r = await get("outside");
+			if (mine !== state.token) return;
+			const lede = `<p class="lede">Every night a small rented server elsewhere looks at this one the way a stranger would: which ports answer, where your names lead, and whether their certificates hold. It holds nothing of yours and has no way in here.</p>`;
+			if (!r.POINT) {
+				main.innerHTML = `${lede}<div class="grid">${block("<h2>Set up the scan point</h2>", `<div class="body"><ol style="margin:0;padding-left:1.4em;list-style:decimal;line-height:1.9">
+					<li>Rent the smallest server you can find with Ubuntu, at another provider than this one's.</li>
+					<li>There, make an ordinary user: <code>adduser --disabled-password scan</code></li>
+					<li>Here, as root, show this server's key: <code>v-change-sys-outside-scan key</code></li>
+					<li>Put that line into <code>/home/scan/.ssh/authorized_keys</code> on the rented server.</li>
+					<li>Here again: <code>v-change-sys-outside-scan point scan@ITS-ADDRESS</code></li></ol></div>`)}</div>`;
+				return;
+			}
+			const on = r.ON === "yes", last = r.LAST, busy = r.BUSY === "yes";
+			const LEVEL = { high: pill("bad", "ban", "Urgent"), medium: pill("warn", "off", "To look at"), low: pill("off", "off", "Could be better") };
+			const live = r.FINDINGS.filter((x) => !x.GONE), open = live.filter((x) => !x.FINE), fine = live.filter((x) => x.FINE), gone = r.FINDINGS.filter((x) => x.GONE);
+			const row = (x) => `<tr><td>${x.GONE ? pill("good", "ok", "Gone") : x.FINE ? pill("off", "ok", "Fine") : LEVEL[x.LEVEL]}</td>
+				<td><b>${esc(x.TITLE)}</b><span class="sub">${esc(x.DETAIL)}</span>${x.GONE || x.FINE ? "" : `<span class="sub"><b>What to do:</b> ${esc(x.FIX)}</span>`}</td>
+				<td class="when">${esc(stamp(x.GONE || x.FIRST))}${x.FINE ? `<span class="sub">set aside by ${esc(x.FINE)}</span>` : ""}</td>
+				<td><span class="actions">${x.GONE ? "" : `<button class="btn" data-of="${esc(x.KEY)}" data-to="${x.FINE ? "open" : "fine"}">${x.FINE ? "Put back" : "It's fine"}</button>`}</span></td></tr>`;
+			const table = (xs, when) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>How urgent</th><th>What was seen</th><th>${when}</th><th></th></tr></thead><tbody>${xs.map(row).join("")}</tbody></table></div></div>`;
+			const status = busy ? pill("warn", "off", "Looking now") : !on ? pill("off", "off", "Off") : r.OVERDUE === "yes" ? pill("bad", "ban", "Overdue") : r.ERROR ? pill("bad", "ban", "Last look failed") : last ? pill("good", "ok", "Working") : pill("off", "off", "Not looked yet");
+			const head = `${status} ${last ? `Last look ${esc(stamp(last.AT))} from ${esc(r.POINT)}: ${plural(last.NAMES, "name", "names")} and ${plural(last.PORTS, "open port", "open ports")}.` : `The scan point is ${esc(r.POINT)}.`}${r.WHOLE ? ` Every port was last tried ${esc(stamp(r.WHOLE))}.` : ""}`;
+			const port = (x) => `<tr><td><b>${x.port}</b></td><td>${esc(x.known || "Not a usual one")}${x.trap ? ` ${pill("off", "ok", "Your trap")}` : ""}</td><td>${x.here ? esc(x.by || "this server") : pill("warn", "off", "Not this server")}</td><td><span class="sub mono">${esc(x.said || (x.tls ? "speaks TLS" : ""))}</span></td></tr>`;
+			const now = Date.now() / 1000;
+			const name = (x) => `<tr><td><b>${esc(x.name)}</b>${x.guessed ? `<span class="sub">found by guessing</span>` : x.kind ? "" : `<span class="sub">from the certificate logs</span>`}</td>
+				<td>${x.a.length ? (x.here ? "This server" : `Elsewhere`) + `<span class="sub mono">${esc(x.a[0])}</span>` : `<span class="sub">nowhere</span>`}</td>
+				<td>${x.https ? `${x.https.status}<span class="sub">${esc(x.https.title)}</span>` : `<span class="sub">no website</span>`}</td>
+				<td>${x.cert.until ? `${x.cert.until < now ? pill("bad", "ban", "Expired") : x.trust ? pill("bad", "ban", "Not trusted") : pill("good", "ok", plural(Math.floor((x.cert.until - now) / 86400), "day left", "days left"))}<span class="sub">${esc(x.cert.by)}</span>` : `<span class="sub">none</span>`}</td></tr>`;
+			const names = arg === "names" ? r.NAMES : r.NAMES.filter((x) => x.a.length).slice(0, 12);
+			main.innerHTML = `${lede}
+				<div class="grid">${block(`<h2>Nightly look</h2><p>${esc(r.IP || "public address not known")}</p>`, `<div class="body"><p style="margin:0">${head}</p>${r.ERROR ? `<p class="note" style="margin:8px 0 0">${esc(r.ERROR[0].toUpperCase() + r.ERROR.slice(1))}.</p>` : ""}${r.LOGS_FAILED.length ? `<p class="note" style="margin:8px 0 0">The certificate logs didn't answer for ${esc(r.LOGS_FAILED.join(", "))}: asked again tomorrow.</p>` : ""}
+					<p class="actions" style="margin:12px 0 0"><button class="btn" data-ol="no"${busy || !on ? " disabled" : ""}>Look now</button> <button class="btn" data-ol="yes"${busy || !on ? " disabled" : ""}>Try every port now</button></p></div>`)}</div>
+				<div class="grid">${block(`<h2>To look at</h2><p>${plural(open.length, "finding", "findings")}</p>`, open.length ? table(open, "First seen") : `<p class="empty"><b>Nothing stands out from outside.</b>${last ? "" : "The first look runs tonight."}</p>`)}</div>
+				${r.PORTS.length ? `<div class="grid">${block(`<h2>Open ports</h2><p>${plural(r.PORTS.length, "port", "ports")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Port</th><th>Used for</th><th>Who answers</th><th>What it says</th></tr></thead><tbody>${r.PORTS.map(port).join("")}</tbody></table></div></div>`)}</div>` : ""}
+				${r.NAMES.length ? `<div class="grid">${block(`<h2>Your names</h2><p>${plural(r.NAMES.length, "name", "names")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Name</th><th>Leads to</th><th>Website</th><th>Certificate</th></tr></thead><tbody>${names.map(name).join("")}</tbody></table></div></div>${names.length < r.NAMES.length || arg === "names" ? `<div class="body"><a href="#outside${arg === "names" ? "" : "/names"}">${arg === "names" ? "Show fewer" : `Show all ${r.NAMES.length}`}</a></div>` : ""}`)}</div>` : ""}
+				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${plural(fine.length, "finding", "findings")}</p>`, table(fine, "First seen"))}</div>` : ""}
+				${gone.length ? `<div class="grid">${block(`<h2>Gone</h2><p>in the last 90 days</p>`, table(gone, "Gone since"))}</div>` : ""}`;
+			main.onclick = async (e) => {
+				const b = e.target.closest("[data-of],[data-ol]");
+				if (!b) return;
+				b.disabled = true;
+				if (await act(b.dataset.of ? { action: "outside-mark", key: b.dataset.of, state: b.dataset.to } : { action: "outside-look", whole: b.dataset.ol })) route(); else b.disabled = false;
 			};
 		},
 		/* names registered by someone else that look like this server's domains (v-update-lookalike-domains) */
@@ -5763,9 +5811,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

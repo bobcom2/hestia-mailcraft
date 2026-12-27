@@ -1,0 +1,23 @@
+#!/usr/bin/python3
+# info: say that something the outside view found is fine as it is
+# options: KEY fine|open [by=USER]
+#
+# example: v-change-outside-finding port:8080 fine by=alice
+#
+# This function sets a finding of the outside view aside ("fine": no more alerts, unless it gets
+# worse), or puts it back ("open").
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_outside as o
+
+try:
+    a = [x for x in sys.argv[1:] if not x.startswith('by=')]
+    if os.geteuid() != 0:
+        raise o.Fail('run as root')
+    if len(a) != 2 or a[1] not in ('fine', 'open'):
+        raise o.Fail('usage: v-change-outside-finding KEY fine|open [by=USER]')
+    o.mark(a[0], a[1], next((x[3:] for x in sys.argv[1:] if x.startswith('by=')), ''))
+except o.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)

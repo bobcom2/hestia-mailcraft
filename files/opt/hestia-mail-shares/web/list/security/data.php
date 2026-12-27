@@ -197,6 +197,23 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	}
 	// a look-alike domain marked mine, ignored, seen or new: administrators, and users whose role
 	// has the websites (only names that look like their own domains, unless every website)
+	if ($action === "outside-mark" || $action === "outside-look") {
+		// the outside view: a finding set aside or put back, or a look now (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if ($action === "outside-look") {
+			sd_run("v-start-outside-scan" . (($_POST["whole"] ?? "") === "yes" ? " whole" : ""), $code);
+			sd_out($code === 0 ? ["ok" => "Looking now. This takes a few minutes."] : ["error" => "The look could not be started."], $code === 0 ? 200 : 400);
+		}
+		$key = (string) ($_POST["key"] ?? "");
+		$state = (string) ($_POST["state"] ?? "");
+		if (!preg_match('/^[a-z]{2,10}:[a-z0-9._-]{1,253}$/', $key) || !in_array($state, ["fine", "open"], true)) {
+			sd_out(["error" => "Pick a finding."], 400);
+		}
+		sd_run("v-change-outside-finding " . quoteshellarg($key) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]), $code);
+		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. You'll hear if it gets worse." : "Back on the list."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
+	}
 	if ($action === "lookalike-mark") {
 		if ($sd_user !== "" && !$sd_can("sites") && !$sd_can("sites_all")) {
 			sd_out(["error" => "Your role doesn't include the websites."], 422);
@@ -1612,6 +1629,10 @@ if ($view === "trapcatches") {
 	$out = sd_json("v-list-trap-catches json");
 	$out["SERVERS"] = $out["PUBLISH"] === "yes" ? sd_json("v-list-trap-catches-servers json") : [];
 	sd_out($out);
+}
+// this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
+if ($view === "outside") {
+	sd_out(sd_json("v-list-outside-scan json"));
 }
 // names registered by others that look like the server's domains (v-update-lookalike-domains)
 if ($view === "lookalikes") {

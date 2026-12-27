@@ -1,0 +1,17 @@
+#!/bin/bash
+# info: start a look at this server from outside, without waiting for it
+# options: [whole]
+#
+# example: v-start-outside-scan whole
+#
+# This function starts v-update-outside-scan in the background; with "whole" every port is tried.
+
+if [ "$(id -u)" != 0 ]; then
+	echo "Error: run as root" >&2
+	exit 1
+fi
+if [ "$1" = 'whole' ]; then
+	systemd-run --quiet --collect --unit=hestia-outside-whole --nice=10 /usr/local/hestia/bin/v-update-outside-scan whole
+else
+	systemctl start --no-block hestia-outside.service
+fi

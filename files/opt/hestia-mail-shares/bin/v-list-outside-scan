@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: list what the outside view found
+# options: [json]
+#
+# example: v-list-outside-scan
+#
+# This function lists what is open and wrong on this server as seen from outside
+# (v-update-outside-scan), the most urgent first.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_outside as o
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+r = o.listing()
+if 'json' in sys.argv[1:]:
+    print(json.dumps(r))
+    sys.exit()
+print('Scan point  %s' % (r['POINT'] or 'none (v-change-sys-outside-scan)'))
+if r['LAST']:
+    print('Last look   %s: %d names, %d open ports' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(r['LAST']['AT'])), r['LAST']['NAMES'], r['LAST']['PORTS']))
+if r['ERROR']:
+    print('Last error  %s' % r['ERROR'])
+for x in r['FINDINGS']:
+    if not x['GONE'] and not x['FINE']:
+        print('\n%-7s %s\n        %s\n        %s' % (x['LEVEL'], x['TITLE'], x['DETAIL'], x['FIX']))

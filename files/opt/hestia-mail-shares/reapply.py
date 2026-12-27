@@ -2381,6 +2381,62 @@ def lookalike():
             once('lookalike' + done.stderr, f'{unit} could not be started: ' + done.stderr.strip()[:200])
 
 
+OUTSIDE_UNITS = {
+    '/etc/systemd/system/hestia-outside.service': f"""# HestiaCP kit (hcp_outside): this server looked at from the scan point
+[Unit]
+Description=HestiaCP outside view
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-outside-scan
+Nice=10
+TimeoutStartSec=5400
+""",
+    '/etc/systemd/system/hestia-outside.timer': """# HestiaCP kit (hcp_outside): every night, once a scan point is set (v-change-sys-outside-scan)
+[Unit]
+Description=HestiaCP outside view, every night
+
+[Timer]
+OnCalendar=*-*-* 03:40
+RandomizedDelaySec=40min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+def outside():
+    """The outside view's nightly look. Its timer is started by v-change-sys-outside-scan; here it is
+    only started again when a scan point is set and it was lost."""
+    changed = False
+    for path, text in OUTSIDE_UNITS.items():
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+        changed = True
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say("put the outside view's units in place")
+    conf = os.path.join(HESTIA, 'conf', 'outside.conf')
+    if not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-outside.timer']).returncode != 0:
+        if STATUS:
+            say('MISSING  this server is not looked at from outside (hestia-outside.timer is not active)')
+            return
+        subprocess.run(['systemctl', 'enable', '--now', 'hestia-outside.timer'], capture_output=True)
+        say('started hestia-outside.timer')
+
+
 def crypto_pq():
     """The daily post-quantum check of the crypto inventory (v-update-sys-crypto) and its timer."""
     changed = False
@@ -3447,7 +3503,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, outside, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

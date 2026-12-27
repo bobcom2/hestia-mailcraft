@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# info: set where this server is looked at from outside
+# options: key | point USER@ADDRESS[:PORT] | off
+#
+# example: v-change-sys-outside-scan key
+# example: v-change-sys-outside-scan point scan@198.51.100.7
+#
+# This function sets the scan point: a small rented server elsewhere, with Python and an ordinary
+# user. "key" shows the line to put into that user's ~/.ssh/authorized_keys. "point" signs in there
+# once, remembers its key, and has it look every night. The scan point gets no way into this server.
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_outside as o
+
+try:
+    a = sys.argv[1:]
+    if os.geteuid() != 0:
+        raise o.Fail('run as root')
+    if a == ['key']:
+        print(o.public_key())
+    elif len(a) == 2 and a[0] == 'point':
+        prints = o.set_point(a[1])
+        subprocess.run(['systemctl', 'enable', '--now', 'hestia-outside.timer'], capture_output=True)
+        print("Set. The scan point's own key, to compare with what its provider shows:\n  %s" % '\n  '.join(prints))
+        print('It looks every night. Now: v-update-outside-scan')
+    elif a == ['off']:
+        c = o.conf()
+        c['ON'] = 'no'
+        o.save(c)
+        subprocess.run(['systemctl', 'disable', '--now', 'hestia-outside.timer'], capture_output=True)
+        print('Off. What was seen is kept.')
+    else:
+        raise o.Fail('usage: v-change-sys-outside-scan key | point USER@ADDRESS[:PORT] | off')
+except o.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)
