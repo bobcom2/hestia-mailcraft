@@ -58,20 +58,20 @@ foreach (array_keys($sd_needs) as $sd_v_) {
 		break;
 	}
 }
-// the menu: a heading (its key, its name) and the sections under it, each with its name and icon;
-// sections with no heading stand on their own
+// the menu: a heading (its key, its name, and for the slim bar a shorter one and an icon) and the
+// sections under it, each with its name and icon; sections with no heading stand on their own
 $sd_menu = [
 	["", "", [
 		"overview" => ["Overview", '<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/>'],
 	]],
-	["attacks", "Attacks", [
+	["attacks", "Attacks", '<path d="M12 3.500l8.500 15h-17z"/><path d="M12 9.500v4M12 16v.300"/>', "Attacks", [
 		"time" => ["Over time", '<path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/>'],
 		"sources" => ["Where from", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/>'],
 		"usmap" => ["US metro map", '<path d="M3.500 7.500l4.500-2 3 1.500 3.500-1.500 3 1 3 3-.500 3-2 2.500-.500 3-2.500-1-2.500 1.500-3-1.500-3.500.500-1.500-3L3 11z"/><circle cx="15" cy="11" r="1.300"/>'],
 		"patterns" => ["Patterns", '<circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><path d="M7.600 8.300l3 7M16.400 8.300l-3 7M8 7h8"/>'],
 		"address" => ["Look up an address", '<circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.300-4.300"/>'],
 	]],
-	["protection", "Protection", [
+	["protection", "Protection", '<path d="M12 3l7.500 2.800v5.400c0 4.500-3.100 8-7.500 9.600-4.400-1.600-7.500-5.100-7.500-9.600V5.800z"/>', "Protection", [
 		"bans" => ["Bans", '<circle cx="12" cy="12" r="8"/><path d="M6.400 6.400l11.200 11.200"/>'],
 		"codes" => ["Reference codes", '<rect x="3.500" y="6" width="17" height="12" rx="2"/><path d="M7 10v4M10 10v4M13 10v4M16.500 10v4"/>'],
 		"allowlist" => ["Allowlist", '<circle cx="12" cy="12" r="8"/><path d="M8.500 12.300l2.300 2.300 4.700-5"/>'],
@@ -82,7 +82,7 @@ $sd_menu = [
 		"response" => ["Response", '<path d="M13 3L5 13.500h6L10 21l8-10.500h-6z"/>'],
 		"status" => ["Status", '<path d="M3 12h4l2.500-6 5 12 2.500-6h4"/>'],
 	]],
-	["sites", "Websites &amp; visitors", [
+	["sites", "Websites &amp; visitors", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/>', "Websites", [
 		"sites" => ["Websites", '<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M7 7.300h.01M9.500 7.300h.01"/>'],
 		"lookalikes" => ["Look-alike domains", '<circle cx="8" cy="12" r="4.500"/><circle cx="16" cy="12" r="4.500"/><path d="M12 9.200v5.600"/>'],
 		"mydomains" => ["Your domains", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500"/><path d="M15 17.500h6M18 14.500v6"/>'],
@@ -90,7 +90,7 @@ $sd_menu = [
 		"visitors" => ["Visitors", '<circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200s4.900 1.900 5.500 5.200"/><path d="M15.500 5.200a3 3 0 010 5.600M17.500 13.900c1.700.700 2.700 2.400 3 5.100"/>'],
 		"visitormap" => ["Visitor map", '<path d="M3.500 7.500l4.500-2 3 1.500 3.500-1.500 3 1 3 3-.500 3-2 2.500-.500 3-2.500-1-2.500 1.500-3-1.500-3.500.500-1.500-3L3 11z"/><circle cx="9.500" cy="11" r="1.600"/><path d="M7.200 15.200c.500-1.300 1.300-2 2.300-2s1.800.700 2.300 2"/>'],
 	]],
-	["accounts", "Accounts &amp; mail", [
+	["accounts", "Accounts &amp; mail", '<circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200s4.900 1.900 5.500 5.200"/><path d="M15.500 5.200a3 3 0 010 5.600M17.500 13.900c1.700.700 2.700 2.400 3 5.100"/>', "Accounts", [
 		"events" => ["Sign-ins &amp; events", '<path d="M5 5h14M5 10h14M5 15h9M5 20h6"/><circle cx="18" cy="18" r="2.500"/>'],
 		"holds" => ["Held sign-ins", '<path d="M12 3l7 3v5.500c0 4.300-2.900 7.600-7 9-4.100-1.400-7-4.700-7-9V6z"/><path d="M10 9.500v5M14 9.500v5"/>'],
 		"mfa" => ["Authenticators", '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 8h4M10 12h4M11.500 17h1"/>'],
@@ -98,7 +98,7 @@ $sd_menu = [
 		"directory" => ["Directory", '<rect x="9" y="3.500" width="6" height="4.500" rx="1"/><rect x="3.500" y="16" width="6" height="4.500" rx="1"/><rect x="14.500" y="16" width="6" height="4.500" rx="1"/><path d="M12 8v4M6.500 16v-4h11v4"/>'],
 		"access" => ["Access", '<circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200 1.200 0 2.300.400 3.200 1"/><rect x="14" y="13" width="7" height="6" rx="1.200"/><path d="M15.700 13v-1.600a1.800 1.800 0 013.600 0V13"/>'],
 	]],
-	["system", "Devices &amp; backups", [
+	["system", "Devices &amp; backups", '<rect x="3" y="5" width="12" height="9.500" rx="1.500"/><path d="M1.800 18h11"/><rect x="16" y="9" width="6" height="11" rx="1.500"/>', "Devices", [
 		"mdm" => ["Devices", '<rect x="3.500" y="5" width="11" height="9" rx="1.500"/><path d="M2 17h11"/><rect x="15.500" y="9" width="6" height="11" rx="1.500"/><path d="M18 17.500h1"/>'],
 		"restore" => ["Restore tests", '<path d="M4.500 12a7.500 7.500 0 102.200-5.300"/><path d="M4 4.500v4h4"/><path d="M9 12.300l2 2 4-4.300"/>'],
 	]],
@@ -118,11 +118,14 @@ if (!$sd_admin && !$sd_user) {
 	header("Cache-Control: no-store");
 	echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' .
 		'<meta name="color-scheme" content="light dark"><title>Security</title>' .
-		'<body style="font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 15vh auto; padding: 0 1.25rem">' .
-		'<h1 style="font-size: 1.25rem">This page is for administrators</h1>' .
+		'<style>:root { color-scheme: light dark; --shell: light-dark(#17335c, #2d2e32); --ink: #f2f6fc }' .
+		'body { margin: 0; min-height: 100vh; box-sizing: border-box; padding: 15vh 1.5rem 3rem; background: var(--shell); color: var(--ink); font: 1.06rem/1.5 "Segoe UI Variable Text", system-ui, sans-serif }' .
+		'main { max-width: 34rem; margin: 0 auto } h1 { margin: 0 0 .6rem; font: 600 1.9rem/1.15 Bahnschrift, "DIN Alternate", sans-serif-condensed, sans-serif }' .
+		'a { color: inherit; text-underline-offset: 3px } p a { display: inline-block; margin-right: 1.4rem; padding: .7rem 0 }</style>' .
+		'<body><main><h1>This page is for administrators</h1>' .
 		"<p>You are signed in as a user. The security of your own websites is in the panel, under Security.</p>" .
-		'<p><a href="' . $sd_panel . '/list/crowdsec/">Open the panel</a> · <a href="/logout/?token=' .
-		htmlspecialchars((string) ($_SESSION["token"] ?? ""), ENT_QUOTES) . '">Sign out</a></p></body></html>';
+		'<p><a href="' . $sd_panel . '/list/crowdsec/">Open the panel</a><a href="/logout/?token=' .
+		htmlspecialchars((string) ($_SESSION["token"] ?? ""), ENT_QUOTES) . '">Sign out</a></p></main></body></html>';
 	exit();
 }
 // the name it was given (v-change-sys-security-dashboard on DOMAIN NAME)
@@ -165,18 +168,21 @@ header("Referrer-Policy: " . (preg_match("/^KEY='/m", (string) @file_get_content
 <a class="skip" href="#main">Skip to the content</a>
 <div class="shell">
 	<nav class="rail" aria-label="Security">
-		<a class="brand" href="#<?= $sd_home ?>">
+		<a class="brand" href="#<?= $sd_home ?>" title="<?= $sd_name ?>, <?= $sd_host ?>">
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-2.9 7.9-7 9.5-4.1-1.600-7-5.200-7-9.500V6l7-3z"/><path d="M9 12l2.200 2.200L15.500 10"/></svg>
 			<span><?= $sd_name ?><small><?= $sd_host ?></small></span>
 		</a>
-		<ul class="nav">
-			<?php foreach ($sd_menu as [$sd_key, $sd_label, $sd_items]):
+		<button type="button" class="menu" id="menu" aria-expanded="false" aria-controls="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg><span>Menu</span></button>
+		<ul class="nav" id="nav">
+			<?php foreach ($sd_menu as $sd_group):
+				[$sd_key, $sd_label] = $sd_group;
+				$sd_items = end($sd_group);
 				$sd_items = array_filter($sd_items, $sd_shows, ARRAY_FILTER_USE_KEY);
 				if (!$sd_items) continue;
 				// a role that sees one section of a group gets the section, without a heading over it
 				$sd_cat = $sd_key !== "" && count($sd_items) > 1; ?>
-			<?php if ($sd_cat): ?><li class="cat"><button type="button" aria-expanded="false" aria-controls="nav-<?= $sd_key ?>" data-cat="<?= $sd_key ?>"><?= $sd_label ?><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><ul id="nav-<?= $sd_key ?>"><?php endif; ?>
-			<?php foreach ($sd_items as $sd_view => [$sd_text, $sd_icon]): ?><li><a href="#<?= $sd_view ?>" data-view="<?= $sd_view ?>"><svg viewBox="0 0 24 24" aria-hidden="true"><?= $sd_icon ?></svg><?= $sd_text ?></a></li><?php endforeach; ?>
+			<?php if ($sd_cat): ?><li class="cat"><button type="button" aria-expanded="false" aria-controls="nav-<?= $sd_key ?>" data-cat="<?= $sd_key ?>"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><?= $sd_group[2] ?></svg><span class="full"><?= $sd_label ?></span><span class="brief"><?= $sd_group[3] ?></span><svg class="fold" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button><ul id="nav-<?= $sd_key ?>"><?php endif; ?>
+			<?php foreach ($sd_items as $sd_view => [$sd_text, $sd_icon]): ?><li><a href="#<?= $sd_view ?>" data-view="<?= $sd_view ?>"><svg viewBox="0 0 24 24" aria-hidden="true"><?= $sd_icon ?></svg><span><?= $sd_text ?></span></a></li><?php endforeach; ?>
 			<?php if ($sd_cat): ?></ul></li><?php endif; ?>
 			<?php endforeach; ?>
 		</ul>

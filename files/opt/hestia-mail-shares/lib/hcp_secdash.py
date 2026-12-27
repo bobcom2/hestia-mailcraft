@@ -23,6 +23,22 @@ REASONS = {sec.DECOY_BAN_REASON: 'Decoy SSH', sec.WEB_REASON: 'Decoy web path', 
            sec.MAIL_REASON: 'Mail trap', sec.CHANCE_REASON: 'Used up its one chance'}
 FEED = 60
 DEVICE_FEED = 25
+# what an attack was after: (key, what the dashboard calls it, the MITRE ATT&CK technique it is an
+# example of). Read from what it did: the first pattern that fits its rule, then its path.
+AIMS = (('look', 'Looking around', 'Active Scanning, T1595'),
+        ('holes', 'Known security holes', 'Exploit Public-Facing Application, T1190'),
+        ('secrets', 'Hunting for secrets', 'Credentials In Files, T1552.001'),
+        ('guess', 'Guessing passwords', 'Brute Force, T1110'),
+        ('bait', 'Using bait logins', 'Valid Accounts, T1078'),
+        ('spam', 'Mail to trap addresses', ''))
+AIM_SIGNS = (
+    ('holes', re.compile(r'cve[-_]?\d|backdoor|exploit|phpunit|eval-stdin|thinkphp|invokefunction|cgi-bin|boaform|\.\./|%2e%2e|'
+                         r'traversal|sqli|xss|log4|jndi|shell|_ignition|struts|/actuator|hnap1', re.I)),
+    ('secrets', re.compile(r'sensitive|\.env|\.git|\.aws|\.ssh|\.npmrc|\.ds_store|\.htpasswd|id_rsa|secret|credential|auth\.json|'
+                           r'(config|settings|docker-compose)[\w.-]*\.(json|php|ya?ml|js|ini)|\.sql|\.bak|backup|dump|debug\.log|phpinfo|\.pem', re.I)),
+    ('guess', re.compile(r'-bf\b|brute|login|signin|xmlrpc|user-enum', re.I)))
+# seen again this long after its ban, an address came back; sooner, it was still on its way in
+BACK_AFTER = 3600
 
 
 def _db():
@@ -133,6 +149,49 @@ def _standing():
     return bans
 
 
+def _aim(e):
+    """What an event was after (a key of AIMS)."""
+    kind = e['KIND']
+    if kind == 'bait':
+        return 'bait'
+    if kind in ('ssh-decoy', 'panel-decoy'):
+        return 'look' if e['WHAT'].startswith('asked for') else 'guess'
+    if kind == 'tripwire':
+        return 'look'
+    if kind == 'mail-trap':
+        return 'guess' if e['WHAT'].startswith('login') else 'spam'
+    for text in (e['WHAT'], e['DETAIL']):
+        for aim, sign in AIM_SIGNS:
+            if sign.search(text or ''):
+                return aim
+    return 'secrets' if e['WHAT'] == 'bait file taken' else 'look'
+
+
+def _outcome(es):
+    """What became of the addresses behind ES (newest first): how many were banned, how many at the
+    first thing they did, and how many were back an hour or more after their ban."""
+    first, ban, back = {}, {}, set()
+    for e in reversed(es):
+        ip = e['IP']
+        if ip in ban and e['TS'] >= ban[ip] + BACK_AFTER:
+            back.add(ip)
+        if e['BANNED'] == 'yes':
+            ban.setdefault(ip, e['TS'])
+        first.setdefault(ip, e['BANNED'])
+    return {'BANNED': len(ban), 'AT_ONCE': sum(1 for ip in ban if first[ip] == 'yes'), 'BACK': len(back)}
+
+
+def _known(db, until):
+    """Every address the history has from before UNTIL."""
+    ips = set()
+    for table in ('alerts', 'decoy', 'web_decoy', 'bait_hits', 'tripwire', 'panel_decoy', 'mail_traps'):
+        ips.update(r['ip'] for r in _all(db, 'SELECT DISTINCT ip FROM %s WHERE ts < ?' % table, (until,)))
+    marks = ','.join('?' * len(sec.CF_STOPPED))
+    ips.update(r['ip'] for r in _all(db, 'SELECT DISTINCT ip FROM cf_events WHERE ts < ? AND action IN (%s)' % marks,
+                                     (until,) + tuple(sec.CF_STOPPED)))
+    return ips
+
+
 def switches():
     """The traps and whether each is on."""
     decoy = sec.decoy_conf()
@@ -184,10 +243,16 @@ def overview(days=7, devices=None):
     old = [e for e in both if e['TS'] < since]
     first = (db.execute('SELECT MIN(ts) FROM alerts').fetchone()[0] or now)
 
-    def count(es):
+    def count(es, start):
         c = collections.Counter(e['KIND'] for e in es)
-        return {'EVENTS': len(es), 'ADDRESSES': len({e['IP'] for e in es}), 'CROWDSEC': c['crowdsec'], 'CLOUDFLARE': c['cloudflare'],
-                'DECOYS': sum(c[k] for k in DECOYS)}
+        aims = collections.Counter(_aim(e) for e in es)
+        ips = {e['IP'] for e in es}
+        n = {'EVENTS': len(es), 'ADDRESSES': len(ips), 'CROWDSEC': c['crowdsec'], 'CLOUDFLARE': c['cloudflare'],
+             'DECOYS': sum(c[k] for k in DECOYS), 'AIMS': {k: aims[k] for k, _, _ in AIMS}, **_outcome(es)}
+        # new to this server: only said when there is as much history from before to know it by
+        if first <= start - days * 86400 + 3600:
+            n['NEW'] = len(ips - _known(db, start))
+        return n
     standing = _standing()
     reasons = collections.Counter()
     for reason, origin, _ in standing.values():
@@ -203,7 +268,7 @@ def overview(days=7, devices=None):
         # on top of the attacks, not in place of them: a busy day of attacks would push them all out
         feed = sorted(feed + mine[:DEVICE_FEED], key=lambda e: -e['TS'])
     return {'DAYS': days, 'SINCE': since, 'HISTORY_FROM': first, 'COMPARABLE': 'yes' if first <= before + 3600 else 'no',
-            'NOW': count(cur), 'BEFORE': count(old), 'BANS': len(standing), 'BAN_REASONS': dict(reasons.most_common()),
+            'NOW': count(cur, since), 'BEFORE': count(old, before), 'AIMS': {k: [name, mitre] for k, name, mitre in AIMS}, 'BANS': len(standing), 'BAN_REASONS': dict(reasons.most_common()),
             'SWITCHES': switches(), 'FEED': feed, 'KINDS': dict(KINDS)}
 
 
@@ -223,6 +288,7 @@ def timeline(days=7):
     index = {l: i for i, l in enumerate(labels)}
     series = {k: [0] * len(labels) for k, _ in KINDS}
     hours = {k: [0] * 24 for k in ('crowdsec', 'cloudflare', 'decoys')}
+    clock = {k: [0] * 24 for k, _ in KINDS}
     week = [[0] * 24 for _ in range(7)]  # Monday first
     db = _db()
     for e in events(db, since):
@@ -231,6 +297,7 @@ def timeline(days=7):
         if i is not None:
             series[e['KIND']][i] += 1
         hours['decoys' if e['KIND'] in DECOYS else e['KIND']][tm.tm_hour] += 1
+        clock[e['KIND']][tm.tm_hour] += 1
         week[tm.tm_wday][tm.tm_hour] += 1
     bans = [0] * len(labels)
     stamps = [r['ts'] for r in _all(db, 'SELECT ts FROM alerts WHERE banned = 1 AND ts >= ?', (since,))]
@@ -243,7 +310,7 @@ def timeline(days=7):
             bans[i] += 1
     services = collections.Counter(r['service'] for r in _all(db, 'SELECT service FROM alerts WHERE ts >= ?', (since,)))
     return {'DAYS': days, 'BUCKET': 'hour' if hourly else 'day', 'LABELS': labels, 'SERIES': series, 'BANS': bans,
-            'HOURS': hours, 'WEEK': week, 'SERVICES': dict(services.most_common()), 'KINDS': dict(KINDS)}
+            'HOURS': hours, 'CLOCK': {k: v for k, v in clock.items() if any(v)}, 'WEEK': week, 'SERVICES': dict(services.most_common()), 'KINDS': dict(KINDS)}
 
 
 def geo(days=7):
@@ -268,7 +335,7 @@ def geo(days=7):
             rows.append({'NAME': name, 'EVENTS': g['EVENTS'], 'ADDRESSES': len(g['ips']),
                          'BANNED': len([i for i in g['ips'] if i in standing]),
                          'CROWDSEC': g['kinds']['crowdsec'], 'CLOUDFLARE': g['kinds']['cloudflare'],
-                         'DECOYS': sum(g['kinds'][k] for k in DECOYS)})
+                         'DECOYS': sum(g['kinds'][k] for k in DECOYS), 'KINDS': _kinds(g['kinds'])})
         rows.sort(key=lambda r: (-r['EVENTS'], r['NAME']))
         return rows
     countries, networks = table(0), table(1)
@@ -542,7 +609,7 @@ def world(days=7):
                        'CITY': g['cities'].most_common(1)[0][0], 'COUNTRY': g['cn'].most_common(1)[0][0],
                        'NETWORK': '', '_ips': g['ips'],
                        'CROWDSEC': g['kinds']['crowdsec'], 'CLOUDFLARE': g['kinds']['cloudflare'],
-                       'DECOYS': sum(g['kinds'][k] for k in DECOYS),
+                       'DECOYS': sum(g['kinds'][k] for k in DECOYS), 'KINDS': _kinds(g['kinds']),
                        'LAST': time.strftime('%Y-%m-%d %H:%M', time.localtime(g['LAST']))})
     points.sort(key=lambda r: (-r['EVENTS'], r['X'], r['Y']))
     # the networks only of the places that are drawn: looking one up is the slow part
@@ -606,7 +673,7 @@ def us(days=7):
                                     'kinds': collections.Counter(), 'nets': collections.Counter(), 'LAST': 0, 'RECENT': 0}
         g['EVENTS'] += 1
         g['ips'][ip] += 1
-        g['kinds'][group_of(e['KIND'])] += 1
+        g['kinds'][e['KIND']] += 1
         g['LAST'] = max(g['LAST'], e['TS'])
         if e['TS'] >= now - 900:
             g['RECENT'] += 1
@@ -627,7 +694,8 @@ def us(days=7):
         ips = g.pop('ips')
         kinds, nets = g.pop('kinds'), g.pop('nets')
         g.update({'ADDRESSES': len(ips), 'BANNED': len([i for i in ips if i in standing]),
-                  'CROWDSEC': kinds['crowdsec'], 'CLOUDFLARE': kinds['cloudflare'], 'DECOYS': kinds['decoys'],
+                  'CROWDSEC': kinds['crowdsec'], 'CLOUDFLARE': kinds['cloudflare'],
+                  'DECOYS': sum(kinds[k] for k in DECOYS), 'KINDS': _kinds(kinds),
                   'NETWORKS': [n for n, _ in nets.most_common(3)],
                   'IPS': [{'IP': i, 'EVENTS': n, 'BANNED': 'yes' if i in standing else 'no', 'NETWORK': place[i][1]}
                           for i, n in ips.most_common(15)],
@@ -649,8 +717,9 @@ def us(days=7):
             'US_EVENTS': len([e for e in es if e['IP'] in us_ips]), 'RECENT': sum(g['RECENT'] for g in out_areas)}
 
 
-def group_of(kind):
-    return 'decoys' if kind in DECOYS else kind
+def _kinds(counts):
+    """How many each source and each trap caught, those that caught nothing left out."""
+    return {k: counts[k] for k, _ in KINDS if counts[k]}
 
 
 # ---- the dashboard on an address of its own (v-change-sys-security-dashboard) ----

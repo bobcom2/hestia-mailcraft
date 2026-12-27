@@ -28,7 +28,7 @@ function hcp_mdm_signed_out($path, $why) {
 	header("Content-Security-Policy: default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 	$why = htmlspecialchars($why, ENT_QUOTES, "UTF-8");
 	echo '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' .
-		'<title>This device was signed out</title><link rel="stylesheet" href="/mdm/enrol.css?v=2"></head><body><main class="card">' .
+		'<title>This device was signed out</title><link rel="stylesheet" href="/mdm/enrol.css?v=3"></head><body><main class="card">' .
 		'<h1>This device was signed out</h1><p class="why">' . ($why !== "" ? $why : "This device is on the watch list.") . '</p>' .
 		'<p>The account and the administrator were told that it was used.</p>' .
 		'<p class="row"><a class="btn quiet" href="/login/">Sign-in page</a></p></main></body></html>';

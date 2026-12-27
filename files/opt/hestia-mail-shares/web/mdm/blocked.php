@@ -25,7 +25,7 @@ header("Content-Security-Policy: default-src 'none'; style-src 'self'; base-uri 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>This device can't be used here</title>
-<link rel="stylesheet" href="/mdm/enrol.css?v=2">
+<link rel="stylesheet" href="/mdm/enrol.css?v=3">
 </head>
 <body>
 <main class="card">

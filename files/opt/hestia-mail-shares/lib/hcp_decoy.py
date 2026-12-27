@@ -81,8 +81,10 @@ def serve(client, ip, key):
         transport = paramiko.Transport(client)
         transport.local_version = banner
         transport.add_server_key(key)
-        transport.start_server(server=Door(ip, transport))
         end = time.time() + TIMEOUT
+        # with an event it returns at once; without one it waits for the handshake with no limit, and
+        # visitors that go quiet in the middle of it would hold their places here for good
+        transport.start_server(event=threading.Event(), server=Door(ip, transport))
         while transport.is_active() and time.time() < end:
             time.sleep(0.5)
     except Exception:  # noqa: BLE001 - scanners hang up mid-way all the time
