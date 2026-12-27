@@ -895,6 +895,10 @@ def _one(db, user, did):
         raise Fail(sec.E_INVALID, 'not a device')
     rows = _rows(db, 'WHERE user = ? AND id = ?', (user, did))
     if not rows:
+        merging = _mod('hcp_mdm_merge')
+        now = _rows(db, 'WHERE user = ? AND id = ?', (user, merging.now_id(db, did))) if merging else []
+        if now:
+            raise Fail(sec.E_NOTEXIST, 'this record was made one with #%d: reload the page' % _number(db, now[0]['id']))
         raise Fail(sec.E_NOTEXIST, 'no such device')
     return rows[0]
 
@@ -1354,7 +1358,8 @@ def sync(db=None):
     bosses = admins()
     now = int(time.time())
     have = {(d['user'], d['computer']): d for d in _rows(db, "WHERE computer != ''")}
-    seen = set()
+    merging = _mod('hcp_mdm_merge')
+    seen, new = set(), []
     for u in all_users():
         try:
             computers = dv.public(u)['DEVICES']
@@ -1365,6 +1370,8 @@ def sync(db=None):
             if not re.fullmatch(r'[0-9a-f]{16}', cid):
                 continue
             seen.add((u, cid))
+            if merging and (u, cid) not in have and merging.now_id(db, 'check:' + cid):
+                continue        # registered again since: the later one speaks for the computer
             post = c.get('POSTURE') if isinstance(c.get('POSTURE'), dict) else {}
             dev = have.get((u, cid)) or _led_already(db, u, c)
             with db:
@@ -1379,6 +1386,7 @@ def sync(db=None):
                                (did, u, _text(c.get('HOST'), 80) or 'Computer', 'own' if u in bosses else 'byod',
                                 int(c.get('CREATED') or now), now, cid))
                     dev = _one(db, u, did)
+                    new.append(did)
                     _event(db, u, dev, 'enrolled', 'computer %s added to the devices' % dev['name'])
                 if dev['state'] == 'retired':
                     continue
@@ -1426,6 +1434,8 @@ def sync(db=None):
         for key, dev in have.items():
             if key not in seen and dev['state'] == 'active':
                 _set(db, dev['id'], computer='')
+    for did in new:
+        _settle(db, did)        # into the record it had before, if it had one
 
 
 # ------------------------------------------------------------------ lists, checks, alerts
@@ -1439,7 +1449,13 @@ def list_devices(user=None, viewer=''):
     out = []
     day = now - now % 86400
     for u in users:
-        devices = [_public(db, d, pol, bosses, now) for d in _rows(db, 'WHERE user = ?', (u,))]
+        rows = _rows(db, 'WHERE user = ?', (u,))
+        devices = [_public(db, d, pol, bosses, now) for d in rows]
+        merging = _mod('hcp_mdm_merge')
+        same = merging.of_account(db, rows) if merging else {}
+        for d in devices:
+            d['TWINS'] = same.get(d['ID'], [])
+            d['WAS'] = merging.names_before(db, d['ID']) if merging else []
         for d in devices:
             counts[d['STATE'] if d['STATE'] != 'active' else d['COMPLIANCE']] += 1
             # somebody else looking at a personal device: its owner can see that
@@ -1584,6 +1600,9 @@ def new_code(user, ownership, kind, actor='', cookie=''):
         db.execute('INSERT INTO codes (code, user, ownership, kind, expires, visitor, actor) VALUES (?,?,?,?,?,?,?)',
                    (code, user, ownership, kind, now + CODE_MINUTES * 60, visitor, _text(actor, 40)))
     out = {'CODE': code, 'USER': user, 'MINUTES': CODE_MINUTES, 'OWNERSHIP': ownership, 'KIND': kind}
+    merging = _mod('hcp_mdm_merge')
+    if merging:
+        out['LIVE'] = merging.follow(db, code, user, kind, actor)     # the enroll page follows it with this
     app = _mod('hcp_mdm_app') if kind != 'computer' and ownership != 'byod' else None
     sha = app.app_sha() if app else ''
     if sha:
@@ -1600,7 +1619,22 @@ def _code(db, code, take=False):
     if r and take:
         with db:
             db.execute('DELETE FROM codes WHERE code = ?', (code,))
+    if r:
+        _step(db, code, 'opened')
     return dict(zip(('CODE', 'USER', 'OWNERSHIP', 'KIND', 'VISITOR', 'ACTOR'), r)) if r else {}
+
+
+def _step(db, code, word, device='', ref=''):
+    """The enroll page is told how far the enrollment with CODE is (hcp_mdm_merge)."""
+    merging = _mod('hcp_mdm_merge')
+    if merging:
+        merging.step(db, code, word, device, ref)
+
+
+def _settle(db, did):
+    """A device has said what it is: into the record it had before, if it had one. Its ID now."""
+    merging = _mod('hcp_mdm_merge')
+    return merging.settle(db, did) if merging else did
 
 
 def code_info(code):
@@ -1648,8 +1682,9 @@ def _browser_hardware(hw):
     return out
 
 
-def enrol(code, info, ip='', cookie=''):
-    """A phone or tablet enrolls itself with a code, from its browser: {ID, USER}."""
+def enrol(code, info, ip='', cookie='', more=False):
+    """A phone or tablet enrolls itself with a code, from its browser: {ID, USER}. MORE: there is
+    more to come about it (the app reads its IMEI and serial number)."""
     if not isinstance(info, dict):
         raise Fail(sec.E_INVALID, 'not an object')
     db = connect()
@@ -1723,6 +1758,9 @@ def enrol(code, info, ip='', cookie=''):
         _event(db, user, dev, 'enrolled', '%s enrolled as %s' % (c['KIND'], OWNERSHIP_WORDS[c['OWNERSHIP']]), c['ACTOR'])
         if declared == 'yes' or signs:
             _event(db, user, dev, 'rooted', 'said to be rooted or jailbroken' if declared == 'yes' else 'may be rooted or jailbroken: ' + '; '.join(signs))
+    _step(db, code, 'connected', did)
+    if not more:
+        did = _settle(db, did)
     check_all(tell=False)
     return {'ID': did, 'USER': user}
 
@@ -1745,8 +1783,10 @@ def enrol_computer(code, computer):
     inventory = _mod('hcp_inventory')
     if inventory:
         inventory.tidy(db)
+    _step(db, code, 'connected', rows[0]['id'])
+    did = _settle(db, rows[0]['id'])
     check_all(tell=False)
-    return {'ID': rows[0]['id'], 'USER': c['USER']}
+    return {'ID': did, 'USER': c['USER']}
 
 
 # ------------------------------------------------------------------ the gate
@@ -2306,6 +2346,9 @@ def delete(user, did, actor=''):
     watch = _mod('hcp_mdm_watch')
     if watch:
         watch.forget(db, did)
+    merging = _mod('hcp_mdm_merge')
+    if merging:
+        merging.forget(db, did)
 
 
 def events(days=30, user=None):

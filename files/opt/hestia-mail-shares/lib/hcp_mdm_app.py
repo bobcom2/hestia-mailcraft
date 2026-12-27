@@ -998,7 +998,7 @@ def enroll(code, info, ip=''):
     name = mdm._text(info.get('name'), 60)
     chip = _chip(info, [re.sub(r'[^A-Z0-9]', '', str(code or '').upper())[:20]])
     r = mdm.enrol(code, {'platform': 'android', 'os_version': mdm._text(info.get('os_version'), 20),
-                         'model_code': mdm._text(info.get('model_code'), 60), 'name': name, 'maker': ''}, ip)
+                         'model_code': mdm._text(info.get('model_code'), 60), 'name': name, 'maker': ''}, ip, more=True)
     secret = secrets.token_urlsafe(32)
     challenge = secrets.token_hex(16)
     db = connect()
@@ -1012,6 +1012,7 @@ def enroll(code, info, ip=''):
         dev = mdm._one(db, r['USER'], r['ID'])
         mdm._event(db, r['USER'], dev, 'changed', 'reports through the Hestia app')
     _fill(db, mdm._one(db, r['USER'], r['ID']), info, ip, chip)
+    r['ID'] = mdm._settle(db, r['ID'])
     mdm.check_all(tell=False)
     return {'ID': r['ID'], 'USER': r['USER'], 'SECRET': secret, 'EVERY_HOURS': EVERY_HOURS, 'CHALLENGE': challenge,
             'CHIP': _chip_word(chip), 'REMOTE': _remote_for(mdm._one(db, r['USER'], r['ID']))}
@@ -1095,6 +1096,7 @@ def check(did, secret, info, ip=''):
             mdm._event(db, rows[0]['user'], rows[0], 'changed', 'the Hestia app is now the phone\'s device owner: it keeps the phone '
                        'to the policy and can lock, restart or erase it' if owner else 'the Hestia app is no longer the phone\'s device owner')
     _fill(db, rows[0], info, ip, chip, proven_before=bool(r[4]))
+    did = mdm._settle(db, did)
     mdm.check_all(tell=False)
     dev = mdm._rows(db, 'WHERE id = ?', (did,))[0]
     word, fails, unknown, ends = mdm._judge(dev, mdm._posture(db, dev), mdm.policy(db), now)

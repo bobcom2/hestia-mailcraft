@@ -453,7 +453,7 @@ def sync():
     have = {d['provider_id']: d for d in mdm._rows(db, "WHERE provider = 'android'")}
     root = mdm._conf(os.path.join(mdm.HESTIA, 'conf', 'hestia.conf')).get('ROOT_USER') or 'admin'
     new = gone = 0
-    seen = set()
+    seen, came = set(), []
     for g in found:
         if g.get('state') in ('PROVISIONING', 'DELETED'):
             continue
@@ -478,6 +478,7 @@ def sync():
                 mdm._event(db, user, dev, 'enrolled', '%s enrolled through Android management as %s%s' % (
                     kind, mdm.OWNERSHIP_WORDS[ownership], '' if row else ' (with a token that was not made here)'), actor)
                 new += 1
+                came.append(did)
             elif dev['state'] != 'retired':
                 _fill(db, dev, g)
     # a phone that is no longer at Google: its work profile was removed, or it was erased
@@ -490,6 +491,8 @@ def sync():
                 mdm._put(db, dev['id'], 'managed', 'no', 'managed', 'it left Android management')
                 mdm._event(db, dev['user'], dev, 'changed', 'is no longer under Android management')
                 gone += 1
+    for did in came:
+        mdm._settle(db, did)        # into the record it had before, if it had one
     _note(last_sync=now, last_error='', devices=len(seen))
     mdm.check_all(tell=True)
     return {'DEVICES': len(seen), 'NEW': new, 'GONE': gone}

@@ -232,6 +232,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-checkout" => "mdm_manage", "mdm-checkin" => "mdm_manage", "mdm-audit" => "mdm_manage", "mdm-repair-add" => "mdm_manage",
 			"mdm-repair-change" => "mdm_manage", "mdm-repair-delete" => "mdm_manage", "mdm-asset-settings" => "mdm_manage",
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
+			"mdm-enrollment" => "mdm", "mdm-merge" => "mdm", "mdm-separate" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
 			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
 			"mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
@@ -547,7 +548,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		if (!in_array($action, $no_account, true) && !preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who)) {
 			sd_out(["error" => "Unknown account."], 400);
 		}
-		if (!in_array($action, ["mdm-code", "mdm-android-token", ...$no_account], true) && !preg_match('/^[0-9a-f]{16}$/', $id)) {
+		if (!in_array($action, ["mdm-code", "mdm-android-token", "mdm-enrollment", ...$no_account], true) && !preg_match('/^[0-9a-f]{16}$/', $id)) {
 			sd_out(["error" => "Unknown device."], 400);
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
@@ -711,6 +712,40 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			$cookie = $who === $actor && function_exists("hcp_fp_cookie") ? (string) hcp_fp_cookie() : "";
 			$data = sd_json("v-add-mdm-device-code " . quoteshellarg($who) . " " . quoteshellarg($own) . " " . quoteshellarg($kind) . " " . quoteshellarg($actor) . " " . quoteshellarg($cookie) . " json");
 			sd_out(["ok" => "A code for " . $who . " is ready.", "CODE" => $data]);
+		}
+		// how an enrollment goes, for a page that can't follow it over the websocket (v-list-mdm-enrollment)
+		if ($action === "mdm-enrollment") {
+			if (!preg_match('/^[A-Za-z0-9_-]{20,60}$/', $value)) {
+				sd_out(["error" => "Unknown enrollment."], 400);
+			}
+			$text = sd_run("v-list-mdm-enrollment " . quoteshellarg($value) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			sd_out(["ENROLLMENT" => is_array($data) && ($data["USER"] ?? "") === $who ? $data : ["STEP" => "unknown"]]);
+		}
+		// two records of one device made one, or left as two devices (v-change-mdm-merge)
+		if ($action === "mdm-merge" || $action === "mdm-separate") {
+			$other = (string) ($_POST["other"] ?? "");
+			if (!preg_match('/^[0-9a-f]{16}$/', $other)) {
+				sd_out(["error" => "Unknown device."], 400);
+			}
+			if (!$manage) {
+				// their own personal devices; one that belongs to the administrator is the administrator's to merge
+				$mine = [];
+				foreach ((array) (sd_json("v-list-mdm-devices " . quoteshellarg($who) . " json")["USERS"] ?? []) as $u) {
+					foreach ((array) ($u["DEVICES"] ?? []) as $x) {
+						$mine[(string) ($x["ID"] ?? "")] = (string) ($x["OWNERSHIP"] ?? "");
+					}
+				}
+				if (($mine[$id] ?? "") !== "byod" || ($mine[$other] ?? "") !== "byod") {
+					sd_out(["error" => "One of them belongs to the administrator, who can merge them."], 403);
+				}
+			}
+			$text = sd_run("v-change-mdm-merge " . ($action === "mdm-merge" ? "merge " : "separate ") . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($other) . " " . quoteshellarg($actor) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			sd_out($action === "mdm-merge" ? ["ok" => "It is one record now: #" . (int) ($data["NUMBER"] ?? 0) . ".", "DEVICE" => $data] : ["ok" => "They stay two devices."]);
 		}
 		// Windows PCs under management (v-change-sys-mdm-windows): letting PCs enroll, or not
 		if (str_starts_with($action, "mdm-windows-")) {

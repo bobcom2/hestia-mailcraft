@@ -641,6 +641,94 @@
 		document.addEventListener("keydown", onKey);
 		cv.focus();
 	}
+	/* two records that look like one device, side by side: made one, or left as two. A is the one
+	   just enrolled or looked at, B the other one with WHY they look alike and, if so, what BARs it */
+	function compareDevices(user, a, b, done) {
+		const [old, now] = (a.ENROLLED || 0) <= (b.ENROLLED || 0) ? [a, b] : [b, a];
+		const OWN = { own: "Administrator's own", cope: "Handed out", byod: "Personal" }, LED = { windows: "Windows management", apple: "Apple management", android: "Android management", app: "The Hestia app" };
+		const rows = [["Name", (x) => x.NAME], ["Model", (x) => [x.MAKER, x.MODEL].filter(Boolean).join(" ")], ["System", (x) => x.OS], ["Serial number", (x) => x.SERIAL], ["Whose it is", (x) => OWN[x.OWNERSHIP] || ""],
+			["Reports through", (x) => LED[x.PROVIDER] || ""], ["Enrolled", (x) => (x.ENROLLED ? stamp(x.ENROLLED) : "")], ["Last seen", (x) => (x.LAST_SEEN ? stamp(x.LAST_SEEN) : "")]];
+		const no = (x) => (x.NUMBER > 0 ? "#" + x.NUMBER : "the older one"), dlg = document.createElement("dialog");
+		dlg.className = "same-device";
+		dlg.setAttribute("aria-labelledby", "sd-title");
+		dlg.innerHTML = `<h2 id="sd-title">Is this the same device?</h2>
+			<p>They have ${esc(b.WHY.length > 1 ? b.WHY.slice(0, -1).join(", ") + " and " + b.WHY.at(-1) : b.WHY[0])}.</p>
+			<div class="scroll"><table><thead><tr><th></th><th scope="col">${esc(no(old))}<span class="sub">enrolled first</span></th><th scope="col">${esc(no(now))}<span class="sub">enrolled later</span></th></tr></thead><tbody>${rows.map(([t, f]) => {
+				const [p, q] = [String(f(old) || ""), String(f(now) || "")];
+				return p || q ? `<tr${p === q ? ' class="alike"' : ""}><th scope="row">${t}</th><td>${esc(p || "—")}</td><td>${esc(q || "—")}</td></tr>` : "";
+			}).join("")}</tbody></table></div>
+			${b.BAR ? `<p class="warnline">They can't be merged yet: ${esc(b.BAR)}.</p>` : `<p class="note">Merged, it is ${esc(no(old))}: that number, its history, asset record, notes and known browsers stay. What the device reports comes from ${esc(no(now))}. This can't be undone.</p>`}
+			<p class="actions">${b.BAR ? "" : `<button class="btn primary" type="button" data-sd="merge">Merge into ${esc(no(old))}</button>`}<button class="btn" type="button" data-sd="separate">They are two devices</button><button class="btn" type="button" data-sd="">Not now</button></p>`;
+		document.body.appendChild(dlg);
+		dlg.addEventListener("close", () => dlg.remove());
+		dlg.onclick = async (e) => {
+			const to = e.target.closest("[data-sd]");
+			if (!to) return;
+			if (!to.dataset.sd) { dlg.close(); return; }
+			dlg.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+			const r = await act({ action: "mdm-" + to.dataset.sd, user, id: a.ID, other: b.ID });
+			if (!r) { dlg.querySelectorAll("button").forEach((x) => { x.disabled = false; }); return; }
+			dlg.close();
+			done(r.DEVICE || null);
+		};
+		dlg.showModal();
+	}
+
+	/* an enrollment as it happens, under its code: told by the websocket service, or, where that is
+	   off, by asking every few seconds. It ends when the device is in the list or the page is left */
+	function followEnrollment(box, c, kind) {
+		const token = state.token, link = (x) => `<a href="#mdm/d/${esc(x.ID)}">${x.NUMBER > 0 ? "#" + x.NUMBER + " " : ""}${esc(x.NAME)}</a>`;
+		let over = false, before = "", asked = false, ws = null, timer = 0;
+		const here = () => !over && box.isConnected && token === state.token;
+		const stop = () => { over = true; clearTimeout(timer); if (ws && ws.readyState < 2) ws.close(); };
+		const show = (s) => {
+			if (!here()) { stop(); return; }
+			if (!s || s.STEP === "unknown") { stop(); box.innerHTML = ""; return; }
+			const at = ["waiting", "opened", "connected", "done"].indexOf(s.STEP), x = s.DEVICE, twin = s.TWIN;
+			const key = JSON.stringify([s.STEP, s.HOW, x && x.ID, x && x.NAME, twin && twin.ID]);
+			if (key === before) return;
+			before = key;
+			if (s.STEP === "expired") {
+				stop();
+				box.innerHTML = `<p>${pill("off", "off", "The code ran out")} No ${esc(kind)} used it in time. Make a new one.</p>`;
+				return;
+			}
+			const end = s.STEP !== "done" || !x ? "Seeing whether you have it already"
+				: s.HOW === "merged" ? `It is ${link(x)}, which you had already (${esc(s.WHY)}). It is one record, with its history`
+				: s.HOW === "again" ? `It is ${link(x)}, which you had already. It keeps its record and its history`
+				: s.HOW === "ask" && twin ? `It is in the list as ${link(x)}, and looks like ${link(twin)}. <button class="btn" type="button" id="md-enroll-ask">Compare them</button>`
+				: `It is new: ${link(x)}`;
+			const steps = [`Waiting for the ${esc(kind)}`, "The code was used", x ? `Connected: ${esc(x.NAME)}` : `The ${esc(kind)} connects`, end];
+			box.innerHTML = `<ol class="live-steps">${steps.map((t, i) => `<li class="${i < at || s.STEP === "done" ? "is-done" : i === at ? "is-now" : ""}"${i === at && s.STEP !== "done" ? ' aria-current="step"' : ""}>${t}</li>`).join("")}</ol>`;
+			if (s.STEP !== "done") return;
+			stop();
+			if (s.HOW === "ask" && twin) {
+				const ask = () => compareDevices(s.USER, x, twin, (kept) => { box.innerHTML = `<p>${pill("good", "ok", kept ? "Merged" : "Enrolled")} ${kept ? `It is ${link(kept)} now, with its history.` : `${link(x)} and ${link(twin)} stay two devices.`}</p>`; });
+				$("#md-enroll-ask", box).onclick = ask;
+				if (!asked && !document.querySelector("dialog[open]")) { asked = true; ask(); }
+			}
+		};
+		const poll = async () => {
+			if (!here()) return;
+			try {
+				const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-enrollment", user: c.USER, value: c.LIVE }) });
+				const data = await r.json();
+				if (data.ENROLLMENT) show(data.ENROLLMENT);
+			} catch (e) { /* asked again below */ }
+			if (here()) timer = setTimeout(poll, 4000);
+		};
+		show({ STEP: "waiting" });
+		try {
+			ws = new WebSocket(`wss://${location.host}/mdm/remote/enroll`);
+			let polling = false;
+			const instead = () => { if (!polling && here()) { polling = true; poll(); } };
+			ws.onopen = () => ws.send(JSON.stringify({ ticket: c.LIVE }));
+			ws.onmessage = (e) => { const s = JSON.parse(e.data); if (s.BUSY) instead(); else show(s); };
+			ws.onclose = instead;
+			const left = setInterval(() => { if (!here()) { clearInterval(left); stop(); } }, 2000);
+		} catch (e) { poll(); }
+	}
+
 	let toastTimer;
 	function say(text, bad) {
 		toast.textContent = text;
@@ -2073,8 +2161,22 @@
 			};
 
 			/* ---- one device ---- */
+			/* two records that look like one device: said once for each pair, with the way to merge them */
+			const sameLines = (list) => {
+				const told = new Set();
+				return list.flatMap((x) => (x.TWINS || []).map((t) => [x, t])).filter(([x, t]) => {
+					const key = [x.ID, t.ID].sort().join();
+					return (manage || (x.OWNERSHIP === "byod" && t.OWNERSHIP === "byod" && x.USER === d.ME)) && !told.has(key) && told.add(key);
+				}).map(([x, t]) => `<p class="same-line">${pill("warn", "warn", "Same device?")} <span><b>${x.NUMBER > 0 ? "#" + x.NUMBER + " " : ""}${esc(x.NAME)}</b> and <b>${t.NUMBER > 0 ? "#" + t.NUMBER + " " : ""}${esc(t.NAME)}</b> have ${esc(t.WHY.join(", "))}.</span> <button class="btn" type="button" data-same="${esc(x.ID)}" data-twin="${esc(t.ID)}">Compare and merge</button></p>`).join("");
+			};
+			const sameButtons = () => document.querySelectorAll("[data-same]").forEach((b) => b.onclick = () => {
+				const x = all.find((v) => v.ID === b.dataset.same), t = x.TWINS.find((v) => v.ID === b.dataset.twin);
+				compareDevices(x.USER, x, t, (kept) => { if (kept && tab === "d" && kept.ID !== id) location.hash = "#mdm/d/" + kept.ID; else route(); });
+			});
 			if (tab === "d") {
-				const x = all.find((v) => v.ID === id);
+				// (a link to a record that was made one with another leads to the one that stayed)
+				const x = all.find((v) => v.ID === id) || all.find((v) => (v.WAS || []).includes(id));
+				if (x && x.ID !== id) { location.replace("#mdm/d/" + x.ID); return; }
 				if (!x) { main.innerHTML = nav + `<p class="empty"><b>No such device.</b><a href="#mdm">Back to the inventory</a></p>`; return; }
 				const val = (p) => (p.ITEM === "idle_lock" ? `${esc(p.VALUE)} min`
 					: p.ITEM === "check_in" ? esc(stamp(+p.VALUE))
@@ -2209,7 +2311,7 @@
 					${x.PROVIDER === "apple" && x.STATE !== "retired" ? `<p class="note" style="margin-top:10px">Apple's push service tells it within seconds when it is online, else when it next is. Erase resets it to new and removes everything on it; it can't be undone.${x.PLATFORM === "macos" ? " A Mac locked or erased from here asks for a six-digit code: it is in the History tab." : " An iPhone or iPad locked from here opens with its own passcode."}</p>` : ""}
 					${x.STATE !== "retired" || W.ON === "yes" ? `<p class="note" style="margin-top:10px">${W.ON === "yes" ? "It is on the watch list: every time it comes to the panel or checks in, the account's panel sessions from that address are closed and the account and the main administrator are told (once an hour at most). Stop watching, or marking it found, ends that." : "“Sign it out if it's used again” puts it on the watch list: every time it comes to the panel or checks in, the account's panel sessions from that address are closed and you are told. For a device its owner still uses every day, that is the same as blocking it."}</p>` : ""}
 					<p class="note" style="margin-top:10px">Retiring takes the device's access away for good and keeps its record. Erase the device itself first: see the checklist in the <a href="#mdm/guide">guide</a>.</p></div>`);
-				main.innerHTML = nav + `<p class="lede"><a href="#mdm">Inventory</a> / ${esc(x.NAME)}</p>
+				main.innerHTML = nav + `<p class="lede"><a href="#mdm">Inventory</a> / ${esc(x.NAME)}</p>${sameLines([x])}
 					<div class="grid">${block(`<h2>${swatch(pinColour(all, x.ID))}${devNo(x)}${esc(x.NAME)}</h2><p>${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc([x.MAKER, x.MODEL].filter(Boolean).join(" ")) : ""}</p>${status(x)}${rooted(x)}${watched(x)}${x.COMPROMISED === "yes" ? `<p class="dev-emergency" role="alert"><b>Emergency: marked compromised.</b> Its access is taken away, and its check-ins no longer free the network it uses from CrowdSec's bans. Clear it under Manage once the device is safe again.</p>` : ""}${W.ON === "yes" ? `<p class="dev-watch" role="status"><b>Watched since ${esc(stamp(W.SINCE))}${W.WHY ? " (" + esc(W.WHY) + ")" : ""}.</b> If it is used again, the account's panel sessions from that address are closed, and the account and the main administrator are told. ${W.SEEN ? `Seen again ${plural(W.SEEN, "time", "times")}, last ${esc(stamp(W.LAST))}: see History.` : "Not seen since."}</p>` : ""}`,
 						`<div class="body"><dl class="facts"><div><dt>Account</dt><dd>${esc(x.USER)}</dd></div><div><dt>Whose it is</dt><dd>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</dd></div><div><dt>System</dt><dd>${esc(x.OS || SYS[x.PLATFORM] || "Unknown")}${x.OS_VERSION && !String(x.OS).includes(x.OS_VERSION) ? " " + esc(x.OS_VERSION) : ""}</dd></div><div><dt>Enrolled</dt><dd>${seen(x.ENROLLED)}</dd></div><div><dt>Last seen</dt><dd>${seen(x.LAST_SEEN)}</dd></div>${x.SERIAL ? `<div><dt>Serial number</dt><dd class="mono">${esc(x.SERIAL)}</dd></div>` : ""}${x.IMEI ? `<div><dt>IMEI</dt><dd class="mono">${esc(x.IMEI)}<span class="sub">${x.IMEI_FROM === "managed" ? "read by device management" : "said by its owner"}</span></dd></div>` : ""}<div><dt>Passkeys on it</dt><dd>${x.LINKS.PASSKEYS.length ? x.LINKS.PASSKEYS.map((k) => esc(k.NAME)).join(", ") : "None"}</dd></div></dl>
 						${x.OWNERSHIP === "byod" ? `<p class="note" style="margin-top:12px">A personal device: its serial number, hardware details, network adapters and address are not kept (its IMEI only if its owner typed it in), and its owner can see when somebody else looked at it.</p>` : ""}
@@ -2235,6 +2337,7 @@
 					const fields = Object.fromEntries(new FormData(assetForm));
 					if (await act({ action: "mdm-asset", user: x.USER, id: x.ID, fields: JSON.stringify(fields) })) route();
 				};
+				sameButtons();
 				const assetAct = (sel, action) => {
 					const f = $(sel);
 					if (f) f.onsubmit = async (e) => {
@@ -3049,7 +3152,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					if (!r || !r.CODE) return;
 					const c = r.CODE, link = `https://${location.host}/mdm/?code=${c.CODE}`;
 					const qr = kind !== "computer" && window.hcpQR ? hcpQR.svg(link, "QR code for the enroll link") : "";
-					$("#md-code-out").innerHTML = `<h3 class="sub-h">Code for ${esc(c.USER)}: <span class="mono mdm-code">${esc(c.CODE)}</span></h3><p class="note">Good for ${esc(c.MINUTES)} minutes, for one ${esc(kind)}.</p>
+					$("#md-code-out").innerHTML = `<h3 class="sub-h">Code for ${esc(c.USER)}: <span class="mono mdm-code">${esc(c.CODE)}</span></h3><p class="note">Good for ${esc(c.MINUTES)} minutes, for one ${esc(kind)}.</p>${c.LIVE ? `<div id="md-enroll-live"></div>` : ""}
 						<ol class="plain-list">${kind === "computer"
 							? `<li>On the computer, open this page in its browser: <a class="mono" href="${esc(link)}">${esc(link)}</a></li><li>Copy the command it shows into PowerShell (Windows) or Terminal (Mac, Linux).</li><li>The script lists what it read and asks before sending.</li>`
 							: `${qr ? `<li>Point the ${esc(kind)}'s camera at the square below and open the link it shows.</li>` : ""}<li>${qr ? "Or, in its browser, open" : `On the ${esc(kind)}, open this page in its browser:`} <span class="mono mdm-link">${esc(link)}</span></li><li>Or open <span class="mono">${esc(location.host)}/mdm/</span> and type the code.</li><li>Answer the questions there, then sign in to the panel on the ${esc(kind)} and add a passkey: that proves it has a screen lock.</li><li>On Android, that page can also offer the Hestia app: it reads the screen lock, encryption, security update, USB debugging and signs of rooting, and checks in by itself every 12 hours.</li>`}</ol>
@@ -3058,6 +3161,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						${kind === "computer" && win.ON === "yes" ? `<h3 class="sub-h">Or, for a Windows PC: put it under management</h3><p class="note">The PC then reports by itself through the management client Windows carries, and nothing has to be run on it again. It needs Windows 10 or 11; Home takes part but ignores most rules.</p>
 						<ol class="plain-list"><li>On the PC, open <b>Settings</b>, <b>Accounts</b>, <b>Access work or school</b>, and choose <b>Enroll only in device management</b>. Or open this on the PC: <a class="mono mdm-link" href="${esc(winLink(c))}">${esc(winLink(c))}</a></li><li>Email address: <span class="mono">${esc(c.USER)}@${esc(location.hostname)}</span>. If it asks for the server, type <span class="mono mdm-link">${esc(winServer)}</span></li><li>When it asks to sign in: any user name, and as the password the code <span class="mono">${esc(c.CODE)}</span>.</li><li>The PC shows up in the inventory within a minute or two.</li></ol>` : ""}`;
 					$("#md-copy").onclick = async () => { try { await navigator.clipboard.writeText(link); say("Copied."); } catch (err) { say("Copy it by hand: " + link, true); } };
+					if (c.LIVE) followEnrollment($("#md-enroll-live"), c, kind);
 					if (apl.ON === "yes") {
 						// an iPhone, iPad or Mac under Apple's own management, with a profile made for this code
 						const prof = `https://${location.host}/mdm/apple.php?s=enroll&code=${encodeURIComponent(c.CODE)}`;
@@ -3415,11 +3519,12 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			const counts = [["ok", "keep to the policy"], ["grace", "need attention"], ["failing", "fail"], ["unknown", "not checked in full"], ["lost", "lost"], ["retired", "retired"]];
 			const row = (x) => `<tr data-find="${esc([x.NUMBER > 0 ? "#" + x.NUMBER : "", x.USER, x.NAME, x.MODEL, x.MAKER, x.OS, x.IMEI, x.SERIAL, x.OWNERSHIP, x.STATE, x.COMPLIANCE, x.COMPROMISED === "yes" ? "compromised emergency" : "", (x.WATCH || {}).ON === "yes" ? "watched" : ""].join(" ").toLowerCase())}">${d.CAN.all ? `<td>${esc(x.USER)}</td>` : ""}<td>${swatch(pinColour(all, x.ID))}${devNo(x)}<a href="#mdm/d/${esc(x.ID)}"><b>${esc(x.NAME)}</b></a><span class="sub">${esc(KIND[x.KIND] || x.KIND)}${x.MODEL ? " · " + esc(x.MODEL) : ""}</span></td><td>${esc(SYS[x.PLATFORM] ? SYS[x.PLATFORM].replace(/ \(.*/, "") : "")} ${esc(x.OS_VERSION)}</td><td>${esc(OWN[x.OWNERSHIP] || x.OWNERSHIP)}</td><td>${status(x)}${rooted(x)}${watched(x)}</td><td class="when">${seen(x.LAST_SEEN)}</td></tr>`;
 			main.innerHTML = nav + lede + (all.length
-				? `<ul class="tags mdm-counts">${counts.filter(([k]) => c[k]).map(([k, t]) => `<li><b>${num(c[k])}</b> ${t}</li>`).join("")}</ul>
+				? `${sameLines(all)}<ul class="tags mdm-counts">${counts.filter(([k]) => c[k]).map(([k, t]) => `<li><b>${num(c[k])}</b> ${t}</li>`).join("")}</ul>
 					<div class="grid">${block(`<h2>Inventory</h2><p>${plural(all.length, "device", "devices")}</p>`, `<div class="vi-tools"><label class="sr" for="md-q">Find a device</label><input class="vi-q" id="md-q" type="search" placeholder="Find by name, account, model, IMEI or state" autocomplete="off"><button class="btn" id="md-csv" type="button">Download as CSV</button></div>
 						<div class="body flush"><div class="scroll"><table id="md-table"><thead><tr>${d.CAN.all ? "<th>Account</th>" : ""}<th>Device</th><th>System</th><th>Whose</th><th>State</th><th>Last seen</th></tr></thead><tbody>${all.map(row).join("")}</tbody></table></div></div><p class="empty" id="md-none" hidden><b>No device matches.</b>Try fewer words.</p>`)}</div>`
 				: `<div class="grid">${block("<h2>Inventory</h2>", `<p class="empty"><b>No devices yet.</b><a href="#mdm/enrol">Enroll the first one.</a></p>`)}</div>`);
 			if (!all.length) return;
+			sameButtons();
 			$("#md-q").oninput = (e) => {
 				const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
 				let shown = 0;

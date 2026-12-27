@@ -433,6 +433,7 @@ def profile(code, base):
     with db:
         db.execute('INSERT INTO apple_devices (ref, user, ownership, kind, cert_fp, created, actor) VALUES (?,?,?,?,?,?,?)',
                    (ref, c['USER'], c['OWNERSHIP'], c['KIND'], fp, int(time.time()), c.get('ACTOR', '')))
+    mdm._step(db, c['CODE'], 'opened', ref=ref)
     id_uuid, mdm_uuid = str(uuid.uuid4()).upper(), str(uuid.uuid4()).upper()
     host = re.sub(r'^https://|:\d+$', '', base)
     url = base + '/mdm/apple.php?s='
@@ -711,7 +712,10 @@ def checkin(body, sig, ip=''):
             db.execute('UPDATE apple_devices SET udid = ?, last_seen = ?, last_ip = ? WHERE ref = ?', (udid, now, mdm._text(ip, 64), row['ref']))
         row = _row(db, 'ref = ?', (row['ref'],))
         if not row['mdm']:
-            _record(db, row, msg)
+            dev = _record(db, row, msg)
+            merging = mdm._mod('hcp_mdm_merge')
+            if merging:
+                merging.step_ref(db, row['ref'], dev['id'])
         return b''
     if kind == 'TokenUpdate':
         token = msg.get('Token')
@@ -801,6 +805,8 @@ def server(body, sig, ip=''):
                         with db:
                             mdm._event(db, devs[0]['user'], devs[0], 'changed', 'Apple management: it was told to %s, and %s' % (
                                 TYPE_WORDS.get(kind, kind), 'did' if status_word == 'Acknowledged' else 'said no: ' + (said or status_word)), actor)
+                if kind == 'DeviceInformation' and status_word == 'Acknowledged' and row['mdm']:
+                    mdm._settle(db, row['mdm'])
                 if kind in ('DeviceInformation', 'SecurityInfo') and status_word == 'Acknowledged':
                     try:
                         mdm.check_all(tell=False)

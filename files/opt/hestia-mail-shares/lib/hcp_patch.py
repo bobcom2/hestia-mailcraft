@@ -90,6 +90,18 @@ def ring_of(did, s=None):
     return (s or _load())['rings'].get(str(did), 'everyone')
 
 
+def merged(gone, keep):
+    """Two records of one device were made one (hcp_mdm_merge): it stays in the test ring if either was."""
+    s = _load()
+    if gone not in s['rings'] and gone not in s['app_orders']:
+        return
+    for k in ('rings', 'app_orders'):
+        v = s[k].pop(gone, None)
+        if v:
+            s[k].setdefault(keep, v)
+    _save(s)
+
+
 def _due(first, s, ring='everyone', now=None):
     """When something first seen at FIRST may go to RING: None while held back."""
     now = now or time.time()

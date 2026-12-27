@@ -2,7 +2,8 @@
 (v-change-sys-mdm-remote, v-add-mdm-remote-session).
 
 The relay is a small websocket service on 127.0.0.1:8796; the panel's nginx hands it
-/mdm/remote/. A phone whose accessibility service "Hestia remote access" is on keeps one
+/mdm/remote/ (what an enrollment looks like as it happens goes the same way: /mdm/remote/enroll,
+read only, with the ticket its code came with). A phone whose accessibility service "Hestia remote access" is on keeps one
 connection open to /mdm/remote/phone, proven by the secret it was given when it enrolled. An
 administrator opens a session from the device page: the panel asks for their password and makes
 a one-time token good for two minutes; their browser opens /mdm/remote/view with it. The relay
@@ -404,6 +405,47 @@ async def _view(sock, head):
                                                                 max(1, round((time.time() - started) / 60))), s['actor'])
 
 
+FOLLOWERS = set()
+MAX_FOLLOWERS = 40
+
+
+async def _enroll(sock, head):
+    """The enroll page follows one enrollment: told what changed, as it changes. It can only look."""
+    import hcp_mdm_merge as merging
+    if head.get('origin', '') != 'https://' + head.get('host', ''):
+        raise Closed('origin')
+    if len(FOLLOWERS) >= MAX_FOLLOWERS:
+        await sock.text({'BUSY': 'yes'})        # (the page asks now and then instead)
+        raise Closed('too many')
+    FOLLOWERS.add(sock)
+    away = None
+    try:
+        hello = json.loads(await asyncio.wait_for(sock.recv(), 20))
+        ticket = str(hello.get('ticket') or '') if isinstance(hello, dict) else ''
+        away = asyncio.ensure_future(sock.recv())       # done when the page is closed, or says anything
+        last, told = None, 0
+        while not away.done():
+            now = await asyncio.get_running_loop().run_in_executor(None, merging.live, ticket)
+            if not now:
+                await sock.text({'STEP': 'unknown'})
+                return
+            what = {k: v for k, v in now.items() if k != 'LEFT'}
+            if what != last or time.time() - told > 25:
+                await sock.text(now)
+                last, told = what, time.time()
+            if now['STEP'] in ('done', 'expired'):
+                return
+            await asyncio.wait({away}, timeout=1)
+    finally:
+        FOLLOWERS.discard(sock)
+        if away:
+            away.cancel()
+            try:
+                await away
+            except (Exception, asyncio.CancelledError):
+                pass
+
+
 async def _serve(reader, writer):
     sock = None
     try:
@@ -415,6 +457,9 @@ async def _serve(reader, writer):
         elif path == '/mdm/remote/view':
             sock = Socket(reader, writer, MAX_VIEW)
             await _view(sock, head)
+        elif path == '/mdm/remote/enroll':
+            sock = Socket(reader, writer, MAX_VIEW)
+            await _enroll(sock, head)
     except (Closed, asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, ConnectionError, ValueError, OSError):
         pass
     finally:

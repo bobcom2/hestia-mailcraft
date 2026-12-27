@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: make two records of one device one, or say that they are two devices
+# options: merge|separate USER DEVICE OTHER [ACTOR] [json]
+#
+# example: v-change-mdm-merge merge alice 1f2e3d4c5b6a7980 0a1b2c3d4e5f6071
+#
+# This function makes two records of USER that are the same device one record. It keeps the older
+# one's number, name, history, asset record and days of grace, and what the device says of itself
+# from the newer one. Only records that look like one device are taken: the same management ID,
+# serial number, IMEI or browser, or the same name and model. With separate they are two devices,
+# and the dashboard does not ask again. A device that is surely one it had before is merged by
+# itself when it enrolls.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm_merge as merging
+
+try:
+    if os.geteuid() != 0:
+        raise merging.Fail(merging.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 5
+    if a[0] not in ('merge', 'separate') or not a[3]:
+        raise merging.Fail(merging.sec.E_ARGS, 'usage: v-change-mdm-merge merge|separate USER DEVICE OTHER [ACTOR] [json]')
+    r = (merging.merge if a[0] == 'merge' else merging.separate)(a[1], a[2], a[3], a[4])
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: it is #%d %s now.' % (r['NUMBER'], r['NAME']) if a[0] == 'merge' else 'Done: two devices.')
+except merging.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

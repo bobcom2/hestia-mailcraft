@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: show how an enrollment goes
+# options: TICKET [json]
+#
+# example: v-list-mdm-enrollment dGhlIHRpY2tldCBvZiB0aGUgY29kZQ json
+#
+# This function shows how far the enrollment is whose code came with TICKET (LIVE in
+# v-add-mdm-device-code): waiting, opened, connected, done or expired; the device, once there is
+# one; and whether it is new, one that was here before, merged with its older record, or looks like
+# another one (TWIN). The dashboard follows it over the websocket service and uses this without it.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm_merge as merging
+
+try:
+    if os.geteuid() != 0:
+        raise merging.Fail(merging.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['']
+    r = merging.live(a[0]) if a[0] else None
+    if not r:
+        raise merging.Fail(merging.sec.E_NOTEXIST, 'no such enrollment, or it is over')
+    d = r['DEVICE'] or {}
+    print(json.dumps(r) if 'json' in sys.argv[1:] else ' '.join(str(x) for x in (r['STEP'], r['HOW'], '#%s %s' % (d['NUMBER'], d['NAME']) if d else '') if x))
+except merging.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
