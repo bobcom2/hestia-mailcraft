@@ -113,7 +113,7 @@ async function vnc(stage, key, who, it, share, hooks) {
 	const ws = new WebSocket(socket("screen"));
 	ws.binaryType = "arraybuffer";
 	return new Promise((good, bad) => {
-		let rfb = null, up = false, why = "", over, text = "", came = null;
+		let rfb = null, up = false, gone = false, why = "", over, text = "", came = null;
 		const ended = new Promise((r) => { over = r; });
 		const lost = () => bad(new Error(`The connection to the ${it} was lost. Try again.`));
 		ws.onclose = ws.onerror = lost;
@@ -129,7 +129,7 @@ async function vnc(stage, key, who, it, share, hooks) {
 			rfb.addEventListener("securityfailure", (e) => { why = share ? NOT_IN[e.detail.reason] || NOT_IN.start : "The Mac did not accept that user name and password, or does not let this person use Screen Sharing (System Settings, General, Sharing)."; });
 			rfb.addEventListener("clipboard", (e) => { text = share ? unpack(e.detail.text) : e.detail.text; if (came) came(text); hooks.clip(); });
 			rfb.addEventListener("desktopname", (e) => { if (share) hooks.screens(Number(e.detail.name.split("|")[1]) || 1); });
-			rfb.addEventListener("disconnect", () => { over(""); if (!up) bad(new Error(why || `The ${it} ended the connection. Try again.`)); });
+			rfb.addEventListener("disconnect", () => { gone = true; over(""); if (!up) bad(new Error(why || `The ${it} ended the connection. Try again.`)); });
 			rfb.addEventListener("connect", () => {
 				up = true;
 				rfb.focus({ preventScroll: true });
@@ -154,7 +154,8 @@ async function vnc(stage, key, who, it, share, hooks) {
 						else if (text) await navigator.clipboard.writeText(text);
 						else throw new Error("none");
 					},
-					stop: () => { try { rfb.disconnect(); } catch (e) { /* gone already */ } },
+					// (what is still on its way is of no use any more)
+					stop: () => { if (gone) return; ws.onmessage = null; try { rfb.disconnect(); } catch (e) { /* gone already */ } },
 				});
 			});
 		};

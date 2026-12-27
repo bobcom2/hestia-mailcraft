@@ -37,6 +37,7 @@ SPEAKS = {'windows': 'rdp', 'macos': 'vnc'}
 WHY = ('off', 'edition', 'policy', 'silent')
 # where the screen can be shared while someone uses it (a Mac's own Screen Sharing always does that)
 SHARES = ('windows',)
+SMOOTH = 3        # the version of a PC's helper from which films on its screen are sent as films
 
 
 def connect():
@@ -208,7 +209,8 @@ def left(did=''):
 
 def state(dev, on=True):
     """One computer: {ALLOWED, ON, SETUP, ONLINE, READY, WHY, SEEN, SINCE, LEAVING, SPEAKS}, and for a PC
-    SHARE: whether its screen can be shared (yes, no, or old: its helper is from before that)."""
+    SHARE: whether its screen can be shared (yes, no, or old: its helper is from before that).
+    NEWER: yes when it can, but films on it stutter until it is set up again."""
     if not fits(dev):
         return {}
     db = connect()
@@ -222,6 +224,9 @@ def state(dev, on=True):
                     'READY': 'yes' if r[3] == 'yes' else 'no', 'WHY': r[4], 'LEAVING': r[5]})
         if dev['platform'] in SHARES:
             out['SHARE'] = r[6] or ('old' if r[7] else 'no')
+            number = re.match(r'[0-9]{1,6}', r[7] or '')
+            if r[6] == 'yes' and int(number.group() if number else 0) < SMOOTH:
+                out['NEWER'] = 'yes'
     return out
 
 

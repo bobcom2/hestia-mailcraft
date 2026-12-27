@@ -37,7 +37,7 @@ try:
         said = ('Not a computer that can be controlled from here.' if not r else 'Not set up.' if r['SETUP'] != 'yes' else
                 '%s; %s' % ('Connected' if r['ONLINE'] == 'yes' else 'Not connected',
                             'ready' if r['READY'] == 'yes' else desk.SAYS.get(r['WHY'], {}).get(r['SPEAKS']) or 'not ready') +
-                {'yes': '; its screen can be shared', 'old': '; set it up again to share its screen', 'no': '; its screen can not be shared'}.get(r.get('SHARE'), ''))
+                {'yes': '; its screen can be shared', 'old': '; set it up again to share its screen', 'no': '; its screen can not be shared'}.get(r.get('SHARE'), '') + ('; set it up again for smooth videos' if r.get('NEWER') else ''))
     else:
         raise desk.Fail(desk.sec.E_ARGS, 'usage: v-change-mdm-desktop code|remove|status USER DEVICE [ACTOR] [json]')
     print(json.dumps(r) if 'json' in sys.argv[1:] else said)

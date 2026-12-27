@@ -15,6 +15,8 @@
 // What Windows itself protects can't be reached this way: the lock screen and questions that ask for an
 // administrator are not seen, and a program that runs as administrator is seen, but takes no mouse or
 // keys from here. Windows' Remote Desktop is there for those.
+// A part of the screen in which a film runs goes as H.264, made by the encoder that comes with Windows;
+// the rest, and all of it in a browser that can't play that, goes as pictures of what changed.
 // To the browser it speaks VNC (RFC 6143); the user name and password come encrypted (Diffie-Hellman).
 using System;
 using System.Collections.Generic;
@@ -35,12 +37,13 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Hestia screen sharing")]
 [assembly: AssemblyProduct("Hestia screen sharing")]
 [assembly: AssemblyDescription("Shares this screen with an administrator while a session is open")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
 
 namespace Hestia {
 
@@ -386,7 +389,12 @@ class Rfb {
 	readonly Hands hands = new Hands();
 	readonly object writing = new object(), asking = new object();
 	readonly ImageCodecInfo jpeg = Array.Find(ImageCodecInfo.GetImageEncoders(), delegate(ImageCodecInfo c) { return c.MimeType == "image/jpeg"; });
-	volatile bool over, asked, whole, resizes;
+	readonly Stopwatch clock = Stopwatch.StartNew();
+	readonly Flow flow = new Flow();
+	volatile bool over, asked, whole, resizes, films, steady;	// STEADY: it takes pictures without asking for each
+	Film film;	// the part of the screen that goes as one
+	Task leaving = Task.FromResult(0);	// a film's picture is made and sent while the next one is taken
+	volatile bool broke;
 	volatile int which;
 	volatile Rectangle[] screens = Pc.Screens();
 
@@ -436,7 +444,15 @@ class Rfb {
 					case 0: Take(19); break;
 					case 2:
 						b = Take(Program.Get16(Take(3), 1) * 4);
-						for (int i = 0; i < b.Length; i += 4) if ((int)Program.Get32(b, i) == -223) resizes = true;
+						bool fences = false, flows = false;
+						for (int i = 0; i < b.Length; i += 4) switch ((int)Program.Get32(b, i)) {
+							case -223: resizes = true; break;
+							case 50: films = true; break;
+							case -312: fences = true; break;
+							case -313: flows = true; break;
+						}
+						// (what it is told here is that it may ask for that)
+						if (fences && flows && !steady) { MemoryStream may = new MemoryStream(); may.WriteByte(150); Send(may); }
 						break;
 					case 3:
 						b = Take(9);
@@ -466,6 +482,18 @@ class Rfb {
 						string text = b.Length > 0 && b[0] == 1 ? Encoding.UTF8.GetString(b, 1, b.Length - 1) : Encoding.GetEncoding(28591).GetString(b);
 						if (text != "") bar.Later(delegate { try { Clipboard.SetText(text); } catch (ExternalException) { } });
 						break;
+					case 150:
+						b = Take(9);
+						MemoryStream hello = new MemoryStream();
+						Ask(hello);	// (on its own: how long the way there and back takes)
+						Send(hello);
+						lock (asking) { steady = b[0] != 0; Monitor.PulseAll(asking); }
+						break;
+					case 248:
+						b = Take(Take(8)[7]);
+						if (b.Length != 4) break;
+						lock (asking) { flow.Back((int)Program.Get32(b, 0), clock.ElapsedMilliseconds); Monitor.PulseAll(asking); }
+						break;
 					default: throw new InvalidDataException();
 				}
 			}
@@ -493,15 +521,18 @@ class Rfb {
 	}
 
 	/* The screen: what changed since the picture before, in tiles. Where much changes, quick and rough;
-	   a tile that then stays as it is comes again, sharp. */
+	   a tile that then stays as it is comes again, sharp. Where it keeps changing, as in a film, that
+	   part of the screen goes as one until it is still again. */
 	void Draw() {
 		Canvas now = null, last = null;
 		long[,] rough = null;	// since when a tile is there in the rough only (0: it is sharp)
-		Stopwatch clock = Stopwatch.StartNew();
-		long looked = 0;
+		long[,] since = null, moved = null;	// a tile that keeps changing: from when, when last, and how often
+		int[,] times = null;
+		long looked = 0, before = 0, made = 0, alive = 0, fits = 0;
+		int failed = 0;
 		try {
 			while (!over) {
-				lock (asking) while (!asked && !over) Monitor.Wait(asking);
+				lock (asking) while (!over && !(steady ? flow.Open(clock.ElapsedMilliseconds) : asked)) Monitor.Wait(asking);
 				if (over) break;
 				long began = clock.ElapsedMilliseconds + 1;
 				if (began - looked > 1000) { screens = Pc.Screens(); looked = began; }
@@ -509,9 +540,13 @@ class Rfb {
 				if (now == null || now.W != at.Width || now.H != at.Height) {
 					bool first = now == null;
 					if (now != null) { now.Dispose(); last.Dispose(); }
+					NoFilm();
 					now = new Canvas(at.Width, at.Height);
 					last = new Canvas(at.Width, at.Height);
 					rough = new long[(at.Height + Tile - 1) / Tile, (at.Width + Tile - 1) / Tile];
+					since = new long[rough.GetLength(0), rough.GetLength(1)];
+					moved = new long[rough.GetLength(0), rough.GetLength(1)];
+					times = new int[rough.GetLength(0), rough.GetLength(1)];
 					whole = true;
 					if (!first && resizes) {
 						// the new size first: what the picture is asked for in comes after it
@@ -529,33 +564,142 @@ class Rfb {
 				Pc.Grab(now, at);
 				bool all = whole;
 				whole = false;
+				if (broke) {
+					// without it, then: all of it comes as it is
+					NoFilm();
+					broke = false;
+					failed++;
+					all = true;
+				}
+				if (all) NoFilm();
 				int rows = rough.GetLength(0), cols = rough.GetLength(1), count = 0, again = 0;
+				// (over a slow line there is a while between two looks at the screen)
+				long gap = Math.Max(200, (began - before) * 3 / 2);
+				before = began;
 				bool[,] send = new bool[rows, cols], sharpen = new bool[rows, cols];
-				for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++)
-					if (all || Differs(now, last, x * Tile, y * Tile)) { send[y, x] = true; count++; }
+				for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+					bool changed = Differs(now, last, x * Tile, y * Tile);
+					send[y, x] = all || changed;
+					if (!changed || all) continue;
+					if (began - moved[y, x] > gap) { since[y, x] = began; times[y, x] = 0; }
+					moved[y, x] = began;
+					times[y, x]++;
+				}
+				bool fresh = false, plays = false;
+				if (films && steady && failed < 3) {
+					Rectangle part = Moving(since, moved, times, began, gap, at.Width, at.Height), next = Rectangle.Empty;
+					if (!part.IsEmpty) {
+						alive = began;
+						if (film == null) next = part;
+						else if (!film.At.Contains(part)) { if (began - made > 1000) next = Rectangle.Union(film.At, part); }
+						else if ((long)part.Width * part.Height * 2 > (long)film.At.Width * film.At.Height) fits = began;
+						else if (began - fits > 2000) next = part;
+					}
+					if (film != null && (began - alive > Math.Max(700, 3 * gap) || !next.IsEmpty)) {
+						Rectangle was = film.At;
+						NoFilm();
+						for (int y = was.Y / Tile; y * Tile < was.Bottom; y++) for (int x = was.X / Tile; x * Tile < was.Right; x++) rough[y, x] = next.IsEmpty ? 1 : began;
+					}
+					if (!next.IsEmpty) try { film = new Film(next); fresh = true; made = fits = began; } catch (Exception e) { Trace.WriteLine(e); failed++; }
+				}
+				if (film != null) for (int y = film.At.Y / Tile; y * Tile < film.At.Bottom; y++) for (int x = film.At.X / Tile; x * Tile < film.At.Right; x++) {
+					if (send[y, x]) plays = true;
+					send[y, x] = false;
+					rough[y, x] = 0;
+				}
+				foreach (bool one in send) if (one) count++;
 				int quality = count <= 12 ? 0 : count > rough.Length / 3 ? 60 : 78;	// 0: every point as it is
+				// (what makes the rest sharp again must not hold up a film, or fill a slow line)
+				int most = film == null ? flow.Late > 60 ? 12 : 90 : flow.Late > 40 ? 0 : 6;
 				for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
 					if (send[y, x]) rough[y, x] = quality > 0 ? began : 0;
-					else if (rough[y, x] > 0 && began - rough[y, x] > 300 && again < 90) { sharpen[y, x] = true; rough[y, x] = 0; again++; }
+					else if (rough[y, x] > 0 && began - rough[y, x] > 300 && again < most) { sharpen[y, x] = true; rough[y, x] = 0; again++; }
 				}
-				if (count + again == 0) { Thread.Sleep(30); continue; }
+				Film goes = plays || fresh ? film : null;
+				if (goes != null) goes.Load(now);
+				if (count + again == 0 && goes == null) { Rest(began, film == null ? 45 : 15); continue; }
 				MemoryStream m = new MemoryStream();
 				List<Rectangle> parts = Merge(send, at.Width, at.Height), sharp = Merge(sharpen, at.Width, at.Height);
 				Program.Put16(m, 0);
-				Program.Put16(m, parts.Count + sharp.Count);
+				Program.Put16(m, parts.Count + sharp.Count + (goes == null ? 0 : 1));
 				foreach (Rectangle r in parts) Part(m, now, r, quality);
 				foreach (Rectangle r in sharp) Part(m, now, r, 0);
 				asked = false;
-				Send(m);
+				leaving.Wait();
+				if (goes == null) Leave(m, null, false);
+				else {
+					goes.Turn();
+					leaving = Task.Run(delegate { try { Leave(m, goes, fresh); } catch (Exception e) { Trace.WriteLine(e); } });
+				}
 				Canvas swap = last;
 				last = now;
 				now = swap;
-				long took = clock.ElapsedMilliseconds - began;
-				if (took < 50) Thread.Sleep((int)(50 - took));
+				// (taking the picture already waits for the screen: a film is followed in step with it)
+				Rest(began, film != null ? 15 : films && steady ? 33 : 50);
 			}
 		} catch (Exception e) { Trace.WriteLine(e); }
+		NoFilm();
 		if (now != null) { now.Dispose(); last.Dispose(); }
 		End();
+	}
+	void NoFilm() {
+		leaving.Wait();
+		if (film != null) film.Dispose();
+		film = null;
+	}
+	/* M, and the film's next picture after it, on their way */
+	void Leave(MemoryStream m, Film f, bool fresh) {
+		if (f != null) {
+			byte[] piece = null;
+			try { f.Fit(flow, clock.ElapsedMilliseconds); piece = f.Next(); } catch (Exception e) { Trace.WriteLine(e); }
+			if (piece == null) { broke = true; piece = new byte[0]; }
+			Where(m, f.At, 50);
+			Program.Put32(m, piece.Length);
+			Program.Put32(m, fresh ? 2 : 0);	// 2: a film of its own, not the one before
+			m.Write(piece, 0, piece.Length);
+		}
+		if (steady) Ask(m);
+		Send(m);
+	}
+	/* It answers this once it has taken what came before */
+	void Ask(MemoryStream m) {
+		Program.Put32(m, 248 << 24);
+		Program.Put32(m, unchecked((int)0x80000001));
+		m.WriteByte(4);
+		lock (asking) Program.Put32(m, flow.Sent(clock.ElapsedMilliseconds));
+	}
+	void Rest(long began, int ms) {
+		long left = began + ms - clock.ElapsedMilliseconds;
+		if (left > 0) Thread.Sleep((int)left);
+	}
+
+	/* The part of the screen where the most keeps changing: tiles that have for a while, and lie together */
+	static Rectangle Moving(long[,] since, long[,] moved, int[,] times, long now, long gap, int w, int h) {
+		int rows = since.GetLength(0), cols = since.GetLength(1), most = 11;
+		bool[,] hot = new bool[rows, cols];
+		for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) hot[y, x] = times[y, x] > 3 && now - moved[y, x] < gap && now - since[y, x] > 250;
+		Rectangle best = Rectangle.Empty;
+		Queue<Point> next = new Queue<Point>();
+		for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+			if (!hot[y, x]) continue;
+			int n = 0, x1 = x, x2 = x, y1 = y, y2 = y;
+			hot[y, x] = false;
+			next.Enqueue(new Point(x, y));
+			while (next.Count > 0) {
+				Point p = next.Dequeue();
+				n++;
+				x1 = Math.Min(x1, p.X); x2 = Math.Max(x2, p.X); y1 = Math.Min(y1, p.Y); y2 = Math.Max(y2, p.Y);
+				for (int j = Math.Max(0, p.Y - 2); j < Math.Min(rows, p.Y + 3); j++) for (int i = Math.Max(0, p.X - 2); i < Math.Min(cols, p.X + 3); i++)
+					if (hot[j, i]) { hot[j, i] = false; next.Enqueue(new Point(i, j)); }
+			}
+			if (n <= most) continue;
+			most = n;
+			int right = Math.Min(w, (x2 + 1) * Tile), low = Math.Min(h, (y2 + 1) * Tile);
+			// (a film has an even number of points: a last tile that has not stays as it is)
+			best = Rectangle.FromLTRB(x1 * Tile, y1 * Tile, right % 2 == 0 ? right : right / Tile * Tile, low % 2 == 0 ? low : low / Tile * Tile);
+		}
+		// (what the encoder takes)
+		return best.Width < 64 || best.Height < 64 || best.Width > 4096 || best.Height > 2304 ? Rectangle.Empty : best;
 	}
 
 	static bool Differs(Canvas a, Canvas b, int x, int y) {
@@ -583,6 +727,13 @@ class Rfb {
 		}
 		return all;
 	}
+	static void Where(MemoryStream m, Rectangle r, int how) {
+		Program.Put16(m, r.X);
+		Program.Put16(m, r.Y);
+		Program.Put16(m, r.Width);
+		Program.Put16(m, r.Height);
+		Program.Put32(m, how);
+	}
 	/* one piece, in VNC's "Tight" way: a PNG, or a JPEG where that would be far smaller */
 	void Part(MemoryStream m, Canvas c, Rectangle r, int quality) {
 		MemoryStream p = new MemoryStream();
@@ -597,11 +748,7 @@ class Rfb {
 				b.Save(p, jpeg, how);
 			}
 		}
-		Program.Put16(m, r.X);
-		Program.Put16(m, r.Y);
-		Program.Put16(m, r.Width);
-		Program.Put16(m, r.Height);
-		Program.Put32(m, png ? -260 : 7);
+		Where(m, r, png ? -260 : 7);
 		m.WriteByte((byte)(png ? 0xA0 : 0x90));
 		int n = (int)p.Length;
 		if (n >= 1 << 22) throw new InvalidDataException();
@@ -610,6 +757,245 @@ class Rfb {
 		if (n > 16383) m.WriteByte((byte)(n >> 14));
 		p.WriteTo(m);
 	}
+}
+
+/* What is on its way to the browser. It answers after each picture, so when that takes longer than it
+   has to, the way is full, and the next picture waits. */
+class Flow {
+	readonly Queue<long> sent = new Queue<long>();
+	int last;		// the number of the latest one
+	long least = 100, risen;	// how long an answer takes when nothing else is on its way
+	bool any;
+	public volatile int Late;	// how much longer than the least
+
+	public int Sent(long now) { sent.Enqueue(now); return ++last; }
+	public void Back(int number, long now) {
+		// (it can only be about what is still out)
+		int left = last - number;
+		if (left < 0 || left >= sent.Count) return;
+		long went = 0;
+		while (sent.Count > left) went = sent.Dequeue();
+		long took = now - went;
+		if (!any) { any = true; least = took; risen = now; }
+		// (another way there may take longer for good: slowly, that becomes what it takes)
+		for (; now - risen > 1000; risen += 1000) least += 1 + least / 30;
+		least = Math.Min(least, took);
+		Late = (int)(took - least);
+	}
+	public bool Open(long now) { return sent.Count == 0 || sent.Count < 16 && now - sent.Peek() < least + 110; }
+}
+
+/* The part of the screen in which a film runs, as H.264, with the encoder that comes with Windows. Not
+   every Windows has it (the N editions); then no Film can be made and the screen goes in tiles only. */
+class Film : IDisposable {
+	public readonly Rectangle At;
+	readonly IMFTransform mft;
+	byte[] yuv, next;	// the picture that is made now, and the one after it
+	readonly int[][] lines;
+	const int Fps = 30, Step = 10000000 / Fps;	// (what the bits are shared out by: more or fewer may come)
+	const string Rate = "f7222374-2144-4815-b550-a37f8e12ee52";
+	readonly int most;
+	int rate;	// bits in a second
+	long n, tried;
+	bool open;
+
+	/* AT: even numbers only */
+	public Film(Rectangle at) {
+		At = at;
+		most = Math.Min(9000000, Math.Max(1500000, at.Width * at.Height * 9 / 2));
+		rate = most * 2 / 3;
+		yuv = new byte[at.Width * at.Height * 3 / 2];
+		next = new byte[yuv.Length];
+		lines = new int[at.Height][];
+		Check(MFStartup(0x20070, 1));
+		open = true;
+		try {
+			mft = (IMFTransform)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("6ca50344-051a-4ded-9779-a43305165e35"), true));
+			IMFAttributes to = Kind("34363248-0000-0010-8000-00AA00389B71"), from = Kind("3231564E-0000-0010-8000-00AA00389B71");
+			Set(to, "20332624-fb0d-4d9e-bd0d-cbf6786c102e", rate);
+			Set(to, "ad76a80b-2d5c-4e0b-b375-64e520137036", 77);	// Main
+			Api("1c0608e9-370c-4710-8a58-cb6181c42423", (uint)0);	// a steady number of bits
+			Api(Rate, (uint)rate);
+			Api("9c27891a-ed7a-40e1-88e8-b22727a024ee", true);	// each picture comes out as soon as it is in
+			Api("8d390aac-dc5c-4200-b57f-814d04babab2", (uint)0);
+			Api("95f31b26-95a4-41aa-9303-246a7fc6eef1", (uint)100000);	// one whole picture, then only what changes
+			Api("98332df8-03cd-476b-89fa-3f9e442dec9f", (uint)33);
+			// one slice a picture: noVNC takes each for a picture of its own
+			Api("e9e782ef-5f18-44c9-a90b-e9c3c2c17b0b", (uint)2);
+			Api("92f51df3-07a5-4172-aefe-c69ca3b60e35", (uint)((at.Height + 15) / 16));
+			mft.SetOutputType(0, to, 0);
+			mft.SetInputType(0, from, 0);
+			Marshal.ReleaseComObject(to);
+			Marshal.ReleaseComObject(from);
+			mft.ProcessMessage(0x10000000, IntPtr.Zero);	// begin
+			mft.ProcessMessage(0x10000003, IntPtr.Zero);
+		} catch (Exception) { Dispose(); throw; }
+	}
+	IMFAttributes Kind(string sub) {
+		IMFAttributes a;
+		Check(MFCreateMediaType(out a));
+		Id(a, "48eba18e-f8c9-4687-bf11-0a74c9f96a8f", "73646976-0000-0010-8000-00AA00389B71");	// video
+		Id(a, "f7e34c9a-42e8-4714-b74b-cb29d72c35e5", sub);
+		Set(a, "e2724bb8-e676-4806-b4b2-a8d6efb44ccd", 2);	// whole pictures
+		Two(a, "1652c33d-d6b2-4012-b834-72030849a37d", At.Width, At.Height);
+		Two(a, "c459a2e8-3d2c-4e44-b132-fee5156c7bb0", Fps, 1);
+		Two(a, "c6376a1e-8d0a-4027-be45-6d9a0ad39bb6", 1, 1);
+		Set(a, "3e23d450-2c75-4d25-a00e-b91670d12327", 1);	// colors as in BT.709, 16 to 235
+		Set(a, "c21b8ee5-b956-4071-8daf-325edf5cab11", 2);
+		Set(a, "dbfbe4d7-0740-4ee0-8192-850ab0e21935", 2);
+		Set(a, "5fb0fce9-be5c-4935-a811-ec838f8eed93", 5);
+		return a;
+	}
+	static void Id(IMFAttributes a, string key, string v) { Guid k = new Guid(key), g = new Guid(v); a.SetGUID(ref k, ref g); }
+	static void Set(IMFAttributes a, string key, int v) { Guid k = new Guid(key); a.SetUINT32(ref k, (uint)v); }
+	static void Two(IMFAttributes a, string key, int x, int y) { Guid k = new Guid(key); a.SetUINT64(ref k, (ulong)(uint)x << 32 | (uint)y); }
+	int Api(string key, object v) { Guid k = new Guid(key); return ((ICodecAPI)mft).SetValue(ref k, ref v); }
+	static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr); }
+
+	/* As many bits as the way to the browser takes */
+	public void Fit(Flow flow, long now) {
+		int to = rate;
+		if (now - tried < 400) return;
+		if (flow.Late > 90) to = Math.Max(400000, rate * 7 / 10);
+		else if (flow.Late < 40 && now - tried > 1500) to = Math.Min(most, rate * 6 / 5);
+		else return;
+		tried = now;
+		if (to != rate && Api(Rate, (uint)to) >= 0) rate = to;
+	}
+
+	/* The picture that was loaded is the one to make now. (Not while one is being made) */
+	public void Turn() { byte[] b = yuv; yuv = next; next = b; }
+	/* What the browser is sent for it, or null */
+	public byte[] Next() {
+		IMFSample s = Hold(yuv.Length);
+		IMFMediaBuffer b;
+		s.GetBufferByIndex(0, out b);
+		IntPtr p;
+		int max, now;
+		b.Lock(out p, out max, out now);
+		Marshal.Copy(yuv, 0, p, yuv.Length);
+		b.Unlock();
+		b.SetCurrentLength(yuv.Length);
+		s.SetSampleTime(n++ * Step);
+		s.SetSampleDuration(Step);
+		mft.ProcessInput(0, s, 0);
+		Marshal.ReleaseComObject(b);
+		Marshal.ReleaseComObject(s);
+		MemoryStream all = new MemoryStream();
+		while (Take(all)) { }
+		return all.Length == 0 ? null : all.ToArray();	// (one that starts a film can be read alone)
+	}
+	bool Take(MemoryStream to) {
+		OutputInfo i;
+		mft.GetOutputStreamInfo(0, out i);
+		OutputBuffer o = new OutputBuffer();
+		o.Sample = (i.Flags & 0x100) != 0 ? null : Hold(Math.Max(i.Size, yuv.Length));
+		int how, hr = mft.ProcessOutput(0, 1, ref o, out how);
+		try {
+			if (hr == unchecked((int)0xC00D6D72)) return false;	// it wants the next picture first
+			Check(hr);
+			IMFMediaBuffer b;
+			o.Sample.ConvertToContiguousBuffer(out b);
+			IntPtr p;
+			int max, size;
+			b.Lock(out p, out max, out size);
+			byte[] got = new byte[size];
+			Marshal.Copy(p, got, 0, size);
+			b.Unlock();
+			Marshal.ReleaseComObject(b);
+			to.Write(got, 0, size);
+			return true;
+		} finally { if (o.Sample != null) Marshal.ReleaseComObject(o.Sample); if (o.Events != IntPtr.Zero) Marshal.Release(o.Events); }
+	}
+	static IMFSample Hold(int size) {
+		IMFSample s;
+		IMFMediaBuffer b;
+		Check(MFCreateSample(out s));
+		Check(MFCreateMemoryBuffer(size, out b));
+		s.AddBuffer(b);
+		Marshal.ReleaseComObject(b);
+		return s;
+	}
+
+	/* red, green and blue to brightness, and color for each four points */
+	public void Load(Canvas c) {
+		IntPtr bits = c.Bits;
+		byte[] yuv = next;
+		int wide = c.W, w = At.Width, h = At.Height, x0 = At.X, y0 = At.Y;
+		Parallel.For(0, h / 2, delegate(int j) {
+			int[] a = lines[2 * j] ?? (lines[2 * j] = new int[w]), b = lines[2 * j + 1] ?? (lines[2 * j + 1] = new int[w]);
+			Marshal.Copy(bits + ((y0 + 2 * j) * wide + x0) * 4, a, 0, w);
+			Marshal.Copy(bits + ((y0 + 2 * j + 1) * wide + x0) * 4, b, 0, w);
+			int ya = 2 * j * w, yb = ya + w, color = w * h + j * w;
+			for (int x = 0; x < w; x += 2) {
+				int p = a[x], q = a[x + 1], r = b[x], s = b[x + 1];
+				yuv[ya + x] = Light(p);
+				yuv[ya + x + 1] = Light(q);
+				yuv[yb + x] = Light(r);
+				yuv[yb + x + 1] = Light(s);
+				int red = (p >> 16 & 255) + (q >> 16 & 255) + (r >> 16 & 255) + (s >> 16 & 255), green = (p >> 8 & 255) + (q >> 8 & 255) + (r >> 8 & 255) + (s >> 8 & 255), blue = (p & 255) + (q & 255) + (r & 255) + (s & 255);
+				yuv[color + x] = (byte)((-6596 * red - 22189 * green + 28784 * blue + (128 << 18) + (1 << 17)) >> 18);
+				yuv[color + x + 1] = (byte)((28784 * red - 26145 * green - 2639 * blue + (128 << 18) + (1 << 17)) >> 18);
+			}
+		});
+	}
+	static byte Light(int p) { return (byte)((11966 * (p >> 16 & 255) + 40254 * (p >> 8 & 255) + 4064 * (p & 255) + (16 << 16) + (1 << 15)) >> 16); }
+
+	public void Dispose() {
+		if (mft != null) Marshal.ReleaseComObject(mft);
+		if (open) MFShutdown();
+		open = false;
+	}
+
+	[DllImport("mfplat.dll")] static extern int MFStartup(int version, int how);
+	[DllImport("mfplat.dll")] static extern int MFShutdown();
+	[DllImport("mfplat.dll")] static extern int MFCreateMediaType(out IMFAttributes t);
+	[DllImport("mfplat.dll")] static extern int MFCreateSample(out IMFSample s);
+	[DllImport("mfplat.dll")] static extern int MFCreateMemoryBuffer(int size, out IMFMediaBuffer b);
+}
+[StructLayout(LayoutKind.Sequential)] struct OutputInfo { public int Flags, Size, Align; }
+[StructLayout(LayoutKind.Sequential)] struct OutputBuffer { public int Stream; public IMFSample Sample; public int Status; public IntPtr Events; }
+// (what is not used here keeps its place in the order, without a name of its own)
+[ComImport, Guid("2cd2d921-c447-44a7-a13c-4adabfc247e3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFAttributes {
+	void a1(); void a2(); void a3(); void a4(); void a5(); void a6(); void a7(); void a8(); void a9(); void a10(); void a11(); void a12(); void a13(); void a14(); void a15(); void a16(); void a17(); void a18();
+	void SetUINT32(ref Guid key, uint v);
+	void SetUINT64(ref Guid key, ulong v);
+	void SetDouble(ref Guid key, double v);
+	void SetGUID(ref Guid key, ref Guid v);
+}
+[ComImport, Guid("c40a00f2-b93a-4d80-ae8c-5a1c634f58e4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFSample {
+	void a1(); void a2(); void a3(); void a4(); void a5(); void a6(); void a7(); void a8(); void a9(); void a10(); void a11(); void a12(); void a13(); void a14(); void a15(); void a16(); void a17(); void a18();
+	void a19(); void a20(); void a21(); void a22(); void a23(); void a24(); void a25(); void a26(); void a27(); void a28(); void a29(); void a30();
+	void GetSampleFlags(out int f); void SetSampleFlags(int f); void GetSampleTime(out long t); void SetSampleTime(long t); void GetSampleDuration(out long t); void SetSampleDuration(long t); void GetBufferCount(out int n);
+	void GetBufferByIndex(int i, out IMFMediaBuffer b);
+	void ConvertToContiguousBuffer(out IMFMediaBuffer b);
+	void AddBuffer(IMFMediaBuffer b);
+}
+[ComImport, Guid("045FA593-8799-42b8-BC8D-8968C6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFMediaBuffer {
+	void Lock(out IntPtr p, out int max, out int now);
+	void Unlock();
+	void GetCurrentLength(out int n);
+	void SetCurrentLength(int n);
+}
+[ComImport, Guid("bf94c121-5b05-4e6f-8000-ba598961414d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMFTransform {
+	void a1(); void a2(); void a3(); void a4();
+	void GetOutputStreamInfo(int stream, out OutputInfo i);
+	void a6(); void a7(); void a8(); void a9(); void a10(); void a11(); void a12();
+	void SetInputType(int stream, IMFAttributes t, int how);
+	void SetOutputType(int stream, IMFAttributes t, int how);
+	void a15(); void a16(); void a17(); void a18(); void a19(); void a20();
+	void ProcessMessage(int what, IntPtr p);
+	void ProcessInput(int stream, IMFSample s, int how);
+	[PreserveSig] int ProcessOutput(int how, int n, ref OutputBuffer o, out int status);
+}
+[ComImport, Guid("901db4c7-31ce-41a2-85dc-8fa0bf41b8da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ICodecAPI {
+	void a1(); void a2(); void a3(); void a4(); void a5(); void a6();
+	[PreserveSig] int SetValue(ref Guid key, [In, MarshalAs(UnmanagedType.Struct)] ref object v);
 }
 
 /* The mouse and the keys that come from the browser. */
