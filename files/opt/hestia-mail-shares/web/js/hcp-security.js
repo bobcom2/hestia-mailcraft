@@ -580,7 +580,7 @@
 		const go = (what, on, first, text) => `<button class="btn${first ? " primary" : ""}" value="${what}"${on ? "" : " disabled"}>${text}</button>`;
 		box.innerHTML = `<div class="body"><p>${ready || share ? pill("good", "ok", "Ready") + ` The ${it} is connected.${ready ? "" : " " + esc((DESK_WHY[d.WHY] || (() => ""))(pc))}` : up ? pill("warn", "warn", "Can't be controlled now") + " " + esc((DESK_WHY[d.WHY] || (() => ""))(pc)) : pill("off", "off", "Not connected") + ` ${d.SEEN ? `Last heard of ${esc(stamp(d.SEEN))}. ` : ""}It may be off, asleep or without a network.`}</p>
 			<form class="field" id="md-desk-open"><label class="sr" for="md-desk-pass">Your password</label><input id="md-desk-pass" type="password" placeholder="Your password" autocomplete="current-password" required${ready || share ? "" : " disabled"}>${!pc ? go("desk", ready, true, "Open a session") : share ? go("share", true, true, "Share the screen") + go("desk", ready, false, "Remote Desktop") : go("desk", ready, true, "Remote Desktop") + go("share", false, false, "Share the screen")}</form>
-			${pc && up && d.SHARE !== "yes" ? `<p style="margin-top:10px">${d.SHARE === "old" ? "The helper on this PC is from before its screen could be shared." : "The part that shares the screen is missing on this PC."} Set it up again to share the screen.</p>` : pc && up && d.NEWER === "yes" ? `<p style="margin-top:10px">Videos on its screen stutter with the helper it has now. Set it up again and they play smoothly.</p>` : ""}
+			${pc && up && d.SHARE !== "yes" ? `<p style="margin-top:10px">${d.SHARE === "old" ? "The helper on this PC is from before its screen could be shared." : "The part that shares the screen is missing on this PC."} Set it up again to share the screen.</p>` : pc && up && d.NEWER === "yes" ? `<p style="margin-top:10px">With the helper it has now, videos on its screen stutter or lag behind, above all on a phone. Set it up again and they play smoothly.</p>` : ""}
 			${pc ? `<dl class="desk-ways"><dt>Share the screen</dt><dd>The person at the PC goes on working, and you both see and use the same screen, without its sound. Nobody is signed out. A bar on it shows your name and lets them end it. The lock screen and questions for an administrator can't be shared, and programs that run as administrator don't take your mouse and keys.</dd><dt>Remote Desktop</dt><dd>The PC to yourself, lock screen and administrator questions included. Windows locks the PC's own screen while you are connected.</dd></dl>` : ""}
 			<p class="note" style="margin-top:10px">Your password here first, then a user name and password of the ${it}. ${pc ? "Open it from another device, not from the PC itself." : "Whoever is at the Mac sees what you do."} A session is written to the ${it}'s history, and ends after 15 minutes without anything being done, or an hour. The picture passes through this server and is not saved.</p>
 			<p class="actions" style="margin-top:14px"><button class="btn" id="md-desk-again">Set it up again</button> <button class="btn" id="md-desk-off">Take the helper off</button></p></div>`;
@@ -607,14 +607,15 @@
 	   video through WebCodecs, or pictures where the browser has no video decoder */
 	function openRemote(r, name) {
 		const box = document.createElement("div");
-		box.className = "remote-view";
+		box.className = "remote-view phone-view" + (matchMedia("(pointer: coarse)").matches ? " by-hand" : "");
 		box.setAttribute("role", "dialog");
 		box.setAttribute("aria-modal", "true");
 		box.setAttribute("aria-label", "Remote control of " + name);
-		box.innerHTML = `<div class="remote-bar"><b>${esc(name)}</b><span class="remote-state" aria-live="polite">Connecting…</span>
-			<span class="remote-keys"><button class="btn" data-k="back">Back</button><button class="btn" data-k="home">Home</button><button class="btn" data-k="recents">Apps</button><button class="btn" data-k="notifications">Notifications</button><button class="btn" data-k="lock">Lock screen</button></span>
-			<form class="remote-type"><label class="sr" for="rv-text">Type on the phone</label><input id="rv-text" class="text" placeholder="Type on the phone" autocomplete="off"><button class="btn">Send</button><button class="btn" type="button" data-k="backspace" title="Delete one character">⌫</button><button class="btn" type="button" data-k="enter">Enter</button></form>
-			<button class="btn danger" id="rv-end">End session</button></div>
+		const key = (k, path, says) => `<button class="rv-b" type="button" data-k="${k}"><svg viewBox="0 0 20 20" aria-hidden="true">${path}</svg><span>${says}</span></button>`;
+		box.innerHTML = `<div class="remote-who"><b>${esc(name)}</b><span class="remote-state" aria-live="polite">Connecting…</span></div>
+			<form class="remote-type"><label class="sr" for="rv-text">Type on the phone</label><input id="rv-text" class="text" placeholder="Type on the phone" autocomplete="off"><button class="rv-b">Send</button><button class="rv-b" type="button" data-k="backspace" aria-label="Delete one character" title="Delete one character"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.300 5h8a1.700 1.700 0 0 1 1.700 1.700v6.600a1.700 1.700 0 0 1-1.700 1.700h-8L2.800 10zM9.500 8.200l3.600 3.600M13.100 8.200l-3.600 3.600"/></svg></button><button class="rv-b" type="button" data-k="enter">Enter</button></form>
+			<div class="remote-tools" role="toolbar" aria-label="The phone's keys">${key("back", '<path d="M12.500 4.500L7 10l5.500 5.500"/>', "Back")}${key("home", '<path d="M3.500 9.300L10 3.800l6.500 5.500M5.300 8v7.200a1 1 0 0 0 1 1h7.400a1 1 0 0 0 1-1V8"/>', "Home")}${key("recents", '<rect x="6.500" y="3.500" width="7" height="13" rx="1.700"/><path d="M3.200 6v8M16.800 6v8"/>', "Apps")}${key("notifications", '<path d="M5.500 13.800V9a4.500 4.500 0 0 1 9 0v4.800l1.300 1H4.200zM8.500 17h3"/>', "Notifications")}${key("lock", '<rect x="4.500" y="8.800" width="11" height="8" rx="1.900"/><path d="M7 8.800V6.500a3 3 0 0 1 6 0v2.300"/>', "Lock screen")}</div>
+			<button class="rv-b desk-end" type="button" id="rv-end"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.200 5.200l9.600 9.600M14.800 5.200l-9.600 9.600"/></svg><span>End session</span></button>
 			<div class="remote-stage"><canvas tabindex="0" aria-label="The phone's screen: click to tap, drag to swipe, hold to long-press, scroll to scroll"></canvas></div>`;
 		document.body.appendChild(box);
 		const cv = $("canvas", box), ctx = cv.getContext("2d"), st = $(".remote-state", box);
@@ -673,13 +674,13 @@
 			if (typeof e.data === "string") {
 				let m = {};
 				try { m = JSON.parse(e.data); } catch (err) { return; }
-				if (m.ended) { st.textContent = m.ended; closed = true; ws.close(); setTimeout(() => box.isConnected && box.remove(), 6000); return; }
+				if (m.ended) { st.textContent = m.ended.replace(/^./, (c) => c.toUpperCase()); closed = true; ws.close(); setTimeout(() => box.isConnected && box.remove(), 6000); return; }
 				if (m.state === "waiting") {
 					st.textContent = "Waiting for the phone…";
 					if (!("VideoDecoder" in window)) send({ in: "want", w: "shots" });
 				}
 				if (m.mode) { mode = m.mode; st.textContent = m.mode === "video" ? "Live" : "Live (pictures: the phone could not start video)"; }
-				if (m.note) st.textContent = m.note;
+				if (m.note) st.textContent = m.note.replace(/^./, (c) => c.toUpperCase());
 				return;
 			}
 			const b = new Uint8Array(e.data);

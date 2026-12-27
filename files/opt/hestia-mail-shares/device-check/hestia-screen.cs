@@ -391,7 +391,7 @@ class Rfb {
 	readonly ImageCodecInfo jpeg = Array.Find(ImageCodecInfo.GetImageEncoders(), delegate(ImageCodecInfo c) { return c.MimeType == "image/jpeg"; });
 	readonly Stopwatch clock = Stopwatch.StartNew();
 	readonly Flow flow = new Flow();
-	volatile bool over, asked, whole, resizes, films, steady;	// STEADY: it takes pictures without asking for each
+	volatile bool over, asked, whole, resizes, films, steady, small;	// STEADY: it takes pictures without asking for each. SMALL: it is a phone
 	Film film;	// the part of the screen that goes as one
 	Task leaving = Task.FromResult(0);	// a film's picture is made and sent while the next one is taken
 	volatile bool broke;
@@ -449,6 +449,8 @@ class Rfb {
 							case -223: resizes = true; break;
 							case 50: films = true; break;
 							case -312: fences = true; break;
+							// (how good the picture should be, 0 to 9: a phone asks for less)
+							case -32: case -31: case -30: case -29: case -28: small = true; break;
 							case -313: flows = true; break;
 						}
 						// (what it is told here is that it may ask for that)
@@ -534,6 +536,18 @@ class Rfb {
 			while (!over) {
 				lock (asking) while (!over && !(steady ? flow.Open(clock.ElapsedMilliseconds) : asked)) Monitor.Wait(asking);
 				if (over) break;
+				bool alone;
+				lock (asking) alone = steady && flow.Unsure(clock.ElapsedMilliseconds);
+				if (alone) {
+					leaving.Wait();
+					lock (asking) alone = flow.Alone(clock.ElapsedMilliseconds);
+					if (alone) {
+						MemoryStream only = new MemoryStream();
+						Ask(only);
+						Send(only);
+						continue;
+					}
+				}
 				long began = clock.ElapsedMilliseconds + 1;
 				if (began - looked > 1000) { screens = Pc.Screens(); looked = began; }
 				Rectangle at = At();
@@ -600,7 +614,7 @@ class Rfb {
 						NoFilm();
 						for (int y = was.Y / Tile; y * Tile < was.Bottom; y++) for (int x = was.X / Tile; x * Tile < was.Right; x++) rough[y, x] = next.IsEmpty ? 1 : began;
 					}
-					if (!next.IsEmpty) try { film = new Film(next); fresh = true; made = fits = began; } catch (Exception e) { Trace.WriteLine(e); failed++; }
+					if (!next.IsEmpty) try { film = new Film(next, small ? 4000000 : 9000000); fresh = true; made = fits = began; } catch (Exception e) { Trace.WriteLine(e); failed++; }
 				}
 				if (film != null) for (int y = film.At.Y / Tile; y * Tile < film.At.Bottom; y++) for (int x = film.At.X / Tile; x * Tile < film.At.Right; x++) {
 					if (send[y, x]) plays = true;
@@ -617,7 +631,7 @@ class Rfb {
 				}
 				Film goes = plays || fresh ? film : null;
 				if (goes != null) goes.Load(now);
-				if (count + again == 0 && goes == null) { Rest(began, film == null ? 45 : 15); continue; }
+				if (count + again == 0 && goes == null) { Rest(began, film == null ? 45 : Pace(began)); continue; }
 				MemoryStream m = new MemoryStream();
 				List<Rectangle> parts = Merge(send, at.Width, at.Height), sharp = Merge(sharpen, at.Width, at.Height);
 				Program.Put16(m, 0);
@@ -635,13 +649,14 @@ class Rfb {
 				last = now;
 				now = swap;
 				// (taking the picture already waits for the screen: a film is followed in step with it)
-				Rest(began, film != null ? 15 : films && steady ? 33 : 50);
+				Rest(began, film != null ? Pace(began) : films && steady ? 33 : 50);
 			}
 		} catch (Exception e) { Trace.WriteLine(e); }
 		NoFilm();
 		if (now != null) { now.Dispose(); last.Dispose(); }
 		End();
 	}
+	int Pace(long now) { lock (asking) return flow.Pace(now, small, film.Spare); }
 	void NoFilm() {
 		leaving.Wait();
 		if (film != null) film.Dispose();
@@ -764,11 +779,22 @@ class Rfb {
 class Flow {
 	readonly Queue<long> sent = new Queue<long>();
 	int last;		// the number of the latest one
-	long least = 100, risen;	// how long an answer takes when nothing else is on its way
+	long least = 100;	// how long an answer takes when nothing else is on its way
+	long since, latest;	// from when on it has taken longer without a break (0: it does not), and when the latest one went
 	bool any;
+	int probe;		// the number of the one that was sent alone, to see how long that takes now
 	public volatile int Late;	// how much longer than the least
+	double mean;	// ... lately
+	int step;
+	long stepped, patience = 4000;
+	bool eased;
 
-	public int Sent(long now) { sent.Enqueue(now); return ++last; }
+	public int Sent(long now) {
+		if (now - latest > 1000) since = 0;	// (nothing went on: that says nothing about the way)
+		latest = now;
+		sent.Enqueue(now);
+		return ++last;
+	}
 	public void Back(int number, long now) {
 		// (it can only be about what is still out)
 		int left = last - number;
@@ -776,13 +802,43 @@ class Flow {
 		long went = 0;
 		while (sent.Count > left) went = sent.Dequeue();
 		long took = now - went;
-		if (!any) { any = true; least = took; risen = now; }
-		// (another way there may take longer for good: slowly, that becomes what it takes)
-		for (; now - risen > 1000; risen += 1000) least += 1 + least / 30;
+		if (!any || number == probe) { any = true; probe = 0; least = took; }
 		least = Math.Min(least, took);
+		if (took - least < 20) since = 0;
+		else if (since == 0) since = now;
 		Late = (int)(took - least);
+		mean += (Late - mean) / 6;
 	}
-	public bool Open(long now) { return sent.Count == 0 || sent.Count < 16 && now - sent.Peek() < least + 110; }
+	/* It has taken longer for a while: because the way is full, or because it has become a longer one? That
+	   shows once everything is back and one goes alone. (Never guessed: a browser that can't keep up would
+	   be given ever more to be behind with) */
+	public bool Unsure(long now) { return since > 0 && now - since > 8000; }
+	public bool Alone(long now) {
+		if (!Unsure(now) || sent.Count > 0) return false;
+		probe = last + 1;
+		return true;
+	}
+	public bool Open(long now) { return sent.Count == 0 || probe == 0 && !Unsure(now) && sent.Count < 16 && now - sent.Peek() < least + 110; }
+
+	static readonly int[] Paces = { 15, 31, 48, 65, 98 };	// (just under a number of the screen's own pictures)
+	/* How long from one picture of a film to the next: a browser that can't take them all gets fewer, evenly.
+	   SPARE: fewer bits can still be tried first */
+	public int Pace(long now, bool small, bool spare) {
+		int low = small ? 1 : 0;
+		if (step < low) step = low;
+		if (mean > 60 && !spare && step < Paces.Length - 1 && now - stepped > 1200) {
+			// (what was too much a moment ago is not tried again soon)
+			patience = eased && now - stepped < 6000 ? Math.Min(60000, patience * 2) : patience;
+			step++;
+			stepped = now;
+			eased = false;
+		} else if (mean < 25 && step > low && now - stepped > patience) {
+			step--;
+			stepped = now;
+			eased = true;
+		}
+		return Paces[step];
+	}
 }
 
 /* The part of the screen in which a film runs, as H.264, with the encoder that comes with Windows. Not
@@ -800,9 +856,9 @@ class Film : IDisposable {
 	bool open;
 
 	/* AT: even numbers only */
-	public Film(Rectangle at) {
+	public Film(Rectangle at, int top) {
 		At = at;
-		most = Math.Min(9000000, Math.Max(1500000, at.Width * at.Height * 9 / 2));
+		most = Math.Min(top, Math.Max(1500000, at.Width * at.Height * 9 / 2));
 		rate = most * 2 / 3;
 		yuv = new byte[at.Width * at.Height * 3 / 2];
 		next = new byte[yuv.Length];
@@ -852,6 +908,7 @@ class Film : IDisposable {
 	int Api(string key, object v) { Guid k = new Guid(key); return ((ICodecAPI)mft).SetValue(ref k, ref v); }
 	static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr); }
 
+	public bool Spare { get { return rate > most / 3; } }
 	/* As many bits as the way to the browser takes */
 	public void Fit(Flow flow, long now) {
 		int to = rate;

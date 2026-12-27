@@ -37,7 +37,8 @@ SPEAKS = {'windows': 'rdp', 'macos': 'vnc'}
 WHY = ('off', 'edition', 'policy', 'silent')
 # where the screen can be shared while someone uses it (a Mac's own Screen Sharing always does that)
 SHARES = ('windows',)
-SMOOTH = 3        # the version of a PC's helper from which films on its screen are sent as films
+SMOOTH = 4        # the version of a PC's helper from which films on its screen play evenly, on a phone too (2: many small
+                  # pictures; 3: as films, but a phone that can't keep up falls further and further behind)
 
 
 def connect():
@@ -210,7 +211,7 @@ def left(did=''):
 def state(dev, on=True):
     """One computer: {ALLOWED, ON, SETUP, ONLINE, READY, WHY, SEEN, SINCE, LEAVING, SPEAKS}, and for a PC
     SHARE: whether its screen can be shared (yes, no, or old: its helper is from before that).
-    NEWER: yes when it can, but films on it stutter until it is set up again."""
+    NEWER: yes when it can, but films on it stutter or lag until it is set up again."""
     if not fits(dev):
         return {}
     db = connect()

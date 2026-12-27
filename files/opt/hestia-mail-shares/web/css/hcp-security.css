@@ -591,48 +591,175 @@ a.sm-pin:hover, a.sm-pin:focus-visible { filter: brightness(0.8); outline: 2px s
 .same-device .alike td { font-weight: 600; }
 .same-device .actions { margin-top: 14px; }
 
-/* remote control of a phone */
-.remote-view { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: rgba(10, 12, 16, 0.94); color: #eef1f5; }
-.remote-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
-.remote-bar .btn { min-height: 36px; }
-.remote-state { color: #b9c2cc; min-width: 12ch; }
-.remote-keys, .remote-type { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.remote-type .text { width: 16rem; max-width: 50vw; }
-#rv-end { margin-left: auto; }
-.remote-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px; }
-.remote-stage canvas { max-width: 100%; max-height: 100%; background: #000; border-radius: 12px; touch-action: none; cursor: pointer; outline-offset: 3px; }
-.remote-stage canvas:focus-visible { outline: 3px solid #e5484d; }
+/* A session with a device, over the whole page: remote control of a phone, and the screen of a PC or Mac.
+   Always dark, whatever the dashboard is: the picture is what counts. One kind of button in one row:
+   on top where there is room, under the thumb on a phone, beside the picture when it is held sideways */
+.remote-view {
+	--rv-0: #0b0d10; --rv-1: #14171c; --rv-2: #21262e; --rv-3: #2d343e; --rv-line: rgba(255, 255, 255, 0.11);
+	--rv-ink: #eef1f5; --rv-ink-2: #aeb7c2; --rv-bad: #ff9c9d; --rv-ring: #8ab8ff;
+	position: fixed; inset: 0; z-index: 1000; display: grid; color-scheme: dark; background: var(--rv-0); color: var(--rv-ink);
+	/* (nothing of the page beside it while a phone's keyboard comes and goes) */
+	box-shadow: 0 0 0 100vmax var(--rv-0);
+	grid-template: "who tools type end" auto "body body body body" minmax(0, 1fr) / minmax(0, 1fr) auto auto auto;
+}
+.remote-view::before { content: ""; grid-area: 1 / 1 / 2 / -1; background: var(--rv-1); border-bottom: 1px solid var(--rv-line); }
+.remote-who { grid-area: who; z-index: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding-left: 16px; }
+.remote-who b { font-size: 15px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-state { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; color: var(--rv-ink-2); }
+/* (the name over the state where the row is short of room, so that neither is cut) */
+.folds .remote-who, .phone-view .remote-who { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; }
+.folds .remote-who b, .folds .remote-state, .phone-view .remote-who b, .phone-view .remote-state { max-width: 100%; }
+.folds .remote-state, .phone-view .remote-state { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.25; }
+.remote-tools { grid-area: tools; position: relative; z-index: 3; display: flex; align-items: center; gap: 6px; padding: 8px 6px; }
+.remote-tools[hidden] { display: none; }
+.remote-tools[inert] { opacity: 0.45; }
+.remote-type { grid-area: type; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 8px 6px; }
+.rv-b {
+	display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 12px;
+	border: 0; border-radius: 8px; background: var(--rv-2); color: var(--rv-ink); font: 500 14px/1.2 var(--sans); white-space: nowrap;
+	cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: background-color 0.12s, transform 0.09s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rv-b[hidden] { display: none; }
+.rv-b svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (hover: hover) { .rv-b:not(:disabled):hover { background: var(--rv-3); } }
+.rv-b:not(:disabled):active { background: var(--rv-3); transform: translateY(1px) scale(0.985); }
+.rv-b:disabled { opacity: 0.42; cursor: default; }
+.remote-view :focus-visible { outline: 2px solid var(--rv-ring); outline-offset: 2px; border-radius: 8px; }
+.rv-b[aria-pressed="true"], .rv-b.rv-main { background: var(--rv-ink); color: #14171c; font-weight: 600; }
+.rv-b[aria-pressed="true"] .plus { display: none; }
+.rv-b.rv-main { min-height: 48px; margin-top: 16px; font-size: 16px; }
+@media (hover: hover) { .rv-b[aria-pressed="true"]:not(:disabled):hover, .rv-b.rv-main:not(:disabled):hover { background: #d3d9e1; } }
+.rv-b[aria-pressed="true"]:not(:disabled):active, .rv-b.rv-main:not(:disabled):active { background: #c3cad4; }
+.desk-end { grid-area: end; z-index: 1; align-self: center; margin: 8px 12px 8px 6px; background: rgba(255, 107, 109, 0.15); color: var(--rv-bad); }
+@media (hover: hover) { .desk-end:not(:disabled):hover { background: rgba(255, 107, 109, 0.27); } }
+.desk-end:not(:disabled):active { background: rgba(255, 107, 109, 0.34); }
+.by-hand .rv-b, .by-hand .remote-type .text { min-height: 44px; }
+.desk-how { display: inline-flex; gap: 2px; padding: 3px; border-radius: 11px; background: var(--rv-2); }
+.desk-how .rv-b:not([aria-pressed="true"]) { background: transparent; }
+.by-hand .desk-how .rv-b { min-height: 38px; }
+/* what lies open on a wide screen is a menu on a smaller one */
+.remote-menu { display: contents; }
+.remote-menu hr, .remote-view:not(.folds) [data-menu] { display: none; }
+.folds .remote-menu { display: none; position: absolute; top: 100%; right: 6px; z-index: 4; width: 256px; max-height: calc(var(--rv-h, 100vh) - 76px); overflow: auto; padding: 6px; border: 1px solid var(--rv-line); border-radius: 12px; background: #1a1f26; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5); }
+.folds .remote-menu.open { display: grid; animation: rv-open 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.folds .remote-menu .rv-b { justify-content: flex-start; gap: 14px; min-height: 46px; padding: 0 12px; background: transparent; font-size: 15px; }
+.folds .remote-menu .rv-b[hidden] { display: none; }
+@media (hover: hover) { .folds .remote-menu .rv-b:not(:disabled):hover { background: var(--rv-3); } }
+.folds .remote-menu .rv-b:not(:disabled):active { background: var(--rv-3); }
+.folds .remote-menu hr { display: block; width: auto; height: 1px; margin: 6px 12px; border: 0; background: var(--rv-line); }
+.folds .remote-menu hr:first-child, .folds .remote-menu .rv-b[hidden] + hr { display: none; }
+.folds [data-menu][aria-expanded="true"] { background: var(--rv-3); }
+@keyframes rv-open { from { opacity: 0; transform: translateY(var(--rv-from, -6px)); } }
+.remote-shade { position: absolute; inset: 0; z-index: 2; touch-action: none; }
+.remote-shade[hidden] { display: none; }
+.remote-stage { grid-area: body; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px; }
+.remote-stage canvas { max-width: 100%; max-height: 100%; background: #000; border-radius: 12px; touch-action: none; cursor: pointer; }
+.remote-stage canvas:focus-visible { outline-offset: 3px; border-radius: 12px; }
+.remote-view .text { min-height: 36px; padding: 0 12px; border: 1px solid #6e7885; border-radius: 8px; background: var(--rv-0); color: #fff; font: 400 16px/1.3 var(--sans); }
+.remote-view .text::placeholder { color: var(--rv-ink-2); }
+.remote-type .text { width: 13rem; min-width: 0; }
 
-/* remote desktop on a PC or Mac: the screen takes all the room there is */
-.desk-view { background: #0a0c10; }
-.desk-body { position: relative; flex: 1; min-height: 0; }
+/* the screen of a PC or Mac takes all the room there is */
+.desk-body { grid-area: body; position: relative; min-height: 0; }
 .desk-stage { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .desk-stage iron-remote-desktop { width: 100%; height: 100%; }
-.desk-over { max-width: 44ch; margin: 0; padding: 24px; text-align: center; font-size: 1.05rem; line-height: 1.5; }
-.desk-form { position: absolute; inset: 0; margin: auto; width: min(26rem, calc(100% - 32px)); height: fit-content; max-height: calc(100% - 32px); overflow: auto; padding: 24px; border-radius: 12px; background: #171b22; border: 1px solid rgba(255, 255, 255, 0.14); display: grid; gap: 6px; }
-.desk-form[hidden], .desk-view .remote-keys[hidden] { display: none; }
-.desk-form h2 { margin: 0 0 8px; font-size: 1.15rem; color: #fff; overflow-wrap: anywhere; }
-.desk-form label { font-weight: 600; margin-top: 8px; }
-.desk-form .text { width: 100%; min-height: 40px; padding: 8px 10px; border-radius: 8px; background: #0c0f14; border: 1px solid #7d8894; color: #fff; }
-.desk-form .btn { margin-top: 12px; min-height: 40px; justify-content: center; background: #fff; border-color: #fff; color: #14181f; }
-.desk-form .btn:hover { background: #dfe4ea; }
-.desk-form .btn:disabled { opacity: 0.55; }
-.desk-hint { margin: 0; color: #b9c2cc; font-size: 0.875rem; line-height: 1.45; }
-.desk-error { margin: 0 0 4px; padding: 10px 12px; border-radius: 8px; background: #3b1518; color: #ffd9db; line-height: 1.45; }
-.desk-end { margin-left: auto; }
+.desk-view .desk-stage :focus-visible { outline: none; }
+/* a finger as a mouse: the pointer it pushes, and what fingers do */
+.desk-arrow { position: absolute; left: -1px; top: -1px; pointer-events: none; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6)); will-change: transform; }
+.desk-arrow.down path { fill: #ffd84d; }
+.desk-arrow[hidden], .desk-tip[hidden] { display: none; }
+/* (noVNC's sheet over the page while a button is down: the next finger has to reach the screen) */
+@media (pointer: coarse) { #noVNC_mouse_capture_elem { pointer-events: none; } }
+.desk-tip { position: absolute; left: 12px; right: 12px; bottom: 12px; margin: 0 auto; width: fit-content; max-width: 46ch; padding: 10px 14px; border: 1px solid var(--rv-line); border-radius: 12px; background: rgba(20, 23, 28, 0.94); color: var(--rv-ink); font-size: 14px; line-height: 1.45; pointer-events: none; }
+.desk-over { max-width: 40ch; margin: 0; padding: 24px; text-align: center; font-size: 17px; line-height: 1.5; text-wrap: balance; }
+.desk-form { position: absolute; inset: 0; margin: auto; width: min(400px, calc(100% - 32px)); height: fit-content; max-height: calc(100% - 32px); overflow: auto; padding: 28px; border: 1px solid var(--rv-line); border-radius: 12px; background: var(--rv-1); display: grid; gap: 6px; }
+.desk-form[hidden] { display: none; }
+.desk-form h2 { margin: 0 0 10px; font-size: 20px; line-height: 1.25; font-weight: 600; color: #fff; overflow-wrap: anywhere; }
+.desk-form label { font-size: 14px; font-weight: 600; margin-top: 10px; }
+.desk-form .text { width: 100%; min-height: 48px; }
+.desk-form .text[aria-invalid="true"] { border-color: var(--rv-bad); }
+.desk-secret { position: relative; display: block; }
+.desk-secret .text { padding-right: 72px; }
+.desk-show { position: absolute; top: 2px; right: 2px; min-width: 60px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--rv-ink-2); font: 600 14px/1 var(--sans); cursor: pointer; }
+.desk-show:hover { color: #fff; }
+.desk-hint { margin: 0; color: var(--rv-ink-2); font-size: 14px; line-height: 1.45; }
+.desk-note { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rv-line); }
+.desk-error { margin: 2px 0; color: var(--rv-bad); font-size: 14px; font-weight: 500; line-height: 1.45; }
+.desk-error[hidden] { display: none; }
+
+@media (min-width: 700px) and (max-width: 1400px) and (min-height: 501px) {
+	/* the phone's keys and what is typed on it, in a row of their own */
+	.phone-view { grid-template: "who who who end" auto "tools type type type" auto "body body body body" minmax(0, 1fr) / auto minmax(0, 1fr) auto auto; }
+	.phone-view::before { grid-row: 1 / 3; }
+	.phone-view .remote-tools { padding-left: 12px; }
+}
+@media (max-width: 479px), (max-width: 699px) and (min-height: 501px) {
+	.remote-view { grid-template: "who end" auto "body body" minmax(0, 1fr) "type type" auto "tools tools" auto / minmax(0, 1fr) auto; }
+	.remote-who { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding-left: 14px; }
+	.remote-who b, .remote-state { max-width: 100%; }
+	.remote-tools { gap: 2px; padding: 5px 6px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rv-line); background: var(--rv-1); }
+	.remote-tools > .rv-b, .desk-how .rv-b { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 5px; padding: 0 2px; font-size: 12px; }
+	.remote-tools > .rv-b, .by-hand .remote-tools > .rv-b { min-height: 54px; background: transparent; }
+	.remote-tools > .rv-b[aria-pressed="true"] { background: var(--rv-ink); }
+	.phone-view .remote-tools > .rv-b { flex: 1 1 auto; }
+	.desk-how { flex: 2 1 0; min-width: 0; }
+	.by-hand .desk-how .rv-b { min-height: 48px; }
+	.remote-tools > .rv-b svg, .desk-how .rv-b svg { width: 20px; height: 20px; }
+	.folds .remote-menu { --rv-from: 6px; top: auto; bottom: calc(100% + 8px); left: 8px; right: 8px; width: auto; max-height: calc(var(--rv-h, 100vh) - 140px); box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.5); }
+	.folds .remote-menu .rv-b { min-height: 50px; }
+	.remote-type { padding: 8px 8px 3px; border-top: 1px solid var(--rv-line); background: var(--rv-1); }
+	.remote-type + .remote-tools, .phone-view .remote-tools { border-top: 0; }
+	.remote-type .text { flex: 1; }
+	.remote-type .rv-b, .remote-type .text { min-height: 44px; }
+	.remote-stage { padding: 8px; }
+	.desk-form { width: 100%; height: 100%; max-height: none; margin: 0; align-content: start; padding: 24px 20px; border: 0; border-radius: 0; background: var(--rv-0); }
+}
+@media (max-height: 500px) and (min-width: 480px) {
+	/* held sideways there is no height to give away */
+	.remote-view, .phone-view { grid-template: "body tools" minmax(0, 1fr) "type end" auto / minmax(0, 1fr) auto; }
+	.desk-view { grid-template: "body tools" minmax(0, 1fr) "body end" auto / minmax(0, 1fr) auto; }
+	.remote-view::before { grid-area: 1 / 2 / -1 / 3; border: 0; border-left: 1px solid var(--rv-line); }
+	.remote-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	/* (what it says: in the empty strip until the buttons come, over a phone's picture otherwise) */
+	.desk-view:has(.remote-tools[hidden]) .remote-who { position: static; grid-area: tools; width: 82px; height: auto; overflow: visible; clip-path: none; justify-content: flex-start; padding: 10px 6px; }
+	.desk-view:has(.remote-tools[hidden]) .remote-who b { display: none; }
+	.desk-view:has(.remote-tools[hidden]) .remote-state { -webkit-line-clamp: 9; font-size: 12px; }
+	.phone-view .remote-who { top: 8px; left: 8px; width: auto; height: auto; max-width: 190px; padding: 6px 10px; border-radius: 8px; background: var(--rv-1); clip-path: none; }
+	.phone-view .remote-state { -webkit-line-clamp: 5; }
+	.low .desk-how, .low .remote-tools > [data-zoom], .low .remote-tools > [data-menu] { display: none; }
+	.remote-tools { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px; width: 82px; padding: 5px; border: 0; background: transparent; }
+	.remote-tools > .rv-b, .desk-how .rv-b, .desk-view .desk-end, .phone-view .desk-end { flex: 0 1 46px; flex-direction: column; gap: 3px; min-height: 40px; padding: 0 2px; font-size: 12px; background: transparent; }
+	.phone-view .remote-tools { width: 94px; }
+	.desk-how { flex-direction: column; flex: none; gap: 2px; padding: 2px; }
+	.by-hand .desk-how .rv-b { min-height: 42px; }
+	.remote-tools > .rv-b[aria-pressed="true"], .desk-how .rv-b[aria-pressed="true"] { background: var(--rv-ink); }
+	.phone-view .desk-end { width: 84px; }
+	.desk-view .desk-end { width: 72px; }
+	.desk-view .desk-end, .phone-view .desk-end { align-self: end; min-height: 44px; margin: 0 5px 5px; background: rgba(255, 107, 109, 0.15); }
+	.remote-type { padding: 6px 8px; border: 0; }
+	.remote-type .text { flex: 1; }
+	.folds .remote-menu { --rv-from: 0; top: 6px; bottom: auto; left: auto; right: calc(100% + 8px); width: 256px; max-height: calc(var(--rv-h, 100vh) - 12px); box-shadow: -10px 0 28px rgba(0, 0, 0, 0.5); }
+	.folds .remote-menu .rv-b { min-height: 44px; }
+	/* (the two fields side by side, so that the button is there without scrolling) */
+	.desk-form { width: min(620px, calc(100% - 20px)); height: fit-content; max-height: calc(100% - 12px); margin: auto; padding: 14px 20px 16px; border: 1px solid var(--rv-line); border-radius: 12px; background: var(--rv-1); grid-template-columns: 1fr 1fr; gap: 5px 16px; }
+	.desk-form h2, .desk-form .rv-main, .desk-note { grid-column: 1 / -1; }
+	.desk-form h2 { margin: 0; font-size: 18px; }
+	.desk-form label { margin: 0; }
+	.desk-form [for="dk-pass"] { grid-area: 2 / 2; }
+	.desk-secret { grid-area: 3 / 2; }
+	.desk-error, #dk-pass-how { grid-area: 4 / 2; }
+	.desk-form .rv-main { margin-top: 8px; min-height: 44px; }
+	.desk-note { margin-top: 6px; padding-top: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .folds .remote-menu.open { animation: none; } .rv-b:not(:disabled):active { transform: none; } }
+
+/* what the two ways in are, on a device's page */
 .desk-ways { margin: 14px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; max-width: 80ch; line-height: 1.5; }
 .desk-ways dt { font-weight: 600; }
 .desk-ways dd { margin: 0; }
 @media (max-width: 640px) { .desk-ways { grid-template-columns: 1fr; gap: 2px; } .desk-ways dd { margin-bottom: 10px; } }
 /* there for a phone's keyboard to write into, not to be seen (16px: iPhones zoom in on less) */
 .desk-type { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
-@media (max-width: 760px) {
-	/* the name and the way out on one line, the rest on one that scrolls: the screen needs the room */
-	.desk-view .remote-bar { gap: 8px; }
-	.desk-view .remote-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.desk-view .remote-keys { order: 3; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
-	.desk-view .remote-keys .btn { flex: none; }
-}
 
 /* the device report */
 .rp-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
