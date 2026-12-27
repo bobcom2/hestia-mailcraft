@@ -8,6 +8,8 @@ them), and looked through here. All are free and need no account:
   nvd     the US government's list since FIRST_YEAR: programs by maker, name and version
   kev     CISA's list of the holes known to be attacked now
   epss    FIRST's estimate, renewed daily, of the chance that a hole is attacked in the next 30 days
+  attacks what a request against a hole looks like, for the web logs (hcp_vulntries): from ProjectDiscovery's
+          nuclei-templates (MIT license). Only read as text: nothing in them is ever run or sent
 
 Kept in /var/lib/hestia-vuln/lists.db."""
 import bz2
@@ -20,9 +22,11 @@ import json
 import os
 import re
 import sqlite3
+import tarfile
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -33,6 +37,7 @@ NVD = 'https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-%s.json.gz'
 KEV = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
 EPSS = 'https://epss.empiricalsecurity.com/epss_scores-current.csv.gz'
 UBUNTU = 'https://security-metadata.canonical.com/oval/com.ubuntu.%s.cve.oval.xml.bz2'
+ATTACKS = 'https://codeload.github.com/projectdiscovery/nuclei-templates/tar.gz/refs/heads/main'
 ECOSYSTEMS = ('npm', 'PyPI', 'Packagist')
 FIRST_YEAR = 2023
 MOST = 700 * 1024 * 1024        # no list may be larger than this
@@ -72,6 +77,8 @@ def connect(path=None):
         CREATE TABLE IF NOT EXISTS nvd_about (cve TEXT PRIMARY KEY, score REAL, about TEXT);
         CREATE TABLE IF NOT EXISTS kev (cve TEXT PRIMARY KEY, added TEXT, ransom INTEGER);
         CREATE TABLE IF NOT EXISTS epss (cve TEXT PRIMARY KEY, chance REAL);
+        CREATE TABLE IF NOT EXISTS attack (cve TEXT, name TEXT, vendor TEXT, product TEXT, method TEXT, word TEXT, parts TEXT, ends INTEGER, kind TEXT);
+        CREATE INDEX IF NOT EXISTS attack_cve ON attack (cve);
         CREATE TABLE IF NOT EXISTS got (name TEXT PRIMARY KEY, mark TEXT DEFAULT '', at INTEGER DEFAULT 0, whole INTEGER DEFAULT 0, error TEXT DEFAULT '');
     ''')
     return db
@@ -333,8 +340,100 @@ def take_epss(db, f):
 
 # --- all of them ------------------------------------------------------------------------------
 
+# --- what attacks look like ----------------------------------------------------------------------
+
+ANY = '\x00'                    # stands for whatever the attacker puts there
+# (signs of an attack in the request itself, not just a page being asked for)
+PAYLOAD = re.compile(r"""\.\.[/\\]|/etc/passwd|win\.ini|['"`<>|\\]|\$[({]|\{\{|\(\)|;.*[=(]|\bunion\b.*\bselect\b|\bsleep\(|(?:php|file|gopher|expect|data)://?|jndi:|\bimport\.meta\b|%00|\x00[)}]""", re.I)
+WORD = re.compile(r'[a-z0-9_@.\-]{4,}')
+
+
+def plain_target(text):
+    """A request's target as it is compared: decoded as often as an attacker may have encoded it, small letters."""
+    text = re.sub(r'\\x([0-9A-Fa-f]{2})', lambda m: chr(int(m[1], 16)), text[:4000])
+    for _ in range(3):
+        new = urllib.parse.unquote_plus(text, errors='replace')
+        if new == text:
+            break
+        text = new
+    return re.sub(r'(?<!:)/{2,}', '/', text.lower())
+
+
+def _requests(t):
+    """[(method, target)] of one template."""
+    out = []
+    for h in t.get('http') or t.get('requests') or []:
+        if not isinstance(h, dict):
+            continue
+        for p in h.get('path') or []:
+            out.append((str(h.get('method') or 'GET').upper(), str(p)))
+        for r in h.get('raw') or []:
+            for line in str(r).splitlines():
+                m = re.match(r'\s*([A-Z]{3,9})\s+(\S.*?)(?:\s+HTTP/[\d.]+)?\s*$', line)
+                if m:
+                    out.append((m[1], m[2]))
+                    break
+    return out
+
+
+def _pattern(target):
+    """A template's target as the pieces that have to follow each other in a request; None when it says nothing."""
+    target = re.sub(r'^\{\{\s*(?:BaseURL|RootURL)\s*\}\}', '', target.strip())
+    target = re.sub(r'^https?://\{\{\s*(?:Hostname|Host)[^}]*\}\}', '', target)
+    if not target.startswith('/'):
+        return None
+    target = re.sub(r'\{\{.*?\}\}+|§[^§]*§', ANY, target)
+    target = plain_target(target.split('#')[0])
+    parts = [p for p in target.split(ANY) if p]
+    if not parts or '{{' in target:
+        return None
+    return parts, not target.endswith(ANY), target
+
+
+def take_attacks(db, f):
+    import yaml
+    load, rows, seen, count = getattr(yaml, 'CSafeLoader', yaml.SafeLoader), [], {}, 0
+    with tarfile.open(fileobj=f, mode='r|gz') as tar:       # (read as it comes: nothing is unpacked to the disk)
+        for m in tar:
+            if not m.isfile() or m.size > 300000 or not re.search(r'/http/cves/\d{4}/[^/]+\.yaml$', m.name):
+                continue
+            try:
+                t = yaml.load(tar.extractfile(m).read().decode('utf-8', 'replace'), Loader=load)
+                info = t['info']
+                about, meta = info.get('classification') or {}, info.get('metadata') or {}
+                cve = about.get('cve-id') or t.get('id')
+                cve = str(cve[0] if isinstance(cve, list) else cve).split(',')[0].strip().upper()
+                if not re.fullmatch(r'CVE-\d{4}-\d{4,7}', cve):
+                    continue
+                who, what = str(meta.get('vendor') or ''), str(meta.get('product') or '')
+                count += 1
+                for method, target in _requests(t):
+                    p = _pattern(target)
+                    if p:
+                        rows.append((cve, short(info.get('name'), 120), who, what, method, *p))
+                        for w in set(WORD.findall(p[2])):
+                            seen.setdefault(w, set()).add(what or cve)
+            except (yaml.YAMLError, KeyError, TypeError, AttributeError, ValueError, RecursionError):
+                continue        # (one that can't be read is no reason to do without the others)
+    if count < 1000:
+        raise Fail('the list looks incomplete')
+    same, out = {}, {}
+    for r in rows:
+        same.setdefault((r[4], r[7]), set()).add(r[3] or r[0])
+    for cve, name, who, what, method, parts, ends, target in rows:
+        # found by its rarest word; one that many products share (index.php, login) tells nothing
+        words = [w for p in parts for w in WORD.findall(p)]
+        word = min(words, key=lambda w: (len(seen[w]), -len(w)), default='')
+        if not word or len(seen[word]) > 4 or len(same[(method, target)]) > 2:
+            continue
+        kind = 'attack' if PAYLOAD.search(target.replace(ANY, '')) or method not in ('GET', 'HEAD') else 'look'
+        out[(cve, method, target)] = (cve, name, who, what, method, word, json.dumps(parts), int(ends), kind)
+    db.execute('DELETE FROM attack')
+    db.executemany('INSERT INTO attack VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', out.values())
+
+
 def names():
-    return ['ubuntu'] + list(ECOSYSTEMS) + ['nvd', 'kev', 'epss']
+    return ['ubuntu'] + list(ECOSYSTEMS) + ['nvd', 'kev', 'epss', 'attacks']
 
 
 def _renew(db, name, mark, at, whole, now):
@@ -383,6 +482,11 @@ def _renew(db, name, mark, at, whole, now):
         f, _ = fetch(NVD % 'modified')
         take_nvd(db, f)
         return str(got), now
+    if name == 'attacks':
+        f, new = fetch(ATTACKS, mark)
+        if f:
+            take_attacks(db, f)
+        return new, now if f else whole
     f, new = fetch(KEV if name == 'kev' else EPSS, mark)
     if f:
         (take_kev if name == 'kev' else take_epss)(db, f)

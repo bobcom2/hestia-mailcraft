@@ -2435,6 +2435,29 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """,
+    '/etc/systemd/system/hestia-vulnerability-attacks.service': f"""# HestiaCP kit (hcp_vulntries): attacks on known holes, looked for in the websites' logs
+[Unit]
+Description=HestiaCP attacks on known holes
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sys-vulnerability-attacks
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=1G
+TimeoutStartSec=1800
+""",
+    '/etc/systemd/system/hestia-vulnerability-attacks.timer': """# HestiaCP kit (hcp_vulntries): on and off with the nightly check (v-change-sys-vulnerability-check)
+[Unit]
+Description=HestiaCP attacks on known holes, every five minutes
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target
+""",
 }
 
 
@@ -2444,6 +2467,7 @@ def outside():
 
 def vulnerabilities():
     _nightly(VULNERABILITY_UNITS, 'vulnerabilities.conf', 'hestia-vulnerabilities.timer', 'the software here is not checked for known holes')
+    _nightly({}, 'vulnerabilities.conf', 'hestia-vulnerability-attacks.timer', 'attacks on known holes are not looked for')
 
 
 def _nightly(units, settings, timer, off):

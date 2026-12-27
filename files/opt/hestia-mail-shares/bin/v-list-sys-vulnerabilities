@@ -5,22 +5,24 @@
 # example: v-list-sys-vulnerabilities
 #
 # This function lists what v-update-sys-vulnerabilities found, the most urgent first. With "json" and
-# the KEY of one finding: everything known about that one.
+# the KEY of one finding, or attack|CVE-...: everything known about that one, who tried it included.
 import json
 import os
 import sys
 import time
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_vuln as v
+import hcp_vulntries as tries
 
 if os.geteuid() != 0:
     print('Error: run as root', file=sys.stderr)
     sys.exit(1)
 r = v.listing()
 a = [x for x in sys.argv[1:] if x != 'json']
+tries.attach(r, one=a[0] if a else None)
 if 'json' in sys.argv[1:]:
     if a:
-        print(json.dumps(next((x for x in r['FOUND'] if x['KEY'] == a[0]), {})))
+        print(json.dumps(next((x for x in r['FOUND'] if x['KEY'] == a[0]), None) or next((x for x in r['TRIES']['LIST'] if 'attack|' + x['CVE'] == a[0]), {})))
     else:
         for x in r['FOUND']:
             x['HOLES'] = x['HOLES'][:1]
@@ -28,6 +30,8 @@ if 'json' in sys.argv[1:]:
             x.pop('PACKAGES', None)
         print(json.dumps(r))
     sys.exit()
+for x in r['TRIES']['LIST']:
+    print('tried   %s %s: %d times from %d addresses, %s' % (x['CVE'], x['NAME'], x['COUNT'], x['IPS'], {'given': 'ANSWERED: look at it', 'idle': 'answered, but nothing was running it', 'refused': 'all refused', 'none': 'not a hole of anything here'}[x['RESULT']]))
 print('Last check  %s' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(r['LAST']['AT'])) if r['LAST'] else 'never'))
 for x in r['LISTS']:
     if x['ERROR']:

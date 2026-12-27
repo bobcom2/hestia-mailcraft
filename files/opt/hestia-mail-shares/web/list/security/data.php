@@ -1649,7 +1649,7 @@ if ($view === "trapcatches") {
 }
 // software with a known hole (v-update-sys-vulnerabilities; administrators only: not in $sd_view_needs)
 if ($view === "vulnerabilities") {
-	if (preg_match('/^(server|sites|devices)\|[^\x00-\x1f]{1,500}$/', $arg)) {
+	if (preg_match('/^((server|sites|devices)\|[^\x00-\x1f]{1,500}|attack\|CVE-\d{4}-\d{4,7})$/D', $arg)) {
 		sd_out(sd_json("v-list-sys-vulnerabilities json " . quoteshellarg($arg)));
 	}
 	sd_out(sd_json("v-list-sys-vulnerabilities json"));
