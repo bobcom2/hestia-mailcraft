@@ -16,12 +16,19 @@ decided about a mailbox (a hold, "Not me", a new password), hcp_hold says so her
 
 Nobody is locked out by this service failing: no answer from the helper in time, or anything
 unexpected, lets the sign-in through, and so does Dovecot itself when it gets no answer here
-(auth_policy_reject_on_fail = no). Nothing derived from a password is asked for or kept."""
+(auth_policy_reject_on_fail = no).
+
+With each question comes the SHA-1 of the password that was right, for one purpose: once the
+sign-in is answered, the helper looks it up in this server's own list of leaked passwords
+(hcp_pwcheck) and tells the owner when it is there. It is not logged, not kept and not sent
+anywhere else; what is remembered here is a keyed mark, gone when this service stops."""
 import base64
+import hashlib
 import hmac
 import ipaddress
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -41,6 +48,9 @@ MOST = 20000
 PROTOCOLS = {'imap': 'imap', 'pop3': 'pop3', 'smtp': 'smtp', 'submission': 'smtp', 'sieve': 'imap', 'managesieve': 'imap'}
 
 _known = {}         # (login, remote, protocol) -> (until, allowed)
+_words = {}         # a mark of (login, password) -> until: looked up already
+_mark_key = os.urandom(32)
+WORD_FOR = 12 * 3600    # a password is looked up again after this long (seconds): the list grows
 _lock = threading.Lock()
 _own = None
 
@@ -79,18 +89,18 @@ def log(text):
     print(text, file=sys.stderr, flush=True)
 
 
-def ask(question):
+def ask(question, budget=BUDGET):
     """One question to the root helper: its answer's data, or None when there is none in time."""
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     except (AttributeError, OSError):
         return None
     try:
-        s.settimeout(BUDGET)
+        s.settimeout(budget)
         s.connect(SOCKET)
         s.sendall((json.dumps(question) + '\n').encode())
         data = b''
-        end = time.monotonic() + BUDGET
+        end = time.monotonic() + budget
         while not data.endswith(b'\n') and len(data) < 65536 and time.monotonic() < end:
             part = s.recv(65536)
             if not part:
@@ -147,6 +157,25 @@ def decide(login, remote, protocol):
     return allowed, str(out.get('WHY') or '')
 
 
+def look_up(login, word):
+    """The password of a sign-in that was let through, held against the leaked ones: in the
+    background, once in a while for each. Returns the thread, or None when there is nothing to do."""
+    login, word = str(login or '').strip().lower()[:320], str(word or '')
+    if '@' not in login or '*' in login or not re.fullmatch(r'[0-9a-fA-F]{40}', word):
+        return None
+    key, now = hmac.new(_mark_key, (login + '\0' + word).encode(), hashlib.sha256).digest(), time.monotonic()
+    with _lock:
+        if _words.get(key, 0) > now:
+            return None
+        if len(_words) >= MOST:
+            for k in [k for k, until in _words.items() if until <= now] or list(_words)[:MOST // 10]:
+                _words.pop(k, None)
+        _words[key] = now + WORD_FOR
+    t = threading.Thread(target=ask, args=({'op': 'word_seen', 'mailbox': login, 'word': word}, 30), daemon=True)
+    t.start()
+    return t
+
+
 def secret():
     try:
         with open(SECRET_FILE, encoding='utf-8') as f:
@@ -197,7 +226,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(200, {'status': 0, 'msg': 'noted'})
             allowed, why = decide(q.get('login'), q.get('remote'), q.get('protocol'))
             if allowed:
-                return self.answer(200, {'status': 0, 'msg': 'accepted'})
+                self.answer(200, {'status': 0, 'msg': 'accepted'})
+                look_up(q.get('login'), q.get('word'))
+                return None
             return self.answer(200, {'status': -1, 'msg': WORDS.get(why, HELD_WORDS)})
         except Exception as e:   # (whatever goes wrong here, the sign-in is not refused for it)
             log('error: %s: %s' % (type(e).__name__, str(e)[:200]))

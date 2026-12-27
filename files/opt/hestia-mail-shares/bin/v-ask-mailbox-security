@@ -8,7 +8,8 @@
 # only it may write to (hestia-mfa.socket), after it has checked the mailbox's password itself.
 # Questions: gate, prove, send_code, status, begin, confirm, remove, unlock, set_email,
 # confirm_email, set_phone, set_questions, trust_delete, reset_cancel, not_me; and for the holds
-# (hcp_hold): app_check (a mail or calendar app's sign-in), ended (whose sessions were ended),
+# (hcp_hold): app_check (a mail or calendar app's sign-in), word_seen (the SHA-1 of its password,
+# for the list of leaked ones: hcp_pwcheck), ended (whose sessions were ended),
 # holds, hold_answer, network_delete, set_password, signins; and for the directory (hcp_directory):
 # profile (the owner's entry: name, title, department, work phone, manager, photo) and set_profile
 # (kind phone or photo: the owner changes their own work phone or photo); and the security phrase
@@ -60,6 +61,11 @@ def answer(q):
         return out
     if op == 'app_check':
         return hold.check(box, ip, str(q.get('source') or 'imap'), agent)
+    if op == 'word_seen':
+        # (a sign-in through Dovecot, its password right: the owner is told when it is a leaked one)
+        import hcp_pwcheck as pc
+        pc.seen(box, str(q.get('word') or ''))
+        return {'DONE': True}
     if op == 'ended':
         return {'ENDED': hold.ended(int(q.get('since') or 0))}
     if op == 'holds':

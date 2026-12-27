@@ -161,6 +161,8 @@ STEPS = [
     ('39-login-phrase.py', 'web/login/index.php', 'hcp_ph_remember',
      ['web/login/index.php', 'web/templates/pages/login/login_1.php'],
      'the security phrase on the password page', '34-trusted-device.py'),
+    ('41-leaked-passwords.py', 'web/reset/index.php', 'v-check-sys-password', ['web/reset/index.php', 'web/reset/mail/index.php'],
+     'why a new password was not taken', None),
     ('40-user-phrase.py', 'web/edit/user/index.php', 'v_phrase_own',
      ['web/edit/user/index.php', 'web/templates/pages/edit_user.php'],
      'the security phrase setting of the Edit User page', '09-user-2fa-email.py'),
@@ -309,6 +311,96 @@ def role_hook():
     os.chmod(path + '.new', mode)
     os.replace(path + '.new', path)
     say(f'put the role mailboxes hook back into {path}')
+
+
+# A new password that is on the list of leaked passwords, or is the one in use now, isn't taken
+# (v-check-sys-password: the kit puts this back into the commands that set one; {name: (who, what follows)})
+PW_NEW = """# Leaked passwords, and the one in use now, are not taken (v-check-sys-password)
+if [ -n "$password" ] && [ -x "$BIN/v-check-sys-password" ]; then
+	leaked=$(printf '%s\\n' "$password" | "$BIN/v-check-sys-password" new "WHO" 2> /dev/null)
+	if [ $? -eq 2 ]; then
+		check_result "$E_INVALID" "$leaked"
+	fi
+fi
+
+"""
+PW_NEW_BEFORE = '# Perform verification if read-only mode is enabled\n'
+PW_SIGNIN = """# The owner is told when this password, which was right, is a leaked one (v-check-sys-password)
+if [ -x "$BIN/v-check-sys-password" ]; then
+	(printf '%s\\n' "$password" | nohup "$BIN/v-check-sys-password" signin "$user") > /dev/null 2>&1 &
+fi
+
+"""
+PW_SIGNIN_BEFORE = 'if [ -n "$return_hash" ]; then\n\techo $hash\n'
+PW_HOOKS = (
+    ('bin/v-change-mail-account-password', PW_NEW.replace('WHO', '$account@$domain'), PW_NEW_BEFORE),
+    ('bin/v-change-user-password', PW_NEW.replace('WHO', '$user'), PW_NEW_BEFORE),
+    ('bin/v-add-mail-account', PW_NEW.replace(' "WHO"', ''), PW_NEW_BEFORE),
+    ('bin/v-add-user', PW_NEW.replace(' "WHO"', ''), PW_NEW_BEFORE),
+    ('bin/v-check-user-password', PW_SIGNIN, PW_SIGNIN_BEFORE),
+)
+
+
+def with_hook(text, hook, before):
+    """TEXT with HOOK put in, None when the place for it is not there."""
+    return text.replace(before, hook + before) if text.count(before) == 1 else None
+
+
+def password_hooks():
+    for name, hook, before in PW_HOOKS:
+        path = os.path.join(HESTIA, name)
+        try:
+            text = read(path)
+        except OSError:
+            continue
+        if 'v-check-sys-password' in text:
+            continue
+        if STATUS:
+            say(f'MISSING  the leaked passwords hook in {path}')
+            continue
+        new = with_hook(text, hook, before)
+        if new is None:
+            once('leaked' + hashlib.sha256(text.encode()).hexdigest(),
+                 f'{path} has changed in this Hestia: the leaked passwords hook was not put back')
+            continue
+        mode = os.stat(path).st_mode
+        with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+            f.write(new)
+        os.chmod(path + '.new', mode)
+        os.replace(path + '.new', path)
+        say(f'put the leaked passwords hook back into {path}')
+
+
+def roundcube_driver():
+    """Roundcube's password form says why a new password was not taken: the driver kept in the kit."""
+    path = '/var/lib/roundcube/plugins/password/drivers/hestia.php'
+    try:
+        text = read(path)
+    except OSError:
+        return
+    if 'error refused: ' in text or text.count(DRIVER_OLD) != 1:
+        return
+    if STATUS:
+        say(f'MISSING  the reason for a refused password in {path}')
+        return
+    stat = os.stat(path)
+    with open(path + '.new', 'w', encoding='utf-8', newline='') as f:
+        f.write(text.replace(DRIVER_OLD, DRIVER_NEW))
+    os.chmod(path + '.new', stat.st_mode)
+    os.chown(path + '.new', stat.st_uid, stat.st_gid)
+    os.replace(path + '.new', path)
+    say(f'put the reason for a refused password into {path}')
+
+
+DRIVER_OLD = """			return PASSWORD_SUCCESS;
+		} else {
+"""
+DRIVER_NEW = """			return PASSWORD_SUCCESS;
+		} elseif (preg_match('/^error refused: ([^\\r\\n]+)/m', $result, $why)) {
+			// not taken: a leaked password, or the one in use now
+			return ["code" => PASSWORD_ERROR, "message" => $why[1]];
+		} else {
+"""
 
 
 def delete_hook():
@@ -2533,8 +2625,9 @@ POLICY_CONF = '/etc/dovecot/conf.d/99-zz-hestia-policy.conf'
 POLICY_KEY_CONF = '/etc/dovecot/hestia-policy.conf.ext'
 POLICY_CONF_TEXT = '''# hestia-mail-shares: holds. Every sign-in whose password was right is asked about at a service
 # on this machine (hestia-policy.service): a mail app from a place the mailbox never used is
-# refused until its owner approves it. Asked only after the password was checked; nothing made
-# from the password is sent; with no answer in 2 seconds the sign-in goes through as before.
+# refused until its owner approves it. Asked only after the password was checked; with no answer
+# in 2 seconds the sign-in goes through as before. "word" is the SHA-1 of that password, looked up
+# in this server's own list of leaked passwords (v-change-sys-password-list) and not kept.
 # Turn the holds off with: v-change-sys-hold-setting MODE off (no need to remove this file).
 # The secret Dovecot shows the service is in a file of its own, which only root and Dovecot read
 # (anybody else's doveconf goes on without it). The nonce is no secret here: it only salts a
@@ -2547,14 +2640,15 @@ auth_policy_check_after_auth = yes
 auth_policy_report_after_auth = no
 auth_policy_reject_on_fail = no
 auth_policy_server_timeout_msecs = 2000
-auth_policy_request_attributes = login=%%{requested_username} remote=%%{rip} protocol=%%s
+auth_policy_request_attributes = login=%%{requested_username} remote=%%{rip} protocol=%%s word=%%{sha1:password}
 '''
 # Dovecot 2.4: the same, in 2.4's words (the timeout is an http client setting, the attributes a
 # list: emptied first, so none of 2.4's defaults, such as a hash of the password, is sent)
 POLICY_CONF_TEXT_24 = '''# hestia-mail-shares: holds (Dovecot 2.4). Every sign-in whose password was right is asked about
 # at a service on this machine (hestia-policy.service): a mail app from a place the mailbox never
-# used is refused until its owner approves it. Asked only after the password was checked; nothing
-# made from the password is sent; with no answer in 2 seconds the sign-in goes through as before.
+# used is refused until its owner approves it. Asked only after the password was checked; with no
+# answer in 2 seconds the sign-in goes through as before. "word" is the SHA-1 of that password,
+# looked up in this server's own list of leaked passwords (v-change-sys-password-list), not kept.
 # Turn the holds off with: v-change-sys-hold-setting MODE off (no need to remove this file).
 # The secret Dovecot shows the service is in a file of its own, which only root and Dovecot read
 # (anybody else's doveconf goes on without it). The nonce is no secret here: it only salts a
@@ -2574,6 +2668,7 @@ auth_policy_request_attributes {
   login = %%{requested_username}
   remote = %%{remote_ip}
   protocol = %%{protocol}
+  word = %%{password | sha1 | hexlify}
 }
 '''
 POLICY_KEY_TEXT = '''# hestia-mail-shares: what Dovecot shows the mail app sign-in check (see conf.d/99-zz-hestia-policy.conf)
@@ -3352,7 +3447,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

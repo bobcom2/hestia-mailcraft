@@ -241,7 +241,11 @@ def update(now=False, say=lambda t: None):
 
 def leaked(password, d=None):
     """True when the password is in the list, False when it is not. Fail when that can't be told."""
-    h = hashlib.sha1(password.encode('utf-8', 'surrogateescape')).digest()  # the list's own kind of hash
+    return leaked_hash(hashlib.sha1(password.encode('utf-8', 'surrogateescape')).hexdigest(), d)  # the list's own kind of hash
+
+
+def leaked_hash(sha1, d=None):
+    h = bytes.fromhex(sha1)
     n, i, want = h[0] << 4 | h[1] >> 4, (h[1] & 15) << 4 | h[2] >> 4, bytes.fromhex(h.hex()[5:21])
     try:
         with open(name(d or folder(), n), 'rb') as f:

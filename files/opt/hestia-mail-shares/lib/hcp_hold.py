@@ -1111,6 +1111,8 @@ def set_password(mailbox, new, ip='', agent='', token='', hid=0):
                 os.unlink(path)
             except OSError:
                 pass
+        if code == 2 and re.match(r'Error: th(is|e) password', (out or err).strip()):
+            raise Refused((out or err).strip()[len('Error: '):][:200])   # (a leaked one, or the one in use now)
         if code != 0:
             raise Refused('the password could not be changed%s' % (': ' + (err or out).strip()[:120] if (err or out).strip() else ''))
         was = _locked(db, mailbox)
