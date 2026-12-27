@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: list the weak spots found on the websites here
+# options: [json]
+#
+# example: v-list-sys-website-check
+#
+# This function lists what v-update-sys-website-check found, the most urgent first, and how deep each
+# website is looked at.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_webcheck as w
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+r = w.listing()
+if 'json' in sys.argv[1:]:
+    print(json.dumps(r))
+    sys.exit()
+print('Last check  %s' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(r['LAST']['AT'])) if r['LAST'] else 'never'))
+for f in r['FOUND']:
+    if not f['GONE'] and not f['FINE']:
+        print('%-7s %s: %s (%s)' % (f['LEVEL'], f['SITE'], f['NAME'], ', '.join(list(f['PLACES'])[:3])))
+for s in r['SITES']:
+    print('%-5s %s, %d pages%s' % (s['MODE'], s['SITE'], s['PAGES'], ', ' + s['NOTE'] if s['NOTE'] else ''))

@@ -42,6 +42,7 @@ $sd_needs = [
 	"lookalikes" => ["sites", "sites_all"],
 	"outside" => [],
 	"vulnerabilities" => [],
+	"websitecheck" => [],
 	"trapcatches" => ["traps"],
 	"codes" => [],
 	"profile" => ["*"],
@@ -88,6 +89,7 @@ $sd_menu = [
 	]],
 	["sites", "Websites &amp; visitors", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/>', "Websites", [
 		"sites" => ["Websites", '<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M7 7.300h.01M9.500 7.300h.01"/>'],
+		"websitecheck" => ["Website check", '<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17M8.500 14.300l2.300 2.200 4.500-4.500"/>'],
 		"lookalikes" => ["Look-alike domains", '<circle cx="8" cy="12" r="4.500"/><circle cx="16" cy="12" r="4.500"/><path d="M12 9.200v5.600"/>'],
 		"mydomains" => ["Your domains", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500"/><path d="M15 17.500h6M18 14.500v6"/>'],
 		"connected" => ["Connected sites", '<circle cx="6.500" cy="12" r="3"/><circle cx="17.500" cy="6.500" r="3"/><circle cx="17.500" cy="17.500" r="3"/><path d="M9.200 10.600l5.600-2.700M9.200 13.400l5.600 2.700"/>'],

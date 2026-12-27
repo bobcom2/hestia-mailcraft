@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+# info: set up the weekly website check, or start it now
+# options: on|off | now [SITE] | site SITE off|look|try | finding KEY fine|open [by=USER]
+#
+# example: v-change-sys-website-check site shop.example.com try
+#
+# This function turns the weekly check of v-update-sys-website-check on or off, or starts one in the
+# background ("now", of one website or all). "site" sets how deep a website is looked at: off (not at
+# all), look (only opens pages) or try (also puts harmless marks into search boxes and addresses).
+# "finding" sets one aside (fine), until it turns up in another place, or puts it back (open).
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_webcheck as w
+
+USAGE = 'usage: v-change-sys-website-check on|off | now [SITE] | site SITE off|look|try | finding KEY fine|open [by=USER]'
+TIMER, SERVICE = 'hestia-website-check.timer', 'hestia-website-check.service'
+try:
+    a = [x for x in sys.argv[1:] if not x.startswith('by=')]
+    if os.geteuid() != 0:
+        raise w.Fail('run as root')
+    if a in (['on'], ['off']):
+        w.set_on(a[0] == 'on')
+        if subprocess.run(['systemctl', 'enable' if a[0] == 'on' else 'disable', '--now', TIMER], capture_output=True).returncode:
+            raise w.Fail('the weekly timer could not be switched')
+    elif a[:1] == ['now'] and len(a) <= 2:
+        if w.busy():
+            raise w.Fail('it is checking already')
+        if len(a) == 2 and a[1].lower() not in {s['SITE'] for s in w.websites()}:
+            raise w.Fail('no such website: %s' % a[1])
+        cmd = ['systemctl', 'start', '--no-block', SERVICE] if len(a) == 1 else \
+            ['systemd-run', '--quiet', '--collect', '--unit=hestia-website-check-one', '--nice=15', '-p', 'MemoryMax=1G', os.path.join(w.HESTIA, 'bin', 'v-update-sys-website-check'), a[1].lower()]
+        if subprocess.run(cmd, capture_output=True).returncode:
+            raise w.Fail('the check could not be started')
+    elif a[:1] == ['site'] and len(a) == 3:
+        w.set_mode(a[1].lower(), a[2])
+    elif a[:1] == ['finding'] and len(a) == 3 and a[2] in ('fine', 'open'):
+        w.mark(a[1], a[2], next((x[3:] for x in sys.argv[1:] if x.startswith('by=')), ''))
+    else:
+        raise w.Fail(USAGE)
+except w.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)

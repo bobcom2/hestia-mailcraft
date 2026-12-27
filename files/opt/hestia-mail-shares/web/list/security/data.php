@@ -214,6 +214,35 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		sd_run("v-change-sys-vulnerability " . quoteshellarg($key) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]), $code);
 		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. You'll hear if it becomes more urgent." : "Back on the list."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if ($action === "website-check-mark" || $action === "website-check-depth" || $action === "website-check-now") {
+		// the website check: a finding set aside or put back, how deep a website is looked at, or a check now (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		$site = strtolower((string) ($_POST["site"] ?? ""));
+		if ($site !== "" && !preg_match('/^[a-z0-9][a-z0-9.-]{2,252}$/D', $site)) {
+			sd_out(["error" => "Pick a website."], 400);
+		}
+		if ($action === "website-check-now") {
+			sd_run("v-change-sys-website-check now" . ($site !== "" ? " " . quoteshellarg($site) : ""), $code);
+			sd_out($code === 0 ? ["ok" => "Checking now. This takes a few minutes."] : ["error" => "It could not be started. Maybe a check is still running."], $code === 0 ? 200 : 400);
+		}
+		if ($action === "website-check-depth") {
+			$mode = (string) ($_POST["mode"] ?? "");
+			if ($site === "" || !in_array($mode, ["off", "look", "try"], true)) {
+				sd_out(["error" => "Pick a website and how deep to look."], 400);
+			}
+			sd_run("v-change-sys-website-check site " . quoteshellarg($site) . " " . $mode, $code);
+			sd_out($code === 0 ? ["ok" => "Saved. It counts from the next check."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
+		}
+		$key = (string) ($_POST["key"] ?? "");
+		$state = (string) ($_POST["state"] ?? "");
+		if (!preg_match('/^[a-z0-9.-]{3,253}\|[a-z-]{2,40}$/D', $key) || !in_array($state, ["fine", "open"], true)) {
+			sd_out(["error" => "Pick a finding."], 400);
+		}
+		sd_run("v-change-sys-website-check finding " . quoteshellarg($key) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]), $code);
+		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. It comes back if it turns up in another place." : "Back on the list."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
+	}
 	if ($action === "outside-mark" || $action === "outside-look") {
 		// the outside view: a finding set aside or put back, or a look now (administrators only)
 		if ($sd_user !== "") {
@@ -1653,6 +1682,10 @@ if ($view === "vulnerabilities") {
 		sd_out(sd_json("v-list-sys-vulnerabilities json " . quoteshellarg($arg)));
 	}
 	sd_out(sd_json("v-list-sys-vulnerabilities json"));
+}
+// weak spots of the websites here (v-update-sys-website-check; administrators only: not in $sd_view_needs)
+if ($view === "websitecheck") {
+	sd_out(sd_json("v-list-sys-website-check json"));
 }
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
 if ($view === "outside") {

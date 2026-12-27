@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: look at the websites here for weak spots
+# options: [SITE]
+#
+# example: v-update-sys-website-check shop.example.com
+#
+# This function opens every website on this server the way a visitor would, and looks for weak spots:
+# files that should not be public, missing HTTPS, cookies and headers without protection, error pages
+# that tell too much (lib/hcp_webcheck.py). It never sends a form that changes something. With SITE:
+# only that one. Websites set to "off" are left out (v-change-sys-website-check site SITE off|look|try).
+import fcntl
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_webcheck as w
+
+try:
+    if os.geteuid() != 0:
+        raise w.Fail('run as root')
+    if len(sys.argv) > 2 or any(a.startswith('-') for a in sys.argv[1:]):
+        raise w.Fail('usage: v-update-sys-website-check [SITE]')
+    lock = open(w.LOCK, 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise w.Fail('it is checking already') from None
+    r = w.run(only=sys.argv[1].lower() if sys.argv[1:] else None, say=lambda t: print(t, flush=True))
+    print('Looked at %d websites: %d findings, %d to tell about.' % (r['SITES'], r['FOUND'], r['NEW']))
+except w.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)

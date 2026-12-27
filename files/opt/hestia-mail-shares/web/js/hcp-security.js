@@ -4299,7 +4299,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", outside: "Seen from outside", vulnerability: "Known hole in software", "vulnerability-attack": "Attack on a known hole, answered" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", outside: "Seen from outside", vulnerability: "Known hole in software", "website-check": "Weak spot on a website", "vulnerability-attack": "Attack on a known hole, answered" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -4945,6 +4945,73 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				b.disabled = true;
 				if (await act(b.dataset.vk ? { action: "vulnerability-mark", key: b.dataset.vk, state: b.dataset.to } : { action: "vulnerability-check" })) route(); else b.disabled = false;
 			};
+		},
+		/* weak spots of the websites here (v-update-sys-website-check) */
+		async websitecheck(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Website check</h2>", wait());
+			const r = await get("websitecheck");
+			if (mine !== state.token) return;
+			const LEVEL = { high: pill("bad", "ban", "Urgent"), medium: pill("warn", "off", "Serious"), low: pill("off", "off", "Minor") };
+			const DEPTH = { off: "Not at all", look: "Look only", try: "Look and try" };
+			const link = (key, text) => `<a href="#websitecheck/${esc(encodeURIComponent(key))}">${text}</a>`;
+			const live = r.FOUND.filter((f) => !f.GONE && !f.FINE), fine = r.FOUND.filter((f) => !f.GONE && f.FINE), gone = r.FOUND.filter((f) => f.GONE);
+			const button = (f) => f.GONE ? "" : `<button class="btn" data-wk="${esc(f.KEY)}" data-to="${f.FINE ? "open" : "fine"}">${f.FINE ? "Put back" : "It's fine"}</button>`;
+			const places = (f, n) => { const p = Object.entries(f.PLACES); return p.slice(0, n).map(([w, seen]) => `<span class="mono" style="overflow-wrap:anywhere;display:block">${esc(w)}</span>${seen ? `<span class="sub" style="overflow-wrap:anywhere">${esc(seen)}</span>` : ""}`).join("") + (p.length > n ? `<span class="sub">and ${p.length - n} more</span>` : ""); };
+			const row = (f) => `<tr><td>${f.GONE ? pill("good", "ok", "Gone") : LEVEL[f.LEVEL]}</td><td><b>${esc(f.SITE)}</b></td><td>${link(f.KEY, esc(f.NAME))}<span class="sub">${esc(f.GONE ? `gone since ${stamp(f.GONE)}` : f.WHY)}</span>${f.FINE ? `<span class="sub">set aside by ${esc(f.FINE)}</span>` : ""}</td><td>${places(f, 2)}</td><td><span class="actions">${button(f)}</span></td></tr>`;
+			const table = (xs) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>How urgent</th><th>Website</th><th>What</th><th>Where on it</th><th></th></tr></thead><tbody>${xs.map(row).join("")}</tbody></table></div></div>`;
+			const site = r.SITES.find((s) => s.SITE === arg), one = !site && (arg || "").includes("|") ? r.FOUND.find((f) => f.KEY === arg) : null;
+			const back = `<div class="body"><a href="#websitecheck">All websites</a></div>`;
+			const listen = () => {
+				main.onclick = async (e) => {
+					const b = e.target.closest("[data-wk],[data-wn]");
+					if (!b) return;
+					b.disabled = true;
+					if (await act(b.dataset.wk ? { action: "website-check-mark", key: b.dataset.wk, state: b.dataset.to } : { action: "website-check-now", site: b.dataset.wn })) route(); else b.disabled = false;
+				};
+				main.onchange = async (e) => {
+					const s = e.target.closest("[data-wd]");
+					if (!s) return;
+					s.disabled = true;
+					await act({ action: "website-check-depth", site: s.dataset.wd, mode: s.value });
+					route();
+				};
+			};
+			const depth = (s) => `<select data-wd="${esc(s.SITE)}" aria-label="How deep to look at ${esc(s.SITE)}">${Object.entries(DEPTH).map(([k, n]) => `<option value="${k}"${k === s.MODE ? " selected" : ""}>${n}</option>`).join("")}</select>`;
+			const busy = r.BUSY === "yes";
+			listen();
+			if (one) {
+				main.innerHTML = `<p class="lede">${esc(one.NAME)}, on ${esc(one.SITE)}. ${esc(one.WHY)}</p>
+					<div class="grid">${block("<h2>What to do</h2>", `<div class="body"><p style="margin:0">${one.GONE ? pill("good", "ok", "Gone") : LEVEL[one.LEVEL]} ${esc(one.FIX)}</p>${one.FINE ? `<p class="note" style="margin:8px 0 0">Set aside by ${esc(one.FINE)}. It comes back if it turns up in another place.</p>` : ""}<p class="note" style="margin:8px 0 0">First seen ${esc(stamp(one.FIRST))}, last seen ${esc(stamp(one.LAST))}.</p>
+						<p class="actions" style="margin:12px 0 0">${button(one)}<button class="btn" data-wn="${esc(one.SITE)}"${busy ? " disabled" : ""}>Check this website again</button></p></div>`)}</div>
+					<div class="grid">${block(`<h2>Where on it</h2><p>${plural(Object.keys(one.PLACES).length, "place", "places")}</p>`, `<div class="body">${places(one, 25)}</div><div class="body"><a href="#websitecheck/${esc(one.SITE)}">Everything about ${esc(one.SITE)}</a></div>`)}</div>`;
+				return;
+			}
+			if (arg && !site && arg !== "minor") { main.innerHTML = `<div class="grid">${block("<h2>Not found</h2>", `<p class="empty"><b>This is no longer kept.</b><a href="#websitecheck">All websites</a></p>`)}</div>`; return; }
+			if (site) {
+				const its = (xs) => xs.filter((f) => f.SITE === site.SITE), a = its(live), b = its(fine), c = its(gone);
+				main.innerHTML = `<p class="lede">${esc(site.SITE)}, of ${esc(site.USER)}. ${site.AT ? `${site.PAGES ? `${plural(site.PAGES, "page", "pages")} opened` : "No page could be opened"} on ${esc(stamp(site.AT))}.` : "Not looked at yet."}</p>
+					<div class="grid">${block("<h2>How deep to look</h2>", `<div class="body"><p class="actions" style="margin:0">${depth(site)}<button class="btn" data-wn="${esc(site.SITE)}"${busy ? " disabled" : ""}>Check this website now</button></p>
+						<p class="note" style="margin:8px 0 0">"Look and try" also puts harmless marks into search boxes and addresses, to see whether they come back as code or reach the database. Forms that send something are never sent.</p>
+						${site.NOTE ? `<p class="note" style="margin:8px 0 0">Not looked at to the end: ${esc(site.NOTE)}.</p>` : ""}${site.POSTS ? `<p class="note" style="margin:8px 0 0">${plural(site.POSTS, "form that sends something was", "forms that send something were")} seen and left alone.</p>` : ""}</div>`)}</div>
+					<div class="grid">${block(`<h2>Found</h2><p>${a.length}</p>`, (a.length ? table(a) : `<p class="empty"><b>${site.AT ? "Nothing found." : "Nothing yet."}</b></p>`) + back)}</div>
+					${b.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${b.length}</p>`, table(b))}</div>` : ""}${c.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(c))}</div>` : ""}`;
+				return;
+			}
+			const by = (l) => live.filter((f) => f.LEVEL === l), high = by("high"), medium = by("medium"), low = by("low");
+			/* the minor ones are the same few on many websites: one row each */
+			const kinds = Object.values(low.reduce((a, f) => { (a[f.ID] ||= { ...f, ON: [] }).ON.push(f); return a; }, {})), all = arg === "minor";
+			const count = (s, l) => live.filter((f) => f.SITE === s.SITE && f.LEVEL === l).length;
+			const last = r.LAST, status = busy ? pill("warn", "off", "Checking now") : r.OVERDUE === "yes" ? pill("bad", "ban", "Overdue") : last ? (r.ON === "yes" ? pill("good", "ok", "On") : pill("off", "off", "Weekly check off")) : pill("off", "off", "Not checked yet");
+			main.innerHTML = `<p class="lede">Once a week every website on this server is opened the way a visitor would, and looked at for weak spots: files that should not be public, missing encryption, sign-ins without protection. It only opens pages: forms that send or change something are never sent.</p>
+				<div class="grid">${block("<h2>Weekly check</h2>", `<div class="body"><p style="margin:0">${status} ${last ? `Last check ${esc(stamp(last.AT))}: ${plural(last.SITES, "website", "websites")}.` : "No website has been looked at yet."}</p><p class="actions" style="margin:12px 0 0"><button class="btn" data-wn=""${busy ? " disabled" : ""}>Check all now</button></p></div>`)}</div>
+				${last || live.length ? `<div class="grid">${block(`<h2>Do these first</h2><p>${high.length}</p>`, high.length ? table(high) : `<p class="empty"><b>Nothing urgent.</b>No website here gives out something it should not, as far as this check can see.</p>`)}</div>` : ""}
+				${medium.length ? `<div class="grid">${block(`<h2>Worth repairing</h2><p>${medium.length}</p>`, table(medium))}</div>` : ""}
+				${kinds.length ? `<div class="grid">${block(`<h2>Minor</h2><p>${plural(kinds.length, "kind", "kinds")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Websites</th><th>What to do</th></tr></thead><tbody>${kinds.map((k) => `<tr><td><b>${esc(k.NAME)}</b><span class="sub">${esc(k.WHY)}</span></td><td>${(all ? k.ON : k.ON.slice(0, 3)).map((f) => link(f.KEY, esc(f.SITE))).join("<br>")}${!all && k.ON.length > 3 ? `<span class="sub">and ${k.ON.length - 3} more</span>` : ""}</td><td><span class="sub">${esc(k.FIX)}</span></td></tr>`).join("")}</tbody></table></div></div>${all || kinds.some((k) => k.ON.length > 3) ? `<div class="body"><a href="#websitecheck${all ? "" : "/minor"}">${all ? "Show fewer websites" : "Show every website"}</a></div>` : ""}`)}</div>` : ""}
+				<div class="grid">${block(`<h2>Websites</h2><p>${r.SITES.length}</p>`, r.SITES.length ? `<p class="note" style="margin:12px 0 0">"Look and try" also puts harmless marks into search boxes and addresses. Use it for websites you know well.</p><div class="body flush"><div class="scroll"><table><thead><tr><th>Website</th><th>Found</th><th>Last looked at</th><th>How deep</th></tr></thead><tbody>${r.SITES.map((s) => { const h = count(s, "high"), m = count(s, "medium"), l = count(s, "low"); return `<tr><td><b>${link(s.SITE, esc(s.SITE))}</b><span class="sub">${esc(s.USER)}</span></td>
+					<td>${h ? pill("bad", "ban", `${h} urgent`) : ""} ${m ? pill("warn", "off", `${m} serious`) : ""}${s.AT && s.NOTE ? pill("warn", "off", "Not finished") : h || m ? "" : s.AT ? pill("good", "ok", l ? "Only minor" : "Nothing") : `<span class="sub">not yet</span>`}</td><td>${s.AT ? `${esc(stamp(s.AT))}<span class="sub">${esc(s.NOTE || plural(s.PAGES, "page", "pages"))}</span>` : `<span class="sub">never</span>`}</td><td>${depth(s)}</td></tr>`; }).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No website on this server.</b></p>`)}</div>
+				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
+				${gone.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20)))}</div>` : ""}`;
 		},
 		/* this server as the internet sees it (v-update-outside-scan) */
 		async outside(arg) {
@@ -5881,9 +5948,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "websitecheck", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
