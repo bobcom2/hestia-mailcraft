@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: let one PC or Mac use USB drives for a while, whatever the policy says
+# options: USER DEVICE HOURS [ACTOR] [json]
+#
+# example: v-change-mdm-usb alice 1f2e3d4c5b6a7980 24
+#
+# This function lifts the policy's rules on USB drives from one managed Windows PC or Mac for HOURS
+# (720 at most); 0 ends it. A PC hears of it at its next call, and Windows applies it once it
+# restarts; a Mac is told straight away.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm_control as control
+
+try:
+    if os.geteuid() != 0:
+        raise control.Fail(control.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    if not a[2]:
+        raise control.Fail(control.sec.E_ARGS, 'usage: v-change-mdm-usb USER DEVICE HOURS [ACTOR] [json]')
+    r = control.allow_usb(a[0], a[1], a[2], a[3])
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done.')
+except control.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

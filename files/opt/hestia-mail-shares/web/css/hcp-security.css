@@ -702,6 +702,33 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .vi-tools select.as-s { flex: 0 0 auto; width: auto; max-width: 100%; }
 .sw-on { list-style: none; margin: 0; padding: 0; }
 .sw-on li { margin: 0 0 3px; }
+/* firewall rules and USB drives */
+.fw-off > td { color: var(--ink-3); }
+.fw-do { white-space: nowrap; }
+@media (max-width: 720px) {
+	/* one under the other: the buttons would be out of sight beside the table */
+	.fw-rules thead { display: none; }
+	.fw-rules, .fw-rules tbody, .fw-rules tr, .fw-rules td { display: block; width: auto; }
+	.fw-rules tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+	.fw-rules td { padding: 3px 16px; border: 0; }
+	.usb-list thead { display: none; }
+	.usb-list, .usb-list tbody, .usb-list tr, .usb-list td { display: block; width: auto; }
+	.usb-list tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+	.usb-list td { padding: 2px 16px; border: 0; }
+	.usb-list td[data-t]::before { content: attr(data-t) ": "; }
+	.fw-do { white-space: normal; }
+	.fw-do .btn { margin: 6px 4px 0 0; }
+}
+.fw-form { display: grid; gap: 12px; }
+.fw-form [hidden] { display: none; }
+.fw-form input[name="ports"], .fw-form input[name="addresses"], .fw-form input[name="program"] { font-family: var(--mono); }
+.fw-form input:disabled { opacity: 0.6; }
+.fw-form input[name="ref"] { font-family: var(--mono); }
+.usb-list .mono, .fw-rules .mono { overflow-wrap: anywhere; }
+.usb-list .sub .btn { margin-top: 6px; }
+.fw-nets { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 0; border: 0; }
+.fw-nets legend { padding: 0 0 4px; font-size: 0.85rem; color: var(--ink-2); }
+.fw-nets .check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; }
 @media (max-width: 640px) { .asset-dl { grid-template-columns: 1fr; } .asset-dl dd { margin-bottom: 6px; } }
 /* asset management: check-out, acceptance, repairs (as in Snipe-IT) */
 .asset-form .asset-check, .lb-pick .asset-check { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; font-size: 0.92rem; color: var(--ink); }

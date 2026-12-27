@@ -4,7 +4,9 @@
 # (disk encryption, sign-in, firewall, antivirus, updates, Secure Boot), shows them, and with
 # your consent registers the computer to your account on __SERVER__ (or checks it in again).
 # From a computer that belongs to the organization it also sends the names and versions of the
-# programs, Store apps and browser extensions on it; from a personal computer it never does.
+# programs, Store apps and browser extensions on it, and which USB drives, phones and cameras were
+# plugged into it (names and serial numbers, never what is on them); from a personal computer it
+# never does.
 # Nothing is installed and nothing runs in the background unless you answer yes to "check in by
 # itself every day": then a copy of this script is kept in %LOCALAPPDATA%\HestiaComputerCheck and
 # a task named "Hestia computer check" (Task Scheduler) runs it once a day as you. The secret that
@@ -265,8 +267,48 @@ function Get-Extensions {
 	return , @($out | Select-Object -First 1000)
 }
 
+# The USB drives, phones and cameras Windows remembers: name, its own ID for each, and when it was
+# first and last plugged in. Nothing on them is read. Sent only from a computer of the organization.
+function Get-Usb {
+	$out = @()
+	$first, $last, $over, $said = 'DEVPKEY_Device_FirstInstallDate', 'DEVPKEY_Device_LastArrivalDate', 'DEVPKEY_Device_Parent', 'DEVPKEY_Device_BusReportedDeviceDesc'
+	try {
+		# a drive shows up a second time as a "portable device": of those only what is on USB itself
+		$all = @(Get-PnpDevice -Class DiskDrive, WPD -ErrorAction SilentlyContinue | Where-Object { $_.Class -ne 'WPD' -or $_.InstanceId -match '^USB\\' })
+		$slow = 0
+		$when = { param($t) if ($t -is [datetime]) { [string][DateTimeOffset]::new($t).ToUnixTimeSeconds() } else { '' } }
+		foreach ($d in $all) {
+			$id = "$($d.InstanceId)"
+			$facts = @{}
+			# One question for each: asked about several at once, Windows mixes up whose answer is whose.
+			# The quick way knows only what is plugged in now; the other takes half a second each.
+			if ($d.Present) {
+				try { foreach ($p in (Invoke-CimMethod -InputObject $d -MethodName GetDeviceProperties -Arguments @{ devicePropertyKeys = [string[]]($first, $last, $over) } -ErrorAction Stop).deviceProperties) { $facts[$p.KeyName] = $p.Data } } catch { }
+			}
+			if (-not $facts.Count -and $slow -lt 40) {
+				$slow++
+				foreach ($p in @(Get-PnpDeviceProperty -InstanceId $id -KeyName $first, $last, $over -ErrorAction SilentlyContinue)) { $facts[$p.KeyName] = $p.Data }
+			}
+			# a drive on USB says so itself, or what it hangs on does
+			if ($d.Class -ne 'WPD' -and $id -notmatch '^USBSTOR\\' -and "$($facts[$over])" -notmatch '^USB\\') { continue }
+			# (u: the drive as USB knows it, with its serial number: what it can be approved by)
+			$out += [ordered]@{ k = $(if ($d.Class -eq 'WPD') { 'phone' } else { 'drive' }); r = $id; u = $(if ("$($facts[$over])" -match '^USB\\') { "$($facts[$over])" } else { '' }); n = "$($d.FriendlyName)" -replace ' USB Device$', ''
+				f = (& $when $facts[$first]); l = (& $when $facts[$last]) }
+		}
+		# drives that are plugged in but kept out by a rule never become a disk: they are only seen here
+		foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^USB\\' -and @($_.CompatibleID) -contains 'USB\Class_08' })) {
+			$id = "$($d.InstanceId)"
+			if (@($out | Where-Object { $_.u -eq $id }).Count) { continue }
+			$facts = @{}
+			foreach ($p in @(Get-PnpDeviceProperty -InstanceId $id -KeyName $first, $last, $said -ErrorAction SilentlyContinue)) { $facts[$p.KeyName] = $p.Data }
+			$out += [ordered]@{ k = 'drive'; r = $id; u = $id; n = $(if ("$($facts[$said])") { "$($facts[$said])" } else { "$($d.FriendlyName)" }); f = (& $when $facts[$first]); l = (& $when $facts[$last]) }
+		}
+	} catch { }
+	return , @($out | Select-Object -First 400)
+}
+
 function Send-Programs($user, $id, $secret) {
-	Send @{ action = 'programs'; user = $user; id = $id; secret = $secret; programs = $programs; extensions = $extensions } | Out-Null
+	Send @{ action = 'programs'; user = $user; id = $id; secret = $secret; programs = $programs; extensions = $extensions; usb = $usb } | Out-Null
 }
 
 function Send([hashtable]$body) {
@@ -282,6 +324,7 @@ function Send([hashtable]$body) {
 $info = Get-ComputerInfo2
 $programs = Get-Programs
 $extensions = Get-Extensions
+$usb = Get-Usb
 $saved = $null
 if (Test-Path $State) { try { $saved = Get-Content $State -Raw | ConvertFrom-Json } catch { $saved = $null } }
 $who = if ($saved) { $saved.user } else { $ForUser }
@@ -311,13 +354,15 @@ foreach ($k in $words.Keys) { if ($info.posture.Contains($k)) { Write-Host ("  {
 Write-Host ''
 Write-Host "Only if this computer belongs to the organization, and never from a personal one:" -ForegroundColor Cyan
 Write-Host ("  Names and versions of {0} programs, {1} Store apps and {2} browser extensions" -f @($programs | Where-Object { $_.k -ne 'store' }).Count, @($programs | Where-Object { $_.k -eq 'store' }).Count, $extensions.Count)
+Write-Host ("  Names and serial numbers of the {0} USB drives, phones and cameras that were plugged in, not what is on them" -f $usb.Count)
 Write-Host ''
 do {
-	$answer = Read-Host ($(if ($saved) { 'Check this computer in again? (y/N, or l to list the programs)' } else { 'Register this computer? (y/N, or l to list the programs)' }))
+	$answer = Read-Host ($(if ($saved) { 'Check this computer in again? (y/N, or l to list them)' } else { 'Register this computer? (y/N, or l to list them)' }))
 	$list = $answer -match '^(l|list)$'
 	if ($list) {
 		foreach ($a in $programs) { Write-Host "  $($a.n)  $($a.v)" }
 		foreach ($a in $extensions) { Write-Host "  $($a.b) extension: $($a.n)  $($a.v)" }
+		foreach ($a in $usb) { Write-Host "  USB: $($a.n)$(if ($a.u) { "  $($a.u.Split('\')[-1])" })" }
 	}
 } while ($list)
 if ($answer -notmatch '^(y|yes)$') { Write-Host 'Nothing was sent.'; return }
@@ -342,7 +387,7 @@ if ($saved) {
 if ($r.WANT -eq 'yes') {
 	try {
 		Send-Programs $userNow $idNow $secretNow
-		Write-Host 'This computer belongs to the organization: the list of its programs was sent too.'
+		Write-Host 'This computer belongs to the organization: the lists of its programs and USB drives were sent too.'
 	} catch { Write-Host "The list of programs could not be sent: $($_.Exception.Message)" -ForegroundColor Yellow }
 }
 try {

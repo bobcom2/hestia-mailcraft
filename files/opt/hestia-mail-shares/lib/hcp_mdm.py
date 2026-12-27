@@ -55,12 +55,22 @@ SWITCHES = ('SCREEN_LOCK', 'ENCRYPTION', 'FIREWALL', 'ANTIVIRUS', 'PASSKEY', 'AL
             'NO_INSTALL_APPS', 'NO_UNINSTALL_APPS', 'NO_CAMERA', 'NO_MIC', 'NO_BLUETOOTH', 'NO_USB_FILES', 'NO_SD_CARD',
             'NO_WIFI_CHANGE', 'NO_TETHERING', 'NO_VPN_CHANGE', 'NO_AIRPLANE', 'NO_ACCOUNT_CHANGE', 'NO_DATE_CHANGE',
             'NO_SAFE_BOOT', 'NO_FACTORY_RESET', 'NO_SCREENSHOTS', 'NO_LOCK_CAMERA', 'NO_LOCK_NOTIFICATIONS',
-            'SECURITY_LOG', 'NETWORK_LOG')
-# settings that are one of a few words ('' is no rule), and lists of Android app packages
-CHOICES = {'UPDATE_MODE': ('', 'auto', 'night', 'postpone')}
-LISTS = ('BLOCKED_APPS', 'KIOSK_APPS')
+            'SECURITY_LOG', 'NETWORK_LOG',
+            # set on the organization's Windows PCs and Macs (hcp_mdm_control); not judged
+            'NO_USB_RUN', 'NO_USB_PHONES', 'FIREWALL_STEALTH')
+# settings that are one of a few words ('' is no rule), and lists of apps
+CHOICES = {'UPDATE_MODE': ('', 'auto', 'night', 'postpone'), 'FIREWALL_IN': ('', 'default', 'public', 'all'),
+           'USB_STORAGE': ('', 'encrypted', 'readonly', 'approved', 'block')}
+# macOS knows no networks of its own kind, and its "read only" keeps every ordinary drive out
+CHOICES_OF = {('mac', 'FIREWALL_IN'): ('', 'all'), ('mac', 'USB_STORAGE'): ('', 'block')}
+_PC_KEYS = ('FIREWALL_IN', 'USB_STORAGE', 'NO_USB_RUN', 'NO_USB_PHONES')
+_MAC_KEYS = ('FIREWALL_IN', 'USB_STORAGE', 'FIREWALL_STEALTH', 'FIREWALL_BLOCK_APPS')
+# never for a personal device, whatever anybody asks for
+ORG_KEYS = tuple(dict.fromkeys(_PC_KEYS + _MAC_KEYS))
+LISTS = ('BLOCKED_APPS', 'KIOSK_APPS', 'FIREWALL_BLOCK_APPS')
 LIST_MAX = 50
 PKG_RE = r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+'
+BUNDLE_RE = r'[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9_-]+)+'       # (a Mac app's: com.example.my-app)
 OWNERSHIP_WORDS = {'own': "the administrator's own device", 'cope': 'a device handed out by the administrator',
                    'byod': 'a personal device'}
 LABELS = {'os_version': 'System version', 'screen_lock': 'Screen lock', 'idle_lock': 'Locks itself after',
@@ -113,18 +123,22 @@ KEYS_OF = {
                        'NO_SD_CARD', 'NO_WIFI_CHANGE', 'NO_TETHERING', 'NO_VPN_CHANGE', 'NO_AIRPLANE', 'NO_ACCOUNT_CHANGE',
                        'NO_DATE_CHANGE', 'NO_SAFE_BOOT', 'NO_FACTORY_RESET', 'NO_SCREENSHOTS', 'NO_LOCK_CAMERA',
                        'NO_LOCK_NOTIFICATIONS', 'SECURITY_LOG', 'NETWORK_LOG'),
-    'mac': _COMPUTER,
+    'mac': _COMPUTER + _MAC_KEYS,
     'other': _COMPUTER + ('ALLOW_ROOTED',),
     'windows': _COMPUTER + ('SECURE_BOOT', 'TPM', 'AV_CURRENT', 'AUTO_UPDATE', 'CLOUD_PROTECTION', 'BLOCK_UNWANTED', 'SMARTSCREEN',
-                            'NO_GUEST', 'UPDATE_DEADLINE_DAYS'),
+                            'NO_GUEST', 'UPDATE_DEADLINE_DAYS') + _PC_KEYS,
 }
 
 
-def package_list(v):
+def choices(group, key):
+    return CHOICES_OF.get((group, key), CHOICES[key])
+
+
+def package_list(v, key=''):
     """App package names as one line, each once, in order: 'com.a.b com.c.d'."""
-    out = []
+    out, like = [], BUNDLE_RE if key == 'FIREWALL_BLOCK_APPS' else PKG_RE
     for w in re.split(r'[\s,;]+', str(v or '')):
-        if re.fullmatch(PKG_RE, w) and w not in out:
+        if re.fullmatch(like, w) and w not in out:
             out.append(w)
     return ' '.join(out[:LIST_MAX])
 
@@ -999,10 +1013,12 @@ def policy(db=None):
                     p[k] = 0
                 elif isinstance(s.get(k), int) and 0 <= s[k] <= top:
                     p[k] = s[k]
-            for k, words in CHOICES.items():
-                p[k] = s[k] if k in KEYS_OF[g] and s.get(k) in words else ''
+            for k in CHOICES:
+                p[k] = s[k] if k in KEYS_OF[g] and s.get(k) in choices(g, k) else ''
             for k in LISTS:
-                p[k] = package_list(s.get(k)) if k in KEYS_OF[g] else ''
+                p[k] = package_list(s.get(k), k) if k in KEYS_OF[g] else ''
+            if o == 'byod':
+                p.update({k: 'no' if k in SWITCHES else '' for k in ORG_KEYS})
             if s.get('ACTION') in ('notify', 'block'):
                 p['ACTION'] = s['ACTION']
             for k in MIN_OS_OF[g]:
@@ -1045,19 +1061,25 @@ def _apply(pol, ownership, key, value):
                 raise Fail(sec.E_INVALID, ' or '.join(w for w in CHOICES[key] if w) + ', or nothing')
         elif key in LISTS:
             words = [w for w in re.split(r'[\s,;]+', value) if w]
-            bad = [w for w in words if not re.fullmatch(PKG_RE, w)]
+            bad = [w for w in words if not re.fullmatch(BUNDLE_RE if key == 'FIREWALL_BLOCK_APPS' else PKG_RE, w)]
             if bad:
                 raise Fail(sec.E_INVALID, 'not an app package name: %s (they look like com.example.app)' % _text(bad[0], 60))
             if len(words) > LIST_MAX:
                 raise Fail(sec.E_INVALID, 'at most %d apps' % LIST_MAX)
-            value = package_list(value)
+            value = package_list(value, key)
         elif m and m.group(1) in MIN_OS_KEYS:
             if value and not re.fullmatch(r'\d{1,5}(\.\d{1,6}){0,3}', value):
                 raise Fail(sec.E_INVALID, 'a version like 17.5, or nothing')
         else:
             raise Fail(sec.E_INVALID, 'no such setting')
+        if key in ORG_KEYS:
+            which = tuple(o for o in which if o != 'byod')
+            if not which:
+                raise Fail(sec.E_INVALID, "that rule is only for the organization's own devices, never for a personal one")
         # a rule goes to the kinds of device that have it
         groups = [g for g in groups if (m.group(1) in MIN_OS_OF[g] if m else key in KEYS_OF[g])]
+        if groups and key in CHOICES:
+            groups = [g for g in groups if value in choices(g, key)]
         if not groups:
             raise Fail(sec.E_INVALID, 'that kind of device has no such rule')
         for g in groups:
@@ -1129,6 +1151,17 @@ def push_all(actor=''):
             db = connect()
             with db:
                 _event(db, '', None, 'policy', 'the policy could not be given to Android management: %s' % _text(e, 160), actor)
+    apple = _mod('hcp_mdm_apple')
+    if apple:
+        try:
+            if apple.ready():
+                apple.push_policy()
+                out['APPLE'] = 'yes'
+        except Exception as e:
+            out['APPLE'] = 'failed'
+            db = connect()
+            with db:
+                _event(db, '', None, 'policy', 'the policy could not be given to Apple management: %s' % _text(e, 160), actor)
     return out
 
 
@@ -2349,6 +2382,11 @@ def delete(user, did, actor=''):
     merging = _mod('hcp_mdm_merge')
     if merging:
         merging.forget(db, did)
+    control, windows = _mod('hcp_mdm_control'), _mod('hcp_mdm_windows')
+    if control:
+        control.forget(db, did)
+    if windows:
+        windows.forgotten(did)
 
 
 def events(days=30, user=None):

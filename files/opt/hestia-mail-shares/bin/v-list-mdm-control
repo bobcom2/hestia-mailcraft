@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: show the firewall rules and the USB drives of the organization's Windows PCs and Macs
+# options: [json]
+#
+# example: v-list-mdm-control
+#
+# This function lists the firewall rules made for the managed Windows PCs and what each PC said to
+# them, the approved USB drives, the computers that may use any USB drive for now, what the Macs said
+# to their firewall and USB rules, and the USB drives, phones and cameras that were plugged in, as
+# far as the computer check found them.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm_control as control
+
+try:
+    if os.geteuid() != 0:
+        raise control.Fail(control.sec.E_FORBIDEN, 'run as root')
+    d = control.overview()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(d))
+    else:
+        print('Rules go to: %s' % {'off': 'no PC', 'one': 'one PC', 'all': 'every managed PC'}[d['SCOPE']] + (' (which is not under management any more)' if d['LOST'] == 'yes' else ''))
+        for r in d['RULES']:
+            print('%4d  %s  %s: %s' % (r['ID'], 'on ' if r['LIVE'] == 'yes' else 'off', r['NAME'], r['WORDS']))
+            for p in r['PCS']:
+                print('           %s: %s' % (p['NAME'], p['STATE']))
+        for x in d['DRIVES']:
+            print('Approved USB drive %d: %s  %s  (%s)' % (x['ID'], x['NAME'], x['REF'], x['WHO']))
+        for p in d['MACS']:
+            print('Mac %s: %s' % (p['NAME'], ', '.join('%s %s' % (r['LABEL'], r['STATE']) for r in p['RULES']) or ('no rule' if p['MANAGED'] == 'yes' else 'not managed')))
+        for p in d['PCS'] + d['MACS']:
+            if p['USB_UNTIL']:
+                print('USB drives allowed on %s until %s' % (p['NAME'], time.strftime('%Y-%m-%d %H:%M', time.localtime(p['USB_UNTIL']))))
+        print('USB drives, phones and cameras seen: %d' % len(d['USB']))
+except control.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

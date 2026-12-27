@@ -34,7 +34,9 @@ JUNK = r'(|0+|x+|default string|to be filled by o\.?e\.?m\.?|system serial numbe
 # what happened stays, whichever record it was written for: (table, column)
 HISTORY = (('events', 'device'), ('asset_log', 'device'), ('asset_accept', 'device'), ('asset_repairs', 'device'),
            ('sightings', 'device'), ('gone', 'device'), ('pc_runs', 'device'), ('places', 'device'), ('netlog', 'device'),
-           ('seclog', 'device'), ('signin_certs', 'mdm'), ('watch', 'device'), ('untrusted', 'device'))
+           ('seclog', 'device'), ('signin_certs', 'mdm'), ('watch', 'device'), ('untrusted', 'device'),
+           # and so does what was set for that one PC (hcp_mdm_control)
+           ('usb_seen', 'device'), ('usb_allow', 'device'), ('fw_rules', 'who'), ('usb_ok', 'who'))
 # what is so now: the newer record's word counts, part by part: (table, column, what tells the parts apart)
 NOW = (('posture', 'item'), ('programs', 'evidence'), ('program_state', 'evidence'), ('apps', ''), ('patch_status', ''), ('track', ''))
 # belongs to the ID a program on the device calls in with: goes when that ID goes
@@ -248,8 +250,9 @@ def _merge(db, a, b, actor, words):
         if 'apple_devices' in have:
             if db.execute('SELECT 1 FROM apple_devices WHERE mdm = ?', (new['id'],)).fetchone():
                 for (dead,) in db.execute('SELECT ref FROM apple_devices WHERE mdm = ?', (old['id'],)).fetchall():
-                    db.execute('DELETE FROM apple_commands WHERE ref = ?', (dead,))
-                    db.execute('DELETE FROM apple_devices WHERE ref = ?', (dead,))
+                    for t in ('apple_commands', 'apple_rules', 'apple_devices'):
+                        if t in have:
+                            db.execute('DELETE FROM %s WHERE ref = ?' % t, (dead,))
             db.execute('UPDATE apple_devices SET mdm = ? WHERE mdm = ?', (k, g))
         for t, col in CLIENT:
             if t in have:
@@ -284,7 +287,7 @@ def _merge(db, a, b, actor, words):
         db.execute('UPDATE enrollments SET device = ? WHERE device = ?', (k, g))
         mdm._event(db, keep['user'], _row(db, k), 'changed', 'was enrolled again, and its two records were made one (#%s into #%s): %s' % (
             raw[new['id']][0], raw[old['id']][0], ', '.join(words)), actor)
-    for name, call in (('hcp_inventory', lambda m: m.tidy(db)), ('hcp_patch', lambda m: m.merged(g, k))):
+    for name, call in (('hcp_inventory', lambda m: m.tidy(db)), ('hcp_patch', lambda m: m.merged(g, k)), ('hcp_mdm_windows', lambda m: m.moved(g, k))):
         m = mdm._mod(name)
         if m:
             call(m)

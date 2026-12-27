@@ -2139,12 +2139,18 @@
 			const andro = d.ANDROID || {};
 			const win = d.WINDOWS || {};
 			const apl = d.APPLE || {};
-			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["updates", "Updates"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
+			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["control", "Firewall & USB"], ["updates", "Updates"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
 			const nav = `<nav class="mdm-tabs" aria-label="Parts of Devices">${tabs.map(([k, t]) => `<a class="btn" href="#mdm${k ? "/" + k : ""}"${tab === k || (tab === "d" && !k) || (!tab && !k) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 			const lede = `<p class="lede">Every phone, tablet and computer that is enrolled, whose it is, and whether it keeps to the device policy. Nothing here can lock or erase a device from afar: marking one lost or retiring it takes away its access.</p>`;
 			const eventsTable = (list, withDevice) => (list.length
 				? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th>${d.CAN.all ? "<th>Account</th>" : ""}${withDevice ? "<th>Device</th>" : ""}<th>What happened</th><th>By</th></tr></thead><tbody>${list.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}</td>${d.CAN.all ? `<td>${esc(e.USER || "everyone")}</td>` : ""}${withDevice ? `<td>${e.DEVICE && all.some((x) => x.ID === e.DEVICE) ? `<a href="#mdm/d/${esc(e.DEVICE)}">${esc(e.NAME || "Device")}</a>` : esc(e.NAME || "")}</td>` : ""}<td>${esc(e.TEXT)}</td><td>${esc(e.ACTOR || "")}</td></tr>`).join("")}</tbody></table></div></div>`
 				: `<p class="empty"><b>Nothing yet.</b>What happens to devices shows here.</p>`);
+
+			/* USB drives, phones and cameras that were plugged into the organization's PCs (v-list-mdm-control) */
+			const usbTable = (list, names) => `<div class="body flush"><div class="scroll"><table class="usb-list"><thead><tr><th>What</th>${names ? "<th>PC</th>" : ""}<th>First</th><th>Last</th></tr></thead><tbody>${list.map((s) => `<tr><td><b>${esc(s.NAME)}</b>${s.OUT === "yes" && s.OK !== "yes" ? " " + pill("bad", "ban", "Kept out") : ""}<span class="sub">${s.KIND === "phone" ? "Phone or camera" : s.DRIVE ? `USB drive, <span class="mono">${esc(s.DRIVE)}</span>` : s.NONE === "yes" ? "USB drive without a serial number of its own: it can't be approved" : "USB drive, its serial number was not read"}</span>${s.DRIVE ? `<span class="sub">${s.OK === "yes" ? pill("good", "ok", "Approved") : `<button class="btn" type="button" data-drive="${esc(s.DRIVE)}" data-name="${esc(s.NAME)}">Approve it</button>`}</span>` : ""}</td>${names ? `<td>${names[s.DEVICE] || ""}</td>` : ""}<td class="when" data-t="First">${s.FIRST ? esc(stamp(s.FIRST)) : "Not known"}</td><td class="when" data-t="Last">${s.LAST ? esc(stamp(s.LAST)) : "Not known"}</td></tr>`).join("")}</tbody></table></div></div>`;
+			const USB_SAYS = { "": "no rule: they work as usual", encrypted: "written to only when encrypted", readonly: "read, not written to", approved: "only the approved ones", block: "blocked" };
+			const usbSays = (p) => [USB_SAYS[p.USB_STORAGE || ""]].concat(p.USB_STORAGE !== "block" ? [p.NO_USB_RUN === "yes" ? "no programs started from them" : "", p.NO_USB_PHONES === "yes" ? "nothing copied to or from phones and cameras" : ""] : []).filter(Boolean).join("; ");
+			const USB_HOURS = [[24, "a day"], [72, "3 days"], [168, "a week"], [720, "30 days"]];
 
 			/* one device's history: a day at a time, newest first, one short line per event */
 			const deviceHistory = (list) => {
@@ -2191,9 +2197,10 @@
 				const posture = x.POSTURE.length
 					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Value</th><th>How it is known</th><th>When</th></tr></thead><tbody>${x.POSTURE.map((p) => `<tr><td>${esc(p.LABEL)}</td><td><b>${val(p)}</b>${p.NOTE ? `<span class="sub">${esc(p.NOTE)}</span>` : ""}</td><td><span class="evid ${esc(p.EVIDENCE)}">${esc(EVID[p.EVIDENCE] || p.EVIDENCE)}</span></td><td class="when">${seen(p.SEEN)}</td></tr>`).join("")}</tbody></table></div><p class="note pad"><b>Read by device management</b>: the device's own management agent reported it. <b>Read on the device</b>: the check script or the Hestia app on it read this. <b>Proven by its security chip</b>: the phone's security chip signed it, and the signature leads to Google. <b>Proven by a passkey</b>: a passkey that asks for the screen lock was used on it. <b>Worked out</b>: it follows from other facts. <b>Said by its owner</b>: nobody checked.</p>${x.KIND === "computer" && x.STATE === "active" && !x.PROVIDER && !x.POSTURE.some((p) => p.ITEM === "auto_check" && p.VALUE === "yes") ? `<p class="note pad"><b>This computer is checked by hand.</b> What is shown is from the last time somebody ran the computer check on it. Run the check on it again and answer yes to "check in by itself every day", and it reports once a day from then on.</p>` : ""}</div>`
 					: `<p class="empty"><b>Nothing is known about it yet.</b>${x.KIND === "computer" ? "Run the computer check on it." : "Sign in to the panel on it with a passkey."}</p>`;
+				const refusedWhy = (r) => { const m = /^([A-Za-z/]+): (\d+)$/.exec(r.RESULT || ""); return x.PROVIDER === "apple" ? esc(r.RESULT || "it gave no reason") : m ? `it would not take “${esc(m[1])}” (answer ${esc(m[2])}), so the whole rule was left out` : r.RESULT === "507" ? "Windows left the whole rule out" : `answer ${esc(r.RESULT)}: this Windows edition or a protection on the PC does not take it`; };
 				const RULE = { kept: ["good", "ok", "Taken"], refused: ["bad", "ban", "Refused"], waiting: ["off", "off", "Waiting for its next call"], "taking back": ["off", "off", "Being taken back"] };
 				const given = (x.RULES || []).length
-					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Rule</th><th>What it said</th><th>When</th></tr></thead><tbody>${x.RULES.map((r) => `<tr><td>${esc(r.LABEL)}</td><td>${pill(...(RULE[r.STATE] || RULE.waiting))}${r.STATE === "refused" ? `<span class="sub">answer ${esc(r.RESULT)}: this Windows edition or a protection on the PC does not take it</span>` : ""}</td><td class="when">${seen(r.WHEN)}</td></tr>`).join("")}</tbody></table></div><p class="note pad">“Taken” means Windows accepted the setting. Whether the PC keeps to it shows under “How it is protected” after its next call.</p></div>`
+					? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Rule</th><th>What it said</th><th>When</th></tr></thead><tbody>${x.RULES.map((r) => `<tr><td>${esc(r.LABEL)}</td><td>${pill(...(RULE[r.STATE] || RULE.waiting))}${r.STATE === "refused" ? `<span class="sub">${refusedWhy(r)}</span>` : ""}</td><td class="when">${seen(r.WHEN)}</td></tr>`).join("")}</tbody></table></div><p class="note pad">“Taken” means ${x.PROVIDER === "apple" ? "the device" : x.PROVIDER === "app" ? "the phone" : "Windows"} accepted the setting. Whether ${x.PLATFORM === "windows" ? "the PC" : "it"} keeps to it shows under “How it is protected” after its next call.</p></div>`
 					: "";
 				const mineDev = x.USER === d.ME;
 				const W = Object.assign({ ON: "no", SINCE: 0, WHY: "", SEEN: 0, LAST: 0, SIGHTINGS: [] }, x.WATCH || {});
@@ -2325,11 +2332,33 @@
 						["health", "Health", appHealth(x)],
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
 						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${manage && x.PLATFORM === "windows" && x.STATE !== "retired" ? block("<h2>Program updates</h2><p>from Microsoft's public catalog</p>", `<div class="flush" id="md-upd"><p class="empty">Reading the updates…</p></div>`) : ""}${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
+						["usb", "USB drives", manage && ["windows", "macos"].includes(x.PLATFORM) && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid" id="md-usb">${block("<h2>USB drives</h2>", `<p class="empty">Reading the list…</p>`)}</div>` : ""],
 						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
 						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
 						["history", "History", `<div class="grid">${sightBox}${block(`<h2>What happened to it</h2><p>last 90 days</p>`, deviceHistory(ev.EVENTS.filter((e) => e.DEVICE === x.ID)))}</div>`],
 					])}`;
 				if ($("#md-upd")) showUpdates(x);
+				if ($("#md-usb")) (async () => {
+					let c;
+					try { c = await get("mdmcontrol"); } catch (err) { c = null; }
+					const box = $("#md-usb");
+					if (mine !== state.token || !box) return;
+					if (!c || !c.PCS) { box.innerHTML = block("<h2>USB drives</h2>", `<p class="empty">The list could not be read. Reload the page to try again.</p>`); return; }
+					const mac = x.PLATFORM === "macos", it = mac ? "Mac" : "PC", under = mac ? `<a href="#mdm/apple">Apple management</a>` : `<a href="#mdm/windows">Windows management</a>`;
+					const pc = (mac ? c.MACS || [] : c.PCS).find((p) => p.ID === x.ID) || {}, list = c.USB.filter((s) => s.DEVICE === x.ID), p = (mac ? c.MAC_POLICY || {} : c.POLICY)[x.OWNERSHIP] || {};
+					const rule = p.USB_STORAGE || p.NO_USB_RUN === "yes" || p.NO_USB_PHONES === "yes";
+					box.innerHTML = block(`<h2>What it may do with USB drives</h2><p>${pc.USB_UNTIL ? `everything, until ${esc(stamp(pc.USB_UNTIL))}` : esc(usbSays(p))}</p>`, `<div class="body">
+						${pc.MANAGED !== "yes" ? `<p>${pill("off", "off", "Not managed")} This ${it} is not under ${under}, so it can't be given rules.</p>` : pc.GETS !== "yes" ? `<p>${pill("warn", "warn", "Gets no rules")} ${mac ? `The rules are off under ${under}.` : `Under ${under}, “Send the rules to” leaves this PC out.`}</p>` : ""}
+						${rule || pc.USB_UNTIL ? `<form class="field" id="md-usb-form" style="margin-top:10px">${pc.USB_UNTIL ? "" : `<label for="md-usb-for">Allow USB drives for</label><select id="md-usb-for">${USB_HOURS.map(([h, w]) => `<option value="${h}">${w}</option>`).join("")}</select>`}<label class="sr" for="md-usb-pass">Your password</label><input id="md-usb-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn">${pc.USB_UNTIL ? "End it now" : "Allow"}</button></form>
+						<p class="note" style="margin-top:10px">${mac ? "The Mac is told straight away, if it is on and online. The end reaches it within half an hour." : `The PC hears of it at its next call, and Windows applies it ${p.USB_STORAGE === "approved" ? "when the drive is plugged in again" : "after a restart"}. The same goes for the end.`}</p>` : `<p class="note">The <a href="#mdm/policy/${mac ? "mac" : "windows"}">policy for ${mac ? "Macs" : "Windows"}</a> has no rule on USB drives.</p>`}</div>`)
+						+ (mac ? "" : block(`<h2>What was plugged in</h2><p>${plural(list.length, "device", "devices")}</p>`, list.length ? usbTable(list) + `<p class="note pad">As Windows remembers it, at the last computer check. What is on a drive is never read.</p>` : `<p class="empty"><b>No list yet, or nothing was ever plugged in.</b>The computer check brings it: run it on this PC.</p>`));
+					box.onclick = (e) => { const b = e.target.closest("[data-drive]"); if (b) { state.drive = { ref: b.dataset.drive, name: b.dataset.name }; location.hash = "#mdm/control"; } };
+					const f = $("#md-usb-form");
+					if (f) f.onsubmit = async (e) => {
+						e.preventDefault();
+						if (await act({ action: "mdm-usb", user: x.USER, id: x.ID, value: pc.USB_UNTIL ? "0" : $("#md-usb-for").value, password: $("#md-usb-pass").value })) route();
+					};
+				})();
 				if ($("#md-apps")) x.KIND === "computer" ? showPrograms(x, Math.round((win.POLL_MINUTES || 480) / 60)) : showApps(x, canPush);
 				const assetForm = $("#md-asset");
 				if (assetForm) assetForm.onsubmit = async (e) => {
@@ -3115,7 +3144,7 @@
 			if (tab === "enrol") {
 				const kept = (o) => (o === "byod"
 					? ["Its kind, maker, model and system version", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "When it was last seen", "Phones and tablets: the IMEI, if its owner types it in", "Not kept: serial number, hardware details, network adapters, address, location, apps, files"]
-					: ["Its kind, maker, model, serial number and system version", "Its hardware: processor, memory, storage, screen, graphics, firmware and security chip, as far as they can be read", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "Computers: their network adapters. Phones and tablets: their IMEI", "When and from which address it was last seen", "Where it was: when its browser shares a position with the panel at sign-in, and for a phone the Hestia app owns when it is asked to find itself", "A phone the Hestia app owns: its list of apps", "Computers: the names and versions of their programs, Store apps and browser extensions", "Not kept: files"]);
+					: ["Its kind, maker, model, serial number and system version", "Its hardware: processor, memory, storage, screen, graphics, firmware and security chip, as far as they can be read", "Whether it has a screen lock, encrypted storage and (computers) a firewall and antivirus", "Computers: their network adapters. Phones and tablets: their IMEI", "When and from which address it was last seen", "Where it was: when its browser shares a position with the panel at sign-in, and for a phone the Hestia app owns when it is asked to find itself", "A phone the Hestia app owns: its list of apps", "Computers: the names and versions of their programs, Store apps and browser extensions", "Windows PCs with the computer check: the names and serial numbers of the USB drives, phones and cameras that were plugged in, never what is on them", "Not kept: files"]);
 				main.innerHTML = nav + `<p class="lede">Enrolling takes a one-time code, good for 10 minutes. A phone or tablet opens the enroll page in its own browser; a computer runs a short check script.</p>
 					<div class="grid">${block("<h2>Make a code</h2>", `<div class="body"><form class="field" id="md-code">
 						<label for="md-kind">Device</label><select id="md-kind"><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="computer">Computer</option></select>
@@ -3193,6 +3222,143 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				return;
 			}
 
+			/* ---- the firewall rules and the USB drives of the organization's PCs ---- */
+			if (tab === "control" && manage) {
+				const c = await get("mdmcontrol");
+				if (mine !== state.token) return;
+				const pcLink = (p) => `<a href="#mdm/d/${esc(p.ID)}">${p.NUMBER > 0 ? "#" + p.NUMBER + " " : ""}${esc(p.NAME)}</a>`;
+				const names = Object.fromEntries(c.PCS.map((p) => [p.ID, pcLink(p)]));
+				const WHO = { org: "Every PC of the organization", own: "The administrator's own PCs", cope: "PCs handed out" };
+				const whoWords = (w) => WHO[w] || `Only ${(c.PCS.find((p) => p.ID === w) || { NAME: "a PC that is gone" }).NAME}`;
+				const SAID = { kept: ["good", "ok", "On it"], refused: ["bad", "ban", "Refused"], waiting: ["off", "off", "At its next call"], "taking back": ["off", "off", "Being taken back"], "not sent": ["off", "off", "Not sent"] };
+				const IN_SAYS = { "": "no rule: as set on the PC", default: "only what a rule allows", public: "only what a rule allows, and nothing at all on public networks", all: "nothing at all" };
+				const banner = c.LOST === "yes" ? `<p class="warnline">${pill("warn", "warn", "No PC gets these")} The one PC that rules were sent to has no record any more. Pick it again under <a href="#mdm/windows">Windows management</a>, “Send the rules to”.</p>`
+					: c.SCOPE === "off" ? `<p class="warnline">${pill("warn", "warn", "No PC gets these")} You can prepare everything here. The PCs are given it once “Send the rules to” names one of them, or all, under <a href="#mdm/windows">Windows management</a>.</p>`
+					: c.SCOPE === "one" ? `<p class="note" style="margin:0 0 12px">Only ${c.PCS.filter((p) => p.GETS === "yes").map(pcLink).join("") || "one PC"} is given these for now: “Send the rules to” under <a href="#mdm/windows">Windows management</a> says who.</p>` : "";
+				const rows = c.RULES.map((r) => `<tr${r.LIVE === "yes" ? "" : ' class="fw-off"'}><td><b>${esc(r.NAME)}</b>${r.LIVE === "yes" ? "" : " " + pill("off", "off", "Off")}<span class="sub">${esc(r.WORDS)}</span>${r.HELD ? `<span class="sub">${pill("warn", "warn", "Held back")} ${esc(r.HELD)}</span>` : r.NOTE ? `<span class="sub">${pill("warn", "warn", "Mind")} ${esc(r.NOTE)}</span>` : ""}</td><td>${esc(whoWords(r.WHO))}</td>
+					<td>${r.PCS.length ? `<ul class="sw-on">${r.PCS.slice(0, 8).map((p) => `<li>${names[p.ID] || esc(p.NAME)} ${pill(...(SAID[p.STATE] || SAID.waiting))}</li>`).join("")}${r.PCS.length > 8 ? `<li class="muted">and ${num(r.PCS.length - 8)} more</li>` : ""}</ul>` : `<span class="muted">none</span>`}</td>
+					<td class="fw-do"><button class="btn" data-fw="edit" data-rule="${r.ID}">Change</button> <button class="btn" data-fw="${r.LIVE === "yes" ? "off" : "on"}" data-rule="${r.ID}">${r.LIVE === "yes" ? "Switch off" : "Switch on"}</button> <button class="btn danger" data-fw="delete" data-sure="Yes, delete it" data-rule="${r.ID}">Delete</button></td></tr>`).join("");
+				/* ready-made rules: they only fill in the form */
+				const READY = {
+					rdp: ["Remote Desktop: nobody comes in", { name: "No Remote Desktop", way: "in", act: "block", proto: "tcp", ports: "3389" }],
+					smb: ["Shared folders: nobody comes in", { name: "No shared folders", way: "in", act: "block", proto: "tcp", ports: "445, 139" }],
+					smbout: ["Shared folders out on the internet: not reached", { name: "No shared folders on the internet", way: "out", act: "block", proto: "tcp", ports: "445, 139", addresses: "Internet" }],
+					winrm: ["Remote administration (WinRM, SSH): nobody comes in", { name: "No remote administration", way: "in", act: "block", proto: "tcp", ports: "22, 5985, 5986" }],
+					program: ["A program: kept off the network", { name: "Kept off the network", way: "out", act: "block", proto: "any" }],
+					office: ["A port: open to one network only", { name: "Open to the office", way: "in", act: "allow", proto: "tcp", addresses: "LocalSubnet" }],
+				};
+				const opt = (list) => list.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+				const own = c.POLICY.own, cope = c.POLICY.cope;
+				const says = (t, a, b) => `<div><dt>${t}</dt><dd>${a === b ? esc(a) : `${esc(a)}<span class="sub">handed out: ${esc(b)}</span>`}</dd></div>`;
+				const macs = c.MACS || [], drives = c.DRIVES || [], mo = c.MAC_POLICY.own, mc = c.MAC_POLICY.cope;
+				const lent = c.PCS.concat(macs).filter((p) => p.USB_UNTIL);
+				const macWall = (p) => p.FIREWALL_IN === "all" ? "nothing, except what macOS itself needs" : [p.FIREWALL_BLOCK_APPS ? "everything but the apps on your list" : p.FIREWALL === "yes" || p.FIREWALL_STEALTH === "yes" ? "firewall on, as macOS decides per app" : "no rule: as set on the Mac"].concat(p.FIREWALL_STEALTH === "yes" ? "no answer to pings" : []).join("; ");
+				const only = [own, cope].some((p) => p.USB_STORAGE === "approved");
+				main.innerHTML = nav + `<p class="lede">What the organization's Windows PCs and Macs let in and out over the network, and what they do with USB drives. Personal computers are never given any of this, and what is plugged into them is never listed.</p>${banner}
+					<div class="grid">${block(`<h2>What holds for all of them</h2><p>from the device policy</p><a class="end" href="#mdm/policy/windows">Change the policy</a>`, `<div class="body"><dl class="facts">${says("Let in from the network", IN_SAYS[own.FIREWALL_IN || ""], IN_SAYS[cope.FIREWALL_IN || ""])}${says("USB drives", usbSays(own), usbSays(cope))}</dl></div>`)}</div>
+					<div class="grid">${block(`<h2>Firewall rules</h2><p>${plural(c.RULES.length, "rule", "rules")} on top of that</p>`, (rows ? `<div class="body flush"><div class="scroll"><table class="fw-rules"><thead><tr><th>Rule</th><th>For</th><th>What each PC said</th><th><span class="sr">Change it</span></th></tr></thead><tbody>${rows}</tbody></table></div></div><div class="body"><div class="field"><label for="fw-act-pass">Your password, to switch or delete one</label><input id="fw-act-pass" type="password" placeholder="Your password" autocomplete="current-password"></div></div>` : `<p class="empty"><b>No rules yet.</b>Make the first one below. Rules made on a PC itself stay as they are.</p>`)
+						+ `<p class="note pad" style="padding-bottom:12px">Where one rule blocks and another allows the same thing, Windows blocks it. With “nothing at all” in the policy, nothing comes in even when a rule allows it.</p>`)}</div>
+					<div class="grid">${block(`<h2 id="fw-title">Make a rule</h2><p id="fw-sub">each PC is given it at its next call</p>`, `<form class="body fw-form" id="fw-form"><input type="hidden" name="rule">
+						<div class="mdm-os"><label id="fw-ready-box">Start from<select id="fw-ready"><option value="">An empty rule</option>${opt(Object.entries(READY).map(([k, v]) => [k, v[0]]))}</select></label><label>Name<input name="name" maxlength="60" autocomplete="off" required></label><label>For<select name="who">${opt(Object.entries(WHO))}${opt(c.PCS.map((p) => [p.ID, `Only ${p.NUMBER > 0 ? "#" + p.NUMBER + " " : ""}${p.NAME} (${p.USER})`]))}</select></label></div>
+						<div class="mdm-os"><label>What it does<select name="act">${opt([["block", "Blocks"], ["allow", "Allows"]])}</select></label><label>Which way<select name="way">${opt([["in", "Coming in to the PC"], ["out", "Going out from the PC"]])}</select></label><label>What<select name="proto">${opt([["any", "Everything"], ["tcp", "TCP"], ["udp", "UDP"]])}</select></label><label>Ports<input name="ports" placeholder="all" maxlength="200" autocomplete="off" spellcheck="false" aria-describedby="fw-hint"></label></div>
+						<div class="mdm-os"><label><span id="fw-addr">From</span><input name="addresses" placeholder="anywhere" maxlength="2000" autocomplete="off" spellcheck="false" aria-describedby="fw-hint"></label><label>Only for this program<input name="program" placeholder="any program" maxlength="250" autocomplete="off" spellcheck="false" aria-describedby="fw-hint"></label></div>
+						<fieldset class="fw-nets"><legend>Only on these networks (none ticked: on all)</legend>${[["domain", "Work (domain)"], ["private", "Private"], ["public", "Public"]].map(([v, t]) => `<label class="check"><input type="checkbox" name="networks" value="${v}"> ${t}</label>`).join("")}</fieldset>
+						<p class="note" id="fw-hint">Ports: 3389, or 5000-5010, several with commas. Addresses: 192.168.1.20, 192.168.1.0/24, 10.0.0.1-10.0.0.9, or the words LocalSubnet (the PC's own network) and Internet. A program is its full path, such as C:\\Program Files\\Example\\example.exe.</p>
+						<div class="field"><label class="sr" for="fw-pass">Your password</label><input id="fw-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn primary" id="fw-save">Make the rule</button><button class="btn" type="button" id="fw-cancel" hidden>Don't change it</button></div>
+						<p class="note">A rule that would cut the PCs off from this server is refused: they would never call in again to have it taken back.</p></form>`)}</div>
+					<div class="grid">${block(`<h2>Approved USB drives</h2><p>${plural(drives.length, "drive", "drives")}, each known by its serial number</p>`, `${only ? "" : `<div class="body"><p class="note">${pill("off", "off", "Not in use")} The list counts once the <a href="#mdm/policy/windows">policy for Windows</a> says “Only approved drives”.</p></div>`}
+						${drives.length ? `<div class="body flush"><div class="scroll"><table class="fw-rules"><thead><tr><th>Drive</th><th>For</th><th>Approved</th><th><span class="sr">Change it</span></th></tr></thead><tbody>${drives.map((x) => `<tr><td><b>${esc(x.NAME)}</b><span class="sub mono">${esc(x.REF)}</span></td><td>${esc(whoWords(x.WHO))}</td><td class="when">${esc(stamp(x.MADE))}${x.ACTOR ? `<span class="sub">by ${esc(x.ACTOR)}</span>` : ""}</td><td class="fw-do"><button class="btn danger" type="button" data-undrive="${x.ID}" data-sure="Yes, take it off">Take off the list</button></td></tr>`).join("")}</tbody></table></div></div>` : ""}
+						<form class="body fw-form" id="ok-form"><div class="mdm-os"><label>Drive<input name="ref" maxlength="200" placeholder="USB\\VID_0781&amp;PID_5581\\4C530001230101117392" autocomplete="off" spellcheck="false" required aria-describedby="ok-hint"></label></div><div class="mdm-os"><label>Name<input name="name" maxlength="60" autocomplete="off" required></label><label>For<select name="who">${opt(Object.entries(WHO))}${opt(c.PCS.map((p) => [p.ID, `Only ${p.NUMBER > 0 ? "#" + p.NUMBER + " " : ""}${p.NAME} (${p.USER})`]))}</select></label></div>
+						<div class="field"><label class="sr" for="ok-pass">Your password</label><input id="ok-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn primary" id="ok-save">Approve the drive</button></div>
+						<p class="note" id="ok-hint">Easiest: “Approve it” in the list below fills this in. By hand: in Windows, Device Manager, Universal Serial Bus controllers, USB Mass Storage Device, Details, “Device instance path”.</p>
+						<p class="note">With “Only approved drives”, every other USB drive and card reader is kept out. Keyboards, mice, printers and phones are another kind of device and are not touched. A PC that starts from a USB disk needs that disk on this list first. Serial numbers can be faked by somebody who sets out to, so this keeps strange drives out but proves nothing about a drive.</p></form>`)}</div>
+					<div class="grid">${block(`<h2>Macs</h2><p>${macs.length ? plural(macs.length, "Mac", "Macs") + " of the organization" : "none enrolled that belong to the organization"}</p><a class="end" href="#mdm/policy/mac">Change the policy</a>`, `<div class="body"><dl class="facts">${says("Let in from the network", macWall(mo), macWall(mc))}${says("USB drives", USB_SAYS[mo.USB_STORAGE || ""], USB_SAYS[mc.USB_STORAGE || ""])}</dl></div>
+						${macs.length ? `<div class="body flush"><div class="scroll"><table class="fw-rules"><thead><tr><th>Mac</th><th>What it said</th></tr></thead><tbody>${macs.map((p) => `<tr><td><b>${pcLink(p)}</b></td><td>${p.MANAGED !== "yes" ? `${pill("off", "off", "Not managed")} <span class="muted">not under Apple management</span>` : p.GETS !== "yes" ? pill("off", "off", "Rules are off") : p.RULES.length ? `<ul class="sw-on">${p.RULES.map((r) => `<li>${esc(r.LABEL)} ${pill(...(SAID[r.STATE] || SAID.waiting))}${r.STATE === "refused" ? `<span class="sub">${esc(r.RESULT)}</span>` : ""}</li>`).join("")}</ul>` : `<span class="muted">no rule for it</span>`}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+						<div class="body"><p class="note">Macs get these through <a href="#mdm/apple">Apple management</a>, once the rules are on there. macOS filters what comes in, app by app: the firewall rules above, and approving single drives, are for Windows only. Blocking drives needs macOS 15 or newer.</p></div>`)}</div>
+					<div class="grid">${block(`<h2>USB drives</h2><p>${lent.length ? plural(lent.length, "computer may use them for now", "computers may use them for now") : "drives, phones and cameras that were plugged in"}</p>`, `${lent.length ? `<div class="body"><ul class="plain-list">${lent.map((p) => `<li>${pcLink(p)} may use USB drives until ${esc(stamp(p.USB_UNTIL))}. <a href="#mdm/d/${esc(p.ID)}/usb">End it</a></li>`).join("")}</ul></div>` : ""}${c.USB.length ? usbTable(c.USB.slice(0, 300), names) + (c.USB.length > 300 ? `<p class="note pad">The newest 300 of ${num(c.USB.length)}.</p>` : "") : `<p class="empty"><b>No list yet.</b>The computer check brings it. Run it on a PC of the organization, once or once a day by itself.</p>`}
+						<div class="body"><p class="note">Rules on USB drives take hold after the PC is restarted; “Only approved drives” when a drive is plugged in. To let one computer use any drive for a while, open it and its USB drives tab.</p></div>`)}</div>`;
+				const form = $("#fw-form"), el = form.elements;
+				const show = (r) => {
+					["name", "ports", "addresses", "program"].forEach((k) => { el[k].value = String(r[k] || "").replace(/,(?=\S)/g, ", "); });
+					[["way", "in"], ["act", "block"], ["proto", "any"], ["who", "org"]].forEach(([k, v]) => { el[k].value = r[k] || v; });
+					el.networks.forEach((n) => { n.checked = String(r.networks || "").split(",").includes(n.value); });
+					words();
+				};
+				const words = () => {
+					$("#fw-addr").textContent = el.way.value === "in" ? "From" : "To";
+					el.ports.disabled = el.proto.value === "any";
+					el.ports.placeholder = el.ports.disabled ? "choose TCP or UDP first" : "all";
+					if (el.ports.disabled) el.ports.value = "";
+				};
+				const editing = (r) => {
+					el.rule.value = r ? r.ID : "";
+					$("#fw-title").textContent = r ? "Change “" + r.NAME + "”" : "Make a rule";
+					$("#fw-save").textContent = r ? "Save the rule" : "Make the rule";
+					$("#fw-cancel").hidden = !r;
+					$("#fw-ready-box").hidden = !!r;
+					$("#fw-ready").value = "";
+					show(r ? Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toLowerCase(), v])) : {});
+				};
+				// the second click within five seconds counts
+				const sure = (b) => {
+					if (!b.dataset.sure || b.classList.contains("sure")) return true;
+					const was = b.textContent;
+					b.classList.add("sure");
+					b.textContent = b.dataset.sure;
+					setTimeout(() => { if (b.isConnected) { b.classList.remove("sure"); b.textContent = was; } }, 5000);
+					return false;
+				};
+				$("#fw-ready").onchange = (e) => { show((READY[e.target.value] || ["", {}])[1]); if (e.target.value === "program") el.program.focus(); else if (e.target.value === "office") el.ports.focus(); };
+				el.way.onchange = el.proto.onchange = words;
+				$("#fw-cancel").onclick = () => editing(null);
+				form.onsubmit = async (e) => {
+					e.preventDefault();
+					const fields = Object.fromEntries(["name", "way", "act", "proto", "ports", "addresses", "program", "who"].map((k) => [k, el[k].value]));
+					fields.networks = [...el.networks].filter((n) => n.checked).map((n) => n.value).join(",");
+					$("#fw-save").disabled = true;
+					const r = await act({ action: el.rule.value ? "mdm-fw-change" : "mdm-fw-add", rule: el.rule.value, fields: JSON.stringify(fields), password: $("#fw-pass").value });
+					$("#fw-save").disabled = false;
+					if (r) route();
+				};
+				const okForm = $("#ok-form");
+				const pick = (x) => {
+					okForm.elements.ref.value = x.ref;
+					okForm.elements.name.value = x.name;
+					okForm.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+					$("#ok-pass").focus({ preventScroll: true });
+				};
+				okForm.onsubmit = async (e) => {
+					e.preventDefault();
+					$("#ok-save").disabled = true;
+					const r = await act({ action: "mdm-drive-add", fields: JSON.stringify(Object.fromEntries(["ref", "name", "who"].map((k) => [k, okForm.elements[k].value]))), password: $("#ok-pass").value });
+					$("#ok-save").disabled = false;
+					if (r) route();
+				};
+				main.onclick = async (e) => {
+					const add = e.target.closest("[data-drive]"), off = e.target.closest("[data-undrive]");
+					if (add) { pick({ ref: add.dataset.drive, name: add.dataset.name }); return; }
+					if (off) {
+						const p = $("#ok-pass");
+						if (!p.value) { say("Type your password first, in the form below the list.", true); p.focus(); return; }
+						if (!sure(off)) return;
+						off.disabled = true;
+						if (await act({ action: "mdm-drive-delete", rule: off.dataset.undrive, password: p.value })) route(); else off.disabled = false;
+						return;
+					}
+					const b = e.target.closest("[data-fw]");
+					if (!b) return;
+					if (b.dataset.fw === "edit") { editing(c.RULES.find((r) => String(r.ID) === b.dataset.rule)); $("#fw-title").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); el.name.focus({ preventScroll: true }); return; }
+					const p = $("#fw-act-pass");
+					if (!p.value) { say("Type your password first.", true); p.focus(); return; }
+					if (!sure(b)) return;
+					b.disabled = true;
+					if (await act({ action: "mdm-fw-" + b.dataset.fw, rule: b.dataset.rule, password: p.value })) route(); else b.disabled = false;
+				};
+				editing(null);
+				if (state.drive) { pick(state.drive); state.drive = null; }     // (“Approve it” on a PC's own page)
+				return;
+			}
+
 			/* ---- Windows management ---- */
 			if (tab === "windows" && manage) {
 				const isOn = win.ON === "yes";
@@ -3208,9 +3374,11 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						<li><b>Computers: antivirus running</b> turns Defender's real-time protection on. A PC with tamper protection or another antivirus may not take it.</li>
 						<li><b>Storage must be encrypted</b> makes Windows ask whoever uses the PC to turn BitLocker on. It does not encrypt behind their back.</li>
 						<li><b>Lock after idle minutes</b> makes the PC lock itself after that long.</li>
-						<li><b>The rest</b> of the rules marked “also set” or “set, not checked” on the policy's Windows tab: updates that install by themselves and a deadline for them, Defender's cloud protection and blocking of unwanted apps, SmartScreen, and the guest account off.</li></ul>
+						<li><b>The rest</b> of the rules marked “also set” or “set, not checked” on the policy's Windows tab: updates that install by themselves and a deadline for them, Defender's cloud protection and blocking of unwanted apps, SmartScreen, and the guest account off.</li>
+						<li><b><a href="#mdm/control">Firewall &amp; USB</a>:</b> your own firewall rules, what is let in from the network, and what the PCs do with USB drives. Only for the organization's own PCs.</li></ul>
+						${win.RULES_LOST === "yes" ? `<p class="warnline">${pill("warn", "warn", "Pick a PC again")} The one PC that rules were sent to has no record any more, so no PC gets them.</p>` : ""}
 						<form class="field" id="md-rules" style="margin-top:12px"><label for="md-rules-to">Send the rules to</label><select id="md-rules-to"><option value="off"${(win.RULES || "off") === "off" ? " selected" : ""}>No PC</option>${(win.PCS || []).map((p) => `<option value="${esc(p.ID)}"${win.RULES === "one" && win.RULES_DEVICE === p.ID ? " selected" : ""}>Only ${esc(p.NAME)} (${esc(p.USER)})</option>`).join("")}<option value="all"${win.RULES === "all" ? " selected" : ""}>Every managed PC</option></select><label class="sr" for="md-rules-pass">Your password</label><input id="md-rules-pass" type="password" placeholder="Your password" autocomplete="current-password" required><button class="btn">Save</button></form>
-						<p class="note" style="margin-top:10px">A PC gets the rules at its next call, and each PC's page shows what it answered. Back to “No PC” takes the settings back at the next call, except the firewall, which Windows leaves on.</p></div>`)}</div>` : ""}
+						<p class="note" style="margin-top:10px">A PC gets the rules at its next call, and each PC's page shows what it answered. Back to “No PC” takes the settings back at the next call, your firewall rules and the USB rules too (USB after a restart). The firewall itself stays on.</p></div>`)}</div>` : ""}
 					<div class="grid">${block("<h2>What it does and does not do</h2>", `<div class="body"><ul class="plain-list">
 						<li><b>Reads by itself:</b> maker, model, serial number, Windows edition and version, whether the disk is encrypted (BitLocker), whether antivirus and the firewall are on, Secure Boot, the security chip, memory and storage size. About once a day also the names and versions of its programs and Store apps, unless the PC is a personal one.</li>
 						<li><b>When:</b> the PC calls in every ${esc(Math.round((win.POLL_MINUTES || 480) / 60))} hours and when someone signs in on it. Sync on the PC (Settings, Accounts, Access work or school) calls in at once.</li>
@@ -3273,9 +3441,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						${apl.LAST_PUSH_ERROR ? `<p class="note"><b>Last time Apple's push service said no:</b> ${esc(apl.LAST_PUSH_ERROR)} (${seen(apl.LAST_PUSH_ERROR_AT)})</p>` : ""}
 						<div class="field" style="margin-top:12px">${pass("ap-pass5")}<button class="btn${isOn ? "" : " primary"}" type="button" id="ap-on">${isOn ? "Turn it off" : "Turn it on"}</button>${isOn ? `<button class="btn" type="button" id="ap-sync">Ask every device to report now</button>` : ""}</div>
 						<p class="note" style="margin-top:10px">${isOn ? "Off: no device can enroll and none is woken. Enrolled devices keep their profile." : "Then enroll a device under <a href=\"#mdm/enrol\">Enroll a device</a>."}</p></div>`)}</div>` : ""}
-					${isOn ? `<div class="grid">${block(`<h2>Ask for a passcode</h2><p>${apl.RULES === "all" ? "on" : "off"}</p>`, `<div class="body">
-						<p>When the device <a href="#mdm/policy/apple">policy</a> asks for a screen lock, the organization's own and handed-out iPhones, iPads and Macs can be given a rule that makes them ask for a passcode and lock themselves when idle (the policy's idle minutes; iPhones and iPads at most 5). Personal devices are never given it.</p>
-						<form class="field" id="ap-rules"><label for="ap-rules-to">Passcode rule</label><select id="ap-rules-to"><option value="off"${apl.RULES !== "all" ? " selected" : ""}>Off</option><option value="all"${apl.RULES === "all" ? " selected" : ""}>On</option></select>${pass("ap-pass6")}<button class="btn">Save</button></form></div>`)}</div>` : ""}
+					${isOn ? `<div class="grid">${block(`<h2>Give devices rules</h2><p>${apl.RULES === "all" ? "on" : "off"}</p>`, `<div class="body">
+						<p>When the device <a href="#mdm/policy/apple">policy</a> asks for a screen lock, the organization's own and handed-out iPhones, iPads and Macs can be given a rule that makes them ask for a passcode and lock themselves when idle (the policy's idle minutes; iPhones and iPads at most 5). Macs are also given the <a href="#mdm/policy/mac">policy's</a> firewall and its rule on USB drives. Personal devices are never given any of it. Off takes everything back.</p>
+						<form class="field" id="ap-rules"><label for="ap-rules-to">Rules</label><select id="ap-rules-to"><option value="off"${apl.RULES !== "all" ? " selected" : ""}>Off</option><option value="all"${apl.RULES === "all" ? " selected" : ""}>On</option></select>${pass("ap-pass6")}<button class="btn">Save</button></form></div>`)}</div>` : ""}
 					<div class="grid">${block(`<h2>${apl.TOPIC && !renewing ? "Renewing the push certificate" : "Getting the push certificate"}</h2><p>${apl.TOPIC && !renewing ? "once a year" : "five steps, two of them by email and at Apple"}</p>`, `<div class="body">
 						${apl.TOPIC && !renewing
 							? `<p>Apple's push certificate lasts a year. A month before it runs out, the alerts say so. Renew it with the same Apple ID, and the devices stay enrolled.</p>
@@ -3380,8 +3548,11 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				const PARTS = {
 					apple: { lede: "iPhones and iPads. Until Apple management is set up, these are judged from what the device's browser and its passkeys show.", parts: [
 						{ sw: [["SCREEN_LOCK", "Must have a passcode"], ["ENCRYPTION", "Storage must be encrypted", "", "An iPhone or iPad with a passcode encrypts itself."], PASSKEY, ROOT("jailbroken")] }] },
-					mac: { lede: "Macs. These are read by the computer check on the Mac.", parts: [
-						{ sw: [["SCREEN_LOCK", "Must ask for a password to sign in"], ["ENCRYPTION", "Disk must be encrypted (FileVault)"], ["FIREWALL", "Firewall on"], ["ANTIVIRUS", "Antivirus running"], PASSKEY], nums: [IDLE("")] }] },
+					mac: { lede: `Macs. These are read by the computer check on the Mac, or by Apple management. One marked “also set” is given to the organization's Macs as a rule too, once the rules are on under <a href="#mdm/apple">Apple management</a>. One marked “set, not checked” is only given: a Mac is not failed over it.`, parts: [
+						{ sw: [["SCREEN_LOCK", "Must ask for a password to sign in", SET], ["ENCRYPTION", "Disk must be encrypted (FileVault)"], ["FIREWALL", "Firewall on", SET], ["ANTIVIRUS", "Antivirus running"], PASSKEY], nums: [IDLE(SET)] },
+						{ h: "Firewall", org: 1, sels: [["FIREWALL_IN", "Let in from the network" + ONLY, [["", "As macOS decides per app"], ["all", "Nothing"]]]], sw: [["FIREWALL_STEALTH", "Doesn't answer pings and probes (stealth mode)", ONLY]],
+							texts: [["FIREWALL_BLOCK_APPS", "Apps nothing may connect to" + ONLY, "App names as macOS knows them, such as com.example.app, separated by spaces. In Terminal: osascript -e 'id of app \"Name\"'."]], after: "Any of these also switches the firewall on. “Nothing” also stops screen sharing, file sharing and AirPlay to the Mac. What the Mac itself asks for still works." },
+						{ h: "USB drives", org: 1, sels: [["USB_STORAGE", "USB drives and other external disks" + ONLY, [["", "No rule"], ["block", "Blocked"]]]], after: "Needs macOS 15 or newer; an older Mac says so on its page. macOS has no way to approve single drives, or to let an ordinary drive be read only. One Mac can be let off for a while on its USB drives tab." }] },
 					android: { lede: "Android phones and tablets. The rules marked “needs management” are only known for a device under Android management, which is also held to them by Google. A screen lock, encryption and the oldest system are judged here and never handed to Google to enforce, because Google would lock out and in the end erase a phone over them.", parts: [
 						{ sw: [["SCREEN_LOCK", "Must have a screen lock"], ["ENCRYPTION", "Storage must be encrypted"], PASSKEY, ROOT("rooted")] },
 						{ h: "Apps and debugging (needs management)", sw: [["PLAY_PROTECT", "Play Protect on"], ["NO_USB_DEBUG", "USB debugging off"], ["NO_UNKNOWN_SOURCES", "No apps from outside the store"]],
@@ -3400,6 +3571,8 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						{ h: "The PC itself", sw: [["SECURE_BOOT", "Secure Boot on"], ["TPM", "Has a TPM 2.0 security chip"]] },
 						{ h: "Protection against bad software", sw: [["AV_CURRENT", "Antivirus has its latest updates", "", "Only known for a managed PC."], ["CLOUD_PROTECTION", "Defender cloud protection on", ONLY], ["BLOCK_UNWANTED", "Block unwanted apps (adware and the like)", ONLY], ["SMARTSCREEN", "SmartScreen checks downloaded programs", ONLY]] },
 						{ h: "Updates", sw: [["AUTO_UPDATE", "Updates install by themselves", SET]], nums: [["UPDATE_DEADLINE_DAYS", "Updates must be installed within, in days (0: no rule)", 30, ONLY]], after: "Past that many days Windows installs the update and restarts the PC, also during working hours." },
+						{ h: "Firewall", org: 1, sels: [["FIREWALL_IN", "Let in from the network" + ONLY, [["", "As set on the PC"], ["default", "Only what a rule allows"], ["public", "Only what a rule allows, nothing on public networks"], ["all", "Nothing, on any network"]]]], after: `“Nothing” also stops Remote Desktop, shared folders and printers that connect to the PC, whatever a rule allows. What the PC itself asks for still works. Rules for one port or program: <a href="#mdm/control">Firewall &amp; USB</a>.` },
+						{ h: "USB drives", org: 1, sels: [["USB_STORAGE", "USB drives and memory cards" + ONLY, [["", "No rule"], ["encrypted", "Written to only when encrypted (BitLocker)"], ["readonly", "Read, not written to"], ["approved", "Only approved drives"], ["block", "Blocked"]]]], sw: [["NO_USB_RUN", "No programs started from USB drives", ONLY], ["NO_USB_PHONES", "Nothing copied to or from phones and cameras", ONLY]], after: `Takes hold after the PC is restarted. “Only approved drives” keeps out every USB drive and card reader that is not on <a href="#mdm/control">your list</a>, by its serial number. “Blocked” also covers CDs, phones and cameras. Keyboards, mice and printers keep working with any of these. One PC can be let off for a while on its USB drives tab.` },
 						{ h: "Signing in and locking", sw: [["NO_GUEST", "Guest account off", ONLY]], nums: [IDLE(SET)] }] },
 					other: { lede: "Linux computers and devices whose system is not known. These are read by the computer check.", parts: [
 						{ sw: [["SCREEN_LOCK", "Must ask for a password to sign in"], ["ENCRYPTION", "Disk must be encrypted"], ["FIREWALL", "Firewall on"], ["ANTIVIRUS", "Antivirus running"], PASSKEY], nums: [IDLE("")] }] },
@@ -3411,8 +3584,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					const num = ([k, t, max, tag]) => `<label><span>${t}${tag || ""}</span><input data-pk="${k}" type="number" min="0" max="${max}" value="${esc(p[k] || 0)}"${dis}></label>`;
 					const txt = ([k, t, hint]) => `<label class="wide-field"><span>${t}</span><input class="text wide" data-pk="${k}" value="${esc(p[k] || "")}" autocomplete="off" spellcheck="false"${dis}></label>${hint ? `<p class="note">${hint}</p>` : ""}`;
 					const sel = ([k, t, opts]) => `<label><span>${t}</span><select data-pk="${k}"${dis}>${opts.map(([v, w]) => `<option value="${v}"${(p[k] || "") === v ? " selected" : ""}>${w}</option>`).join("")}</select></label>`;
-					// rules only the Hestia app as device owner can set: never on a personal phone
-					const parts = PARTS[g].parts.filter((part) => !(part.owner && o === "byod"));
+					// rules only the Hestia app as device owner can set, and those on the firewall and USB
+					// drives of the organization's PCs: never on a personal device
+					const parts = PARTS[g].parts.filter((part) => !((part.owner || part.org) && o === "byod"));
 					return block(`<h2>${OWN[o]}</h2><p>${OWN_LONG[o]}</p>`, `<form class="body mdm-policy" data-own="${o}">
 					${parts.map((part, i) => `${part.owner && !parts.slice(0, i).some((x) => x.owner) ? `<p class="note" style="margin:14px 0 0">The rules below are set on the phone by the Hestia app where it is the device owner (the organization's own phones). Other phones are not judged on them.</p>` : ""}${part.h ? `<h3 class="sub-h">${part.h}</h3>` : ""}${(part.sw || []).map(sw).join("")}${part.nums || part.sels ? `<div class="mdm-os">${(part.nums || []).map(num).join("")}${(part.sels || []).map(sel).join("")}</div>` : ""}${(part.texts || []).map(txt).join("")}${part.after ? `<p class="note" style="margin-left:0">${part.after}</p>` : ""}`).join("")}
 					<h3 class="sub-h">Oldest system allowed</h3>
@@ -5341,7 +5515,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			<td><button class="btn" data-pc-drop="${esc(c.ID)}" data-user="${esc(u.USER)}">Remove</button></td></tr>`;
 		const has = pcs.USERS.filter((u) => u.DEVICES.length);
 		return `<div class="grid">${block(`<h2>Register a computer</h2><p>its hardware addresses and serial number, with the owner's consent</p>`,
-			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read and asks before sending. It keeps nothing running unless its owner lets it check in by itself once a day. From a computer that belongs to the organization it also sends the names and versions of its programs and browser extensions, never from a personal one.</p>
+			`<div class="body"><p class="note" style="margin-bottom:10px">A browser can't read a computer's MAC addresses or serial number. The computer check is a short script run on the computer itself: it shows what it read and asks before sending. It keeps nothing running unless its owner lets it check in by itself once a day. From a computer that belongs to the organization it also sends the names and versions of its programs and browser extensions, and the names and serial numbers of the USB drives, phones and cameras that were plugged in, never from a personal one.</p>
 			<form class="field" id="pc-code"><label class="sr" for="pc-user">Account</label><select id="pc-user">${users.map((u) => `<option${u === pcs.ME ? " selected" : ""}>${esc(u)}</option>`).join("")}</select><button class="btn primary">Make a code</button></form><div id="pc-howto" class="howto"></div></div>`)}</div>
 			${has.length ? has.map((u) => `<div class="grid">${block(`<h2>${u.USER === pcs.ME ? esc(u.USER) : uLink(u.USER)}</h2><p>${plural(u.DEVICES.length, "registered computer", "registered computers")}</p>`,
 				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>Serial number</th><th>Network adapters</th><th>Browsers on it</th><th>Last check</th><th></th></tr></thead><tbody>${u.DEVICES.map((c) => row(u, c)).join("")}</tbody></table></div></div>`)}</div>`).join("")

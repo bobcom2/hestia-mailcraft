@@ -14,7 +14,8 @@
 #   upload-file     prints the request to upload at Apple's portal
 #   cert FILE       takes the certificate Apple gives back (.pem) and turns management on
 #   on | off        lets devices enroll and be woken, or not (enrolled devices keep their profile)
-#   rules off|all   asks the organization's own and handed-out devices for a passcode, or not
+#   rules off|all   gives the organization's own and handed-out devices the policy's rules, or not: a
+#                   passcode, and on Macs the firewall and USB drives
 #   sync            asks every enrolled device to report again (run by itself every few hours)
 import json
 import os

@@ -3,7 +3,7 @@
 // serves the check script with this server (and a waiting one-time code) filled in; the script
 // POSTs here, as JSON, {action: register, code, info} or {action: check, user, id, secret, info}.
 // The answer's WANT says whether the server wants the computer's list of programs too (only for one
-// that belongs to the organization): {action: programs, user, id, secret, programs, extensions}.
+// that belongs to the organization): {action: programs, user, id, secret, programs, extensions, usb}.
 // ?script=updates[&code=CODE] is the program that updates a PC's programs (v-change-mdm-updates code);
 // it POSTs {action: updates-setup|updates-list|updates-done, ...} (v-check-mdm-updates).
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
@@ -137,7 +137,7 @@ if (is_array($req) && ($req["action"] ?? "") === "programs") {
 	if (!preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $user) || !preg_match('/^[0-9a-f]{16}$/', $id) || !preg_match('/^[A-Za-z0-9_-]{20,100}$/', $secret) || !is_file("/usr/local/hestia/bin/v-add-mdm-device-programs")) {
 		dc_out(["error" => "This computer is not registered (or was removed): register it again."], 422);
 	}
-	$list = json_encode(["programs" => $req["programs"] ?? [], "extensions" => $req["extensions"] ?? []], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+	$list = json_encode(["programs" => $req["programs"] ?? [], "extensions" => $req["extensions"] ?? []] + (is_array($req["usb"] ?? null) ? ["usb" => $req["usb"]] : []), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 	[$text, $rc] = dc_feed("v-add-mdm-device-programs " . quoteshellarg($user) . " " . quoteshellarg($id) . " " . quoteshellarg($secret), (string) $list);
 	$r = $rc === 0 ? json_decode($text, true) : null;
 	if (!is_array($r)) {

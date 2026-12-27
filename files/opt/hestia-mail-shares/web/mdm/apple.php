@@ -75,7 +75,8 @@ if ($service === "enroll") {
 	header("Content-Type: application/x-apple-aspen-config");
 	header('Content-Disposition: attachment; filename="enroll.mobileconfig"');
 } elseif ($out !== "") {
-	header("Content-Type: application/xml; charset=utf-8");
+	// (a Mac asking for its declarations gets JSON, everything else is a property list)
+	header("Content-Type: " . ($out[0] === "{" ? "application/json" : "application/xml; charset=utf-8"));
 }
 header("Content-Length: " . strlen($out));
 echo $out;

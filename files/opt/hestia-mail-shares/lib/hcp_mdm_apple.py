@@ -118,11 +118,14 @@ def connect():
         CREATE TABLE IF NOT EXISTS apple_commands (
             uuid TEXT PRIMARY KEY, ref TEXT, type TEXT, body TEXT, created INTEGER, sent INTEGER DEFAULT 0,
             done INTEGER DEFAULT 0, status TEXT DEFAULT '', result TEXT DEFAULT '', actor TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS apple_rules (ref TEXT, about TEXT, hash TEXT DEFAULT '', state TEXT DEFAULT '', why TEXT DEFAULT '',
+            at INTEGER DEFAULT 0, PRIMARY KEY (ref, about));
     ''')
-    try:
-        db.execute("ALTER TABLE apple_devices ADD COLUMN account_hash TEXT DEFAULT ''")
-    except Exception:
-        pass       # (there already)
+    for add in ("apple_devices ADD COLUMN account_hash TEXT DEFAULT ''", "apple_commands ADD COLUMN about TEXT DEFAULT ''"):
+        try:
+            db.execute('ALTER TABLE ' + add)
+        except Exception:
+            pass       # (there already)
     return db
 
 
@@ -627,8 +630,8 @@ def _gone(db, row, why, actor=''):
     """The device left management: its record stays, without the link."""
     devs = mdm._rows(db, 'WHERE id = ?', (row['mdm'],)) if row['mdm'] else []
     with db:
-        db.execute('DELETE FROM apple_devices WHERE ref = ?', (row['ref'],))
-        db.execute('DELETE FROM apple_commands WHERE ref = ?', (row['ref'],))
+        for t in ('apple_devices', 'apple_commands', 'apple_rules'):
+            db.execute('DELETE FROM %s WHERE ref = ?' % t, (row['ref'],))
         if devs and devs[0]['provider'] == 'apple':
             det = {k: v for k, v in devs[0]['details'].items() if v[1] != 'managed'}
             mdm._set(db, devs[0]['id'], provider='', provider_id='', details=det)
@@ -636,16 +639,20 @@ def _gone(db, row, why, actor=''):
             mdm._event(db, devs[0]['user'], devs[0], 'changed', why, actor)
 
 
-def _queue(db, ref, kind, extra=None, actor=''):
-    """An order for one device; the same order still waiting is not given twice."""
-    if kind not in ('DeviceLock', 'EraseDevice') and db.execute(
-            'SELECT 1 FROM apple_commands WHERE ref = ? AND type = ? AND done = 0', (ref, kind)).fetchone():
+def _queue(db, ref, kind, extra=None, actor='', about=''):
+    """An order for one device; the same order still waiting is not given twice. ABOUT names the rule
+    or account it belongs to: a newer order about the same takes the place of the one still waiting."""
+    if about:
+        with db:
+            db.execute('DELETE FROM apple_commands WHERE ref = ? AND about = ? AND done = 0', (ref, about))
+    elif kind not in ('DeviceLock', 'EraseDevice') and db.execute(
+            "SELECT 1 FROM apple_commands WHERE ref = ? AND type = ? AND about = '' AND done = 0", (ref, kind)).fetchone():
         return None
     u = str(uuid.uuid4()).upper()
     with db:
-        db.execute('INSERT INTO apple_commands (uuid, ref, type, body, created, actor) VALUES (?,?,?,?,?,?)',
+        db.execute('INSERT INTO apple_commands (uuid, ref, type, body, created, actor, about) VALUES (?,?,?,?,?,?,?)',
                    (u, ref, kind, json.dumps(extra or {}, default=lambda b: {'__b64': base64.b64encode(b).decode()}),
-                    int(time.time()), mdm._text(actor, 40)))
+                    int(time.time()), mdm._text(actor, 40), about))
     return u
 
 
@@ -686,7 +693,7 @@ def checkin(body, sig, ip=''):
         msg = plistlib.loads(body)
     except Exception:
         raise Fail(sec.E_INVALID, 'not a property list')
-    _log('check-in', {k: v for k, v in msg.items() if k not in ('Token', 'PushMagic', 'UnlockToken')})
+    _log('check-in', {k: v for k, v in msg.items() if k not in ('Token', 'PushMagic', 'UnlockToken', 'Data')})
     db = connect()
     row = _row(db, 'cert_fp = ?', (fp,))
     if not row:
@@ -733,6 +740,10 @@ def checkin(body, sig, ip=''):
     if kind == 'CheckOut':
         _gone(db, row, 'its Apple management profile was removed on it')
         return b''
+    if kind == 'DeclarativeManagement':
+        with db:
+            db.execute('UPDATE apple_devices SET last_seen = ?, last_ip = ? WHERE ref = ?', (now, mdm._text(ip, 64), row['ref']))
+        return _declarative(db, row, str(msg.get('Endpoint') or ''), msg.get('Data'))
     return b''
 
 
@@ -775,9 +786,9 @@ def server(body, sig, ip=''):
     with db:
         db.execute('UPDATE apple_devices SET last_seen = ?, last_ip = ? WHERE ref = ?', (now, mdm._text(ip, 64), row['ref']))
     if cid:
-        cmd = db.execute('SELECT type, actor FROM apple_commands WHERE uuid = ? AND ref = ?', (cid, row['ref'])).fetchone()
+        cmd = db.execute('SELECT type, actor, about FROM apple_commands WHERE uuid = ? AND ref = ?', (cid, row['ref'])).fetchone()
         if cmd:
-            kind, actor = cmd
+            kind, actor, about = cmd
             if status_word == 'NotNow':
                 # it can't now (locked, say): asked again at its next call, not straight back
                 with db:
@@ -796,7 +807,7 @@ def server(body, sig, ip=''):
                         _security(db, row, msg.get('SecurityInfo') or {})
                     elif kind == 'InstalledApplicationList':
                         _apps(db, row, msg.get('InstalledApplicationList') or [])
-                    elif kind == 'RemoveProfile':
+                    elif kind == 'RemoveProfile' and not about:
                         _gone(db, row, 'it left Apple management, as ordered', actor)
                         return b''
                 if kind in ('DeviceLock', 'EraseDevice', 'RestartDevice', 'InstallProfile', 'RemoveProfile') and row['mdm']:
@@ -804,9 +815,15 @@ def server(body, sig, ip=''):
                     if devs:
                         with db:
                             mdm._event(db, devs[0]['user'], devs[0], 'changed', 'Apple management: it was told to %s, and %s' % (
-                                TYPE_WORDS.get(kind, kind), 'did' if status_word == 'Acknowledged' else 'said no: ' + (said or status_word)), actor)
+                                ('take back: ' if kind == 'RemoveProfile' else 'take on: ') + ABOUT[about].lower() if about in ABOUT
+                                else TYPE_WORDS.get(kind, kind), 'did' if status_word == 'Acknowledged' else 'said no: ' + (said or status_word)), actor)
                 if kind == 'DeviceInformation' and status_word == 'Acknowledged' and row['mdm']:
                     mdm._settle(db, row['mdm'])
+                    try:
+                        # what it is to be held to, now that it said what it is: these go out in this same call
+                        _give(db, _row(db, 'ref = ?', (row['ref'],)), mdm.policy(db), conf().get('RULES') == 'all')
+                    except Exception as e:
+                        _log('rules', {'failed': str(e)})
                 if kind in ('DeviceInformation', 'SecurityInfo') and status_word == 'Acknowledged':
                     try:
                         mdm.check_all(tell=False)
@@ -839,9 +856,134 @@ def _passcode_profile(group, p):
             'PayloadDisplayName': 'Passcode rule', 'PayloadContent': [payload]}
 
 
+# the rules a device is given, by the name each order carries
+ABOUT = {'passcode': 'Passcode required', 'firewall': 'Firewall', 'storage': 'USB drives and other external storage blocked'}
+STORAGE_OS = 15              # the first macOS that can be told about external storage
+
+
+def _hash(what):
+    return hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16] if what else ''
+
+
+def _profile_of(about, name, payloads):
+    """A profile with one kind of rule in it. Its identifiers stay the same, so that a changed one
+    takes the place of the one before."""
+    uid = lambda s: str(uuid.uuid5(uuid.NAMESPACE_DNS, PROFILE_ID + s)).upper()
+    return {'PayloadType': 'Configuration', 'PayloadVersion': 1, 'PayloadIdentifier': PROFILE_ID + '.' + about, 'PayloadUUID': uid(about),
+            'PayloadDisplayName': name, 'PayloadScope': 'System',
+            'PayloadContent': [dict({'PayloadVersion': 1, 'PayloadIdentifier': '%s.%s.rule' % (PROFILE_ID, about), 'PayloadUUID': uid(about + '.rule'),
+                                     'PayloadDisplayName': name}, **x) for x in payloads]}
+
+
+def _rule_of(db, ref, about):
+    return db.execute('SELECT hash, state, why, at FROM apple_rules WHERE ref = ? AND about = ?', (ref, about)).fetchone() or ('', '', '', 0)
+
+
+def _give(db, row, pol, on):
+    """Everything one device is to be held to, put in order for it; whether there is anything new."""
+    devs = mdm._rows(db, 'WHERE id = ?', (row['mdm'],)) if row and row['mdm'] else []
+    if not devs or devs[0]['state'] == 'retired':
+        return False
+    dev, new, ref = devs[0], False, row['ref']
+    p = mdm._for(pol, dev)
+    held = on and dev['ownership'] in ('own', 'cope')
+
+    def hold(about, prof, had):
+        if _hash(prof) == had:
+            return False
+        if prof:
+            _queue(db, ref, 'InstallProfile', {'Payload': plistlib.dumps(prof)}, about=about)
+        else:
+            _queue(db, ref, 'RemoveProfile', {'Identifier': PROFILE_ID + '.' + about}, about=about)
+        return True
+
+    def note(about, h, state='', why=''):
+        with db:
+            db.execute('INSERT OR REPLACE INTO apple_rules (ref, about, hash, state, why, at) VALUES (?,?,?,?,?,?)', (ref, about, h, state, why, int(time.time())))
+    prof = _passcode_profile(mdm.group_of(dev), p) if held and p.get('SCREEN_LOCK') == 'yes' else None
+    if hold('passcode', prof, row['rule_hash']):
+        new = True
+        with db:
+            db.execute('UPDATE apple_devices SET rule_hash = ? WHERE ref = ?', (_hash(prof), ref))
+    control = mdm._mod('hcp_mdm_control')
+    if not control or dev['platform'] != 'macos':
+        return new
+    wall = control.mac_firewall(p) if held else {}
+    prof = _profile_of('firewall', 'Firewall', [dict({'PayloadType': 'com.apple.security.firewall'}, **wall)]) if wall else None
+    if hold('firewall', prof, _rule_of(db, ref, 'firewall')[0]):
+        new = True
+        note('firewall', _hash(prof))
+    # external storage: not a profile but a "declaration", which the Mac fetches itself once told to
+    want, had = _declarations(db, row, dev, p, held), _rule_of(db, ref, 'storage')
+    h = _hash(want)
+    major = re.match(r'\d+', str(dev['os_version'] or ''))
+    if want and major and int(major.group()) < STORAGE_OS:
+        if had[0] != 'old':
+            note('storage', 'old', 'refused', 'it needs macOS %d or newer' % STORAGE_OS)
+    elif h != (had[0] if had[0] != 'old' else ''):
+        new = True
+        note('storage', h)
+        _queue(db, ref, 'DeclarativeManagement', {'Data': json.dumps({'SyncTokens': _tokens(want)}).encode()}, about='storage')
+    elif had[0] == 'old':
+        note('storage', '')
+    return new
+
+
+def _declarations(db, row, dev=None, p=None, held=None):
+    """What a Mac is to hold itself to, as Apple's declarations: a configuration and what makes it count."""
+    if dev is None:
+        devs = mdm._rows(db, 'WHERE id = ?', (row['mdm'],)) if row['mdm'] else []
+        if not devs or devs[0]['state'] == 'retired':
+            return []
+        dev = devs[0]
+        p, held = mdm._for(mdm.policy(db), dev), conf().get('RULES') == 'all' and dev['ownership'] in ('own', 'cope')
+    control = mdm._mod('hcp_mdm_control')
+    if not control or not held or dev['platform'] != 'macos' or not control.mac_storage(db, dev, p):
+        return []
+    out = [{'Type': 'com.apple.configuration.diskmanagement.settings', 'Identifier': PROFILE_ID + '.storage',
+            'Payload': {'Restrictions': {'ExternalStorage': 'Disallowed'}}},
+           {'Type': 'com.apple.activation.simple', 'Identifier': PROFILE_ID + '.active', 'Payload': {'StandardConfigurations': [PROFILE_ID + '.storage']}}]
+    return [dict(d, ServerToken=_hash(d)) for d in out]
+
+
+def _tokens(want):
+    return {'Timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'DeclarationsToken': _hash(want) or 'none'}
+
+
+def _declarative(db, row, endpoint, data):
+    """A Mac asks what it is to hold itself to, or says how that went."""
+    want = _declarations(db, row)
+    if endpoint == 'tokens':
+        return json.dumps({'SyncTokens': _tokens(want)}).encode()
+    if endpoint == 'declaration-items':
+        items = {'Activations': [], 'Configurations': [], 'Assets': [], 'Management': []}
+        for d in want:
+            items['Activations' if '.activation.' in d['Type'] else 'Configurations'].append({'Identifier': d['Identifier'], 'ServerToken': d['ServerToken']})
+        return json.dumps({'Declarations': items, 'DeclarationsToken': _tokens(want)['DeclarationsToken']}).encode()
+    if endpoint == 'status':
+        try:
+            said = json.loads(data if isinstance(data, (bytes, str)) else b'{}')
+            said = said['StatusItems']['management']['declarations']['configurations']
+        except (ValueError, KeyError, TypeError):
+            return b''
+        for c in said if isinstance(said, list) else []:
+            if isinstance(c, dict) and c.get('identifier') == PROFILE_ID + '.storage' and any(d['ServerToken'] == c.get('server-token') for d in want):
+                why = '; '.join(mdm._text(r.get('description') or r.get('code'), 150) for r in c.get('reasons') or [] if isinstance(r, dict))[:300]
+                state = 'kept' if c.get('valid') == 'valid' and c.get('active') else 'refused' if c.get('valid') == 'invalid' else ''
+                with db:
+                    db.execute("UPDATE apple_rules SET state = ?, why = ?, at = ? WHERE ref = ? AND about = 'storage'", (state, why, int(time.time()), row['ref']))
+        return b''
+    kind, _, name = endpoint.partition('/')[2].partition('/')
+    for d in want:
+        if kind == ('activation' if '.activation.' in d['Type'] else 'configuration') and name == d['Identifier']:
+            return json.dumps(d).encode()
+    raise Fail(sec.E_NOTEXIST, 'no such declaration')
+
+
 def push_policy(*a):
-    """The device policy as an Apple rule, where the switch on the Apple management tab says so:
-    a passcode for the organization's own and handed-out devices. Personal devices get none."""
+    """The device policy as Apple rules, where the switch on the Apple management tab says so, for
+    the organization's own and handed-out devices: a passcode, and on Macs the firewall and external
+    storage. Personal devices get none."""
     if not ready():
         return None
     on = conf().get('RULES') == 'all'
@@ -849,23 +991,8 @@ def push_policy(*a):
     pol = mdm.policy(db)
     for r in db.execute('SELECT ref FROM apple_devices WHERE enrolled > 0').fetchall():
         row = _row(db, 'ref = ?', (r[0],))
-        devs = mdm._rows(db, 'WHERE id = ?', (row['mdm'],)) if row['mdm'] else []
-        if not devs or devs[0]['state'] == 'retired':
-            continue
-        dev = devs[0]
-        p = mdm._for(pol, dev)
-        want = on and dev['ownership'] in ('own', 'cope') and p.get('SCREEN_LOCK') == 'yes'
-        prof = _passcode_profile(mdm.group_of(dev), p) if want else None
-        h = hashlib.sha256(json.dumps(prof, sort_keys=True).encode()).hexdigest()[:16] if prof else ''
-        if h == row['rule_hash']:
-            continue
-        if prof:
-            _queue(db, row['ref'], 'InstallProfile', {'Payload': plistlib.dumps(prof)})
-        elif row['rule_hash']:
-            _queue(db, row['ref'], 'RemoveProfile', {'Identifier': PROFILE_ID + '.passcode'})
-        with db:
-            db.execute('UPDATE apple_devices SET rule_hash = ? WHERE ref = ?', (h, row['ref']))
-        push(row)
+        if _give(db, row, pol, on):
+            push(row)
     push_accounts()
     return None
 
@@ -939,9 +1066,9 @@ def push_accounts():
         if h == had:
             continue
         if prof:
-            _queue(db, row['ref'], 'InstallProfile', {'Payload': plistlib.dumps(prof)})
+            _queue(db, row['ref'], 'InstallProfile', {'Payload': plistlib.dumps(prof)}, about='account')
         elif had:
-            _queue(db, row['ref'], 'RemoveProfile', {'Identifier': PROFILE_ID + '.account'})
+            _queue(db, row['ref'], 'RemoveProfile', {'Identifier': PROFILE_ID + '.account'}, about='account')
         with db:
             db.execute('UPDATE apple_devices SET account_hash = ? WHERE ref = ?', (h, row['ref']))
         push(row)
@@ -949,15 +1076,31 @@ def push_accounts():
 
 
 def rules(dev):
+    """What the device was given and what it said to it. A rule it has let go of is not listed."""
     db = connect()
-    out = []
-    for kind, sent, done, status_word, result, body in db.execute(
-            "SELECT c.type, c.sent, c.done, c.status, c.result, c.body FROM apple_commands c JOIN apple_devices d ON d.ref = c.ref "
-            "WHERE d.mdm = ? AND ((c.type = 'InstallProfile' AND c.body NOT LIKE '%.account%') OR (c.type = 'RemoveProfile' AND c.body LIKE '%passcode%')) "
-            'ORDER BY c.created DESC LIMIT 1', (dev['id'],)):
-        state = 'waiting' if not done else 'kept' if status_word == 'Acknowledged' else 'refused'
-        out.append({'LABEL': 'Passcode required' if kind == 'InstallProfile' else 'Passcode rule taken back',
-                    'STATE': state, 'RESULT': result or status_word, 'WHEN': done or sent})
+    row, out = _row(db, 'mdm = ? AND enrolled > 0', (dev['id'],)), []
+    for about in ABOUT if row else ():
+        c = db.execute('SELECT type, sent, done, status, result FROM apple_commands WHERE ref = ? AND about = ? ORDER BY created DESC, rowid DESC LIMIT 1',
+                       (row['ref'], about)).fetchone()
+        h, state, why, at = _rule_of(db, row['ref'], about)
+        if about == 'storage':
+            if state:
+                out.append({'LABEL': ABOUT[about], 'STATE': state, 'RESULT': why, 'WHEN': at})
+                continue
+            if not c or (not h and c[2] and c[3] == 'Acknowledged'):
+                continue
+            # it took the order, but the rule only counts once it says so
+            failed = c[2] and c[3] != 'Acknowledged'
+            out.append({'LABEL': ABOUT[about], 'STATE': 'refused' if failed else 'waiting' if h else 'taking back', 'RESULT': c[4] or c[3], 'WHEN': c[2] or c[1]})
+            continue
+        if not c:
+            continue
+        kind, sent, done, status_word, result = c
+        took = status_word == 'Acknowledged'
+        if kind == 'RemoveProfile' and done and took:
+            continue
+        state = 'refused' if done and not took else 'kept' if done else 'waiting' if kind == 'InstallProfile' else 'taking back'
+        out.append({'LABEL': ABOUT[about], 'STATE': state, 'RESULT': result or status_word, 'WHEN': done or sent})
     return out
 
 
@@ -974,7 +1117,7 @@ def sync():
         # an enrollment profile handed out but never used
         db.execute('DELETE FROM apple_devices WHERE enrolled = 0 AND created < ?', (now - 7 * 86400,))
     try:
-        push_accounts()      # (a device assigned to someone else since)
+        push_policy()        # (a device assigned to someone else since, or let use USB drives until now)
     except Exception:
         pass
     asked = 0

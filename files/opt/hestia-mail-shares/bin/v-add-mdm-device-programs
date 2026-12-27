@@ -7,7 +7,8 @@
 # This function is called by the panel's page for the computer check (web/device-check). ID and
 # SECRET are the registered computer's own. With ask it says whether the server wants the list
 # (only for a computer of the organization's own, never a personal one). Without it, the list is
-# read from standard input as JSON: programs, Store apps and browser extensions with their versions.
+# read from standard input as JSON: programs, Store apps and browser extensions with their versions,
+# and the USB drives, phones and cameras that were plugged in.
 import json
 import os
 import sys

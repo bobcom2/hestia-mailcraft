@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+# info: make, change or delete a firewall rule for the organization's Windows PCs
+# options: add JSON | change ID JSON | on|off|delete ID [ACTOR] [json]
+#
+# example: v-change-mdm-firewall add '{"name":"No remote desktop","way":"in","act":"block","proto":"tcp","ports":"3389"}'
+#
+# This function keeps the firewall rules the managed Windows PCs are given at their next call. The
+# fields: name; way (in or out); act (allow or block); proto (any, tcp or udp); ports (3389,
+# 5000-5010); addresses (192.168.1.20, 10.0.0.0/8, LocalSubnet or Internet; empty: anywhere);
+# program (its full path); networks (domain, private, public; empty: all); who (org: every PC of the
+# organization, own, cope, or one PC by its id). A rule that would cut a PC off from this server is
+# refused: it could never be taken back. Personal PCs are given none. The PCs get rules only while
+# they are held to the policy (v-change-sys-mdm-windows rules).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm_control as control
+
+try:
+    if os.geteuid() != 0:
+        raise control.Fail(control.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    try:
+        if a[0] == 'add' and a[1]:
+            r = control.add(json.loads(a[1]), a[2])
+        elif a[0] == 'change' and a[2]:
+            r = control.change(a[1], json.loads(a[2]), a[3])
+        elif a[0] in ('on', 'off') and a[1]:
+            r = control.switch(a[1], a[0] == 'on', a[2])
+        elif a[0] == 'delete' and a[1]:
+            r = control.delete(a[1], a[2])
+        else:
+            raise control.Fail(control.sec.E_ARGS, 'usage: v-change-mdm-firewall add JSON | change ID JSON | on|off|delete ID [ACTOR] [json]')
+    except ValueError:
+        raise control.Fail(control.sec.E_ARGS, 'the rule can not be read')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: rule %s.%s' % (r['ID'], ' ' + r['NOTE'] if r.get('NOTE') else ''))
+except control.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+# info: approve one USB drive by its serial number for the organization's Windows PCs
+# options: add JSON | delete ID [ACTOR] [json]
+#
+# example: v-change-mdm-usb-drive add '{"ref":"USB\\VID_0781&PID_5581\\4C530001230101117392","name":"Blue SanDisk"}'
+#
+# This function keeps the USB drives that may be used where the device policy lets in only approved
+# ones (USB_STORAGE approved). The fields: ref (the drive as Windows names it: Device Manager, the
+# USB Mass Storage Device, Details, Device instance path), name, and who (org: every PC of the
+# organization, own, cope, or one PC by its id). A drive without a serial number of its own can not
+# be approved. A serial number can be copied by somebody who sets out to: this keeps strange drives
+# out, it does not prove that a drive is the one it says it is.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm_control as control
+
+try:
+    if os.geteuid() != 0:
+        raise control.Fail(control.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 3
+    try:
+        if a[0] == 'add' and a[1]:
+            r = control.approve(json.loads(a[1]), a[2])
+        elif a[0] == 'delete' and a[1]:
+            r = control.disapprove(a[1], a[2])
+        else:
+            raise control.Fail(control.sec.E_ARGS, 'usage: v-change-mdm-usb-drive add JSON | delete ID [ACTOR] [json]')
+    except ValueError:
+        raise control.Fail(control.sec.E_ARGS, 'the drive can not be read')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: drive %s.' % r['ID'])
+except control.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

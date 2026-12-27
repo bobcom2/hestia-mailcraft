@@ -20,6 +20,7 @@ import hcp_security as sec
 import hcp_mdm as mdm
 import hcp_patch as patch
 import hcp_inventory as inventory
+import hcp_mdm_control as control
 
 Fail = mdm.Fail
 DIR = os.path.join(mdm.STATE, 'windows')
@@ -75,6 +76,7 @@ SIGNIN_DAYS = 365
 JUNK = r'(|0+|default string|to be filled by o\.e\.m\.|system serial number|none|not specified)'
 ORDER_BASE = 1000        # an order's number in a message is this plus its row
 RULE_BASE = 1000000000   # and a rule's number is this plus its row
+RULE_PART = 1500000000   # the fields of a firewall rule go together: this, plus 20 times its row, plus the field's place
 CONFIG = './Device/Vendor/MSFT/Policy/Config/'
 FIREWALL = './Vendor/MSFT/Firewall/MdmStore/%sProfile/EnableFirewall'
 
@@ -114,6 +116,11 @@ def connect():
             id INTEGER PRIMARY KEY, device_id TEXT, key TEXT, label TEXT, uri TEXT, data TEXT, sent INTEGER DEFAULT 0,
             done INTEGER DEFAULT 0, result TEXT DEFAULT '', gone INTEGER DEFAULT 0, UNIQUE (device_id, key));
     ''')
+    have = {r[1] for r in db.execute('PRAGMA table_info(win_rules)')}
+    for col in ("undo TEXT DEFAULT ''", 'held INTEGER DEFAULT 0', "why TEXT DEFAULT ''"):
+        if col.split()[0] not in have:
+            db.execute('ALTER TABLE win_rules ADD COLUMN ' + col)
+    control.tables(db)
     return db
 
 
@@ -204,7 +211,7 @@ def status():
     waiting = db.execute('SELECT COUNT(*) FROM win_orders WHERE done = 0').fetchone()[0]
     scope, one = _scope(c)
     return {'ON': 'yes' if ready() else 'no', 'DEVICES': rows[0] or 0, 'LAST_SEEN': rows[1] or 0, 'WAITING': waiting,
-            'POLL_MINUTES': POLL_MINUTES, 'SINCE': int(c.get('SINCE') or 0), 'RULES': scope, 'RULES_DEVICE': one,
+            'POLL_MINUTES': POLL_MINUTES, 'SINCE': int(c.get('SINCE') or 0), 'RULES': scope, 'RULES_DEVICE': one, 'RULES_LOST': lost(db),
             'PCS': [{'ID': r[0], 'NAME': r[1] or 'PC', 'USER': r[2]} for r in db.execute('SELECT mdm, name, user FROM win_devices ORDER BY name')]}
 
 
@@ -214,6 +221,26 @@ def _scope(c=None):
     scope = c.get('RULES') if c.get('RULES') in ('one', 'all') else 'off'
     one = str(c.get('RULES_DEVICE') or '')
     return (scope, one) if scope != 'one' or one else ('off', '')
+
+
+def lost(db):
+    """Whether the one PC that is to get the rules is not under management (any more): then none gets them."""
+    scope, one = _scope()
+    return 'yes' if scope == 'one' and not db.execute('SELECT 1 FROM win_devices WHERE mdm = ?', (one,)).fetchone() else 'no'
+
+
+def moved(gone, keep):
+    """Two records of a PC were made one: the rules it alone was given stay with it."""
+    c = conf()
+    if c.get('RULES_DEVICE') == gone:
+        _write(CONF, json.dumps(dict(c, RULES_DEVICE=keep)))
+
+
+def forgotten(did):
+    """The record of the one PC that was given the rules is gone."""
+    c = conf()
+    if c.get('RULES_DEVICE') == did:
+        _write(CONF, json.dumps(dict(c, RULES='off', RULES_DEVICE='')))
 
 
 def set_rules(to):
@@ -231,9 +258,10 @@ def set_rules(to):
 
 def rules_wanted(p):
     """The device policy of one kind of ownership as Windows settings:
-    (key, label, where, format, value, whether it can be taken back)."""
+    (key, label, where, format, value, how it is taken back: True deleted, False left as it is,
+    a value put in its place)."""
     out = []
-    if p.get('FIREWALL') == 'yes':
+    if p.get('FIREWALL') == 'yes' or p.get('FIREWALL_IN'):
         for profile, word in (('Domain', 'work'), ('Private', 'private'), ('Public', 'public')):
             # Windows takes no "undo" for these; on is also what it starts with
             out.append(('firewall_' + profile.lower(), 'Firewall on (%s networks)' % word, FIREWALL % profile, 'bool', 'true', False))
@@ -262,6 +290,18 @@ def rules_wanted(p):
     return out
 
 
+def _set(n, uri, fmt, data):
+    return ('<Replace><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target>'
+            '<Meta><Format xmlns="syncml:metinf">%s</Format><Type xmlns="syncml:metinf">text/plain</Type></Meta>'
+            '<Data>%s</Data></Item></Replace>' % (n, escape(uri), fmt, escape(data)))
+
+
+def _together(rid, commands):
+    """Windows takes a firewall rule only as one block, all of it or nothing: one block for each
+    rule, so that one it will not have does not keep the others out."""
+    return '<Atomic><CmdID>%d</CmdID>%s</Atomic>' % (RULE_BASE + rid, ''.join(commands))
+
+
 def _rules(db, row, now):
     """The rules for one PC as commands for the opening of a call: each one wanted is set (again),
     each one no longer wanted is taken back."""
@@ -269,53 +309,93 @@ def _rules(db, row, now):
     wanted = []
     if scope == 'all' or (scope == 'one' and one == row['mdm']):
         # a PC whose record is retired or gone is given nothing, and what it had is taken back
-        own = db.execute("SELECT ownership FROM devices WHERE id = ? AND state != 'retired'", (row['mdm'],)).fetchone()
+        own = mdm._rows(db, "WHERE id = ? AND state != 'retired'", (row['mdm'],))
         if own:
-            wanted = rules_wanted(mdm.policy(db)['windows'][own[0] if own[0] in mdm.OWNERSHIPS else 'byod'])
+            p = mdm.policy(db)['windows'][own[0]['ownership'] if own[0]['ownership'] in mdm.OWNERSHIPS else 'byod']
+            wanted = rules_wanted(p) + control.windows_rules(db, own[0], p)
     # the update rings (hcp_patch) apply whoever else gets rules, a retired PC aside
     if db.execute("SELECT 1 FROM devices WHERE id = ? AND state != 'retired'", (row['mdm'],)).fetchone():
         wanted = wanted + patch.windows_rules(row['mdm'])
         wanted = wanted + tunnel_rule(db, row)
+    # a PC that is let go in this same call gives everything back first
+    if db.execute("SELECT 1 FROM win_orders WHERE device_id = ? AND what = 'unenrol' AND done = 0", (row['device_id'],)).fetchone():
+        wanted = []
     parts, keys = [], set()
-    for key, label, uri, fmt, data, _ in wanted:
+    for key, label, uri, fmt, data, back in wanted:
         keys.add(key)
+        undo = '' if back is True else '-' if not back else '=%s:%s' % (fmt, back)
         with db:
-            db.execute('INSERT INTO win_rules (device_id, key, label, uri, data, sent) VALUES (?,?,?,?,?,?) '
+            db.execute('INSERT INTO win_rules (device_id, key, label, uri, data, sent, undo) VALUES (?,?,?,?,?,?,?) '
                        'ON CONFLICT(device_id, key) DO UPDATE SET label = excluded.label, uri = excluded.uri, '
                        'done = CASE WHEN data = excluded.data AND gone = 0 THEN done ELSE 0 END, '
                        'result = CASE WHEN data = excluded.data AND gone = 0 THEN result ELSE \'\' END, '
-                       'data = excluded.data, sent = excluded.sent, gone = 0', (row['device_id'], key, label, uri, data, now))
+                       "data = excluded.data, sent = excluded.sent, undo = excluded.undo, why = '', gone = 0",
+                       (row['device_id'], key, label, uri, data, now, undo))
         rid = db.execute('SELECT id FROM win_rules WHERE device_id = ? AND key = ?', (row['device_id'], key)).fetchone()[0]
-        parts.append('<Replace><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target>'
-                     '<Meta><Format xmlns="syncml:metinf">%s</Format><Type xmlns="syncml:metinf">text/plain</Type></Meta>'
-                     '<Data>%s</Data></Item></Replace>' % (RULE_BASE + rid, escape(uri), fmt, escape(data)))
-    for rid, key, uri in db.execute('SELECT id, key, uri FROM win_rules WHERE device_id = ?', (row['device_id'],)).fetchall():
+        parts.append(_set(RULE_BASE + rid, uri, fmt, data) if fmt != 'rule' else _together(rid, [
+            _set(RULE_PART + rid * 20 + i, '%s/%s' % (uri, leaf), kind, value) for i, (leaf, kind, value) in enumerate(json.loads(data))]))
+    # by name, the last first: what keeps drives out (usb_only_3) goes before what lets some in (_2, _1)
+    for rid, key, uri, undo in db.execute('SELECT id, key, uri, undo FROM win_rules WHERE device_id = ? ORDER BY key DESC', (row['device_id'],)).fetchall():
         if key in keys:
             continue
-        if uri.startswith('./Vendor/MSFT/Firewall/'):
+        # (a firewall switch from before it was noted how each is taken back)
+        if undo == '-' or (not undo and re.match(r'\./Vendor/MSFT/Firewall/MdmStore/\w+Profile/', uri)):
             with db:
                 db.execute('DELETE FROM win_rules WHERE id = ?', (rid,))
             continue
         with db:
             db.execute('UPDATE win_rules SET gone = 1, sent = ? WHERE id = ?', (now, rid))
-        parts.append('<Delete><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target></Item></Delete>' % (RULE_BASE + rid, escape(uri)))
+        delete = '<Delete><CmdID>%d</CmdID><Item><Target><LocURI>%s</LocURI></Target></Item></Delete>'
+        if undo:
+            fmt, _, value = undo[1:].partition(':')
+            parts.append(_set(RULE_BASE + rid, uri, fmt, value))
+        elif '/FirewallRules/' in uri:
+            parts.append(_together(rid, [delete % (RULE_PART + rid * 20, escape(uri))]))
+        else:
+            parts.append(delete % (RULE_BASE + rid, escape(uri)))
     return parts
+
+
+def _answer(db, device_id, n, said, now):
+    """What the PC said to the rule, or the part of a firewall rule, with this number."""
+    with db:
+        if n > RULE_PART:
+            rid, place = divmod(n - RULE_PART, 20)
+            r = db.execute('SELECT data, gone FROM win_rules WHERE id = ? AND device_id = ?', (rid, device_id)).fetchone()
+            if r and r[1] and said == '404':
+                db.execute('DELETE FROM win_rules WHERE id = ?', (rid,))        # it did not have it: nothing to take back
+            elif r and not r[1] and not said.startswith('2') and said not in ('507', '516'):
+                try:
+                    db.execute('UPDATE win_rules SET why = ? WHERE id = ?', ('%s: %s' % (json.loads(r[0])[place][0], said), rid))
+                except (ValueError, IndexError):
+                    pass
+            return
+        rid, took = n - RULE_BASE, said.startswith('2')
+        # a rule taken back is forgotten once the PC has let go of it. One it had and will not give up
+        # is asked back again at every call: a block nobody sees any more would be the worst of all
+        db.execute("DELETE FROM win_rules WHERE id = ? AND device_id = ? AND gone = 1 AND (? OR held = 0)", (rid, device_id, took or said == '404'))
+        db.execute('UPDATE win_rules SET done = ?, result = ?, held = CASE WHEN ? AND gone = 0 THEN 1 ELSE held END WHERE id = ? AND device_id = ?',
+                   (now, said, took, rid, device_id))
+
+
+def _state(done, result, gone):
+    return 'taking back' if gone else 'waiting' if not done else 'kept' if result.startswith('2') else 'refused'
+
+
+def answers(db, did):
+    """{key: state} of every rule a PC was given."""
+    return {r[0]: _state(*r[1:]) for r in db.execute(
+        'SELECT r.key, r.done, r.result, r.gone FROM win_rules r JOIN win_devices d ON d.device_id = r.device_id WHERE d.mdm = ?', (did,))}
 
 
 def rules(dev):
     """What a PC was told to keep to, and what it answered."""
     db = connect()
     out = []
-    for label, sent, done, result, gone in db.execute(
-            'SELECT r.label, r.sent, r.done, r.result, r.gone FROM win_rules r JOIN win_devices d ON d.device_id = r.device_id '
+    for label, sent, done, result, gone, why in db.execute(
+            'SELECT r.label, r.sent, r.done, r.result, r.gone, r.why FROM win_rules r JOIN win_devices d ON d.device_id = r.device_id '
             'WHERE d.mdm = ? ORDER BY r.id', (dev['id'],)):
-        if gone:
-            state = 'taking back'
-        elif not done:
-            state = 'waiting'
-        else:
-            state = 'kept' if result.startswith('2') else 'refused'
-        out.append({'LABEL': label, 'STATE': state, 'RESULT': result, 'WHEN': done or sent})
+        out.append({'LABEL': label, 'STATE': _state(done, result, gone), 'RESULT': why or result, 'WHEN': done or sent})
     return out
 
 
@@ -782,11 +862,7 @@ def manage(body, base, ip=''):
             said = _say(_kid(el, 'Data'))[:10]
             n = int(done) if re.fullmatch(r'[0-9]{1,15}', done) else 0
             if n > RULE_BASE:
-                # a rule taken back is forgotten once the PC has answered
-                with db:
-                    db.execute('DELETE FROM win_rules WHERE id = ? AND device_id = ? AND gone = 1', (n - RULE_BASE, device_id))
-                    db.execute('UPDATE win_rules SET done = ?, result = ? WHERE id = ? AND device_id = ?',
-                               (now, said, n - RULE_BASE, device_id))
+                _answer(db, device_id, n, said, now)
             elif n > ORDER_BASE:
                 with db:
                     db.execute('UPDATE win_orders SET done = ?, result = ? WHERE id = ? AND device_id = ?',

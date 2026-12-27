@@ -9,8 +9,12 @@
 # as in windows:own or android:all, or leave it out for every kind that has the rule. KEY is
 # SCREEN_LOCK, ENCRYPTION, FIREWALL, ANTIVIRUS, PASSKEY, ALLOW_ROOTED, PLAY_PROTECT, NO_USB_DEBUG,
 # NO_UNKNOWN_SOURCES (yes or no), MAX_DAYS, GRACE_DAYS, MIN_PATCH_DAYS (days), IDLE_LOCK_MINUTES
-# (minutes; 0: no rule), ACTION (notify or block), MIN_OS.ios, MIN_OS.ipados, MIN_OS.android,
-# MIN_OS.windows, MIN_OS.macos, MIN_OS.linux (a version, or "" for any), or REQUIRE_ENROLLED (yes:
+# (minutes; 0: no rule), for the organization's Windows PCs FIREWALL_IN (default: only what a rule
+# allows comes in; public or all: nothing comes in on public or on all networks), USB_STORAGE
+# (encrypted, readonly, approved: only the drives of v-change-mdm-usb-drive, or block), NO_USB_RUN and
+# NO_USB_PHONES (yes or no), for its Macs FIREWALL_IN (all), FIREWALL_STEALTH (yes or no),
+# FIREWALL_BLOCK_APPS (bundle names) and USB_STORAGE (block), ACTION (notify or block), MIN_OS.ios,
+# MIN_OS.ipados, MIN_OS.android, MIN_OS.windows, MIN_OS.macos, MIN_OS.linux (a version, or "" for any), or REQUIRE_ENROLLED (yes:
 # a browser that is not an enrolled device is refused at the panel; administrators are never
 # refused). "push" gives the policy as it stands to the management services that are set up;
 # "preview" lists who would be refused if a list of changes were saved, and saves nothing.

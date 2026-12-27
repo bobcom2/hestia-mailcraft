@@ -82,6 +82,9 @@ def tidy(db):
         db.execute('DELETE FROM program_state WHERE ' + gone)
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'apps'").fetchone():
             db.execute('DELETE FROM apps WHERE ' + gone)
+    control = mdm._mod('hcp_mdm_control')
+    if control:
+        control.tidy(db)
 
 
 def left_management(db, did):
@@ -195,7 +198,12 @@ def from_check(user, cid, secret, data=None):
         return {'WANT': 'no'}
     if data is None:
         return {'WANT': 'yes'}
-    return {'WANT': 'yes', 'KEPT': keep(db, rows[0], 'reported', clean(data))}
+    kept = keep(db, rows[0], 'reported', clean(data))
+    # the USB drives it has seen; a check from before that was asked for sends none
+    control = mdm._mod('hcp_mdm_control')
+    if control and isinstance(data.get('usb'), list):
+        control.keep_usb(db, rows[0], data['usb'])
+    return {'WANT': 'yes', 'KEPT': kept}
 
 
 # ------------------------------------------------------------------ from Windows management
