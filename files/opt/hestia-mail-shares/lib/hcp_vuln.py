@@ -671,8 +671,8 @@ def run(now=None, renew=True, tell=True, say=lambda t: None, ldb=None, db=None, 
         m, rows, parts, count, unknown, wrong = Match(ldb), [], [], {}, [], {}
         if 'ubuntu' in have or 'nvd' in have:
             try:
-                pkgs, running = server or (packages(), os.uname().release)
-                r, unknown = check_server(m, pkgs, running)
+                pkgs, kernel = server or (packages(), os.uname().release)
+                r, unknown = check_server(m, pkgs, kernel)
                 rows += r
                 parts.append('server')
                 count['server'] = len(pkgs)
