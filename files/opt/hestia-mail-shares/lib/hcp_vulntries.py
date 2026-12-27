@@ -239,7 +239,7 @@ def _part(f):
 
 def _at(f, site):
     """Whether a request to SITE can reach the software of finding F."""
-    if _part(f) == 'server':
+    if _part(f) == 'server' or f['WHERE'] == 'phpMyAdmin':   # every website opens phpMyAdmin
         return True
     if _part(f) != 'sites' or f['WHERE'] == 'the control panel':
         return False

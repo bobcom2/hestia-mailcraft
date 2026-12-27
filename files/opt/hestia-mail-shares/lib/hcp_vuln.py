@@ -260,7 +260,7 @@ def sites():
                 found = []
                 walk(top, found)
                 out.append((site, user, found))
-    for where, tops in (('the control panel', [HESTIA + '/web']), ('webmail', ['/var/lib/roundcube', '/usr/share/phpmyadmin', '/opt/jmap-proxy', '/opt/mailcraft-web']),
+    for where, tops in (('the control panel', [HESTIA + '/web']), ('phpMyAdmin', ['/usr/share/phpmyadmin']), ('webmail', ['/var/lib/roundcube', '/opt/jmap-proxy', '/opt/mailcraft-web']),
                         ('programs for every account', ['/usr/lib/node_modules', '/usr/local/lib', '/opt/hestia-runtimes'])):
         found = []
         for t in tops:
