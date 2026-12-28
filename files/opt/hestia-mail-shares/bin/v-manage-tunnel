@@ -8,7 +8,8 @@
 #
 # show                                 how the tunnels are set up, and each PC with its address
 # setup wireguard ENDPOINT [PORT]      this server's WireGuard end: ENDPOINT is the name PCs reach it
-#                                      at from outside (port 51821/udp by default, opened in the router)
+#                                      at from outside (port 51821/udp by default: opened in the panel's
+#                                      firewall here; the forward in the router is yours to make)
 # setup ikev2 SERVER_NAME              this server's IKEv2 end (strongSwan), with a certificate from the
 #                                      Windows device management authority, for SERVER_NAME
 # add DEVICE NAME wireguard|ikev2      a PC (by its device number in Devices, and its Windows name) given
@@ -114,6 +115,20 @@ WantedBy=multi-user.target
     run('sysctl', '-q', '-w', 'net.ipv4.ip_forward=1')
 
 
+def open_port(port):
+    """The tunnel's port let in by the panel's firewall, once. (The router's forward to this server
+    is the owner's to make.)"""
+    r = run(os.path.join(sec.HESTIA, 'bin', 'v-list-firewall'), 'json', check=False)
+    try:
+        rules = list(json.loads(r.stdout).values())
+    except (ValueError, AttributeError):
+        rules = []
+    if any(x.get('PROTOCOL') == 'UDP' and x.get('ACTION') == 'ACCEPT' and str(port) in str(x.get('PORT', '')).split(',') for x in rules):
+        return False
+    run(os.path.join(sec.HESTIA, 'bin', 'v-add-firewall-rule'), 'ACCEPT', '0.0.0.0/0', str(port), 'UDP', 'WireGuard tunnel')
+    return True
+
+
 def wg_ready():
     return os.path.exists(WG_KEY)
 
@@ -153,7 +168,9 @@ def setup_wireguard(db, endpoint, port):
     write_firewall()
     wg_write(db)
     run('systemctl', 'enable', '--now', 'wg-quick@' + t.WG_IF)
-    return {'WIREGUARD': 'on', 'ENDPOINT': '%s:%s' % (endpoint, port), 'PUBLIC_KEY': server_public()}
+    opened = open_port(port)
+    return {'WIREGUARD': 'on', 'ENDPOINT': '%s:%s' % (endpoint, port), 'PUBLIC_KEY': server_public(),
+            'FIREWALL': 'port %s/udp %s here; forward it to this server in the router' % (port, 'opened' if opened else 'was open already')}
 
 
 def server_public():
