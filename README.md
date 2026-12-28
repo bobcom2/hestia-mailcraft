@@ -241,6 +241,7 @@ git clone --depth 1 -b release https://github.com/hestiacp/hestiacp /tmp/hestiac
 | `v-change-sys-tripwire` | Tripwires on ports the server offers to nobody (Telnet, remote desktop, databases) |
 | `v-change-sys-panel-decoy` | A login page like the panel's on the port attackers expect it on (8083), which logs nobody in |
 | `v-add-user-browser-block`, `v-delete-user-browser-block`, `v-list-user-browser-blocks` | One browser kept from an account's websites, its panel sign-in or both, wherever it connects from |
+| `v-change-sys-live`, `v-add-live-token`, `v-list-security-now` | Live updates: the dashboard's pages move by themselves (on after the install); a page's short-lived ticket to listen; the last hour by the minute |
 | `v-change-sys-block-notice`, `v-list-block-notice`, `v-delete-block-notice-block` | A page for blocked addresses: that they are blocked, why, and a reference code to ask with (on after the install); what such a code stands for, and lifting what blocks its address |
 | `v-change-sys-mail-traps`, `v-list-mail-traps` | Trap logins for mailboxes nobody would have, and trap addresses to hide in web pages |
 
@@ -623,6 +624,18 @@ somebody who harvested it, and the bait logins count as trap addresses too. The 
 and banned, unless it is a server of one of the big mail providers, which carry everybody else's
 mail as well. An address a mailbox was really logged in to from in the last 90 days is never
 recorded or banned.
+
+### Live updates
+
+Sign-ins and events, Held sign-ins, Devices, Bans and the Overview's "Right now" graph move by
+themselves, without a reload. The installer turns this on (`--no-live` leaves it off;
+`v-change-sys-live on|off|status` any time). It runs [Centrifugo](https://github.com/centrifugal/centrifugo),
+downloaded from its GitHub releases and checked against a checksum the kit carries, as an
+unprivileged user on 127.0.0.1 only; the panel and the dashboard's own address pass pages on to it.
+A page gets a 15-minute ticket naming what its user may hear, by the same roles its views go by,
+and a message only says that there is news (the graph's: counts of the whole server): the rows
+always come from the panel. The panel's own web server starts with room for some 4,000 open pages
+and grows when it runs out.
 
 ### Block notice
 

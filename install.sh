@@ -16,6 +16,10 @@
 #                                            page a blocked visitor sees (else sentinel@, abuse@ or
 #                                            postmaster@ this server's main domain, whichever is a
 #                                            mailbox; --no-block-notice leaves the page off)
+#   ./install.sh --no-live example.com       the same, without live updates (the dashboard's pages
+#                                            that move by themselves; they need Centrifugo, which
+#                                            is downloaded from its GitHub releases and checked
+#                                            against a known checksum)
 #   ./install.sh --check                     say whether this server can take it, change nothing
 #
 # webmail-domain.com is one of the server's mail domains: webmail.<it> is the address the mail
@@ -54,6 +58,7 @@ security_domain=''
 security_name=''
 ask_security=yes
 block_notice=yes
+with_live=yes
 notice_contact=''
 for arg in "$@"; do
 	case $arg in
@@ -65,6 +70,7 @@ for arg in "$@"; do
 		--no-security-domain) ask_security=no ;;
 		--notice-contact=*) notice_contact=${arg#*=} ;;
 		--no-block-notice) block_notice=no ;;
+		--no-live) with_live=no ;;
 		-*) fail "unknown option $arg" ;;
 		*) domain=$arg ;;
 	esac
@@ -335,6 +341,13 @@ if [ "$block_notice" = yes ] && { [ -n "$notice_contact" ] || [ ! -f "$HESTIA/co
 	[ "${PIPESTATUS[0]}" = 0 ] || echo "    (not turned on: v-change-sys-block-notice on [CONTACT] does it later)"
 fi
 
+# Live updates: on from the first install; installed again, they stay as they were left (off included)
+if [ "$with_live" = yes ] && [ -x "$HESTIA/bin/v-change-sys-live" ] && [ ! -f "$HESTIA/conf/live.conf" ]; then
+	say "Live updates: the dashboard's pages move by themselves"
+	"$HESTIA/bin/v-change-sys-live" on 2>&1 | sed 's/^/    /'
+	[ "${PIPESTATUS[0]}" = 0 ] || echo "    (not turned on: v-change-sys-live on does it later)"
+fi
+
 echo
 echo "Done. What is left to do in the HestiaCP panel:"
 echo "  - Mail > edit a mail domain > Webmail Client: MailCraft. webmail.<that domain> then opens it."
@@ -353,6 +366,8 @@ echo "    Quick Install App page has NodeJS, NextJS and Flask with a starter app
 echo "  - Block notice: a blocked visitor is told to write to: $("$HESTIA/bin/v-list-block-notice" | sed 's/.*contact: //')."
 echo "    Give that mailbox a password you know, or name another: v-change-sys-block-notice on ADDRESS."
 echo "    v-list-block-notice CODE says whose a reference code is and what blocks them."
+echo "  - Live updates: $("$HESTIA/bin/v-change-sys-live" status 2> /dev/null | sed 's/^Live updates: //' | cut -d';' -f1 || true). Sign-ins, held sign-ins, devices, bans and the"
+echo "    Overview's Right now graph then move by themselves; v-change-sys-live on|off|status."
 echo "  - Two-factor authentication by email: each user can turn it on under Edit User (codes go to the contact address)."
 echo "  - Email alerts: under Edit User (checked every hour; the main administrator gets them from the start)."
 echo "Check any time with: /opt/hestia-mail-shares/reapply.py --status"
