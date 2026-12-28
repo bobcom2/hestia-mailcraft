@@ -1871,6 +1871,35 @@ def seen(db, dev, info, trusted=''):
         _set(db, dev['id'], **cols)
 
 
+def _passkey_browser(db, user, visitor, info):
+    """A browser the footprint does not know yet that has just signed in with a passkey (Safari on an
+    iPhone or iPad drops its cookie in private browsing, and its fingerprint changes): it is the
+    device's when USER has exactly one managed device, not personal, last at this address, whose
+    system the browser names. The browser is then kept on that device; else None."""
+    ip, ua = _text((info or {}).get('ip'), 64), _text((info or {}).get('ua'), 300)
+    if not ip or not ua:
+        return None
+    apple = {}
+    try:
+        apple = dict(db.execute("SELECT udid, last_ip FROM apple_devices WHERE udid != ''").fetchall())
+    except Exception:
+        pass
+    found = []
+    for d in _rows(db, 'WHERE user = ?', (user,)):
+        last = d['last_ip'] or (apple.get(d['provider_id'], '') if d['provider'] == 'apple' else '')
+        if (d['provider'] and d['state'] == 'active' and d['ownership'] != 'byod' and _same_address(last, ip)
+                and re.search(_UA_OF.get(d['platform'] or '', r'^$'), ua)):
+            found.append(d)
+    if len(found) != 1:
+        return None
+    dev = found[0]
+    with db:
+        _set(db, dev['id'], visitors=dev['visitors'] + [visitor])
+        _event(db, user, dev, 'changed', 'a browser that signed in with a passkey from its address was linked to it', '')
+    dev['visitors'] = dev['visitors'] + [visitor]
+    return dev
+
+
 def gate(user, visitor, info=None, trusted=''):
     """Whether this browser of USER may use the panel: {ALLOW, WHY, DEVICE, WARN}. A fault in here
     never keeps anybody out."""
@@ -1880,7 +1909,10 @@ def gate(user, visitor, info=None, trusted=''):
             return yes
         db = connect()
         pol = policy(db)
-        dev = _of_visitor(db, user, re.sub(r'[^0-9a-f-]', '', str(visitor or '').lower())[:40])
+        visitor = re.sub(r'[^0-9a-f-]', '', str(visitor or '').lower())[:40]
+        dev = _of_visitor(db, user, visitor)
+        if not dev and trusted == 'yes' and visitor:
+            dev = _passkey_browser(db, user, visitor, info)
         watch = _mod('hcp_mdm_watch') if dev else None
         watched = bool(watch and watch.on(db, dev['id']))
         if watched:

@@ -58,7 +58,7 @@ function hcp_mdm_gate() {
 		$line = "/usr/bin/timeout 5 " . HESTIA_CMD . "v-check-mdm-gate " .
 			quoteshellarg((string) $_SESSION["user"]) . " " .
 			quoteshellarg(substr((string) ($_SESSION["hcp_fp_visitor"] ?? ""), 0, 64)) . " " .
-			quoteshellarg(base64_encode((string) json_encode(["ip" => function_exists("get_real_user_ip") ? (string) get_real_user_ip() : ""]))) . " " .
+			quoteshellarg(base64_encode((string) json_encode(["ip" => function_exists("get_real_user_ip") ? (string) get_real_user_ip() : "", "ua" => substr((string) ($_SERVER["HTTP_USER_AGENT"] ?? ""), 0, 300)]))) . " " .
 			quoteshellarg(in_array($trusted, ["yes", "no"], true) ? $trusted : "");
 		$output = [];
 		@exec($line . " 2>/dev/null", $output, $code);
