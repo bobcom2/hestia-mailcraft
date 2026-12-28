@@ -775,6 +775,8 @@ location = /mdm/remote/live {
 	proxy_read_timeout 120s;
 	proxy_send_timeout 120s;
 	proxy_buffering off;
+	# two of these for every open page: the messages are small
+	proxy_buffer_size 4k;
 }
 # remote access to phones (v-change-sys-mdm-remote): a websocket, straight to its relay
 location ^~ /mdm/remote/ {

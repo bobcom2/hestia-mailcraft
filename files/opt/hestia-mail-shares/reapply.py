@@ -1445,7 +1445,8 @@ def live_updates():
         sys.path.insert(0, os.path.join(HERE, 'lib'))
     import hcp_live
     running = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live.service']).returncode == 0
-    routed = '# hestia kit: live updates' in read(os.path.join(HESTIA, 'nginx', 'conf', 'nginx.conf'))
+    # (with small buffers: a page that stays open holds two of them)
+    routed = re.search(r'# hestia kit: live updates\n[^}]*proxy_buffer_size 4k;', read(os.path.join(HESTIA, 'nginx', 'conf', 'nginx.conf'))) is not None
     try:
         same = json.loads(read(hcp_live.CONFIG)) == hcp_live.config()
     except (OSError, ValueError):
@@ -3607,10 +3608,10 @@ def security_dashboard():
     # (and devices' check-ins getting through a CrowdSec ban, later again)
     # (and the trap catches list the server may publish, later still)
     # (and what a website may read about itself with its site key, after that)
-    # (and live updates, a websocket of their own)
+    # (and live updates, a websocket of their own, with small buffers)
     if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
             and '(app|windows|apple)[.]php' in read(nginx) and '/trap-catches.txt' in read(nginx) and 'location ^~ /trap-catches/' in read(nginx)
-            and 'location = /api/site-security/' in read(nginx) and 'location = /mdm/remote/live' in read(nginx)
+            and 'location = /api/site-security/' in read(nginx) and 'location = /mdm/remote/live' in read(nginx) and 'proxy_buffer_size 4k;' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         # its certificate came (or went): the panel sends people there from then on (or stops)
         if os.path.join(HERE, 'lib') not in sys.path:
