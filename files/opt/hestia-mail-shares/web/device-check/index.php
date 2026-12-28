@@ -11,7 +11,8 @@
 // ?script=desktop-screen is the source of the program that shares a PC's screen; the helper builds it.
 // ?script=agent&code=CODE is the agent for a Windows PC (v-change-mdm-agent code), which sets the
 // other pieces up and keeps them and itself up to date with files this server signs; it POSTs
-// {action: agent-setup|agent-hello|agent-file, ...} (v-check-mdm-agent).
+// {action: agent-setup|agent-hello|agent-file, ...} (v-check-mdm-agent). Its computer check and tunnel
+// modules speak as the agent: {action: agent-check|agent-programs|agent-tunnel-setup|agent-tunnel-conf, ...}.
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
@@ -179,7 +180,8 @@ if (is_array($req) && ($req["action"] ?? "") === "programs") {
 	dc_out(["ok" => "programs"] + $r);
 }
 $feeds = ["updates-setup" => "v-check-mdm-updates", "updates-list" => "v-check-mdm-updates", "updates-done" => "v-check-mdm-updates", "admin-ask" => "v-check-mdm-updates", "admin-check" => "v-check-mdm-updates", "admin-done" => "v-check-mdm-updates", "desktop-setup" => "v-check-mdm-desktop",
-	"agent-setup" => "v-check-mdm-agent", "agent-hello" => "v-check-mdm-agent", "agent-file" => "v-check-mdm-agent"];
+	"agent-setup" => "v-check-mdm-agent", "agent-hello" => "v-check-mdm-agent", "agent-file" => "v-check-mdm-agent",
+	"agent-check" => "v-check-mdm-agent", "agent-programs" => "v-check-mdm-agent", "agent-tunnel-setup" => "v-check-mdm-agent", "agent-tunnel-conf" => "v-check-mdm-agent"];
 $feed = is_array($req) && is_string($req["action"] ?? null) ? $feeds[$req["action"]] ?? "" : "";
 if ($feed !== "" && is_file("/usr/local/hestia/bin/" . $feed)) {
 	// the program that updates a PC's programs, or a computer being set up for remote desktop

@@ -1,7 +1,7 @@
 # HestiaCP: the agent for a Windows PC that belongs to the organization. Set up once by an
 # administrator of the PC, with the one-time command from the security dashboard (Devices, the PC,
-# Agent). It takes the place of setting up each piece by hand: program updates with admin rights, and
-# remote desktop, are its modules.
+# Agent). It takes the place of setting up each piece by hand: the computer check, program updates
+# with admin rights, remote desktop and the tunnel to the domain controller are its modules.
 #
 # What setting it up does:
 #  1. keeps a copy of this script in %ProgramFiles%\Hestia Agent, which only administrators and
@@ -23,7 +23,7 @@ $ProgressPreference = 'SilentlyContinue'
 $Server = '__SERVER__'
 $Code = '__CODE__'
 $Key = '__KEY__'
-$Version = '1'
+$Version = '2'
 $Dir = Join-Path $env:ProgramFiles 'Hestia Agent'
 $Copy = Join-Path $Dir 'hestia-agent.ps1'
 $State = Join-Path $Dir 'state.json'

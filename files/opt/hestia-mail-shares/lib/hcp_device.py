@@ -250,6 +250,22 @@ def register(code, info, ip=''):
     return {'ID': dev['ID'], 'SECRET': secret, 'USER': user}
 
 
+def adopt(user, info, ip=''):
+    """A computer its agent vouches for (hcp_pcagent), registered without a code: returns its ID. The
+    secret kept for it is nobody's, so only the agent's own proof checks it in."""
+    data = clean(info)
+    devices = load(user)
+    if len(devices) >= MAX_DEVICES:
+        raise Fail(sec.E_INVALID, 'an account holds at most %d computers' % MAX_DEVICES)
+    now = int(time.time())
+    dev = dict(data, ID=secrets.token_hex(8), SECRET=hashlib.sha256(secrets.token_urlsafe(32).encode()).hexdigest(), CREATED=now,
+               LAST_CHECK=now, LAST_IP=_text(ip, 64), CHECKS=0, CHANGES=[])
+    devices.append(dev)
+    save(user, devices)
+    _link(user, dev['ID'], ip, data['PLATFORM'])
+    return dev['ID']
+
+
 def _watch(way, *args):
     """A device on the watch list that shows up again (hcp_mdm_watch); never in this check's way."""
     try:
@@ -259,15 +275,16 @@ def _watch(way, *args):
         pass
 
 
-def check(user, did, secret, info, ip=''):
-    """A computer that is registered, checking in again: returns what changed."""
+def check(user, did, secret, info, ip='', vouched=False):
+    """A computer that is registered, checking in again: returns what changed. VOUCHED: its agent has
+    proved who it is (hcp_pcagent), and the secret is not asked for."""
     data = clean(info)
     try:
         devices = load(user)
     except Fail:
         devices = []    # its account is gone (renamed or removed): the same answer as a removed computer
     dev = next((d for d in devices if d['ID'] == did), None)
-    if not dev or not hmac.compare_digest(dev['SECRET'], hashlib.sha256(str(secret or '').encode()).hexdigest()):
+    if not dev or not (vouched or hmac.compare_digest(dev['SECRET'], hashlib.sha256(str(secret or '').encode()).hexdigest())):
         if not dev:
             _watch('by_computer', user, did, secret, ip)    # a registration taken away from a watched device
         raise Fail(sec.E_FORBIDEN, 'this computer is not registered (or was removed): register it again')

@@ -14,6 +14,9 @@
 # add DEVICE NAME wireguard|ikev2      a PC (by its device number in Devices, and its Windows name) given
 #                                      a place in the tunnel; for WireGuard, answers its one-time setup
 #                                      code for hestia-tunnel-setup.ps1 (good for 72 hours)
+# code DEVICE                          a new one-time setup code for a WireGuard PC that has its place: one
+#                                      that never used its first, or that sets its end up anew (the key
+#                                      it had stops working)
 # remove DEVICE                        a PC's place taken away (it cannot reach the controller after)
 # apply                                the tunnels' files written again from the PC list
 # pc-setup CODE PUBLIC_KEY             (the setup script) a PC's first call: answers its configuration
@@ -245,6 +248,11 @@ def main():
             db.commit()
             ike_write(db)
             d.note('tunnel: %s added (%s)' % (rest[1].upper(), rest[2]), actor=actor)
+        elif what == 'code' and len(rest) == 1:
+            out = t.again(db, rest[0])
+            db.commit()
+            wg_write(db)
+            d.note('tunnel: a new setup code for %s' % t.peer(db, rest[0])['name'], actor=actor)
         elif what == 'remove' and len(rest) == 1:
             p = t.peer(db, rest[0])
             if not p:

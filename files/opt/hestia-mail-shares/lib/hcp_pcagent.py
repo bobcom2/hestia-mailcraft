@@ -1,8 +1,8 @@
 """One agent on each of the organization's Windows PCs.
 
-The pieces a PC can have from here (program updates with admin rights, remote desktop) each used
-to be set up by hand, with a command of their own, and none could be brought up to date without
-running that command again. The agent (device-check/hestia-agent.ps1) is set up once, runs as
+The pieces a PC can have from here (the computer check, program updates with admin rights, remote
+desktop, the tunnel to the domain controller) each used to be set up by hand, with a command of
+their own, and none could be brought up to date without running that command again. The agent (device-check/hestia-agent.ps1) is set up once, runs as
 Windows' system account, and from then on looks after the rest:
 
 - it calls every half hour and says which version of itself and of each module it has;
@@ -20,6 +20,9 @@ version. It runs nothing else it is sent.
 When a new version goes out: to a PC in the test ring as soon as it is here, to the others after
 the update manager's wait (DELAY_DAYS), and to nobody while updates are held (hcp_patch). A PC's
 first copy of something doesn't wait.
+
+Two modules speak to this server as the agent, with its proof and no secret of their own: the
+computer check (check, programs) and the tunnel (tunnel).
 
 A personal PC is never taken on; one that becomes personal, is retired or is let go is told so
 at its next call, and the agent takes its modules and itself away.
@@ -46,6 +49,7 @@ KEY = os.path.join(HESTIA, 'conf', 'agent-sign.key')
 CODE_MINUTES = 15
 ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 MAX_BODY = 64 * 1024
+MAX_LISTS = inventory.MAX_BODY
 EVERY_MINUTES = 30
 LATE = 3 * 86400
 STATEMENT = 'hestia-agent-v1\n%s\n%s\n%s\n%s\n'
@@ -54,11 +58,16 @@ AGENT_FILE = 'hestia-agent.ps1'
 # a module: its file, further files it is made of (signed with it, under its version), and whether a
 # PC has it from the start. A change to any of its files needs a higher $Version in its script.
 MODULES = {
+    'check': {'FILE': 'hestia-computer-check.ps1', 'PARTS': [], 'DEFAULT': 'yes', 'TITLE': 'Computer check',
+              'SAYS': 'Reads the PC once a day: what it is made of, how it is protected, and which programs, browser extensions and USB drives it has.'},
     'updates': {'FILE': 'hestia-updates.ps1', 'PARTS': [], 'DEFAULT': 'yes', 'TITLE': 'Program updates and admin rights',
                 'SAYS': "Updates the PC's programs from Microsoft's public catalog, and gives admin rights for a short time when you approve it."},
     'desktop': {'FILE': 'hestia-desktop.ps1', 'PARTS': ['hestia-screen.cs'], 'DEFAULT': 'no', 'TITLE': 'Remote desktop',
                 'SAYS': "Lets you open the PC's Remote Desktop, or share its screen, from the dashboard."},
+    'tunnel': {'FILE': 'hestia-tunnel-setup.ps1', 'PARTS': [], 'DEFAULT': 'no', 'TITLE': 'Tunnel to the domain controller',
+               'SAYS': 'Keeps an always-on WireGuard tunnel to the domain controller, from before anyone signs in. It installs WireGuard on the PC.'},
 }
+TUNNEL = os.path.join(HESTIA, 'bin', 'v-manage-tunnel')
 
 
 def connect():
@@ -234,11 +243,58 @@ def setup(code, ip='', serial=''):
 
 
 def _had(db, name, did):
-    table = {'updates': 'pc_agents', 'desktop': 'desk_agents'}[name]
+    """Whether the PC had this piece before, set up by hand."""
     try:
+        if name == 'check':
+            return bool(db.execute("SELECT 1 FROM devices WHERE id = ? AND computer != ''", (did,)).fetchone())
+        if name == 'tunnel':
+            return (_tunnel_peer(did) or {}).get('STATE') == 'active'
+        table = {'updates': 'pc_agents', 'desktop': 'desk_agents'}[name]
         return db.execute('SELECT 1 FROM %s WHERE device = ?' % table, (did,)).fetchone() is not None
     except Exception:
         return False
+
+
+# ------------------------------------------------------------------ the tunnel's own command
+
+def _tunnel(*args):
+    """v-manage-tunnel, which keeps the tunnel's PCs and this server's end of it."""
+    r = subprocess.run([TUNNEL] + list(args) + ['json'], capture_output=True, text=True, timeout=90)
+    if r.returncode != 0:
+        raise Fail(sec.E_INVALID, re.sub(r'^Error:\s*', '', (r.stdout or r.stderr).strip())[-300:] or 'the tunnel could not be reached')
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise Fail(sec.E_INVALID, 'the tunnel gave no answer')
+
+
+def _tunnel_state():
+    """{WIREGUARD, ENDPOINT, PCS}, or None when this server has no tunnel (no directory)."""
+    try:
+        return _tunnel('show') if os.path.exists(TUNNEL) else None
+    except (Fail, OSError, subprocess.SubprocessError):
+        return None
+
+
+def _tunnel_peer(did, state=None):
+    state = state or _tunnel_state() or {}
+    return next((p for p in state.get('PCS') or [] if p.get('DEVICE') == did), None)
+
+
+def _available(name, state=None):
+    """Whether this server can give a PC the module: '' or why not."""
+    if name != 'tunnel':
+        return ''
+    state = state or _tunnel_state()
+    if not state or state.get('WIREGUARD') != 'on' or not state.get('ENDPOINT'):
+        return "this server's end of the tunnel is not set up yet (Directory, Tunnel)"
+    return ''
+
+
+def _tunnel_name(dev):
+    """The PC's Windows name, as the tunnel keeps names."""
+    name = re.sub(r'[^A-Za-z0-9-]', '', str(dev['name'] or ''))[:15]
+    return name or 'PC-' + dev['id'][:8]
 
 
 def remove(user, did, actor=''):
@@ -264,12 +320,29 @@ def module(user, did, name, on, actor=''):
         dev = mdm._one(db, mdm._user(user), did)
         if not fits(dev):
             raise Fail(sec.E_INVALID, 'only a Windows PC that belongs to the organization can have the agent')
+        why = _available(name) if on else ''
+        if why:
+            raise Fail(sec.E_INVALID, why)
         with db:
             db.execute('INSERT OR REPLACE INTO agent_modules (device, name, wanted) VALUES (?,?,?)', (did, name, 'yes' if on else 'no'))
             mdm._event(db, dev['user'], dev, 'changed', '%s switched %s for its agent' % (MODULES[name]['TITLE'].lower(), 'on' if on else 'off'), actor)
-        return '%s is %s; the PC follows at its next call' % (MODULES[name]['TITLE'], 'on' if on else 'off')
+        more = ''
+        if name == 'tunnel' and not on and _tunnel_leave(did):
+            more = '; its place in the tunnel is taken away now'
+        return '%s is %s; the PC follows at its next call%s' % (MODULES[name]['TITLE'], 'on' if on else 'off', more)
     finally:
         db.close()
+
+
+def _tunnel_leave(did):
+    """The PC's place in the tunnel taken away, if it has one."""
+    try:
+        if _tunnel_peer(did):
+            _tunnel('remove', did)
+            return True
+    except (Fail, OSError, subprocess.SubprocessError):
+        pass
+    return False
 
 
 def _wanted(db, did):
@@ -328,8 +401,11 @@ def hello(did, secret, data, ip='', server=''):
         dev = _caller(db, did, secret)
         if not dev:
             with db:
+                had = db.execute("SELECT 1 FROM agent_modules WHERE device = ? AND name = 'tunnel' AND wanted = 'yes'", (did,)).fetchone()
                 for t in ('agent_pcs', 'agent_modules', 'agent_codes'):
                     db.execute('DELETE FROM %s WHERE device = ?' % t, (did,))
+            if had:
+                _tunnel_leave(did)      # (the agent takes the PC's end away with itself)
             return {'GONE': 'yes'}
         data = data if isinstance(data, dict) else {}
         said = data.get('modules') if isinstance(data.get('modules'), dict) else {}
@@ -351,11 +427,12 @@ def hello(did, secret, data, ip='', server=''):
             row = {'NAME': name, 'ON': 'yes' if wanted[name] else 'no'}
             current = version_of(name)
             if wanted[name] and _number(current) > _number(has.get(name)) and _may_have(db, did, name, current, has.get(name)) \
-                    and not (name == 'desktop' and has.get(name) and _busy(did)):
+                    and not (name == 'desktop' and has.get(name) and _busy(did)) and not _available(name):
                 row.update(package(name, server, data=False))
                 row['PARTS'] = [package('%s:%s' % (name, p), server, data=False) for p in m['PARTS']]
-                if not has.get(name):
-                    row['CODE'] = _module_code(name, dev)
+                code = '' if has.get(name) else _module_code(name, dev)
+                if code:
+                    row['CODE'] = code
             out['MODULES'].append(row)
         return out
     finally:
@@ -363,12 +440,94 @@ def hello(did, secret, data, ip='', server=''):
 
 
 def _module_code(name, dev):
-    """A module's own one-time code, so that it can sign up as it does when set up by hand."""
+    """A module's own one-time code, so that it can sign up as it does when set up by hand. The
+    computer check and the tunnel need none: they speak as the agent."""
     if name == 'updates':
         import hcp_pcupdate as pcs
         return pcs.new_code(dev['user'], dev['id'], 'the agent')['CODE']
-    import hcp_desk as desk
-    return desk.new_code(dev['user'], dev['id'], 'the agent')['CODE']
+    if name == 'desktop':
+        import hcp_desk as desk
+        return desk.new_code(dev['user'], dev['id'], 'the agent')['CODE']
+    return ''
+
+
+def _module_caller(db, did, secret, name):
+    """The PC, for a module that speaks as the agent: only while that module is switched on for it."""
+    dev = _caller(db, did, secret)
+    if not dev or not _wanted(db, did)[name]:
+        raise Fail(sec.E_FORBIDEN, '%s is not switched on for this computer' % MODULES[name]['TITLE'].lower())
+    return dev
+
+
+def check(did, secret, info, ip=''):
+    """The computer check, from the agent's module: what the PC read about itself. A PC that never
+    ran the check by hand is registered here, to its own device record."""
+    dv = mdm._mod('hcp_device')
+    if not dv:
+        raise Fail(sec.E_NOTEXIST, 'this server has no computer check')
+    db = connect()
+    try:
+        dev = _module_caller(db, did, secret, 'check')
+        user, cid = dev['user'], dev['computer']
+        info = dict(info if isinstance(info, dict) else {}, scheduled='yes')
+        old = next((c for c in dv.load(user) if c['ID'] == cid), None) if cid else None
+        if not old:
+            cid = dv.adopt(user, info, ip)
+            with db:
+                mdm._set(db, did, computer=cid)
+                mdm._event(db, user, dev, 'changed', 'the computer check runs on it too (its agent)')
+        else:
+            # when its screen locks is each person's own setting: with nobody signed in the PC can't
+            # read it, and what the last check said stands
+            now, was = info.get('posture') if isinstance(info.get('posture'), dict) else {}, old.get('POSTURE') or {}
+            if 'idle_lock' not in now and 'idle_lock' in was:
+                info['posture'] = dict(now, idle_lock=was['idle_lock'])
+        r = dv.check(user, cid, None, info, ip, vouched=True)
+        mdm.sync(db)
+        return {'ok': 'checked', 'WANT': 'yes' if inventory.wanted(dev) else 'no', 'CHANGES': r['CHANGES']}
+    finally:
+        db.close()
+
+
+def programs(did, secret, data):
+    """The lists that go with the check: programs, Store apps, browser extensions, USB drives."""
+    db = connect()
+    try:
+        dev = _module_caller(db, did, secret, 'check')
+        if not inventory.wanted(dev):
+            return {'WANT': 'no'}
+        kept = inventory.keep(db, dev, 'reported', inventory.clean(data))
+        control = mdm._mod('hcp_mdm_control')
+        if control and isinstance(data.get('usb'), list):
+            control.keep_usb(db, dev, data['usb'])
+        return {'ok': 'programs', 'WANT': 'yes', 'KEPT': kept}
+    finally:
+        db.close()
+
+
+def tunnel(did, secret, what, key='', proof=''):
+    """The tunnel, from the agent's module. setup: the PC's WireGuard key (it made the pair itself)
+    for its configuration and the secret it fetches it with from then on; a PC that had a place
+    already sets its end up anew. conf: its configuration again, with that secret."""
+    db = connect()
+    try:
+        dev = _module_caller(db, did, secret, 'tunnel')
+    finally:
+        db.close()
+    if what == 'conf':
+        if not re.fullmatch(r'[A-Za-z0-9_-]{20,100}', str(proof or '')):
+            raise Fail(sec.E_FORBIDEN, 'this PC has no place in the tunnel (or was removed): set it up again')
+        return _tunnel('pc-conf', did, proof)
+    if what != 'setup':
+        raise Fail(sec.E_ARGS, 'setup or conf')
+    if not re.fullmatch(r'[A-Za-z0-9+/]{43}=', str(key or '')):
+        raise Fail(sec.E_INVALID, 'a WireGuard key is needed')
+    state = _tunnel_state()
+    why = _available('tunnel', state)
+    if why:
+        raise Fail(sec.E_INVALID, why)
+    code = (_tunnel('code', did) if _tunnel_peer(did, state) else _tunnel('add', did, _tunnel_name(dev), 'wireguard'))['CODE']
+    return _tunnel('pc-setup', code, key)
 
 
 def file(did, secret, name, server=''):
@@ -406,7 +565,8 @@ def of_device(user, did):
                        LATE='yes' if r[1] and time.time() - r[1] > LATE else 'no')
         wanted = _wanted(db, did)
         out['MODULES'] = [{'NAME': n, 'TITLE': m['TITLE'], 'SAYS': m['SAYS'], 'ON': 'yes' if wanted[n] else 'no', 'VERSION': has.get(n, ''),
-                           'CURRENT': version_of(n), 'ERROR': err.get(n, ''), 'BY_HAND': 'yes' if not has.get(n) and _had(db, n, did) else 'no'}
+                           'CURRENT': version_of(n), 'ERROR': err.get(n, ''), 'BY_HAND': 'yes' if not has.get(n) and _had(db, n, did) else 'no',
+                           'UNAVAILABLE': _available(n)}
                           for n, m in MODULES.items()]
         return out
     finally:

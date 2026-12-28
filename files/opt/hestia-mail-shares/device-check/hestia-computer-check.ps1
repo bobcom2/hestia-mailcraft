@@ -13,10 +13,17 @@
 # lets this computer check in again is kept in that folder too, encrypted for your Windows account.
 # Run again at any time to check in or to stop the daily check; delete that folder and the task
 # to forget the registration.
+#
+# As a module of the agent on a PC of the organization (-Agent, run by the agent as Windows itself,
+# after it checked the server's signature on this file) nothing is asked: a copy is kept in
+# %ProgramFiles%\Hestia Computer Check, the task runs it as Windows itself once a day and when
+# somebody signs in, and it checks in with the agent's own proof. What one account could read is
+# then read for everybody who has a profile on the PC. -Remove takes the copy and the task away.
 $ErrorActionPreference = 'Stop'
 $Server = '__SERVER__'
 $Code = '__CODE__'
 $ForUser = '__USER__'
+$Version = '6'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Dir = Join-Path $env:LOCALAPPDATA 'HestiaComputerCheck'
 $State = Join-Path $Dir (($Server -replace '^https://', '' -replace '[^A-Za-z0-9.-]', '_') + '.json')
@@ -24,6 +31,41 @@ $Task = 'Hestia computer check'
 $Copy = Join-Path $Dir 'hestia-computer-check.ps1'
 # the daily task runs the kept copy with -Auto: nothing is asked and nothing is shown
 $Auto = $args -contains '-Auto'
+$Agent = $args -contains '-Agent'
+$Remove = $args -contains '-Remove'
+if ($Agent -or $Remove) {
+	$Dir = Join-Path $env:ProgramFiles 'Hestia Computer Check'
+	$Copy = Join-Path $Dir 'hestia-computer-check.ps1'
+}
+$AgentState = Join-Path (Join-Path $env:ProgramFiles 'Hestia Agent') 'state.json'
+$People = @()
+$Partial = $false
+
+# everybody who has a profile on this PC: their folder, and their registry while they are signed in
+function Get-People {
+	$out = @()
+	foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue)) {
+		$sid = $k.PSChildName
+		if ($sid -notmatch '^S-1-(5-21|12-1)-') { continue }
+		$folder = "$($k.GetValue('ProfileImagePath'))"
+		if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { continue }
+		$hive = "Registry::HKEY_USERS\$sid"
+		$out += @{ sid = $sid; folder = $folder; hive = $(if (Test-Path -LiteralPath $hive) { $hive } else { '' }) }
+	}
+	return , $out
+}
+
+# the agent's module: the task as Windows itself, once a day and a little after somebody signs in
+function Set-AgentTask {
+	$shell = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+	$run = New-ScheduledTaskAction -Execute $shell -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Copy`" -Auto -Agent"
+	$daily = New-ScheduledTaskTrigger -Daily -At ('{0:00}:{1:00}' -f (Get-Random -Minimum 9 -Maximum 18), (Get-Random -Maximum 60))
+	$signin = New-ScheduledTaskTrigger -AtLogOn
+	$signin.Delay = 'PT3M'
+	$how = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
+	$who = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+	Register-ScheduledTask -TaskName $Task -Action $run -Trigger $daily, $signin -Settings $how -Principal $who -Description "Sends this computer's check to $Server once a day (the agent's module)." -Force | Out-Null
+}
 
 function Test-Scheduled {
 	try { return [bool](Get-ScheduledTask -TaskName $Task -ErrorAction Stop) } catch { return $false }
@@ -75,7 +117,7 @@ function Get-ComputerInfo2 {
 	}
 	return [ordered]@{
 		host = $env:COMPUTERNAME; maker = $maker; model = $model; serial = $serial
-		os = "$($os.Caption) $($os.Version)"; platform = 'windows'; agent = 'ps1/5'; adapters = $adapters
+		os = "$($os.Caption) $($os.Version)"; platform = 'windows'; agent = "ps1/$Version"; adapters = $adapters
 		posture = (Get-Posture $os); hardware = (Get-Hardware $cs)
 	}
 }
@@ -141,11 +183,20 @@ function Get-Posture($os) {
 		$ubr = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop).UBR
 		$p.os_version = "$($os.Version)" + $(if ($ubr) { ".$ubr" } else { '' })
 	} catch { $p.os_version = "$($os.Version)" }
-	try {
-		# BitLocker on the system drive: 1 on, 2 off, 3 to 5 being turned on or off, or paused
-		$v = (New-Object -ComObject Shell.Application).NameSpace($env:SystemDrive).Self.ExtendedProperty('System.Volume.BitLockerProtection')
-		if ($v -eq 1) { $p.encryption = 'yes' } elseif ($v -eq 2) { $p.encryption = 'no' } elseif ($v -in 3, 4, 5) { $p.encryption = 'partial' }
-	} catch { }
+	if ($Agent) {
+		# (as Windows itself there is no desktop to ask; BitLocker's own word is there for an administrator)
+		try {
+			$b = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
+			if ("$($b.ProtectionStatus)" -eq 'On') { $p.encryption = 'yes' } elseif ("$($b.VolumeStatus)" -eq 'FullyDecrypted') { $p.encryption = 'no' } else { $p.encryption = 'partial' }
+		} catch { }
+	}
+	if (-not $p.Contains('encryption')) {
+		try {
+			# BitLocker on the system drive: 1 on, 2 off, 3 to 5 being turned on or off, or paused
+			$v = (New-Object -ComObject Shell.Application).NameSpace($env:SystemDrive).Self.ExtendedProperty('System.Volume.BitLockerProtection')
+			if ($v -eq 1) { $p.encryption = 'yes' } elseif ($v -eq 2) { $p.encryption = 'no' } elseif ($v -in 3, 4, 5) { $p.encryption = 'partial' }
+		} catch { }
+	}
 	try {
 		# signing in by itself at start, or an account that never had a password: no lock
 		$auto = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction Stop).AutoAdminLogon
@@ -153,7 +204,10 @@ function Get-Posture($os) {
 		if ("$auto" -eq '1') { $lock = 'no' }
 		else {
 			try {
-				$me = Get-LocalUser -Name $env:USERNAME -ErrorAction Stop
+				# (as the agent's module: the person who signed in last)
+				$name = $env:USERNAME
+				if ($Agent) { $name = ("$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI' -ErrorAction Stop).LastLoggedOnSAMUser)" -split '\\')[-1] }
+				$me = Get-LocalUser -Name $name -ErrorAction Stop
 				if (-not $me.PasswordRequired -and $null -eq $me.PasswordLastSet) { $lock = 'no' }
 			} catch { }
 		}
@@ -163,7 +217,17 @@ function Get-Posture($os) {
 		# locks by itself: the policy's time without use, else a screen saver that asks to sign in
 		$secs = 0
 		try { $secs = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction Stop).InactivityTimeoutSecs } catch { }
-		if (-not $secs) {
+		if (-not $secs -and $Agent) {
+			# the people signed in now: the longest any of them waits, and never if one never locks.
+			# With nobody signed in it can't be read, and is left as the last check had it.
+			$each = @()
+			foreach ($who in @($People | Where-Object { $_.hive })) {
+				$d = Get-ItemProperty "$($who.hive)\Control Panel\Desktop" -ErrorAction SilentlyContinue
+				$each += $(if ($d -and "$($d.ScreenSaveActive)" -eq '1' -and "$($d.ScreenSaverIsSecure)" -eq '1') { [int]$d.ScreenSaveTimeOut } else { 0 })
+			}
+			if (-not $each.Count) { throw 'nobody is signed in' }
+			$secs = $(if ($each -contains 0) { 0 } else { [int]($each | Measure-Object -Maximum).Maximum })
+		} elseif (-not $secs) {
 			$d = Get-ItemProperty 'HKCU:\Control Panel\Desktop' -ErrorAction Stop
 			if ("$($d.ScreenSaveActive)" -eq '1' -and "$($d.ScreenSaverIsSecure)" -eq '1') { $secs = [int]$d.ScreenSaveTimeOut }
 		}
@@ -199,22 +263,36 @@ function Get-Posture($os) {
 # or settings.
 function Get-Programs {
 	$out = @()
-	foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall') {
+	$roots = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+	# what one person installed for themself: this account's, or as the agent's module everybody's who is signed in
+	if ($Agent) { foreach ($who in @($People | Where-Object { $_.hive })) { $roots += "$($who.hive)\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" } }
+	else { $roots += 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' }
+	$seen = @{}
+	foreach ($root in $roots) {
 		foreach ($k in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
 			try {
 				$name = "$($k.GetValue('DisplayName'))".Trim()
 				# parts of another program, and updates to one, are not programs of their own
 				if (-not $name -or "$($k.GetValue('SystemComponent'))" -eq '1' -or $k.GetValue('ParentKeyName') -or "$($k.GetValue('ReleaseType'))" -match 'Update|Hotfix') { continue }
+				# (two people with the same program: once)
+				$one = "$($k.PSChildName)|$($k.GetValue('DisplayVersion'))"
+				if ($Agent -and $root -like 'Registry::*') { if ($seen[$one]) { continue }; $seen[$one] = $true }
 				$out += [ordered]@{ n = $name; v = "$($k.GetValue('DisplayVersion'))".Trim(); p = "$($k.GetValue('Publisher'))".Trim(); k = 'program'; r = $k.PSChildName; i = "$($k.GetValue('InstallDate'))".Trim() }
 			} catch { }
 		}
 	}
 	try {
-		foreach ($a in @(Get-AppxPackage -ErrorAction Stop | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage })) {
+		$apps = @($(if ($Agent) { Get-AppxPackage -AllUsers -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop }) | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage })
+		# (for everybody, a Store app may be there in more than one version: the last listed)
+		if ($Agent) { $apps = @($apps | Group-Object PackageFamilyName | ForEach-Object { $_.Group[-1] }) }
+		foreach ($a in $apps) {
 			$by = $(if ("$($a.Publisher)" -match '^CN="?([^",]+)' -and $Matches[1] -notmatch '^[0-9A-Fa-f-]{36}$') { $Matches[1] } else { '' })
 			$out += [ordered]@{ n = "$($a.Name)"; v = "$($a.Version)"; p = $by; k = 'store'; r = "$($a.PackageFamilyName)"; s = $(if ("$($a.SignatureKind)" -eq 'System' -or $a.NonRemovable) { 'yes' } else { '' }) }
 		}
-	} catch { }
+	} catch {
+		# (as the agent's module: a list without the Store apps would read as if they were all removed)
+		if ($Agent) { $script:Partial = $true }
+	}
 	return , @($out | Select-Object -First 4000)
 }
 
@@ -229,12 +307,12 @@ function Get-Reach($rules) {
 	return $(if ($sites.Count) { 'some' } else { 'none' })
 }
 
-function Get-Extensions {
+function Get-ExtensionsAt([string]$local, [string]$roaming) {
 	$out = @()
 	$homes = [ordered]@{
-		'Chrome' = "$env:LOCALAPPDATA\Google\Chrome\User Data"; 'Edge' = "$env:LOCALAPPDATA\Microsoft\Edge\User Data"
-		'Brave' = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data"; 'Vivaldi' = "$env:LOCALAPPDATA\Vivaldi\User Data"
-		'Chromium' = "$env:LOCALAPPDATA\Chromium\User Data"; 'Opera' = "$env:APPDATA\Opera Software"
+		'Chrome' = "$local\Google\Chrome\User Data"; 'Edge' = "$local\Microsoft\Edge\User Data"
+		'Brave' = "$local\BraveSoftware\Brave-Browser\User Data"; 'Vivaldi' = "$local\Vivaldi\User Data"
+		'Chromium' = "$local\Chromium\User Data"; 'Opera' = "$roaming\Opera Software"
 	}
 	foreach ($b in $homes.Keys) {
 		foreach ($folder in @(Get-ChildItem -LiteralPath $homes[$b] -Directory -ErrorAction SilentlyContinue)) {
@@ -257,12 +335,25 @@ function Get-Extensions {
 			}
 		}
 	}
-	foreach ($f in @(Get-ChildItem "$env:APPDATA\Mozilla\Firefox\Profiles\*\extensions.json" -ErrorAction SilentlyContinue)) {
+	foreach ($f in @(Get-ChildItem "$roaming\Mozilla\Firefox\Profiles\*\extensions.json" -ErrorAction SilentlyContinue)) {
 		try {
 			foreach ($a in @((Read-Json $f.FullName).addons | Where-Object { $_.type -eq 'extension' -and "$($_.location)" -notmatch '^app-(builtin|system)' })) {
 				$out += [ordered]@{ b = 'Firefox'; r = "$($a.id)"; n = "$($a.defaultLocale.name)"; v = "$($a.version)"; a = (Get-Reach @($a.userPermissions.origins)) }
 			}
 		} catch { }
+	}
+	return , $out
+}
+
+# (as the agent's module: the browsers of everybody who has a profile on this PC, each extension once)
+function Get-Extensions {
+	if (-not $Agent) { return , @((Get-ExtensionsAt $env:LOCALAPPDATA $env:APPDATA) | Select-Object -First 1000) }
+	$out = @(); $seen = @{}
+	foreach ($who in $People) {
+		foreach ($e in (Get-ExtensionsAt (Join-Path $who.folder 'AppData\Local') (Join-Path $who.folder 'AppData\Roaming'))) {
+			$k = "$($e.b)|$($e.r)"
+			if (-not $seen[$k]) { $seen[$k] = $true; $out += $e }
+		}
 	}
 	return , @($out | Select-Object -First 1000)
 }
@@ -325,10 +416,42 @@ function Send([hashtable]$body) {
 	}
 }
 
+if ($Remove) {
+	Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
+	if ((Split-Path -Leaf $Dir) -eq 'Hestia Computer Check') { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue }
+	Write-Output 'The computer check is taken off this PC.'
+	return
+}
+if ($Agent) {
+	if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'The agent runs this, as Windows itself.' }
+	$People = Get-People
+}
 $info = Get-ComputerInfo2
 $programs = Get-Programs
 $extensions = Get-Extensions
 $usb = Get-Usb
+if ($Agent) {
+	# who this PC is, the agent has settled: its proof stands for the check too
+	$me = $null
+	try { $me = Get-Content -LiteralPath $AgentState -Raw | ConvertFrom-Json } catch { }
+	if (-not $me -or -not "$($me.id)" -or -not "$($me.secret)") { throw 'The agent is not set up on this PC.' }
+	if (-not $Auto) {
+		New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+		if ($PSCommandPath -ne $Copy) { Copy-Item -LiteralPath $PSCommandPath -Destination $Copy -Force }
+		Set-AgentTask
+	}
+	$info.scheduled = 'yes'
+	$r = Send @{ action = 'agent-check'; id = "$($me.id)"; secret = "$($me.secret)"; info = $info }
+	# what people installed for themselves can only be read while they are signed in: with nobody
+	# there the lists are not sent, so that those programs don't come and go in the PC's history
+	# (nor when the Store apps could not be read)
+	$here = @($People | Where-Object { $_.hive }).Count
+	if ($r.WANT -eq 'yes' -and $here -and -not $Partial) {
+		Send @{ action = 'agent-programs'; id = "$($me.id)"; secret = "$($me.secret)"; programs = $programs; extensions = $extensions; usb = $usb } | Out-Null
+	}
+	Write-Output $(if ($r.WANT -ne 'yes') { 'Checked in.' } elseif (-not $here) { 'Checked in; the lists wait until somebody is signed in.' } elseif ($Partial) { 'Checked in; the Store apps could not be read, so the lists were not sent.' } else { 'Checked in.' })
+	return
+}
 $saved = $null
 if (Test-Path $State) { try { $saved = Get-Content $State -Raw | ConvertFrom-Json } catch { $saved = $null } }
 $who = if ($saved) { $saved.user } else { $ForUser }

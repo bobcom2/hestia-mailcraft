@@ -136,6 +136,21 @@ def add_peer(db, device, name, kind='wireguard', by='', now=None):
     return {'DEVICE': device, 'ADDRESS': address, 'CODE': code}
 
 
+def again(db, device, now=None):
+    """A new one-time setup code for a WireGuard PC that has its place already: one that never used
+    its first code, or that sets its end up anew. The key it had stops working."""
+    now = int(now or time.time())
+    p = peer(db, device)
+    if not p:
+        raise Refused('that PC has no tunnel')
+    if p['kind'] != 'wireguard':
+        raise Refused('only a WireGuard PC is set up with a code')
+    code = '-'.join(secrets.token_hex(3).upper() for _ in range(4))
+    db.execute("UPDATE tunnel_peers SET setup_hash = ?, setup_until = ?, state = 'waiting', public_key = '', psk = '', secret_hash = '' "
+               'WHERE device = ?', (_hash(code), now + SETUP_HOURS * 3600, device))
+    return {'DEVICE': device, 'ADDRESS': p['address'], 'CODE': code}
+
+
 def peer(db, device):
     cols = ('device', 'name', 'kind', 'address', 'public_key', 'psk', 'psk_at', 'secret_hash', 'setup_hash', 'setup_until',
             'state', 'added', 'seen', 'by')
@@ -340,6 +355,18 @@ def test():
     psk = peer(db, 'win-1')['psk']
     assert not rotate_if_due(db, 'win-1', now=1001 + 86400)
     assert rotate_if_due(db, 'win-1', now=1001 + ROTATE_DAYS * 86400) and peer(db, 'win-1')['psk'] != psk
+    # set up anew: the old key and secret are gone until the new code is used
+    n = again(db, 'win-1', now=2000)
+    assert len(n['CODE']) == 27 and n['ADDRESS'] == '10.88.0.2' and peer(db, 'win-1')['state'] == 'waiting'
+    assert not by_secret(db, 'win-1', secret) and 'AllowedIPs = 10.88.0.2/32' not in server_conf(db, priv)
+    for bad in ('win-2', 'win-9'):
+        try:
+            again(db, bad)
+            raise AssertionError('a new code for %s' % bad)
+        except Refused:
+            pass
+    dev, secret = setup(db, n['CODE'], pc_pub, now=2001)
+    assert dev == 'win-1' and by_secret(db, 'win-1', secret)
     conf = server_conf(db, priv)
     assert 'Address = 10.88.0.1/22' in conf and 'PublicKey = %s' % pc_pub in conf and 'AllowedIPs = 10.88.0.2/32' in conf
     assert 'PC-SALES2' not in conf             # (IKEv2 is strongSwan's)
