@@ -1379,3 +1379,24 @@ a.gr-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 	.rk-steps .rk-drop { grid-column: 2; text-align: left; }
 	.rk-score { grid-template-columns: 3ch 44px; }
 }
+/* attack paths: a chain of cards from the weak spot to what it reaches */
+.pt-list { margin: 14px 0 0; padding: 0; list-style: none; }
+.pt-path { padding: 16px 0; border-top: 1px solid var(--line); }
+.pt-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.pt-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; margin-top: 12px; }
+.pt-card { display: inline-flex; align-items: center; gap: 9px; min-width: 0; max-width: 100%; min-height: 44px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); text-decoration: none; }
+a.pt-card:hover { border-color: var(--accent); background: var(--accent-wash); }
+.pt-card > span { display: grid; min-width: 0; }
+.pt-card b { font-weight: 600; overflow-wrap: anywhere; }
+.pt-card small { color: var(--ink-2); font-size: 0.82rem; }
+.pt-card > svg, .pt-step svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pt-entry { border-color: var(--bad); }
+.pt-goal { border-width: 2px; border-color: var(--act); }
+.pt-step { display: inline-flex; align-items: center; gap: 5px; max-width: 24ch; color: var(--ink-2); font-size: 0.88rem; }
+.pt-start { margin-top: 10px; }
+.rk-drop .sub { display: block; }
+@media (max-width: 760px) {
+	.pt-chain { flex-direction: column; align-items: stretch; }
+	.pt-step { max-width: none; padding-left: 14px; }
+	.pt-step svg { transform: rotate(90deg); }
+}

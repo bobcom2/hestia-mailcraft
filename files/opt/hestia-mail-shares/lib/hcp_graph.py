@@ -562,25 +562,26 @@ OPENS = {       # rel: (from A to B?, in words)
 }
 
 
-def _opens(g):
+def _opens(g, rels=False):
+    """(ahead, back): {a: [(b, how)]} of what opens what, and the same the other way. RELS: (b, how, rel)."""
     ahead, back = {}, {}
-    def say(a, b, text):
-        ahead.setdefault(a, []).append((b, text))
-        back.setdefault(b, []).append((a, text))
+    def say(a, b, text, rel):
+        ahead.setdefault(a, []).append((b, text, rel) if rels else (b, text))
+        back.setdefault(b, []).append((a, text, rel) if rels else (a, text))
     of = {}
     for (a, b, rel), (_, _, note) in g.links.items():
         if rel in ('website', 'database'):
             of.setdefault(a, []).append(b)
         if rel in OPENS and note != SECOND:
             forth, text = OPENS[rel]
-            say(*((a, b) if forth else (b, a)), text)
+            say(*((a, b) if forth else (b, a)), text, rel)
     # a website's program runs as its account: broken into, it gets at the account's other files and databases
     for things in of.values():
         for a in things:
             if a.startswith('website:'):
                 for b in things:
                     if a != b:
-                        say(a, b, 'runs as the same account')
+                        say(a, b, 'runs as the same account', 'same')
     return ahead, back
 
 

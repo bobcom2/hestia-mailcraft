@@ -1740,6 +1740,17 @@ if ($view === "logs") {
 	}
 	sd_out(sd_json($cmd));
 }
+// the likeliest ways in (v-list-sys-paths; administrators only: not in $sd_view_needs)
+if ($view === "paths") {
+	if ($arg === "") {
+		sd_out(sd_json("v-list-sys-paths json"));
+	}
+	if (!preg_match('/^(server|account|database):[^\x00-\x1f]{1,400}$/D', $arg)) {
+		sd_out(["error" => "Pick something from the list."], 400);
+	}
+	$found = sd_json("v-list-sys-paths json " . quoteshellarg($arg));
+	sd_out(isset($found["TARGET"]) ? $found : ["TARGET" => null]);
+}
 // what needs attention first (v-list-sys-risk; administrators only: not in $sd_view_needs)
 if ($view === "risk") {
 	if ($arg === "") {

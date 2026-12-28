@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# info: list the likeliest attack paths
+# options: [json] [ID]
+#
+# example: v-list-sys-paths database:shop_main
+#
+# This function finds the likeliest ways from something with a known problem (a website with a hole, a leaked
+# password, a lost device) to the server, a database or an account, step by step through what opens what, and
+# which step or problem is worth breaking first. With an ID: the paths to that one. (See lib/hcp_paths.py.)
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_paths as paths
+
+args = sys.argv[1:]
+as_json = 'json' in args
+ids = [a for a in args if a != 'json']
+if os.geteuid() != 0 or len(ids) > 1:
+    print('Error: ' + ('run as root' if os.geteuid() != 0 else 'usage: v-list-sys-paths [json] [ID]'), file=sys.stderr)
+    sys.exit(1)
+r = paths.listing(only=ids[0] if ids else None)
+if r is None:
+    print('Error: no paths are looked for to that', file=sys.stderr)
+    sys.exit(3)
+if as_json:
+    print(json.dumps(r))
+else:
+    print('%d ways in found from %d weak spots' % (r['ALL'], r['ENTRIES']))
+    print('Break these first:')
+    for c in r['CUTS']:
+        print('  %3d%%  %s' % (c['SHARE'], c['BREAK'] + ' (%s %s %s)' % (c['FROM']['NAME'], c['BY'], c['TO']['NAME']) if c['KIND'] == 'link' else '%s: %s %s' % (c['FROM']['NAME'], c['TEXT'], c['FIX'])))
+    for p in r['PATHS']:
+        print('%-8s %s: %s' % (p['BAND'], p['TARGET']['NAME'], ' > '.join([p['ENTRY']['NAME']] + ['(%s) %s' % (s['BY'], s['NODE']['NAME']) for s in p['STEPS']])))
+        print('         starts with: ' + p['WHY'])
+for m in r['MISSING']:
+    print('Not read: ' + m, file=sys.stderr)
