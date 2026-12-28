@@ -3424,9 +3424,9 @@
 					<div class="grid">${block("<h2>Make a code</h2>", `<div class="body"><form class="field" id="md-code">
 						<label for="md-kind">Device</label><select id="md-kind"><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="computer">Computer</option></select>
 						${manage ? `<label for="md-who">Account</label><select id="md-who">${d.ACCOUNTS.map((a) => `<option${a === d.ME ? " selected" : ""}>${esc(a)}</option>`).join("")}</select><label for="md-ownership">Whose it is</label><select id="md-ownership">${Object.keys(OWN).map((k) => `<option value="${k}"${k === (d.ADMIN ? "own" : "byod") ? " selected" : ""}>${OWN[k]}</option>`).join("")}</select>` : ""}
-${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option value="profile">Managed: a work profile (the device keeps its data)</option>${manage ? `<option value="full">Managed: the whole device (it must be new or reset)</option>` : ""}<option value="browser">From its browser (you type the details)</option></select>` : ""}
+${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select id="md-how">${apl.ON === "yes" ? `<option value="apple">iPhone or iPad: Apple management</option>` : ""}${andro.ENTERPRISE ? `<option value="profile">Android: a work profile (the device keeps its data)</option>${manage ? `<option value="full">Android: the whole device (it must be new or reset)</option>` : ""}` : ""}<option value="browser">Any phone or tablet: from its browser (you type the details)</option></select>` : ""}
 						<button class="btn primary">Make a code</button></form>
-						${andro.ENTERPRISE ? `<p class="note" style="margin-top:10px">Managed is for Android phones and tablets: the device reports what it is and how it is protected by itself. An iPhone, an iPad or a computer enrolls the other way.</p>` : ""}
+						${andro.ENTERPRISE || apl.ON === "yes" ? `<p class="note" style="margin-top:10px">With Apple or Android management the device reports what it is and how it is protected by itself. A computer ignores How: it gets the check script${apl.ON === "yes" ? ", and a Mac can also be put under Apple management" : ""}.</p>` : ""}
 						${manage ? "" : `<p class="note" style="margin-top:10px">The device is enrolled as your personal device. An administrator enrolls devices that belong to them.</p>`}
 						<div id="md-code-out" class="howto" aria-live="polite"></div></div>`)}</div>
 					<div class="grid three">${Object.keys(OWN).map((o) => block(`<h2>${OWN[o]}</h2><p>what is kept</p>`, `<div class="body"><ul class="plain-list">${kept(o).map((t) => `<li>${t}</li>`).join("")}</ul></div>`)).join("")}</div>`;
@@ -3436,7 +3436,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					e.preventDefault();
 					const kind = $("#md-kind").value;
 					const how = $("#md-how") && kind !== "computer" ? $("#md-how").value : "browser";
-					if (how !== "browser") {
+					if (how === "profile" || how === "full") {
 						const own = manage ? $("#md-ownership").value : "byod";
 						if (how === "full" && own === "byod") { say("A personal device gets a work profile: managing all of it would mean erasing it.", true); return; }
 						const t = await act({ action: "mdm-android-token", user: manage ? $("#md-who").value : d.ME, ownership: own, kind, mode: how });
@@ -3455,6 +3455,10 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					const r = await act({ action: "mdm-code", user: manage ? $("#md-who").value : d.ME, ownership: manage ? $("#md-ownership").value : "byod", kind });
 					if (!r || !r.CODE) return;
 					const c = r.CODE, link = `https://${location.host}/mdm/?code=${c.CODE}`;
+					if (how === "apple") {
+						$("#md-code-out").innerHTML = `<h3 class="sub-h">Ready for ${esc(c.USER)}: Apple management on the ${esc(kind)}</h3><p class="note">Good for ${esc(c.MINUTES)} minutes, for one ${kind === "tablet" ? "iPad" : "iPhone"}.</p>${c.LIVE ? `<div id="md-enroll-live"></div>` : ""}`;
+						if (c.LIVE) followEnrollment($("#md-enroll-live"), c, kind);
+					} else {
 					const qr = kind !== "computer" && window.hcpQR ? hcpQR.svg(link, "QR code for the enroll link") : "";
 					$("#md-code-out").innerHTML = `<h3 class="sub-h">Code for ${esc(c.USER)}: <span class="mono mdm-code">${esc(c.CODE)}</span></h3><p class="note">Good for ${esc(c.MINUTES)} minutes, for one ${esc(kind)}.</p>${c.LIVE ? `<div id="md-enroll-live"></div>` : ""}
 						<ol class="plain-list">${kind === "computer"
@@ -3466,19 +3470,20 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						<ol class="plain-list"><li>On the PC, open <b>Settings</b>, <b>Accounts</b>, <b>Access work or school</b>, and choose <b>Enroll only in device management</b>. Or open this on the PC: <a class="mono mdm-link" href="${esc(winLink(c))}">${esc(winLink(c))}</a></li><li>Email address: <span class="mono">${esc(c.USER)}@${esc(location.hostname)}</span>. If it asks for the server, type <span class="mono mdm-link">${esc(winServer)}</span></li><li>When it asks to sign in: any user name, and as the password the code <span class="mono">${esc(c.CODE)}</span>.</li><li>The PC shows up in the inventory within a minute or two.</li></ol>` : ""}`;
 					$("#md-copy").onclick = async () => { try { await navigator.clipboard.writeText(link); say("Copied."); } catch (err) { say("Copy it by hand: " + link, true); } };
 					if (c.LIVE) followEnrollment($("#md-enroll-live"), c, kind);
+					}
 					if (apl.ON === "yes") {
 						// an iPhone, iPad or Mac under Apple's own management, with a profile made for this code
 						const prof = `https://${location.host}/mdm/apple.php?s=enroll&code=${encodeURIComponent(c.CODE)}`;
 						const aqr = kind !== "computer" && window.hcpQR ? hcpQR.svg(prof, "QR code for the Apple enrollment profile") : "";
-						$("#md-code-out").insertAdjacentHTML("beforeend", `<h3 class="sub-h">Or, for ${kind === "computer" ? "a Mac" : kind === "tablet" ? "an iPad" : "an iPhone"}: put it under Apple management</h3>
-							<p class="note">It then reports by itself, and can be locked or erased from here. The code works once, for whichever way is used first.</p>
+						$("#md-code-out").insertAdjacentHTML("beforeend", `${how === "apple" ? "" : `<h3 class="sub-h">Or, for ${kind === "computer" ? "a Mac" : kind === "tablet" ? "an iPad" : "an iPhone"}: put it under Apple management</h3>`}
+							<p class="note">It then reports by itself, and can be locked or erased from here.${how === "apple" ? "" : " The code works once, for whichever way is used first."}</p>
 							<ol class="plain-list">${kind === "computer"
 								? `<li>On the Mac, open this link in Safari: <a class="mono mdm-link" href="${esc(prof)}">${esc(prof)}</a></li><li>Open <b>System Settings</b>, <b>Privacy &amp; Security</b>, <b>Profiles</b> (on older Macs, <b>General</b>, <b>Device Management</b>), double-click the downloaded profile and press <b>Install</b>.</li>`
 								: `<li>${aqr ? "Point the camera at the square below and open the link in Safari, or open" : "In Safari, open"} <span class="mono mdm-link">${esc(prof)}</span> and allow the download.</li><li>Open <b>Settings</b>: <b>Profile Downloaded</b> is at the top. Press <b>Install</b>, type the passcode, and press <b>Trust</b> for remote management.</li>`}
 							<li>It shows up in the inventory within a minute.</li></ol>
 							${aqr ? `<div class="mdm-qr">${aqr}</div>` : ""}`);
 					}
-					if (kind !== "computer" && c.APP_SUM && window.hcpQR) {
+					if (how !== "apple" && kind !== "computer" && c.APP_SUM && window.hcpQR) {
 						// a new phone set up wholly managed by the Hestia app (it becomes the device owner)
 						const prov = JSON.stringify({
 							"android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "app.hestiakit.devicecheck/.AdminReceiver",
