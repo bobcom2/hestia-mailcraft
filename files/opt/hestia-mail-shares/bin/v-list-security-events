@@ -70,6 +70,14 @@ try:
         out = ev.search(a.get('mailbox', ''), a.get('account', ''), a.get('ip', ''), a.get('kind', ''), a.get('source', ''),
                         int(a.get('days', 30)), int(a.get('limit', 500)), int(a.get('before', 0)), only,
                         'unusual' in sys.argv[1:], a.get('text', ''))
+        # the enrolled device each event came from, where that is known (Devices)
+        try:
+            import hcp_mdm
+            hcp_mdm.devices_of_events(out, ev.owner_of)
+        except Exception as x:
+            print('device lookup skipped: %s' % x, file=sys.stderr)
+        for e in out:
+            e.pop('KEY', None)
     if 'json' in sys.argv[1:]:
         print(json.dumps(out))
     elif 'accounts' in sys.argv[1:]:

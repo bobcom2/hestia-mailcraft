@@ -451,12 +451,12 @@ def search(mailbox='', account='', ip='', kind='', source='', days=30, limit=500
             args += [like] * 5
         if unusual:  # (sign-ins with something unusual about them, beyond still being learned)
             where.append("flags LIKE '{%' AND EXISTS (SELECT 1 FROM json_each(events.flags) WHERE key != 'learning')")
-        rows = db.execute('SELECT id, ts, last, count, source, kind, account, mailbox, actor, ip, country, agent, detail, flags '
+        rows = db.execute('SELECT id, ts, last, count, source, kind, account, mailbox, actor, ip, country, agent, detail, flags, key '
                           'FROM events WHERE ' + ' AND '.join(where) + ' ORDER BY ts DESC, id DESC LIMIT ?',
                           args + [max(1, min(int(limit), 5000))]).fetchall()
     finally:
         db.close()
-    keys = ('ID', 'TS', 'LAST', 'COUNT', 'SOURCE', 'KIND', 'ACCOUNT', 'MAILBOX', 'ACTOR', 'IP', 'COUNTRY', 'AGENT', 'DETAIL', 'FLAGS')
+    keys = ('ID', 'TS', 'LAST', 'COUNT', 'SOURCE', 'KIND', 'ACCOUNT', 'MAILBOX', 'ACTOR', 'IP', 'COUNTRY', 'AGENT', 'DETAIL', 'FLAGS', 'KEY')
     out = []
     for r in rows:
         e = dict(zip(keys, r))

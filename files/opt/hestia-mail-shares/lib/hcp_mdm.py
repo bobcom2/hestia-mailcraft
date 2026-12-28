@@ -2398,3 +2398,83 @@ def events(days=30, user=None):
         args.append(_user(user))
     return [dict(zip(('TS', 'USER', 'DEVICE', 'NAME', 'KIND', 'TEXT', 'ACTOR'), r))
             for r in db.execute(q + ' ORDER BY ts DESC, id DESC LIMIT 500', args)]
+
+
+# the browser's system, as its user agent says it, for each device platform (an iPad's Safari says Macintosh)
+_UA_OF = {'windows': r'Windows', 'macos': r'Mac OS X|Macintosh', 'ipados': r'iPad|Macintosh', 'ios': r'iPhone|iPod',
+          'android': r'Android', 'linux': r'Linux|X11', 'chromeos': r'CrOS'}
+_SIGNIN_KINDS = ('signin', 'signin_failed', 'verify', 'hold', 'mfa')
+
+
+def devices_of_events(rows, owner_of=None):
+    """Adds DEVICE ({ID, NAME, NUMBER, HOW: sure|probably}) to the security events (hcp_events.search)
+    that came from an enrolled device: its own device events, panel changes made to it, and sign-ins
+    from it. A sign-in is the device's for sure when its browser is one the device record knows (the
+    footprint saw that browser at the same address within ten minutes); probably, when the account
+    has one managed device whose last address is that one and whose system the browser names.
+    OWNER_OF: a mailbox's account (hcp_events.owner_of), for mailbox sign-ins."""
+    if not rows or not os.path.exists(DB):
+        return rows
+    db = sqlite3.connect(DB, timeout=10)
+    try:
+        devs = {}
+        for r in db.execute("SELECT id, user, name, number, platform, provider, last_ip, visitors FROM devices WHERE state != 'retired'"):
+            try:
+                vis = json.loads(r[7] or '[]')
+            except ValueError:
+                vis = []
+            devs[r[0]] = {'ID': r[0], 'USER': r[1], 'NAME': r[2] or 'device', 'NUMBER': r[3], 'PLATFORM': r[4] or '',
+                          'MANAGED': bool(r[5]), 'IP': r[6] or '', 'VISITORS': set(vis)}
+        if not devs:
+            return rows
+        of_visitor = {v: d for d in devs.values() for v in d['VISITORS']}
+        tag = lambda d, how: {'ID': d['ID'], 'NAME': d['NAME'], 'NUMBER': d['NUMBER'], 'HOW': how}
+        # device events carry the device's own event number (key device:N)
+        nums = [int(e['KEY'][7:]) for e in rows if (e.get('KEY') or '').startswith('device:') and e['KEY'][7:].isdigit()]
+        by_num = {}
+        for i in range(0, len(nums), 500):
+            part = nums[i:i + 500]
+            by_num.update(db.execute('SELECT id, device FROM events WHERE id IN (%s)' % ','.join('?' * len(part)), part).fetchall())
+    finally:
+        db.close()
+    # the browsers the footprint saw at the sign-ins' addresses, around their times
+    seen = {}
+    want = [e for e in rows if e.get('KIND') in _SIGNIN_KINDS and e.get('IP')]
+    fp = _mod('hcp_footprint')
+    if want and fp and of_visitor:
+        try:
+            fdb = fp.connect()
+            lo, hi = min(e['TS'] for e in want) - 600, max(e['LAST'] or e['TS'] for e in want) + 600
+            ips = {e['IP'] for e in want}
+            roots = {}
+            for uuid, ts, ip in fdb.execute('SELECT uuid, ts, ip FROM events WHERE ts BETWEEN ? AND ?', (lo, hi)):
+                if ip in ips:
+                    if uuid not in roots:
+                        roots[uuid] = fp._root(fdb, uuid)
+                    if roots[uuid] in of_visitor:
+                        seen.setdefault(ip, []).append((ts, of_visitor[roots[uuid]]))
+        except Exception:
+            seen = {}
+    for e in rows:
+        d = None
+        key = e.get('KEY') or ''
+        if key.startswith('device:') and key[7:].isdigit() and by_num.get(int(key[7:])) in devs:
+            d = tag(devs[by_num[int(key[7:])]], 'sure')
+        elif e.get('KIND') == 'action':
+            m = re.search(r'\bid=([0-9a-f]{16})\b', e.get('DETAIL') or '')
+            if m and m.group(1) in devs:
+                d = tag(devs[m.group(1)], 'sure')
+        elif e.get('KIND') in _SIGNIN_KINDS and e.get('IP'):
+            whose = {e.get('ACCOUNT') or '', (owner_of(e['MAILBOX']) or '') if e.get('MAILBOX') and owner_of else ''} - {''}
+            near = [x for ts, x in seen.get(e['IP'], ()) if e['TS'] - 600 <= ts <= (e['LAST'] or e['TS']) + 600 and (not whose or x['USER'] in whose)]
+            if near:
+                d = tag(near[0], 'sure')
+            else:
+                ua = e.get('AGENT') or ''
+                maybe = [x for x in devs.values() if x['MANAGED'] and x['IP'] == e['IP'] and x['USER'] in whose
+                         and (not ua or re.search(_UA_OF.get(x['PLATFORM'], r'^$'), ua))]
+                if len(maybe) == 1:
+                    d = tag(maybe[0], 'probably')
+        if d:
+            e['DEVICE'] = d
+    return rows

@@ -4367,9 +4367,13 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				return got.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">${got.join("")}</div>` : "";
 			};
 			const link = (k, v, text) => v ? `<a href="#events/${esc(encodeURIComponent(go({ [k]: v })))}">${esc(text || v)}</a>` : "";
+			// the enrolled device it came from (Devices): sure, or probably (a managed device at that address)
+			const devName = (v) => v.DEVICE ? `${v.DEVICE.NAME}${v.DEVICE.NUMBER ? " (#" + v.DEVICE.NUMBER + ")" : ""}${v.DEVICE.HOW === "probably" ? ", probably" : ""}` : "";
+			const devLine = (v, plain) => !v.DEVICE ? "" : plain ? `<br><span class="note">Device: ${esc(devName(v))}</span>`
+				: `<br><span class="note" title="${v.DEVICE.HOW === "probably" ? "A managed device of this account was last at this address and runs the system this browser names" : "A browser or record this device is known by"}">Device: <a href="#mdm/d/${esc(v.DEVICE.ID)}">${esc(v.DEVICE.NAME)}${v.DEVICE.NUMBER ? " (#" + esc(v.DEVICE.NUMBER) + ")" : ""}</a>${v.DEVICE.HOW === "probably" ? ", probably" : ""}</span>`;
 			const rows = d.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}${e.COUNT > 1 ? `<br><span class="note">${plural(e.COUNT, "time", "times")}, until ${esc(stamp(e.LAST))}</span>` : ""}</td>
 				<td>${tone(e)}<br><span class="note">${esc(SRC[e.SOURCE] || e.SOURCE)}</span></td>
-				<td>${e.MAILBOX ? link("mailbox", e.MAILBOX) : esc(e.ACCOUNT)}${e.MAILBOX && e.ACCOUNT ? `<br><span class="note">${esc(e.ACCOUNT)}</span>` : ""}</td>
+				<td>${e.MAILBOX ? link("mailbox", e.MAILBOX) : esc(e.ACCOUNT)}${e.MAILBOX && e.ACCOUNT ? `<br><span class="note">${esc(e.ACCOUNT)}</span>` : ""}${devLine(e)}</td>
 				<td class="mono">${e.IP ? `${link("ip", e.IP)}${d.ALL === "yes" ? ` <a class="note" href="#address/${encodeURIComponent(e.IP)}" title="Everything known about this address">look up</a>` : ""}` : ""}${e.COUNTRY ? `<br><span class="note">${esc(e.COUNTRY)}</span>` : ""}</td>
 				<td>${e.ACTOR ? `<b>${esc(e.ACTOR)}</b>: ` : ""}${esc(e.DETAIL)}${e.AGENT ? `<br><span class="note">${esc(e.AGENT.slice(0, 120))}</span>` : ""}${flags(e.FLAGS)}</td></tr>`).join("");
 			// one mailbox: where it usually signs in from, and (with the permission) allowing a place ahead of a trip
@@ -4421,8 +4425,8 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				if (!x) return;
 				const cell = (v) => { const t = String(v == null ? "" : v); return '"' + (/^[=+\-@]/.test(t) ? "'" + t : t).replace(/"/g, '""') + '"'; };
 				const utc = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 19).replace("T", " ") : "");
-				const lines = [["Event ID", "When (UTC)", "Last (UTC)", "Times", "What", "Where", "Account", "Mailbox", "Who", "Address", "Country", "Client", "Details", "Unusual"]]
-					.concat(x.EVENTS.map((v) => [v.ID, utc(v.TS), utc(v.LAST), v.COUNT, KIND[v.KIND] || v.KIND, SRC[v.SOURCE] || v.SOURCE, v.ACCOUNT, v.MAILBOX, v.ACTOR, v.IP, v.COUNTRY, v.AGENT, v.DETAIL, Object.keys(v.FLAGS || {}).join(" ")]));
+				const lines = [["Event ID", "When (UTC)", "Last (UTC)", "Times", "What", "Where", "Account", "Mailbox", "Who", "Address", "Country", "Client", "Details", "Unusual", "Device"]]
+					.concat(x.EVENTS.map((v) => [v.ID, utc(v.TS), utc(v.LAST), v.COUNT, KIND[v.KIND] || v.KIND, SRC[v.SOURCE] || v.SOURCE, v.ACCOUNT, v.MAILBOX, v.ACTOR, v.IP, v.COUNTRY, v.AGENT, v.DETAIL, Object.keys(v.FLAGS || {}).join(" "), devName(v)]));
 				const a = document.createElement("a");
 				a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.map((l) => l.map(cell).join(",")).join("\r\n")], { type: "text/csv" }));
 				a.download = `events-${(q.get("account") || q.get("mailbox") || "all").replace(/[^A-Za-z0-9.@_-]+/g, "_")}-${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}.csv`;
@@ -4436,7 +4440,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				$("#ev-printhead").innerHTML = `<h1 style="font-size:1.3rem;margin:0 0 4px">Security event log of ${esc(x.HOST || "the server")}</h1>
 					<p style="margin:0">${esc(label)}: ${plural(x.EVENTS.length, "event", "events")}${x.EVENTS.length >= x.LIMIT ? " (the newest " + num(x.LIMIT) + ")" : ""}. Printed ${esc(stamp(Math.floor(Date.now() / 1000)))} by ${esc(x.ME)}.</p>
 					<p style="margin:0">${(x.TRAIL || {}).SEALED ? `${esc(sealText)} ${(x.TRAIL.PROBLEMS || []).length ? `<b>The last check found ${plural(x.TRAIL.PROBLEMS.length, "problem", "problems")}.</b>` : "The last check found every sealed day as it was sealed."} Events of today are not sealed yet.` : "The log was not sealed yet."} Each event's ID matches the seals (v-check-events-trail).</p>`;
-				$("#ev-list").innerHTML = block(`<h2>${q.get("account") ? `Trail of ${esc(q.get("account"))}` : "Events"}</h2>`, x.EVENTS.length ? table(x.EVENTS.map((v) => `<tr><td class="when">${esc(stamp(v.TS))}${v.COUNT > 1 ? `<br><span class="note">${plural(v.COUNT, "time", "times")}</span>` : ""}<br><span class="note">#${v.ID}</span></td><td>${tone(v)}<br><span class="note">${esc(SRC[v.SOURCE] || v.SOURCE)}</span></td><td>${esc(v.MAILBOX || v.ACCOUNT)}${v.MAILBOX && v.ACCOUNT ? `<br><span class="note">${esc(v.ACCOUNT)}</span>` : ""}</td><td class="mono">${esc(v.IP)}${v.COUNTRY ? `<br><span class="note">${esc(v.COUNTRY)}</span>` : ""}</td><td>${v.ACTOR ? `<b>${esc(v.ACTOR)}</b>: ` : ""}${esc(v.DETAIL)}${v.AGENT ? `<br><span class="note">${esc(v.AGENT.slice(0, 120))}</span>` : ""}</td></tr>`).join("")) : `<p class="empty"><b>Nothing found.</b></p>`);
+				$("#ev-list").innerHTML = block(`<h2>${q.get("account") ? `Trail of ${esc(q.get("account"))}` : "Events"}</h2>`, x.EVENTS.length ? table(x.EVENTS.map((v) => `<tr><td class="when">${esc(stamp(v.TS))}${v.COUNT > 1 ? `<br><span class="note">${plural(v.COUNT, "time", "times")}</span>` : ""}<br><span class="note">#${v.ID}</span></td><td>${tone(v)}<br><span class="note">${esc(SRC[v.SOURCE] || v.SOURCE)}</span></td><td>${esc(v.MAILBOX || v.ACCOUNT)}${v.MAILBOX && v.ACCOUNT ? `<br><span class="note">${esc(v.ACCOUNT)}</span>` : ""}${devLine(v, true)}</td><td class="mono">${esc(v.IP)}${v.COUNTRY ? `<br><span class="note">${esc(v.COUNTRY)}</span>` : ""}</td><td>${v.ACTOR ? `<b>${esc(v.ACTOR)}</b>: ` : ""}${esc(v.DETAIL)}${v.AGENT ? `<br><span class="note">${esc(v.AGENT.slice(0, 120))}</span>` : ""}</td></tr>`).join("")) : `<p class="empty"><b>Nothing found.</b></p>`);
 				window.addEventListener("afterprint", () => { if (mine === state.token) route(); }, { once: true });
 				window.print();
 			};
