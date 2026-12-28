@@ -2472,7 +2472,9 @@ Type=oneshot
 ExecStart={HESTIA}/bin/v-update-sys-website-check
 Nice=15
 IOSchedulingClass=idle
-MemoryMax=1G
+MemoryMax=2G
+OOMPolicy=continue
+PrivateTmp=yes
 TimeoutStartSec=5400
 """,
     '/etc/systemd/system/hestia-website-check.timer': """# HestiaCP kit (hcp_webcheck): every week, once turned on (v-change-sys-website-check)

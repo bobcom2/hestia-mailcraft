@@ -14,6 +14,9 @@ Never, at either depth: a form that sends something (POST), a link whose name sa
 (delete, log out, buy), a sign-in, a guess at a password, more than one request at a time to a website.
 A website that answers slowly or with errors is left alone for that run.
 
+Websites that build their pages in the browser are also opened in a real one (hcp_webview), where there is one
+on this server: up to VIEWS pages, not signed in. Whatever such a page tries to send is refused on the way.
+
 A file is called public only when the website hands out the very bytes that lie in its folder, or an answer
 that can be nothing else. The traps' own paths (v-change-sys-web-decoy) are left out: they are meant to be
 found. The visits come from this server itself, so nothing about the websites leaves it.
@@ -22,6 +25,7 @@ Kept in /var/lib/hestia-webcheck/found.db: the depth of each website, and the fi
 first and last seen. Never what a public file holds."""
 import concurrent.futures
 import glob
+import hashlib
 import html
 import html.parser
 import http.client
@@ -33,8 +37,11 @@ import socket
 import sqlite3
 import ssl
 import stat
+import threading
 import time
 import urllib.parse
+
+import hcp_webview as view
 
 HESTIA = os.environ.get('HESTIA', '/usr/local/hestia')
 CONF = os.path.join(HESTIA, 'conf', 'website-check.conf')
@@ -44,11 +51,13 @@ AGENT = 'BezearOps website check'
 LEVELS = ('high', 'medium', 'low')
 MODES = ('off', 'look', 'try')
 PAGES = 60                # pages opened per website
-REQUESTS = {'look': 220, 'try': 520}
-SECONDS = {'look': 240, 'try': 480}
+VIEWS = 25                # pages opened in the browser per website
+REQUESTS = {'look': 220, 'try': 520, 'view': 900}
+SECONDS = {'look': 240, 'try': 480, 'view': 180}
 PAUSE = 0.12              # between two requests to one website
 BODY = 1_500_000
 AT_ONCE = 4               # websites looked at side by side
+WINDOWS = threading.Semaphore(2)     # ... and in the browser
 OVERDUE = 9 * 86400
 AWAY = 'hcp-check.invalid'  # (a name that can never exist)
 
@@ -68,6 +77,7 @@ CHECKS = {
     'database-error': ('high', 'Text from an address reaches the database', 'A quotation mark in the address breaks the database question, a sign that it can be rewritten.', 'Use prepared statements instead of putting the text into the question.'),
     'file-read': ('high', 'An address can open files of the server', 'A path put into the address made the site hand out a file from outside its folder.', 'Allow only names from a fixed list, never a path from the visitor.'),
     'template': ('high', 'Text from an address is run as a template', 'The site worked out a sum that was put into the address, so it would run more than that.', 'Hand the text to the template as a value, never as part of the template.'),
+    'secret-answer': ('high', 'The site hands out passwords or secrets', 'An answer to its own pages holds them, for anybody who asks and without a sign-in.', 'Leave these fields out of the answer, then change the passwords and keys in question.'),
     'archive': ('medium', 'A packed copy or backup is public', 'It may hold the code and settings of the site. If it is meant as a download, set this aside.', 'Move it out of the public folder.'),
     'log-file': ('medium', 'A log file is public', 'Logs tell how the server is built, and often hold names and addresses.', 'Move it out of the public folder.'),
     'server-info': ('medium', 'A page with the server\'s settings is public', 'It shows versions, folders and settings to anybody.', 'Delete it, or let only yourself reach it.'),
@@ -107,6 +117,9 @@ SQL_ERROR = re.compile(r"(?i)you have an error in your sql syntax|warning: mysql
                        r"syntax error at or near \"|SQLITE_ERROR|sqlite3\.OperationalError|near \"[^\"]{0,40}\": syntax error|SQLSTATE\[\w+\]|ORA-\d{5}|psycopg2?\.errors|MySqlException|unrecognized token: \"")
 FILEISH = re.compile(r'(?i)^(?:file|filename|path|page|template|tpl|doc|document|include|inc|view|folder|dir|load|lang|locale|theme|src)$')
 URLISH = re.compile(r'(?i)^(?:next|url|uri|to|goto|go|redirect|redirect_?ur[il]|redirect_?to|return|return_?ur[il]|return_?to|continue|dest|destination|back|callback|target|out|link)$')
+
+# fields no answer to a stranger should hold (keys meant for the browser, like a map key, are not told)
+SECRET_FIELD = re.compile(r'"((?:hashed_?|user_?|admin_?|db_?|smtp_?)?pass(?:word|wd)(?:_?hash)?|secret(?:_?key)?|client_?secret|private_?key|reset_?token|totp_?secret|mfa_?secret|ssn)"\s*:\s*"(?!\*+")([^"\s]{6,})"', re.I)
 
 # asked for by name: path, what the answer has to look like, what it then is. For programs that answer by
 # themselves and have no public folder to look into.
@@ -395,10 +408,12 @@ def folder_finds(roots, traps, most=60000):
 # --- one website ------------------------------------------------------------------------------
 
 class Check:
-    def __init__(self, visitor, mode='look', roots=(), certificate=True):
+    def __init__(self, visitor, mode='look', roots=(), certificate=True, browser=None, others=None):
+        self.browser, self.others = browser, others or {}       # (OTHERS: {name: a new Visitor of another website here})
+        self.views, self.refused, self.partial, self.opened, self.seen, self.shapes, self.shells = 0, 0, browser is not None, set(), {'/'}, {}, []
         self.v, self.mode, self.roots, self.certificate = visitor, mode, roots, certificate
         self.found = {}         # {check: {place: what was seen there}}
-        self.pages, self.assets, self.inputs, self.posts, self.note = 0, [], {}, 0, ''
+        self.pages, self.assets, self.inputs, self.sends, self.note = 0, [], {}, set(), ''
         self.logins, self.front, self.plain = set(), None, None
         self.mark = 'hcp' + secrets.token_hex(4)
 
@@ -426,6 +441,7 @@ class Check:
             self._files()
             self._ask()
             self._listed()
+            self._render()
             if self.mode == 'try':
                 self._try()
         except Stop as e:
@@ -457,7 +473,7 @@ class Check:
             self.add('error-detail', a.path.replace(self.mark, 'any-page'), html.unescape(re.sub(r'<[^>]+>', '', m[0])))
 
     def _crawl(self):
-        todo, seen, shapes = ['/'], {'/'}, {}
+        todo, seen = ['/'], self.seen
         for u in re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', self.v.get('/sitemap.xml').text)[:PAGES]:
             u = self._to('/', '', html.unescape(u))
             if u and self._own(u):
@@ -481,24 +497,122 @@ class Check:
             if not a.is_page or a.status >= 400:
                 continue
             if self.pages and self.nowhere.status == 200 and a.body in (self.front.body, self.nowhere.body):
+                self.shells.append(path)
                 continue        # (a program that answers every address with the same page)
             self.pages += 1
+            self.opened.add(path)
             page = Page(a.text)
-            self._page(path, a, page)
-            for href in page.links:
-                u = self._to(path, page.base, href)
-                if not u or not self._own(u) or NOT_PAGES.search(u.path):
-                    continue
-                n = (u.path or '/') + ('?' + u.query if u.query else '')
-                self._inputs(u.path or '/', urllib.parse.parse_qsl(u.query, keep_blank_values=True))
-                if n in seen or len(n) > 400 or RISKY_LINK.search(urllib.parse.unquote(n)):
-                    continue
-                shape = re.sub(r'\d+', '#', u.path) + '?' + ','.join(sorted(k for k, _ in urllib.parse.parse_qsl(u.query, keep_blank_values=True)))
-                shapes[shape] = shapes.get(shape, 0) + 1
-                if shapes[shape] > 4:
-                    continue
-                seen.add(n)
-                todo.append(n)
+            self._page(path, a.text, page)
+            todo += self._links(path, page)
+
+    def _links(self, path, page):
+        """The pages of this website a page leads to, that were not met before."""
+        out = []
+        for href in page.links:
+            u = self._to(path, page.base, href)
+            if not u or not self._own(u) or NOT_PAGES.search(u.path):
+                continue
+            n = (u.path or '/') + ('?' + u.query if u.query else '')
+            self._inputs(u.path or '/', urllib.parse.parse_qsl(u.query, keep_blank_values=True))
+            if n in self.seen or len(n) > 400 or RISKY_LINK.search(urllib.parse.unquote(n)):
+                continue
+            shape = re.sub(r'\d+', '#', u.path) + '?' + ','.join(sorted(k for k, _ in urllib.parse.parse_qsl(u.query, keep_blank_values=True)))
+            self.shapes[shape] = self.shapes.get(shape, 0) + 1
+            if self.shapes[shape] > 4:
+                continue
+            self.seen.add(n)
+            out.append(n)
+        return out
+
+    # --- in a real browser ---
+    def _render(self):
+        """The pages as the browser builds them: the front page, and those only the browser gets to see."""
+        if not self.browser:
+            return
+        if '<script' not in self.front.text.lower():
+            self.partial = False        # (nothing for a browser to do)
+            return
+        v = self.v
+        def again(o):
+            return Visitor(o.site, o.addr, o.tls, 'view', o.ports, min(o.pause, 0.04), o.traps)
+        trip = view.Trip({v.site: again(v), **{n: again(o) for n, o in self.others.items() if n != v.site}})
+        start, looks = '%s://%s' % ('https' if v.tls else 'http', v.site), set()
+        with WINDOWS:
+            context, stuck = None, 0
+            try:
+                context = self.browser.begin(trip)
+                todo = ['/'] + self.shells
+                while todo and self.views < VIEWS and not trip.over:
+                    path = todo.pop(0)
+                    try:
+                        r = self.browser.open(context, start + path)
+                    except view.Stuck:
+                        stuck += 1
+                        if stuck == 3:
+                            break
+                        self.browser.end(context)
+                        context = None
+                        context = self.browser.begin(trip)
+                        continue
+                    if not r:
+                        continue
+                    try:
+                        u = urllib.parse.urlsplit(r['url'])
+                    except ValueError:
+                        continue
+                    if u.hostname and not self._own(u):
+                        continue
+                    self.views += 1
+                    look = hashlib.sha256(re.sub(r'\d+', '#', r['html']).encode()).digest()
+                    if look in looks:
+                        continue        # (its "not found" page, or a sign-in in front of everything)
+                    looks.add(look)
+                    page = Page(r['html'])
+                    self._page(path, r['html'], page)
+                    if path not in self.opened:
+                        self.opened.add(path)
+                        self.pages += 1
+                    todo += self._links(path, page)
+                if self.mode == 'try':
+                    self._try_view(context, start, trip)
+                self.partial = bool(trip.over) or stuck == 3
+            except (view.Broken, view.Stuck):
+                self.partial = True
+            finally:
+                if context:
+                    self.browser.end(context)
+        self.refused = len(trip.refused)
+        self._answers(trip)
+
+    def _answers(self, trip):
+        """What the pages fetched for themselves."""
+        asked = set()
+        for name, a in trip.answers:
+            if name != self.v.site:
+                continue        # (another website here is looked at on its own)
+            path = a.path.split('?')[0]
+            self._cookies(a, path)
+            self._errors(a)
+            if 'json' not in a.kind:
+                continue
+            m = SECRET_FIELD.search(a.text)
+            if m and a.status == 200:
+                self.add('secret-answer', path, 'the field "%s"' % m[1])      # (its name only)
+            if path not in asked and len(asked) < 5:
+                asked.add(path)
+                r = self.v.get(a.path, Origin='https://' + AWAY)
+                if AWAY in r.head('access-control-allow-origin') and r.head('access-control-allow-credentials').lower() == 'true':
+                    self.add('cors', path, 'Access-Control-Allow-Origin: https://' + AWAY)
+
+    def _try_view(self, context, start, trip):
+        """A mark that is no code, but would stand on the page as an element of its own if code could."""
+        for (path, names), pairs in list(self.inputs.items())[:15]:
+            for name in names[:3]:
+                if trip.over:
+                    return
+                r = self.browser.open(context, start + self._with(path, pairs, name, self.mark + '<hcpx>1</hcpx>'))
+                if r and r['mark']:
+                    self.add('code-echo', '%s?%s=' % (path, name), 'became part of the page')
 
     def _cookies(self, a, path):
         for line in a.all('set-cookie'):
@@ -511,7 +625,7 @@ class Check:
             if 'samesite' not in flags:
                 self.add('cookie-site', name, 'set by %s' % path)
 
-    def _page(self, path, a, page):
+    def _page(self, path, text, page):
         for kind, src, whole in page.loads:
             u = self._to(path, page.base, src)
             if not u:
@@ -533,7 +647,7 @@ class Check:
                 if f['METHOD'] == 'get' and f['ACTION']:
                     self.add('password-address', path)
             if f['METHOD'] == 'post':
-                self.posts += 1
+                self.sends.add((u.path if u else '', tuple(n for n, _, _ in f['INPUTS'])))
                 if f['ACTION'] and u and self._own(u) and not any(TOKEN.search(n) for n, _, _ in f['INPUTS']):
                     self.add('form-token', path, 'form to %s' % (u.path or '/'))
             elif f['METHOD'] == 'get' and u and self._own(u) and not secret:
@@ -677,11 +791,14 @@ def connect(path=None):
     db = sqlite3.connect(path, timeout=30)
     db.executescript('''
         CREATE TABLE IF NOT EXISTS sites (site TEXT PRIMARY KEY, user TEXT, mode TEXT DEFAULT 'look', at INTEGER DEFAULT 0, took REAL DEFAULT 0, pages INTEGER DEFAULT 0,
-            sent INTEGER DEFAULT 0, posts INTEGER DEFAULT 0, depth TEXT DEFAULT '', note TEXT DEFAULT '');
+            sent INTEGER DEFAULT 0, posts INTEGER DEFAULT 0, depth TEXT DEFAULT '', note TEXT DEFAULT '', views INTEGER DEFAULT 0, refused INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS found (site TEXT, id TEXT, places TEXT, first INTEGER, last INTEGER, gone INTEGER DEFAULT 0, fine TEXT DEFAULT '', fine_at INTEGER DEFAULT 0,
             fine_for TEXT DEFAULT '[]', told TEXT DEFAULT '[]', PRIMARY KEY (site, id));
         CREATE TABLE IF NOT EXISTS runs (at INTEGER PRIMARY KEY, took REAL, sites INTEGER, whole INTEGER);
     ''')
+    if 'views' not in [r[1] for r in db.execute('PRAGMA table_info(sites)')]:       # (made before there was a browser)
+        db.execute('ALTER TABLE sites ADD COLUMN views INTEGER DEFAULT 0')
+        db.execute('ALTER TABLE sites ADD COLUMN refused INTEGER DEFAULT 0')
     return db
 
 
@@ -692,8 +809,8 @@ def store(db, s, c, now, took):
     """What was found on website S (a Check C). Returns what to tell: urgent, and not told before."""
     tell = []
     site = s['SITE']
-    db.execute('UPDATE sites SET user = ?, at = ?, took = ?, pages = ?, sent = ?, posts = ?, depth = ?, note = ? WHERE site = ?',
-               (s['USER'], now, round(took, 1), c.pages, c.v.sent, c.posts, c.mode, c.note[:200], site))
+    db.execute('UPDATE sites SET user = ?, at = ?, took = ?, pages = ?, sent = ?, posts = ?, depth = ?, note = ?, views = ?, refused = ? WHERE site = ?',
+               (s['USER'], now, round(took, 1), c.pages, c.v.sent, len(c.sends), c.mode, c.note[:200], c.views, c.refused, site))
     before = {r[0]: r for r in db.execute('SELECT id, gone, fine, fine_for, told FROM found WHERE site = ?', (site,))}
     for k, places in c.found.items():
         b = before.get(k)
@@ -709,7 +826,7 @@ def store(db, s, c, now, took):
             db.execute('UPDATE found SET places = ?, last = ?, first = CASE WHEN gone THEN ? ELSE first END, gone = 0, fine = ?, told = ? WHERE site = ? AND id = ?', (data, now, now, fine, told, site, k))
         else:
             db.execute('INSERT INTO found (site, id, places, first, last, told) VALUES (?, ?, ?, ?, ?, ?)', (site, k, data, now, now, told))
-    if not c.note:      # (a website that was not looked at to the end keeps what it had)
+    if not c.note and not c.partial:      # (a website that was not looked at to the end keeps what it had)
         for k, b in before.items():
             if k not in c.found and not b[1] and (c.mode == 'try' or k not in TRIED):
                 db.execute('UPDATE found SET gone = ?, told = ? WHERE site = ? AND id = ?', (now, '[]', site, k))
@@ -755,15 +872,33 @@ def sync(db, sites):
     db.commit()
 
 
-def look(s, mode, **how):
+def look(s, mode, browser=None, others=None, **how):
     began = time.time()
-    v = Visitor(s['SITE'], s['ADDR'], s['SSL'], mode, traps=decoys(s['CONFS']) if s.get('CONFS') else (), **how)
-    return s, Check(v, mode, s['ROOTS'], s['SSL']).run(), time.time() - began
+    v = visitor(s, mode, **how)
+    return s, Check(v, mode, s['ROOTS'], s['SSL'], browser, others).run(), time.time() - began
 
 
-def run(only=None, now=None, tell=True, say=lambda t: None, sites=None, db=None, **how):
+def visitor(s, mode, **how):
+    return Visitor(s['SITE'], s['ADDR'], s['SSL'], mode, traps=decoys(s['CONFS']) if s.get('CONFS') else (), **how)
+
+
+class Gone:
+    """In place of a browser that did not start."""
+
+    def begin(self, trip):
+        raise view.Broken('')
+
+
+def partners(s, sites, modes, **how):
+    """The other websites here that pages of S may read from: its interface often has a name of its own, like
+    api.example.com for www.example.com. Of the same account only, and none that is left out."""
+    base = s['SITE'].split('.')[-2:]
+    return {o['SITE']: visitor(o, 'look', **how) for o in sites if o['SITE'] != s['SITE'] and o['USER'] == s['USER'] and o['SITE'].split('.')[-2:] == base and modes.get(o['SITE']) != 'off' and re.match(r'api|backend|data|cdn|static|assets', o['SITE'])}
+
+
+def run(only=None, now=None, tell=True, say=lambda t: None, sites=None, db=None, browser=None, **how):
     now, began = int(now or time.time()), time.time()
-    own, db = db is None, db or connect()
+    own, db, mine = db is None, db or connect(), None
     try:
         sites = websites() if sites is None else sites
         sync(db, sites)
@@ -773,8 +908,14 @@ def run(only=None, now=None, tell=True, say=lambda t: None, sites=None, db=None,
         todo = [s for s in sites if (s['SITE'] == only if only else modes[s['SITE']] != 'off')]
         first = not db.execute('SELECT 1 FROM runs').fetchone()
         news, count = [], 0
+        if browser is None and own and view.find():
+            try:
+                browser = mine = view.Browser()
+            except Exception as e:      # (then the check goes without, and what only the browser saw stays as it was)
+                say('The browser could not be started (%s): %s' % (type(e).__name__, e))
+                browser = Gone()
         with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-            jobs = {pool.submit(look, s, modes[s['SITE']] if modes[s['SITE']] != 'off' else 'look', **how): s for s in todo}
+            jobs = {pool.submit(look, s, modes[s['SITE']] if modes[s['SITE']] != 'off' else 'look', browser, partners(s, sites, modes, **how) if browser else None, **how): s for s in todo}
             for j in concurrent.futures.as_completed(jobs):
                 s = jobs[j]
                 try:
@@ -794,6 +935,8 @@ def run(only=None, now=None, tell=True, say=lambda t: None, sites=None, db=None,
             _alert(sorted(news, key=lambda t: t['SITE']), first)
         return {'SITES': len(todo), 'FOUND': count, 'NEW': len(news)}
     finally:
+        if mine:
+            mine.close()
         if own:
             db.close()
 
@@ -809,14 +952,14 @@ def busy():
 
 
 def listing(db=None, sites=None):
-    out = {'ON': 'yes' if conf_on() else 'no', 'BUSY': 'no', 'LAST': None, 'OVERDUE': 'no', 'SITES': [], 'FOUND': []}
+    out = {'ON': 'yes' if conf_on() else 'no', 'BUSY': 'no', 'LAST': None, 'OVERDUE': 'no', 'BROWSER': 'yes' if view.find() else 'no', 'SITES': [], 'FOUND': []}
     own, db = db is None, db or connect()
     try:
         if own:
             out['BUSY'] = 'yes' if busy() else 'no'
         sync(db, websites() if sites is None else sites)
-        for r in db.execute('SELECT site, user, mode, at, pages, sent, posts, depth, note FROM sites ORDER BY site'):
-            out['SITES'].append(dict(zip(('SITE', 'USER', 'MODE', 'AT', 'PAGES', 'SENT', 'POSTS', 'DEPTH', 'NOTE'), r)))
+        for r in db.execute('SELECT site, user, mode, at, pages, sent, posts, depth, note, views, refused FROM sites ORDER BY site'):
+            out['SITES'].append(dict(zip(('SITE', 'USER', 'MODE', 'AT', 'PAGES', 'SENT', 'POSTS', 'DEPTH', 'NOTE', 'VIEWS', 'REFUSED'), r)))
         for site, k, places, first, last, gone, fine, fine_at in db.execute('SELECT site, id, places, first, last, gone, fine, fine_at FROM found'):
             if k in CHECKS:
                 c = CHECKS[k]
