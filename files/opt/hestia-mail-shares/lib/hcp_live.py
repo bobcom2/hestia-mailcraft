@@ -14,7 +14,9 @@ dashboard's hand it /mdm/remote/live. Nothing else of it is reachable from outsi
                   "only my own account" and the record of who read the log all hold as before
 
 Channels, each as NAME:all (who may see every account's) and NAME:user.ACCOUNT (one account's):
-events (Sign-ins and events), holds (Held sign-ins), mdm (Devices), bans (Bans; all only).
+events (Sign-ins and events), holds (Held sign-ins), mdm (Devices), bans (Bans; all only), graph
+(the dashboard's "Right now" graph: the whole server's counts of this minute and the one before,
+for who may see the whole server's history; all only).
 
 The event log says so itself when it took rows. Held sign-ins, devices and bans are written from
 many places (Dovecot's sign-in check, check-ins, CrowdSec itself), so a small watcher
@@ -62,10 +64,12 @@ TOKEN_SECONDS = 15 * 60
 PATH = '/mdm/remote/live'
 MAX_SOCKETS = 20000
 PER_USER = 24
-NAMESPACES = ('events', 'holds', 'mdm', 'bans')
-ONLY_ALL = ('bans',)            # no per-account channel: the server's bans are one list
+NAMESPACES = ('events', 'holds', 'mdm', 'bans', 'graph')
+ONLY_ALL = ('bans', 'graph')            # no per-account channel: the server's bans are one list
 MDM_DB = '/var/lib/hestia-mdm/mdm.db'
 HOLD_DB = '/var/lib/hestia-mfa/mfa.db'
+EVENTS_DB = '/var/lib/hestia-events/events.db'
+GRAPH_MINUTES = 60
 WATCH_SECONDS = 2
 BANS_SECONDS = 4
 USER_RE = r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}'
@@ -361,6 +365,48 @@ def _bans_now():
         db.close()
 
 
+def graph_now(minutes=GRAPH_MINUTES, now=None):
+    """The last MINUTES minutes, the running one last: {MINUTES: [each one's start], ATTACKS,
+    SIGNINS, FAILED: [a count for each]}. Attacks: what CrowdSec and the kit's traps caught (their
+    alerts, as they are made: the history takes them over only every five minutes). Sign-ins and
+    wrong passwords: the event log's; a sign-in repeated within half an hour is one row there, so
+    it counts where it began and once more where it was last seen."""
+    now = int(now or time.time())
+    first = now // 60 - minutes + 1
+    out = {'NOW': now, 'MINUTES': [(first + i) * 60 for i in range(minutes)], 'ATTACKS': [0] * minutes, 'SIGNINS': [0] * minutes, 'FAILED': [0] * minutes}
+
+    def add(key, minute, n=1):
+        if 0 <= minute - first < minutes:
+            out[key][minute - first] += n
+
+    path = sec._crowdsec_db()
+    if path:
+        try:
+            db = _ro(path)
+            try:
+                for m, n in db.execute("SELECT CAST(strftime('%s', substr(created_at, 1, 19)) AS INTEGER) / 60, COUNT(*) FROM alerts "
+                                       "WHERE created_at > datetime('now', ?) AND simulated = 0 AND source_scope = 'Ip' "
+                                       "AND scenario NOT LIKE 'update %' AND scenario NOT LIKE 'manual %' GROUP BY 1", ('-%d minutes' % (minutes + 1),)):
+                    add('ATTACKS', m, n)
+            finally:
+                db.close()
+        except sqlite3.Error:
+            pass
+    try:
+        db = _ro(EVENTS_DB)
+        try:
+            for kind, ts, last, count in db.execute("SELECT kind, ts, last, count FROM events WHERE last >= ? AND kind IN ('signin', 'signin_failed')", (first * 60,)):
+                key = 'SIGNINS' if kind == 'signin' else 'FAILED'
+                add(key, ts // 60)
+                if (count or 1) > 1 and (last or ts) // 60 != ts // 60:
+                    add(key, last // 60)
+        finally:
+            db.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
 def watch_once(last):
     """One look: publishes what changed since LAST (the figures of the look before; filled here).
     Returns the channels told. The first look only takes the figures."""
@@ -394,6 +440,17 @@ def watch_once(last):
             pass
     if told and not first:
         publish(told, {'t': int(time.time())})
+    # the graph: this minute's counts and the one before's (it may still take a late one), when they moved
+    try:
+        g = graph_now(2)
+        tick = {'m': g['MINUTES'][1], 'a': g['ATTACKS'][1], 's': g['SIGNINS'][1], 'f': g['FAILED'][1],
+                'pa': g['ATTACKS'][0], 'ps': g['SIGNINS'][0], 'pf': g['FAILED'][0]}
+        if last.get('graph') is not None and tick != last['graph']:
+            publish(['graph:all'], tick)
+            told.append('graph:all')
+        last['graph'] = tick
+    except (sqlite3.Error, OSError):
+        pass
     return told
 
 

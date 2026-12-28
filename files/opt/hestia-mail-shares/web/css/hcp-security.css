@@ -1408,3 +1408,13 @@ a.pt-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 .pa-do { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #pa-pass { max-width: 280px; margin-top: 8px; }
 @media (max-width: 760px) { .pa-do { width: 100%; } .pa-do > * { flex: 1 1 auto; } }
+
+/* "Right now": the last hour by the minute, moving by itself (live updates) */
+#now .chart svg { display: block; width: 100%; height: auto; }
+#now .chart text { fill: var(--ink-3); font-size: 11px; }
+#now .chart .col { fill: transparent; }
+#now .chart .col.on { fill: color-mix(in srgb, var(--ink-3) 12%, transparent); }
+#now .chart .running { opacity: 0.55; }
+#now .chart .pulse { animation: now-pulse 1.6s ease-out; }
+@keyframes now-pulse { from { filter: brightness(1.9) saturate(1.4); } to { filter: none; } }
+@media (prefers-reduced-motion: reduce) { #now .chart .pulse { animation: none; } }

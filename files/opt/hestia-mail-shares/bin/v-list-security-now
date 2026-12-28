@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: list attacks and sign-ins of the last hour, minute by minute
+# options: [json]
+#
+# example: v-list-security-now json
+#
+# This function gives what the dashboard's "Right now" graph starts from (lib/hcp_live.py): for
+# each of the last 60 minutes, the attacks CrowdSec and the kit's traps caught, the sign-ins and
+# the wrong passwords. Counts only, of the whole server. With live updates on
+# (v-change-sys-live), the graph then moves by itself as the minute's counts change.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_live as live
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    d = live.graph_now()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(d))
+    else:
+        print('Last hour: %d attacks, %d sign-ins, %d wrong passwords' % (sum(d['ATTACKS']), sum(d['SIGNINS']), sum(d['FAILED'])))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

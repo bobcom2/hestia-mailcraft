@@ -169,6 +169,91 @@
 	}
 	const LIVE_PAGES = { holds: "holds:", bans: "bans:", mdm: "mdm:" };
 
+	/* "Right now" on the Overview: the last hour by the minute. Its start comes from the panel once
+	   (view "now"); then live updates send the running minute's counts as they change, and the page
+	   moves on a minute by its own clock. Columns: [name, colour, counts] stacked, the newest right. */
+	let nowDraw = null;
+	function minuteBars(el, minutes, series, fresh) {
+		const W = Math.max(280, el.clientWidth), H = 150, L = 30, B = 20, T = 8, n = minutes.length, band = (W - L) / n, bw = Math.max(1.5, band - (band > 5 ? 2 : 0.5));
+		const totals = minutes.map((_, i) => series.reduce((a, x) => a + (x[2][i] || 0), 0)), top = Math.max(4, nice(Math.max(1, ...totals)));
+		const y = (v) => T + (H - T - B) * (1 - v / top), hm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+		let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map((x) => x[0]).join(", "))} each minute of the last hour">`;
+		for (let g = 0; g <= 2; g++) svg += `<line class="${g ? "gridline" : "base"}" x1="${L}" x2="${W}" y1="${y((top / 2) * g)}" y2="${y((top / 2) * g)}"/><text x="${L - 5}" y="${y((top / 2) * g) + 4}" text-anchor="end">${num((top / 2) * g)}</text>`;
+		minutes.forEach((t, i) => {
+			svg += `<rect class="col" x="${L + band * i}" y="${T}" width="${band}" height="${H - T - B}"/>`;
+			let base = 0;
+			series.forEach((x) => {
+				const v = x[2][i] || 0;
+				if (!v) return;
+				const h = Math.max(2, y(base) - y(base + v));
+				svg += `<rect class="${i === n - 1 ? "running " : ""}${fresh && fresh.has(i) ? "pulse" : ""}" pointer-events="none" fill="var(${x[1]})" x="${L + band * i + (band - bw) / 2}" y="${y(base) - h}" width="${bw}" height="${h}" rx="${Math.min(2, bw / 2)}"/>`;
+				base += v;
+			});
+			if ((t / 60) % 10 === 0) svg += `<text x="${L + band * (i + 0.5)}" y="${H - 5}" text-anchor="middle">${esc(hm(t))}</text>`;
+		});
+		el.innerHTML = svg + "</svg>";
+		const cols = [...el.querySelectorAll(".col")];
+		el.onpointermove = (e) => {
+			const box = el.querySelector("svg").getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - box.left) / box.width * W - L) / band)));
+			cols.forEach((c, k) => c.classList.toggle("on", k === i));
+			showTip(`<b>${esc(hm(minutes[i]))}${i === n - 1 ? ", this minute so far" : ""}</b>` + series.map((x) => `<span><i style="--c:var(${x[1]})"></i>${esc(x[0])}<em>${num(x[2][i] || 0)}</em></span>`).join(""), e.clientX, e.clientY);
+		};
+		el.onpointerleave = () => { cols.forEach((c) => c.classList.remove("on")); hideTip(); };
+	}
+	async function nowGraph(mine) {
+		if (!$("#now")) return;
+		let d;
+		try { d = await get("now"); } catch (e) { d = null; }
+		if (mine !== state.token || !$("#now")) return;
+		if (!d || d.OFF) { $("#now").remove(); return; }
+		let M, A, S, F, skew;
+		const take = (x) => { M = x.MINUTES.slice(); A = x.ATTACKS.slice(); S = x.SIGNINS.slice(); F = x.FAILED.slice(); skew = x.NOW * 1000 - Date.now(); };
+		take(d);
+		const sum = (v) => v.reduce((a, b) => a + b, 0);
+		const draw = (fa, fs) => {
+			if (!$("#now")) return;
+			$("#now-sum").textContent = `${plural(sum(A), "attack", "attacks")}, ${plural(sum(S), "sign-in", "sign-ins")} and ${plural(sum(F), "wrong password", "wrong passwords")} in the last hour`;
+			minuteBars($("#c-now-a"), M, [["Attacks caught", "--s-crowdsec", A]], fa);
+			minuteBars($("#c-now-s"), M, [["Signed in", "--good", S], ["Wrong password", "--bad", F]], fs);
+		};
+		/* a minute went by: the columns move one to the left (by the server's clock) */
+		const roll = () => {
+			const cur = Math.floor((Date.now() + skew) / 60000) * 60;
+			let moved = false;
+			while (M[M.length - 1] < cur && cur - M[M.length - 1] < 7200) {
+				M.push(M[M.length - 1] + 60); M.shift();
+				for (const v of [A, S, F]) { v.push(0); v.shift(); }
+				moved = true;
+			}
+			return moved;
+		};
+		const again = async () => { try { const x = await get("now"); if (mine === state.token && x && x.MINUTES) { take(x); draw(); } } catch (e) { /* at the next tick */ } };
+		const tick = (t) => {
+			if (mine !== state.token || !$("#now")) return;
+			if (!t || t.m === undefined) return again();          // (connected again: what was missed)
+			roll();
+			const i = M.indexOf(t.m);
+			if (i < 0) return again();
+			const fa = new Set(), fs = new Set();
+			const set = (v, k, val, fresh) => { if (k >= 0 && v[k] !== val) { if (val > v[k]) fresh.add(k); v[k] = val; } };
+			set(A, i, t.a, fa); set(S, i, t.s, fs); set(F, i, t.f, fs);
+			set(A, i - 1, t.pa, fa); set(S, i - 1, t.ps, fs); set(F, i - 1, t.pf, fs);
+			draw(fa, fs);
+		};
+		const clock = setInterval(() => {
+			if (mine !== state.token || !$("#now")) { clearInterval(clock); return; }
+			if (roll()) draw();
+		}, 1000);
+		nowDraw = () => draw();
+		draw();
+		live.watch("graph:", tick, (st) => {
+			const el = $("#now-live");
+			if (mine !== state.token || !el) return;
+			el.innerHTML = st === "on" ? `<span title="Moves by itself as attacks and sign-ins happen">${pill("good", "ok", "Live")}</span>`
+				: st === "wait" ? `<span title="Connecting again">${pill("off", "off", "Live: connecting")}</span>` : `<span class="note">as of ${esc(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</span>`;
+		});
+	}
+
 	async function act(fields) {
 		const body = new URLSearchParams({ token: TOKEN, ...fields });
 		const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body });
@@ -1951,7 +2036,9 @@
 		usmap: () => usView(),
 		async overview() {
 			const mine = state.token;
-			main.innerHTML = `<p class="lede" id="lede">Reading the history…</p><section class="block widget" id="activity"><header><h2>Attacks</h2></header>${wait(true)}</section>`;
+			main.innerHTML = `<p class="lede" id="lede">Reading the history…</p>${can("history") ? `<section class="block widget" id="now" style="margin-bottom:16px"><header><h2>Right now</h2><p id="now-sum">the last hour, minute by minute</p><span class="end" id="now-live"></span></header>
+				<div class="grid half pair" style="margin:0"><div><h3 class="sub-h" style="margin:4px 12px 0">Attacks caught</h3><div class="chart" id="c-now-a"></div></div><div><h3 class="sub-h" style="margin:4px 12px 0">Sign-ins <span class="note">and wrong passwords</span></h3><div class="chart" id="c-now-s"></div></div></div></section>` : ""}<section class="block widget" id="activity"><header><h2>Attacks</h2></header>${wait(true)}</section>`;
+			nowGraph(mine);
 			const [o, t] = await Promise.all([get("overview"), get("timeline")]);
 			if (mine !== state.token) return;
 			const hourly = t.BUCKET === "hour", series = grouped(t);
@@ -2005,6 +2092,7 @@
 			redraw = () => {
 				columns($("#c-activity"), t.LABELS, series, hourly, more ? 262 : 230);
 				if (more) { pipeline($("#c-path"), steps); radar($("#c-aims"), aims, cmp); clock($("#c-hours"), by24); }
+				if (nowDraw && $("#now")) nowDraw();
 			};
 			/* the charts draw themselves in once: not again when the window changes size */
 			main.classList.add("draw");
@@ -6523,6 +6611,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 		const view = views[name] && (ALLOWED.includes(name) || (name === "mailbox" && can("mailbox_act"))) ? name : HOME, arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
 		live.stop();        // (a page that is live asks for it again as it is drawn)
+		nowDraw = null;
 		redraw = null;
 		main.onclick = main.onchange = main.onsubmit = null;
 		hideTip();
