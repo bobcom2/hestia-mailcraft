@@ -229,12 +229,16 @@ svg { display: block; }
 	.pages.still .beam, .at.still { transition: none; }
 }
 /* short windows: the lower buttons are icons (their names in the tooltip) */
-@media (min-width: 821px) and (max-height: 720px) {
+@media (min-width: 821px) and (max-height: 800px) {
 	.rail { gap: 6px; }
 	.nav a, .cat button { min-height: 50px; gap: 3px; }
 	.rail-foot { grid-template-columns: repeat(3, 1fr); }
 	.rail-foot .ghost { min-height: 32px; }
 	.rail-foot .ghost span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (min-width: 821px) and (max-height: 690px) {
+	.rail { gap: 4px; }
+	.nav a, .cat button { min-height: 46px; gap: 1px; padding-block: 4px; }
 }
 @media (max-width: 820px) and (prefers-reduced-motion: no-preference) {
 	/* the phone's menu comes down the same way */
@@ -1287,6 +1291,8 @@ a.gr-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 .gr-this > span { max-width: 100%; white-space: normal; color: var(--ink-2); font-size: 0.93rem; }
 .gr-level { display: block; margin-top: 4px; }
 .gr-note { margin-top: 18px; }
+.gr-live { color: var(--good); white-space: nowrap; }
+.gr-file { overflow-wrap: anywhere; }
 .gr-more { justify-self: start; padding: 4px 0; }
 @media (max-width: 860px) {
 	.gr-pic { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 18px 14px; }
@@ -1323,4 +1329,53 @@ a.gr-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 	#main .lg-head a { min-height: 32px; display: inline-flex; align-items: center; }
 	.lg-near { margin-left: 0; }
 	#lg-find > :is(input, select) { flex: 1 1 100%; max-width: none !important; }
+}
+/* risk score: the number and how it moved, what to do first, and how one comes about */
+.rk-top { display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr); gap: 20px clamp(24px, 5vw, 64px); align-items: center; }
+.rk-big { display: grid; gap: 8px; justify-items: start; }
+.rk-big > p:first-child { color: var(--ink-2); }
+.rk-big > p:first-child b { font-size: 3.4rem; line-height: 1; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.rk-trend { margin: 0; min-width: 0; }
+.rk-plot { position: relative; height: 150px; margin-right: 62px; border-bottom: 1px solid var(--line); }
+.rk-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.rk-plot polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.rk-plot polygon { fill: color-mix(in srgb, var(--accent) 12%, transparent); }
+.rk-line-hi { fill: none; stroke: var(--line); vector-effect: non-scaling-stroke; }
+.rk-lab { position: absolute; left: calc(100% + 8px); transform: translateY(-50%); color: var(--ink-3); font-size: 0.82rem; pointer-events: none; }
+.rk-at { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.rk-trend figcaption { margin-right: 62px; display: flex; justify-content: space-between; margin-top: 6px; color: var(--ink-3); font-size: 0.86rem; }
+.rk-trend output { color: var(--ink); font-weight: 600; }
+.rk-moved .sub, .rk-calc .sub { display: block; color: var(--ink-2); font-size: 0.93rem; }
+.rk-name { font-weight: 600; overflow-wrap: anywhere; }
+.rk-steps, .rk-sum, .rk-moved { margin: 12px 0 0; padding: 0; list-style: none; }
+.rk-steps { counter-reset: step; }
+.rk-steps li { counter-increment: step; display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto auto; gap: 4px 18px; align-items: center; padding: 13px 0; border-top: 1px solid var(--line); }
+.rk-steps li::before { content: counter(step); align-self: start; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.rk-steps li p, .rk-sum li p { overflow-wrap: anywhere; }
+.rk-drop { color: var(--ink-2); white-space: nowrap; text-align: right; }
+.rk-drop b { font-size: 1.2rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.rk-sum { margin-top: 0; }
+.rk-sum li { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto; gap: 4px 18px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.rk-sum li > b { align-self: start; font-size: 1.1rem; }
+.rk-calc { margin: 14px 0 0; max-width: 560px; }
+.rk-calc div { display: flex; justify-content: space-between; gap: 20px; padding: 5px 0; }
+.rk-calc dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rk-calc div:last-child { border-top: 1px solid var(--ink-3); font-weight: 600; font-size: 1.1rem; }
+.rk-score { display: grid; grid-template-columns: 3ch 90px; gap: 10px; align-items: center; font-variant-numeric: tabular-nums; }
+.rk-score b { text-align: right; }
+.rk-score i { display: block; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.rk-score u { display: block; height: 100%; min-width: 3px; border-radius: 3px; background: var(--ink-3); }
+.rk-score.high u { background: var(--bad); }
+.rk-score.medium u { background: var(--warn); }
+.rk-moved { margin-top: 0; }
+.rk-moved li { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.rk-moved .up { color: var(--bad); }
+.rk-moved li > :last-child { white-space: nowrap; }
+.rk-how { max-width: 72ch; }
+.rk-how p + p { margin-top: 10px; }
+@media (max-width: 760px) {
+	.rk-top { grid-template-columns: minmax(0, 1fr); }
+	.rk-steps li { grid-template-columns: 2ch minmax(0, 1fr) auto; }
+	.rk-steps .rk-drop { grid-column: 2; text-align: left; }
+	.rk-score { grid-template-columns: 3ch 44px; }
 }

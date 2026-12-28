@@ -1740,6 +1740,24 @@ if ($view === "logs") {
 	}
 	sd_out(sd_json($cmd));
 }
+// what needs attention first (v-list-sys-risk; administrators only: not in $sd_view_needs)
+if ($view === "risk") {
+	if ($arg === "") {
+		sd_out(sd_json("v-list-sys-risk json"));
+	}
+	if (!preg_match('/^(server|account|mailbox|device|website):[^\x00-\x1f]{1,400}$/D', $arg)) {
+		sd_out(["error" => "Pick something from the list."], 400);
+	}
+	$found = sd_json("v-list-sys-risk json " . quoteshellarg($arg));
+	sd_out(isset($found["NODE"]) ? $found : ["NODE" => null]);
+}
+// what is connected to one thing right now (asked again every few seconds while its page is open)
+if ($view === "graphnow") {
+	if (!preg_match('/^(server|account|mailbox|website|database|address):[^\x00-\x1f]{1,400}$/D', $arg)) {
+		sd_out(["error" => "Pick something from the list."], 400);
+	}
+	sd_out(sd_json("v-list-sys-graph " . quoteshellarg($arg) . " now"));
+}
 // how everything the server knows hangs together (v-list-sys-graph; administrators only: not in $sd_view_needs)
 if ($view === "graph") {
 	if ($arg === "") {

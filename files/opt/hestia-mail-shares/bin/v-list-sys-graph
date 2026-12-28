@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 # info: list how accounts, mailboxes, devices, websites and addresses hang together
-# options: [json] [days=DAYS] [ID]
+# options: [json] [days=DAYS] [ID [now]]
 #
 # example: v-list-sys-graph account:alice
 #
 # This function lists everything the kit knows of (DAYS: how far back sign-ins count, 30), or one thing with
-# all that is linked to it, what somebody could get at who got into it, and what leads to it.
+# all that is linked to it, what somebody could get at who got into it, and what leads to it. "now": only what
+# is connected to it at this moment (as JSON).
 import json
 import os
 import sys
@@ -15,10 +16,14 @@ import hcp_graph as g
 args = sys.argv[1:]
 as_json = 'json' in args
 days = next((a[5:] for a in args if a.startswith('days=')), '30')
-ids = [a for a in args if a != 'json' and not a.startswith('days=')]
+only_now = args[-1:] == ['now'] and len(args) > 1
+ids = [a for a in (args[:-1] if only_now else args) if a != 'json' and not a.startswith('days=')]
 if os.geteuid() != 0 or not days.isdigit() or not 1 <= int(days) <= 400 or len(ids) > 1:
     print('Error: ' + ('run as root' if os.geteuid() != 0 else 'usage: v-list-sys-graph [json] [days=1-400] [ID]'), file=sys.stderr)
     sys.exit(1)
+if only_now and ids:
+    print(json.dumps(g.now_only(ids[0])))
+    sys.exit(0)
 r = g.one(ids[0], int(days)) if ids else g.listing(int(days))
 if r is None:
     print('Error: nothing by that name', file=sys.stderr)
@@ -34,6 +39,8 @@ else:
         print('  ! ' + w)
     for l in r['LINKS']:
         print('  %s %s' % (l['TEXT'], l['NODE']['NAME']))
+    for l in r['LIVE']:
+        print('  now: %d %s %s %s %s %s' % (l['N'], l['THING']['NAME'], l['STATE'], (l['WITH'] or {}).get('NAME') or l['PROGRAM'], l['USER'], l['FROM']))
     for title, rows in (('Somebody who got into it could get at:', r['REACH']), ('What leads to it:', r['INTO'])):
         print(title)
         for x in rows:

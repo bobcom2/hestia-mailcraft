@@ -45,6 +45,7 @@ $sd_needs = [
 	"websitecheck" => [],
 	"logs" => [],
 	"graph" => [],
+	"risk" => [],
 	"trapcatches" => ["traps"],
 	"codes" => [],
 	"profile" => ["*"],
@@ -68,6 +69,7 @@ foreach (array_keys($sd_needs) as $sd_v_) {
 $sd_menu = [
 	["", "", [
 		"overview" => ["Overview", '<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/>'],
+		"risk" => ["Risk score", '<path d="M4 17.500a8.500 8.500 0 1 1 16 0"/><path d="M12 14.500l4-5"/><circle cx="12" cy="15.500" r="1.400"/>'],
 		"graph" => ["Connections", '<circle cx="12" cy="12" r="2.500"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="7" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="18.500" r="2"/><path d="M6.500 7.300l3.700 3M17.200 8.100l-3.100 2.500M7.300 17.400l3-3.500M16.600 17l-2.900-3.100"/>'],
 	]],
 	["attacks", "Attacks", '<path d="M12 3.500l8.500 15h-17z"/><path d="M12 9.500v4M12 16v.300"/>', "Attacks", [

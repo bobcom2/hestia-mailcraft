@@ -37,6 +37,7 @@ READS = {           # (from A to B, from B to A)
     'mailbox': ('has the mailbox', 'belongs to'),
     'website': ('has the website', 'belongs to'),
     'database': ('has the database', 'belongs to'),
+    'uses': ('uses the database', 'is used by the website'),
     'admin': ('administers', 'is administered by'),
     'device': ('uses the device', 'is used by'),
     'given': ('was given the device', 'was given to'),
@@ -61,16 +62,20 @@ READS = {           # (from A to B, from B to A)
 
 class Graph:
     def __init__(self):
-        self.nodes, self.links, self.missing, self.weight = {}, {}, [], {}
+        self.nodes, self.links, self.missing, self.weight, self.reasons = {}, {}, [], {}, {}
 
     def add(self, kind, key, name='', sub='', to=''):
         i = '%s:%s' % (kind, key)
         n = self.nodes.setdefault(i, {'ID': i, 'KIND': kind, 'NAME': name or key, 'SUB': sub, 'LEVEL': '', 'WHY': [], 'TO': to})
         return n
 
-    def why(self, i, level, text):
+    def why(self, i, level, text, fix='', to='', counts=True):
+        """Something about I that somebody should know. FIX: what to do about it, TO: the page where. COUNTS: no
+        when it is a safeguard at work and not a problem (hcp_risk leaves it out)."""
         n = self.nodes.get(i)
         if n and text not in n['WHY']:
+            if counts:
+                self.reasons.setdefault(i, []).append({'LEVEL': level, 'TEXT': text, 'FIX': fix, 'TO': to})
             at = self.weight.setdefault(i, [])      # (the most urgent reason first)
             k = sum(1 for x in at if x <= LEVELS.index(level))
             at.insert(k, LEVELS.index(level))
@@ -154,7 +159,7 @@ def _accounts(g, days, now):
         except (OSError, ValueError, AttributeError):
             must = False
         if boss and not c.get('TWOFA') and not by_mail and not must and c.get('LOGIN_DISABLED') != 'yes' and c.get('SUSPENDED') != 'yes':
-            g.why(i, 'high', 'An administrator that signs in with only a password.')
+            g.why(i, 'high', 'An administrator that signs in with only a password.', 'Add a passkey or an authenticator app to the account, in the panel.', n['TO'])
         if '@' in c.get('CONTACT', ''):
             # (a code by mail goes to the same mailbox: only an app or a passkey keeps somebody with the mail out)
             resets.append((_ascii(c['CONTACT']), i, 'reset', SECOND if c.get('TWOFA') or must else ''))
@@ -188,7 +193,7 @@ def _accounts(g, days, now):
             if 'mailbox:' + to in g.nodes or glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'mail', glob.escape(to.rpartition('@')[2]) + '.conf')):
                 resets.append((box, 'mailbox:' + to, 'forwards'))
             else:
-                g.why('mailbox:' + box, 'low', 'Forwards its mail out of this server, to %s.' % to)
+                g.why('mailbox:' + box, 'low', 'Forwards its mail out of this server, to %s.' % to, 'Check that its owner set this up, or stop forwarding.', '#mailbox/' + box)
         for domain, (local, to, level, send, *_) in shares:
             a, b = 'mailbox:' + _ascii(to), 'mailbox:' + _ascii('%s@%s' % (local, domain))
             if level in ('manage', 'read'):
@@ -220,11 +225,11 @@ def _devices(g, days, now):
             if '@' in who and not personal:
                 g.link('mailbox:' + who, i, 'given')
             if d['state'] == 'lost':
-                g.why(i, 'high', 'It is marked as lost.')
+                g.why(i, 'high', 'It is marked as lost.', 'Wipe it and set new passwords for whoever used it, or mark it as found.', '#mdm/d/' + d['id'])
             if d['compromised'] == 'yes':
-                g.why(i, 'high', 'It is marked as compromised.')
+                g.why(i, 'high', 'It is marked as compromised.', 'Reset the device before it is used again.', '#mdm/d/' + d['id'])
             if d['compliance'] in ('failing', 'grace'):
-                g.why(i, 'medium', 'It does not keep to the device policy.')
+                g.why(i, 'medium', 'It does not keep to the device policy.', 'Open the device to see what is missing.', '#mdm/d/' + d['id'])
             if d['last_ip'] and not personal:
                 _address(g, d['last_ip'])
                 g.link(i, 'address:' + d['last_ip'], 'seen', d['last_seen'])
@@ -260,7 +265,7 @@ def _signins(g, days, now):
                 a['SUB'] = a['SUB'] or country
                 g.link(who, a['ID'], 'from', last, n)
             if len({r[1] for r in rows}) > MOST:
-                g.why(who, 'low', 'Signed in from %d addresses; the newest %d are shown.' % (len({r[1] for r in rows}), MOST))
+                g.why(who, 'low', 'Signed in from %d addresses; the newest %d are shown.' % (len({r[1] for r in rows}), MOST), counts=False)
         # wrong passwords: told as a number, and as an address only where it says something: somebody who also got
         # in from there, or one that tried several
         tried = {}
@@ -275,7 +280,7 @@ def _signins(g, days, now):
                     g.link(a['ID'], who, 'guess', last, n)
             others = len({r[1] for r in rows})
             if others >= 10:
-                g.why(who, 'low', 'Wrong passwords from %d addresses in the last %d days.' % (others, days))
+                g.why(who, 'low', 'Wrong passwords from %d addresses in the last %d days.' % (others, days), 'Make sure the password is long and used nowhere else.', counts=False)
     finally:
         db.close()
 
@@ -369,10 +374,10 @@ def _holds(g, days, now):
     try:
         if _has(db, 'locked'):
             for (box,) in db.execute('SELECT mailbox FROM locked'):
-                g.why('mailbox:' + _ascii(box), 'high', 'It is held now, because of a sign-in that did not fit.')
+                g.why('mailbox:' + _ascii(box), 'high', 'It is held now, because of a sign-in that did not fit.', 'Ask its owner about the sign-in, then set a new password or let it go.', '#mailbox/' + _ascii(box))
         if _has(db, 'staff_holds'):
             for (box,) in db.execute('SELECT mailbox FROM staff_holds'):
-                g.why('mailbox:' + _ascii(box), 'medium', 'It is held by its administrator.')
+                g.why('mailbox:' + _ascii(box), 'medium', 'It is held by its administrator.', counts=False)
     finally:
         db.close()
 
@@ -401,7 +406,7 @@ def _holes(g, days, now):
             g.link(at, n['ID'], 'runs', note='maybe: matched by its name only' if f.get('SURE') == 'maybe' else '')
     for (at, l), xs in sorted(names.items(), key=lambda x: ('now', 'high', 'medium').index(x[0][1])):
         word = {'now': 'urgent', 'high': 'serious', 'medium': 'moderate'}[l]
-        g.why(at, level[l], '%d program%s with %s known holes: %s.' % (len(xs), '' if len(xs) == 1 else 's', word, ', '.join(xs[:3]) + (' and others' if len(xs) > 3 else '')))
+        g.why(at, level[l], '%d program%s with %s known holes: %s.' % (len(xs), '' if len(xs) == 1 else 's', word, ', '.join(xs[:3]) + (' and others' if len(xs) > 3 else '')), 'Install the repaired version of each.' if l != 'medium' else 'Bring them up to date with the next updates.', '#vulnerabilities')
 
 
 def _weak(g, days, now):
@@ -409,9 +414,100 @@ def _weak(g, days, now):
     for f in hcp_webcheck.listing()['FOUND']:
         if not f['GONE'] and not f['FINE'] and f['LEVEL'] != 'low':
             i = 'website:' + f['SITE']
-            g.why(i, f['LEVEL'], f['NAME'] + '.')
+            g.why(i, f['LEVEL'], f['NAME'] + '.', re.split(r'(?<=[.]) ', str(f.get('FIX') or ''))[0], '#websitecheck/' + f['SITE'])
             if i in g.nodes:
                 g.nodes[i]['TO'] = '#websitecheck/' + f['SITE']
+
+
+def _tried(g, days, now):
+    """An attack on a hole that is really here, answered as if it worked."""
+    import hcp_vuln
+    import hcp_vulntries
+    for f in hcp_vulntries.attach(hcp_vuln.listing())['FOUND']:
+        if not f['GONE'] and not f['FINE'] and (f.get('TRIED') or {}).get('RESULT') == 'given':
+            g.why(SERVER if f['PART'] == 'server' else 'website:' + str(f['WHERE']).lower(), 'high', 'An attack on a known hole in %s was answered as if it worked.' % f['NAME'],
+                  'Look at what was asked for, then install the repaired version.', '#vulnerabilities/' + f['KEY'])
+
+
+def _leaked(g, days, now):
+    """Passwords found on the list of leaked ones at a sign-in, and still the same."""
+    import hashlib
+    import hcp_pwcheck
+    db = _read('holds')
+    if not db:
+        return
+    try:
+        for who, mark in db.execute('SELECT who, mark FROM leaked_told').fetchall() if _has(db, 'leaked_told') else ():
+            i = 'mailbox:' + _ascii(who) if '@' in who else 'account:' + who
+            if i in g.nodes and hashlib.sha256((hcp_pwcheck.stored(who) or '').encode()).hexdigest() == mark:
+                g.why(i, 'high', 'Its password is on the list of leaked passwords.', 'Set a new password that is used nowhere else.', g.nodes[i]['TO'])
+    finally:
+        db.close()
+
+
+def _seen_outside(g, days, now):
+    import hcp_outside
+    for f in hcp_outside.listing()['FINDINGS']:
+        if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
+            continue
+        kind, _, name = f['KEY'].partition(':')
+        at = next((w for w in ('website:' + name, 'website:' + re.sub(r'^www[.]', '', name)) if w in g.nodes), SERVER) if kind != 'port' else SERVER
+        g.why(at, f['LEVEL'], 'Seen from outside: %s.' % f['TITLE'].rstrip('.'), re.split(r'(?<=[.]) ', str(f['FIX'] or ''))[0], '#outside')
+
+
+def _updates(g, days, now):
+    """What the last look for updates found (nothing is looked for here)."""
+    import hcp_patch
+    s = hcp_patch._load().get('server') or {}
+    held = set(s.get('HELD', []))
+    late = [p for p in s.get('PENDING', []) if p.get('SECURITY') == 'yes' and p.get('NAME') not in held and now - (p.get('SEEN') or now) > 3 * 86400]
+    if late:
+        g.why(SERVER, 'medium', '%d security update%s waiting for more than three days.' % (len(late), ' has been' if len(late) == 1 else 's have been'), 'Install the updates.', '#mdm/updates')
+    if s.get('REBOOT') == 'yes':
+        g.why(SERVER, 'low', 'It needs a restart before some updates take effect.', 'Restart it at a quiet time.', '#mdm/updates')
+
+
+def _uses(g, days, now):
+    """Which websites use which databases (hcp_uses: named in their files, or seen connected)."""
+    import hcp_uses
+    k = hcp_uses.known()
+    for base, kind in k['OTHERS']:
+        _unlisted(g, base, kind)
+    for site, base, first, last in k['SEEN']:
+        _unlisted(g, base)
+        g.link('website:' + site, 'database:' + base, 'uses', last)
+    files = {}
+    for site, base, name in k['NAMED']:
+        files.setdefault((site, base), []).append(name)
+    for (site, base), names in files.items():
+        g.link('website:' + site, 'database:' + base, 'uses', note='named in ' + ', '.join(names))
+
+
+def _unlisted(g, base, kind=''):
+    """A database that is on the server and not in the panel's list."""
+    import hcp_uses
+    if 'database:' + base not in g.nodes:
+        if base in hcp_uses.SHARED:
+            g.add('database', base, hcp_uses.SHARED[base], 'one for the whole server')
+        else:
+            g.add('database', base, sub=(kind + ', ' if kind else '') + ('belongs to a program of the server' if base in hcp_uses.TOOLS else "not in the panel's list"))
+
+
+def _live(g):
+    """What is connected right now, as rows whose things are in the graph. Not a part of what is linked."""
+    import hcp_uses
+    rows, missing = hcp_uses.live(named=[(a[8:], b[9:]) for (a, b, rel), v in g.links.items() if rel == 'uses' and v[2]])
+    g.missing += [m + ' (not answering)' for m in missing]
+    for r in rows:
+        if r['AT'].startswith('database:'):
+            _unlisted(g, r['AT'][9:])
+    return rows
+
+
+def _read_at():
+    import hcp_uses
+    k = hcp_uses.known()
+    return {'AT': k['AT'], 'SINCE': k['SINCE']}
 
 
 def _groups(g, days, now):
@@ -434,7 +530,7 @@ def _groups(g, days, now):
 
 
 PARTS = (('accounts, mailboxes and websites', _accounts), ('devices', _devices), ('sign-ins', _signins), ('visitors', _visitors), ('bans', _bans), ('held mailboxes', _holds),
-         ('known holes', _holes), ('the website check', _weak), ('groups and connected sites', _groups))
+         ('known holes', _holes), ('attacks on known holes', _tried), ('the website check', _weak), ('leaked passwords', _leaked), ('the outside view', _seen_outside), ('updates', _updates), ('which websites use which databases', _uses), ('groups and connected sites', _groups))
 
 
 def build(days=30, now=None):
@@ -454,6 +550,7 @@ OPENS = {       # rel: (from A to B?, in words)
     'mailbox': (True, 'can set a new password for it'),
     'website': (True, 'can change its files'),
     'database': (True, 'can open it'),
+    'uses': (True, 'uses it, so it has the way in'),
     'device': (False, 'is signed in there, or may be'),
     'browser': (False, 'is signed in there, or may be'),
     'on': (True, 'has what is saved in it'),
@@ -508,20 +605,59 @@ def brief(n, links=None):
     return out
 
 
-def listing(days=30, now=None, g=None):
+def _now(g, rows, i=None):
+    """The live rows about I (or that I is the other end of), with what is at the other end."""
+    out = []
+    for r in rows if rows is not None else ():
+        kind, name = r['WHO']
+        who = '%s:%s' % (kind, name) if kind != 'program' else ''
+        if r['AT'] not in g.nodes or i not in (r['AT'], who, 'address:' + r['FROM']):
+            continue
+        at = 'address:' + r['FROM']
+        out.append({'THING': brief(g.nodes[r['AT']]), 'WITH': brief(g.nodes[who]) if who in g.nodes else None, 'PROGRAM': name if kind == 'program' else '' if who in g.nodes else name,
+                    'USER': r['USER'], 'FROM': r['FROM'], 'KNOWN': 'yes' if at in g.nodes else 'no', 'STATE': r['STATE'], 'N': r['N'], 'FOR': r['FOR']})
+    return out
+
+
+def _safely(g):
+    try:
+        return _live(g)
+    except Exception as e:
+        g.missing.append('what is connected now (%s)' % type(e).__name__)
+        return []
+
+
+def now_only(i):
+    """Just what is connected to I now, for looking again every few seconds."""
+    g = Graph()
+    for part in (_accounts, _uses):
+        part(g, 1, int(time.time()))
+    rows = _safely(g)
+    if i.startswith('address:'):
+        g.add('address', i[8:])
+    return {'LIVE': _now(g, rows, i), 'MISSING': g.missing, 'AT': int(time.time())}
+
+
+def listing(days=30, now=None, g=None, live=None):
     g = g or build(days, now)
+    live = _safely(g) if live is None else live
+    open_ = {}
+    for r in live:
+        for i in {r['AT'], '%s:%s' % tuple(r['WHO'])}:
+            open_[i] = open_.get(i, 0) + r['N']
     count = {}
     for a, b, _ in g.links:
         count[a] = count.get(a, 0) + 1
         count[b] = count.get(b, 0) + 1
-    nodes = [brief(n, count.get(i, 0)) for i, n in g.nodes.items()]
+    nodes = [dict(brief(n, count.get(i, 0)), NOW=open_.get(i, 0)) for i, n in g.nodes.items()]
     nodes.sort(key=lambda n: (LEVELS.index(n['LEVEL']), KINDS.index(n['KIND']), -n['LINKS'], n['NAME'].lower()))
     return {'NODES': nodes, 'LINKS': len(g.links), 'DAYS': days, 'MISSING': g.missing}
 
 
-def one(i, days=30, now=None, g=None):
+def one(i, days=30, now=None, g=None, live=None):
     """One thing with everything around it; None when it isn't there."""
     g = g or build(days, now)
+    live = _safely(g) if live is None else live
     n = g.nodes.get(i)
     if not n:
         return None
@@ -546,4 +682,4 @@ def one(i, days=30, now=None, g=None):
                 into.append(r if r[0] == SERVER else (r[0], r[1], r[2], r[3] + 1))
     into.sort(key=lambda r: r[3])
     tell = lambda rows: [{'NODE': brief(g.nodes[j]), 'BY': text, 'VIA': g.nodes[via]['NAME'], 'STEP': step} for j, via, text, step in rows]
-    return {'NODE': n, 'LINKS': links, 'REACH': tell(reach), 'ALL': all_, 'INTO': tell(into), 'DAYS': days, 'MISSING': g.missing}
+    return {'NODE': n, 'LINKS': links, 'REACH': tell(reach), 'ALL': all_, 'INTO': tell(into), 'DAYS': days, 'MISSING': g.missing, 'LIVE': _now(g, live, i), 'READ': _read_at() if n['KIND'] == 'database' else None}

@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+# info: list what needs attention first, as a risk score
+# options: [json] [ID]
+#
+# example: v-list-sys-risk website:shop.example.com
+#
+# This function works out a score from 0 to 100 for every account, mailbox, device and website and for the
+# server, from the problems known in each and what somebody could get at through it, and tells which problems
+# are worth mending first. With an ID: how that one's number comes about. (See lib/hcp_risk.py.)
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_risk as risk
+
+args = sys.argv[1:]
+as_json = 'json' in args
+ids = [a for a in args if a != 'json']
+if os.geteuid() != 0 or len(ids) > 1:
+    print('Error: ' + ('run as root' if os.geteuid() != 0 else 'usage: v-list-sys-risk [json] [ID]'), file=sys.stderr)
+    sys.exit(1)
+r = risk.one(ids[0]) if ids else risk.listing()
+if r is None:
+    print('Error: nothing by that name has a score', file=sys.stderr)
+    sys.exit(3)
+if as_json:
+    print(json.dumps(r))
+elif ids:
+    print('%s %s: %d of 100' % (r['NODE']['KIND'], r['NODE']['NAME'], r['NODE']['SCORE']))
+    for x in r['REASONS']:
+        print('  %3d  %s %s' % (x['POINTS'], x['TEXT'], x['FIX']))
+    if r['VIA']:
+        print('  %3d  through %s: %s' % (r['VIA']['POINTS'], r['VIA']['NODE']['NAME'], r['VIA']['TEXT']))
+    print('  weak %d%% x at stake %d%% (%s)' % (r['WEAK'], r['STAKE'], 'the whole server' if r['OPENS'] < 0 else 'opens %d other things' % r['OPENS']))
+else:
+    print('This server: %d of 100 (%d high, %d medium, %d low)' % (r['TOTAL'], r['COUNT']['high'], r['COUNT']['medium'], r['COUNT']['low']))
+    print('Do these first:')
+    for s in r['STEPS']:
+        print('  -%-4d %s: %s %s' % (s['DROP'], s['NODE']['NAME'], s['TEXT'], s['FIX']))
+    for n in r['THINGS']:
+        print('%3d  %-8s %s' % (n['SCORE'], n['KIND'], n['NAME']))
+for m in r['MISSING']:
+    print('Not read: ' + m, file=sys.stderr)

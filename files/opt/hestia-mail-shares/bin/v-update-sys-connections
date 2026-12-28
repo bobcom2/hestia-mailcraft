@@ -1,0 +1,18 @@
+#!/usr/bin/python3
+# info: note which websites are connected to which databases
+# options: [whole]
+#
+# example: v-update-sys-connections whole
+#
+# This function notes the websites whose programs are connected to a database now, and once a day (or with
+# "whole") reads the websites' files for the names of databases. BezearOps shows it under Connections.
+# hestia-connections.timer runs it every five minutes. Only names are kept, nothing out of the databases.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_uses as uses
+
+if os.geteuid() != 0 or sys.argv[1:] not in ([], ['whole']):
+    print('Error: ' + ('run as root' if os.geteuid() != 0 else 'usage: v-update-sys-connections [whole]'), file=sys.stderr)
+    sys.exit(1)
+uses.look(sys.argv[1:] == ['whole'])

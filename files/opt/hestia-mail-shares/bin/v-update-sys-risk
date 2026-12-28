@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# info: write down today's risk scores
+# options: NONE
+#
+# example: v-update-sys-risk
+#
+# This function keeps the risk scores of v-list-sys-risk as they are now, one set a day, so BezearOps can show
+# how they change. hestia-risk.timer runs it every morning.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_risk as risk
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+r = risk.Risk()
+if not risk.record(r):
+    print('Error: not written down, because not everything could be read: ' + '; '.join(r.g.missing), file=sys.stderr)
+    sys.exit(1)

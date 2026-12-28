@@ -2266,6 +2266,62 @@ WantedBy=timers.target
 
 
 
+CONNECTIONS_UNITS = {
+    '/etc/systemd/system/hestia-connections.service': f"""# HestiaCP kit (hcp_uses): which websites are connected to which databases, noted. It only looks.
+[Unit]
+Description=HestiaCP kit: websites and their databases
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sys-connections
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=500M
+TimeoutStartSec=900
+LogLevelMax=warning
+""",
+    '/etc/systemd/system/hestia-connections.timer': """# HestiaCP kit (hcp_uses): every five minutes
+[Unit]
+Description=HestiaCP kit: websites and their databases, every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
+RISK_UNITS = {
+    '/etc/systemd/system/hestia-risk.service': f"""# HestiaCP kit (hcp_risk): today's risk scores, written down to see how they change. It changes nothing else.
+[Unit]
+Description=HestiaCP kit: the daily risk score
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sys-risk
+Nice=10
+MemoryMax=1G
+TimeoutStartSec=600
+""",
+    '/etc/systemd/system/hestia-risk.timer': """# HestiaCP kit (hcp_risk): once a day, after the nightly checks
+[Unit]
+Description=HestiaCP kit: the daily risk score
+
+[Timer]
+OnCalendar=*-*-* 06:10
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
 TRAIL_UNITS = {
     '/etc/systemd/system/hestia-trail.service': f"""# HestiaCP kit (hcp_trail): the security event log's finished days sealed and every seal
 # checked, with a word to the owner about anything changed since. It changes no event.
@@ -2291,6 +2347,46 @@ Persistent=true
 WantedBy=timers.target
 """,
 }
+
+
+def risk():
+    """The daily note of the risk scores (v-update-sys-risk) and its timer."""
+    _always(RISK_UNITS, 'hestia-risk.timer', 'the risk scores are not written down by themselves', "the risk score's")
+
+
+def connections():
+    """The look at which websites use which databases (v-update-sys-connections) and its timer."""
+    _always(CONNECTIONS_UNITS, 'hestia-connections.timer', 'which websites use which databases is not noted', "the connections'")
+
+
+def _always(units, unit, off, whose):
+    """A job without a switch: its units, and its timer kept running."""
+    changed = False
+    for path, text in units.items():
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+        changed = True
+    idle = subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode != 0
+    if STATUS:
+        if idle:
+            say(f'MISSING  {off} ({unit} is not active)')
+        return
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say(f"put {whose} units in place")
+    if idle:
+        done = subprocess.run(['systemctl', 'enable', '--now', unit], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started ' + unit)
+        else:
+            once(unit + done.stderr, f'{unit} could not be started: ' + done.stderr.strip()[:200])
 
 
 def trail():
@@ -3636,7 +3732,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others
