@@ -162,6 +162,17 @@ def _family(name, version=''):
 
 # ------------------------------------------------------------------ from the computer check
 
+def _fuller(name, version):
+    """The version a program really has when Windows was told a shorter one and the name carries the whole:
+    Python's install manager registers "Python 3.14.11" with the version "3.14-64"."""
+    short = re.match(r'\d+(?:\.\d+)*', version)
+    if short:
+        for whole in re.findall(r'\d+(?:\.\d+){2,}', name):
+            if whole.startswith(short[0] + '.') and not version.startswith(whole):
+                return whole
+    return version
+
+
 def clean(data):
     """What a check sent, checked: a list of rows for keep()."""
     if not isinstance(data, dict):
@@ -171,6 +182,7 @@ def clean(data):
         if not isinstance(a, dict) or not t(a.get('n')):
             continue
         name, version = t(a.get('n'), 120), t(a.get('v'), 60)
+        version = _fuller(name, version)
         day = str(a.get('i') or '')
         out.append(('store' if a.get('k') == 'store' else 'program', t(a.get('r'), 160) or name, '', name, version, t(a.get('p'), 100), '',
                     'yes' if a.get('s') in (True, 1, 'yes') else '', '%s-%s-%s' % (day[:4], day[4:6], day[6:]) if re.fullmatch(r'(19|20)\d{6}', day) else ''))
