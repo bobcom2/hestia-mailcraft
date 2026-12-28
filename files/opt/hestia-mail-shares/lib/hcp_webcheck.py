@@ -414,7 +414,7 @@ class Check:
         self.v, self.mode, self.roots, self.certificate = visitor, mode, roots, certificate
         self.found = {}         # {check: {place: what was seen there}}
         self.pages, self.assets, self.inputs, self.sends, self.note = 0, [], {}, set(), ''
-        self.logins, self.front, self.plain = set(), None, None
+        self.logins, self.front, self.plain, self.scripted = set(), None, None, False
         self.mark = 'hcp' + secrets.token_hex(4)
 
     def add(self, check, place, seen=''):
@@ -501,6 +501,7 @@ class Check:
                 continue        # (a program that answers every address with the same page)
             self.pages += 1
             self.opened.add(path)
+            self.scripted = self.scripted or '<script' in a.text.lower()      # (the front page may only send on to another)
             page = Page(a.text)
             self._page(path, a.text, page)
             todo += self._links(path, page)
@@ -529,7 +530,7 @@ class Check:
         """The pages as the browser builds them: the front page, and those only the browser gets to see."""
         if not self.browser:
             return
-        if '<script' not in self.front.text.lower():
+        if not self.scripted:
             self.partial = False        # (nothing for a browser to do)
             return
         v = self.v
@@ -562,6 +563,9 @@ class Check:
                         continue
                     if u.hostname and not self._own(u):
                         continue
+                    if u.path:
+                        path = u.path + ('?' + u.query if u.query else '')     # (where it ended up)
+                        self.seen.add(path)
                     self.views += 1
                     look = hashlib.sha256(re.sub(r'\d+', '#', r['html']).encode()).digest()
                     if look in looks:
