@@ -598,18 +598,41 @@ def check_devices(m, programs, names):
 
 # --- keeping ----------------------------------------------------------------------------------
 
-def conf_on():
+def _conf():
     try:
         with open(CONF, encoding='utf-8') as f:
-            return "ON='yes'" in f.read()
+            return dict(re.findall(r"^([A-Z_]+)='([^']*)'$", f.read(), re.M))
     except OSError:
-        return False
+        return {}
+
+
+def _set(key, value):
+    c = dict(_conf(), **{key: value})
+    with open(os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
+        f.write(''.join("%s='%s'\n" % kv for kv in c.items()))
+    os.replace(CONF + '.new', CONF)
+
+
+def conf_on():
+    return _conf().get('ON') == 'yes'
 
 
 def set_on(on):
-    with open(os.open(CONF + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
-        f.write("ON='%s'\n" % ('yes' if on else 'no'))
-    os.replace(CONF + '.new', CONF)
+    _set('ON', 'yes' if on else 'no')
+
+
+def set_pro_only(ignore):
+    """Whether the findings only Ubuntu Pro can fix are left out while the server has none."""
+    _set('PRO_ONLY', 'ignore' if ignore else 'show')
+
+
+def pro_attached():
+    """'yes' or 'no': whether this server has Ubuntu Pro; '' when that can't be told."""
+    try:
+        r = subprocess.run(['pro', 'api', 'u.pro.status.is_attached.v1'], capture_output=True, text=True, timeout=30)
+        return 'yes' if json.loads(r.stdout)['data']['attributes']['is_attached'] else 'no'
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return ''
 
 
 def connect(path=None):
@@ -738,7 +761,7 @@ def run(now=None, renew=True, tell=True, say=lambda t: None, ldb=None, db=None, 
         skip = {r[0] for r in db.execute('SELECT key FROM ignored')}      # (a person took these out of the checks)
         rows = [r for r in rows if r['KEY'] not in skip]
         new = store(db, rows, now, parts)
-        db.execute('INSERT OR REPLACE INTO runs VALUES (?, ?, ?)', (now, round(time.time() - began, 1), json.dumps({'COUNT': count, 'UNKNOWN': unknown, 'BAD': bad, 'WRONG': wrong})))
+        db.execute('INSERT OR REPLACE INTO runs VALUES (?, ?, ?)', (now, round(time.time() - began, 1), json.dumps({'COUNT': count, 'UNKNOWN': unknown, 'BAD': bad, 'WRONG': wrong, 'PRO': pro_attached() if server is None else ''})))
         db.execute('DELETE FROM runs WHERE at < ?', (now - 400 * 86400,))
         db.commit()
         if tell:
@@ -757,7 +780,8 @@ def _busy():
 
 
 def listing(db=None, ldb=None):
-    out = {'ON': 'yes' if conf_on() else 'no', 'BUSY': 'yes' if _busy() else 'no', 'LAST': None, 'OVERDUE': 'no', 'FOUND': [], 'IGNORED': [], 'LISTS': [], 'COUNT': {}, 'UNKNOWN': [], 'WRONG': {}}
+    out = {'ON': 'yes' if conf_on() else 'no', 'BUSY': 'yes' if _busy() else 'no', 'LAST': None, 'OVERDUE': 'no', 'FOUND': [], 'IGNORED': [], 'LISTS': [], 'COUNT': {}, 'UNKNOWN': [], 'WRONG': {},
+           'PRO': {'ATTACHED': '', 'IGNORE': 'yes' if _conf().get('PRO_ONLY') == 'ignore' else 'no', 'ONLY': 0, 'HIDDEN': 0}}
     if db is None and not os.path.exists(os.path.join(HOME, 'found.db')):
         return out
     own, db = db is None, db or connect()
@@ -769,6 +793,12 @@ def listing(db=None, ldb=None):
         r = db.execute('SELECT at, took, data FROM runs ORDER BY at DESC LIMIT 1').fetchone()
         if r:
             d = json.loads(r[2])
+            # what only Ubuntu Pro can fix: counted, and left out when asked while the server has none (never one attacked now)
+            pro, only = out['PRO'], lambda x: x['PART'] == 'server' and x.get('WITH') == 'pro' and not x['GONE']
+            pro.update(ATTACHED=d.get('PRO', ''), ONLY=sum(1 for x in out['FOUND'] if only(x)))
+            if pro['IGNORE'] == 'yes' and pro['ATTACHED'] == 'no':
+                keep = [x for x in out['FOUND'] if not only(x) or x['LEVEL'] == 'now']
+                pro['HIDDEN'], out['FOUND'] = len(out['FOUND']) - len(keep), keep
             out.update(LAST={'AT': r[0], 'TOOK': r[1]}, COUNT=d['COUNT'], UNKNOWN=d['UNKNOWN'], WRONG=d['WRONG'], OVERDUE='yes' if out['ON'] == 'yes' and time.time() - r[0] > OVERDUE else 'no')
     finally:
         if own:

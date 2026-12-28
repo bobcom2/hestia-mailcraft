@@ -197,7 +197,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 	}
 	// a look-alike domain marked mine, ignored, seen or new: administrators, and users whose role
 	// has the websites (only names that look like their own domains, unless every website)
-	if ($action === "vulnerability-mark" || $action === "vulnerability-check") {
+	if ($action === "vulnerability-mark" || $action === "vulnerability-check" || $action === "vulnerability-pro") {
 		// a finding set aside or put back, or a check now (administrators only)
 		if ($sd_user !== "") {
 			sd_out(["error" => "Only administrators can do this."], 422);
@@ -205,6 +205,12 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		if ($action === "vulnerability-check") {
 			sd_run("v-change-sys-vulnerability-check now", $code);
 			sd_out($code === 0 ? ["ok" => "Checking now. This takes a few minutes."] : ["error" => "The check could not be started."], $code === 0 ? 200 : 400);
+		}
+		if ($action === "vulnerability-pro") {
+			// what only Ubuntu Pro can fix: left out while the server has none, or listed again
+			$show = ($_POST["state"] ?? "") === "show";
+			sd_run("v-change-sys-vulnerability-check " . ($show ? "pro-show" : "pro-ignore"), $code);
+			sd_out($code === 0 ? ["ok" => $show ? "They are listed again." : "Left out for as long as this server has no Ubuntu Pro."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
 		}
 		$key = (string) ($_POST["key"] ?? "");
 		$state = (string) ($_POST["state"] ?? "");

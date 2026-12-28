@@ -5219,6 +5219,12 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				return;
 			}
 			const last = r.LAST, busy = r.BUSY === "yes", all = arg === "all", unfixed = arg === "unfixed", tries = arg === "attacks";
+			/* Ubuntu Pro: whether this server has it, and what only it can fix */
+			const pro = r.PRO || {}, proN = plural(pro.ONLY || 0, "finding", "findings");
+			const proNote = pro.ATTACHED === "yes" ? `<p class="note" style="margin:8px 0 0">This server has Ubuntu Pro, so its extra fixes come with the ordinary updates.</p>`
+				: pro.ATTACHED !== "no" || !pro.ONLY ? ""
+				: pro.IGNORE === "yes" ? `<p class="note" style="margin:8px 0 0">This server has no Ubuntu Pro. ${proN} that only Ubuntu Pro can fix ${pro.ONLY === 1 ? "is" : "are"} left out${pro.HIDDEN < pro.ONLY ? `, except ${plural(pro.ONLY - pro.HIDDEN, "one that is", "those that are")} attacked now` : ""}. <button class="btn" data-vp="show">Show them</button></p>`
+				: `<p class="note" style="margin:8px 0 0">This server has no Ubuntu Pro. ${proN} can only be fixed with it; it is free for five computers. <button class="btn" data-vp="ignore">Leave them out</button></p>`;
 			/* where: everything, this server, the websites, or one computer */
 			const placeOf = (x) => (x.PART === "devices" ? x.KEY.split("|").slice(0, 2).join("|") : x.PART);
 			const open = r.FOUND.filter((x) => !x.GONE && !x.FINE), places = [["", "Everywhere", open.length]];
@@ -5251,6 +5257,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 					${failed.length ? `<p class="note" style="margin:8px 0 0">Not renewed, so an older copy was used: ${failed.map((l) => `${esc(NAMES[l.NAME] || l.NAME)} (${esc(l.ERROR)})`).join(", ")}.</p>` : ""}
 					${last && !c.devices ? `<p class="note" style="margin:8px 0 0">No computer has sent its programs yet. They come from the computer check on the <a href="#mdm">Devices</a> page.</p>` : ""}
 					${r.UNKNOWN.length ? `<p class="note" style="margin:8px 0 0">On no list, so not checked: ${esc(r.UNKNOWN.join(", "))}.</p>` : ""}
+					${proNote}
 					<p class="actions" style="margin:12px 0 0"><button class="btn" data-vc${busy ? " disabled" : ""}>Check now</button></p></div>`)}</div>
 				${last ? whereBar : ""}
 				${last ? `<div class="grid">${block(`<h2>Do these first</h2><p>${first.length}</p>`, first.length ? table(first) : `<p class="empty"><b>Nothing urgent.</b>No hole here is known to be attacked, and nothing urgent is waiting for an update.</p>`)}</div>` : ""}
@@ -5263,6 +5270,8 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 			main.onclick = async (e) => {
 				const pick = e.target.closest("#vu-at [data-at]");
 				if (pick) { state.vulnAt = pick.dataset.at; route(); return; }
+				const vp = e.target.closest("[data-vp]");
+				if (vp) { vp.disabled = true; if (await act({ action: "vulnerability-pro", state: vp.dataset.vp })) route(); else vp.disabled = false; return; }
 				const b = e.target.closest("[data-vk],[data-vc]");
 				if (!b) return;
 				if (b.dataset.to === "ignore" && !window.confirm(`Ignore ${b.dataset.name} on ${b.dataset.where} in every scan from now on?\n\nNothing found against it later will be shown, counted or emailed, until you press "Check it again".`)) return;
