@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+# info: search the server's logs
+# options: [json] [status] [find=WORDS] [source=KIND] [file=LOG] [level=warning|error] [hours=N | from=TIME to=TIME] [limit=N] [skip=N] [viewer=USER]
+#
+# example: v-list-sys-logs find='accepted publickey -conduct' source=signin hours=48
+#
+# This function shows the newest lines of the server's logs that have every one of WORDS ("in quotes" is one
+# word, -word is not to be there), of the last HOURS (24) or between two times (seconds since 1970). KIND:
+# web, mail, panel, signin, security, system. LOG: a website, or a file's name. "status": what is kept.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_logs as logs
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        raise logs.Fail('run as root')
+    a = dict(x.split('=', 1) for x in argv if '=' in x)
+    flags = {x for x in argv if '=' not in x}
+    if flags - {'json', 'status'} or set(a) - {'find', 'source', 'file', 'level', 'hours', 'from', 'to', 'limit', 'skip', 'viewer'}:
+        raise logs.Fail('usage: v-list-sys-logs [json] [status] [find=WORDS] [source=KIND] [file=LOG] [level=LEVEL] [hours=N | from=TIME to=TIME] [limit=N] [skip=N]')
+    if any(not a[k].isdigit() or len(a[k]) > 11 for k in ('hours', 'from', 'to', 'limit', 'skip') if a.get(k)):
+        raise logs.Fail('times and numbers are whole numbers')
+    out = logs.status()
+    if 'status' not in flags:
+        now = int(time.time())
+        end = int(a.get('to') or now)
+        start = int(a.get('from') or end - max(1, int(a.get('hours') or 24)) * 3600)
+        if start > end:
+            raise logs.Fail('the time ends before it starts')
+        q = {'words': a.get('find', ''), 'source': a.get('source', ''), 'file': a.get('file', ''), 'level': a.get('level', '')}
+        out.update(logs.search(q, start, end, a.get('limit') or 200, a.get('skip') or 0))
+        if a.get('viewer') and a['viewer'].replace('-', '').replace('_', '').replace('.', '').isalnum() and not int(a.get('skip') or 0):
+            # who read the logs is on the paper trail (the same again within 30 minutes is one row)
+            import hcp_events as ev
+            db = ev.connect()
+            try:
+                ev.add(db, now, 'kit', 'read', actor=a['viewer'], detail='searched the server logs: %s' % (', '.join('%s=%s' % kv for kv in q.items() if kv[1]) or 'everything')[:300])
+                db.commit()
+            finally:
+                db.close()
+    if 'json' in flags:
+        print(json.dumps(out))
+    elif 'status' in flags:
+        print('%s, %d lines, %.0f MB kept as %.0f MB, since %s' % ('on' if out['ON'] == 'yes' else 'off', out['COUNT'], out['RAW'] / 1e6, out['SIZE'] / 1e6, time.strftime('%Y-%m-%d %H:%M', time.localtime(out['SINCE'])) if out['SINCE'] else 'never'))
+    else:
+        for l in reversed(out['LINES']):
+            print('%s  %-8s %s  %s' % (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(l['TS'])), l['SOURCE'], l['LOG'], l['TEXT']))
+        print('%d lines fit, %d shown%s' % (out['TOTAL'], len(out['LINES']), ', searched back to %s only' % time.strftime('%Y-%m-%d %H:%M', time.localtime(out['BACK'])) if out['BACK'] else ''))
+
+
+try:
+    main(sys.argv[1:])
+except logs.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)

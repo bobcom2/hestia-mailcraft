@@ -43,6 +43,7 @@ $sd_needs = [
 	"outside" => [],
 	"vulnerabilities" => [],
 	"websitecheck" => [],
+	"logs" => [],
 	"graph" => [],
 	"trapcatches" => ["traps"],
 	"codes" => [],
@@ -99,6 +100,7 @@ $sd_menu = [
 		"visitormap" => ["Visitor map", '<path d="M3.500 7.500l4.500-2 3 1.500 3.500-1.500 3 1 3 3-.500 3-2 2.500-.500 3-2.500-1-2.500 1.500-3-1.500-3.500.500-1.500-3L3 11z"/><circle cx="9.500" cy="11" r="1.600"/><path d="M7.200 15.200c.500-1.300 1.300-2 2.300-2s1.800.700 2.300 2"/>'],
 	]],
 	["accounts", "Accounts &amp; mail", '<circle cx="9" cy="8" r="3.200"/><path d="M3.500 19c.600-3.300 2.800-5.200 5.500-5.200s4.900 1.900 5.500 5.200"/><path d="M15.500 5.200a3 3 0 010 5.600M17.500 13.900c1.700.700 2.700 2.400 3 5.100"/>', "Accounts", [
+		"logs" => ["Server logs", '<rect x="3.500" y="4.500" width="17" height="15" rx="2"/><path d="M7 9l2.500 2.500L7 14M12 14.500h5"/>'],
 		"events" => ["Sign-ins &amp; events", '<path d="M5 5h14M5 10h14M5 15h9M5 20h6"/><circle cx="18" cy="18" r="2.500"/>'],
 		"holds" => ["Held sign-ins", '<path d="M12 3l7 3v5.500c0 4.300-2.900 7.600-7 9-4.100-1.400-7-4.700-7-9V6z"/><path d="M10 9.500v5M14 9.500v5"/>'],
 		"mfa" => ["Authenticators", '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 8h4M10 12h4M11.500 17h1"/>'],

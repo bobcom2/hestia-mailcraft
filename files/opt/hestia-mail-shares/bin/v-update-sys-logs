@@ -1,0 +1,17 @@
+#!/usr/bin/python3
+# info: read what was added to the server's logs, for searching them
+# options: NONE
+#
+# example: v-update-sys-logs
+#
+# This function reads the new lines of the server's logs into the store that v-list-sys-logs searches.
+# hestia-logs.timer runs it every minute once turned on (v-change-sys-logs on).
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_logs as logs
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+logs.collect(say=lambda t: print(t) if sys.stdout.isatty() else None)

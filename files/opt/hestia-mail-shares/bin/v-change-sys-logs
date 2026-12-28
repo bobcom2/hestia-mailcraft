@@ -1,0 +1,43 @@
+#!/usr/bin/python3
+# info: set up the search of the server's logs
+# options: on|off | keep DAYS [MB] | clear | save NAME tell|quiet [find=WORDS] [source=KIND] [file=LOG] [level=LEVEL] [by=USER] | delete ID
+#
+# example: v-change-sys-logs save 'SSH sign-ins' tell find='accepted publickey' source=signin
+#
+# This function turns the collecting of the logs on or off (what is kept stays), sets how long they are kept
+# and in how much room, or deletes what was collected ("clear"; the log files themselves stay). "save" keeps a
+# search; with "tell" the administrator gets an email, at most once an hour, when new lines fit it.
+import os
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_logs as logs
+
+USAGE = 'usage: v-change-sys-logs on|off | keep DAYS [MB] | clear | save NAME tell|quiet [find=WORDS] [source=KIND] [file=LOG] [level=LEVEL] [by=USER] | delete ID'
+try:
+    a = sys.argv[1:]
+    if os.geteuid() != 0:
+        raise logs.Fail('run as root')
+    if a in (['on'], ['off']):
+        logs.save_conf(ON='yes' if a[0] == 'on' else 'no')
+        if subprocess.run(['systemctl', 'enable' if a[0] == 'on' else 'disable', '--now', 'hestia-logs.timer'], capture_output=True).returncode:
+            raise logs.Fail('the timer could not be switched')
+        if a[0] == 'on':
+            subprocess.run(['systemctl', 'start', '--no-block', 'hestia-logs.service'], capture_output=True)
+    elif a[:1] == ['keep'] and len(a) in (2, 3) and all(x.isdigit() and len(x) < 7 for x in a[1:]):
+        logs.save_conf(KEEP=int(a[1]), **({'MOST': int(a[2])} if len(a) == 3 else {}))
+        logs.tidy()
+    elif a == ['clear']:
+        logs.clear()
+    elif a[:1] == ['save'] and len(a) >= 3 and a[2] in ('tell', 'quiet'):
+        k = dict(x.split('=', 1) for x in a[3:] if '=' in x)
+        if len(k) != len(a) - 3 or set(k) - {'find', 'source', 'file', 'level', 'by'}:
+            raise logs.Fail(USAGE)
+        logs.keep_search(a[1], {'words': k.get('find', ''), 'source': k.get('source', ''), 'file': k.get('file', ''), 'level': k.get('level', '')}, a[2] == 'tell', k.get('by', ''))
+    elif a[:1] == ['delete'] and len(a) == 2 and a[1].isdigit():
+        logs.drop_search(a[1])
+    else:
+        raise logs.Fail(USAGE)
+except logs.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(1)

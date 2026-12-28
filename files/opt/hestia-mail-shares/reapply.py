@@ -2463,6 +2463,36 @@ WantedBy=timers.target
 }
 
 
+LOGS_UNITS = {
+    '/etc/systemd/system/hestia-logs.service': f"""# HestiaCP kit (hcp_logs): what was added to the server's logs, read for searching them
+[Unit]
+Description=HestiaCP logs, collected for searching
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sys-logs
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=600M
+TimeoutStartSec=300
+# (a run a minute would fill the system log it reads)
+LogLevelMax=warning
+""",
+    '/etc/systemd/system/hestia-logs.timer': """# HestiaCP kit (hcp_logs): every minute, once turned on (v-change-sys-logs)
+[Unit]
+Description=HestiaCP logs, collected every minute
+
+[Timer]
+OnBootSec=90
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
+
 WEBSITE_CHECK_UNITS = {
     '/etc/systemd/system/hestia-website-check.service': f"""# HestiaCP kit (hcp_webcheck): the websites here looked at for weak spots
 [Unit]
@@ -2496,6 +2526,10 @@ WantedBy=timers.target
 
 def website_check():
     _nightly(WEBSITE_CHECK_UNITS, 'website-check.conf', 'hestia-website-check.timer', 'the websites are not looked at for weak spots')
+
+
+def server_logs():
+    _nightly(LOGS_UNITS, 'logs.conf', 'hestia-logs.timer', "the server's logs are not collected for searching")
 
 
 def outside():
@@ -3602,7 +3636,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, outside, vulnerabilities, website_check, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

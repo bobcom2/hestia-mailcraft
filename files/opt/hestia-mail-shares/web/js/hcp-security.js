@@ -2057,6 +2057,7 @@
 				<div class="grid">${block(`<div class="who"><h2>${esc(a.IP)}</h2>${marks}</div>`, `<div class="body"><dl class="facts">${facts.map((f) => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl>
 					<div class="actions" style="margin-top:18px" id="doing">${doing}</div>
 					${a.OURS === "yes" ? `<p class="note" style="margin-top:10px">Somebody logged in from this address lately, an enrolled device checks in from it, or it is on the allowlist, so it is not banned.</p>` : ""}</div>`)}</div>
+				${USER_MODE ? "" : `<p class="actions" style="margin:14px 0 0"><a class="btn" href="#logs/${encodeURIComponent(new URLSearchParams({ find: a.IP, hours: "168" }).toString())}">Find it in the server logs</a></p>`}
 				${itemTabs("address", "About this address", [
 					["recorded", "Everything recorded" + count(a.EVENTS), `<div class="grid">${block(`<h2>Everything recorded</h2><p>${a.EVENTS > a.LIST.length ? `the newest ${a.LIST.length} of ${num(a.EVENTS)}` : "newest first"}</p>`, a.EVENTS ? `<div class="body flush">${feed(a.LIST, false)}</div>` : `<p class="empty"><b>Nothing on record.</b>This address never set off CrowdSec, Cloudflare's firewall or a trap in the 400 days the history keeps.</p>`)}</div>`],
 					["where", "Where it is", whereBlock(a.GEO)],
@@ -4946,6 +4947,82 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (await act(b.dataset.vk ? { action: "vulnerability-mark", key: b.dataset.vk, state: b.dataset.to } : { action: "vulnerability-check" })) route(); else b.disabled = false;
 			};
 		},
+		/* the server's logs, searched (v-list-sys-logs) */
+		async logs(arg) {
+			const mine = state.token, q = new URLSearchParams(arg || "");
+			const HOURS = [[1, "Last hour"], [24, "Last day"], [168, "Last 7 days"], [720, "Last 30 days"], [9600, "Everything kept"]];
+			if (!q.get("from") && !q.get("hours")) q.set("hours", "24");
+			main.innerHTML = block("<h2>Server logs</h2>", wait(true));
+			const d = await get("logs", q.toString());
+			if (mine !== state.token) return;
+			const FIELDS = ["find", "source", "file", "level"], full = (ts) => new Date(ts * 1000).toLocaleString("en", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+			const mb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`), NAME = Object.fromEntries(d.SOURCES.map((s) => [s.KEY, s.NAME]));
+			const to = (more, drop) => { const n = new URLSearchParams(q); for (const k of drop || []) n.delete(k); for (const [k, v] of Object.entries(more)) n.set(k, v); return "#logs/" + encodeURIComponent(n.toString()); };
+			const opt = (rows, sel) => rows.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(sel) ? " selected" : ""}>${esc(t)}</option>`).join("");
+			const switches = d.ON === "yes"
+				? `<div class="body"><form class="field" id="lg-keep"><label for="lg-days" style="align-self:center">Keep</label><input id="lg-days" type="number" min="1" max="400" value="${d.KEEP}" style="max-width:90px"><span style="align-self:center">days, in at most</span><label class="sr" for="lg-most">Megabytes</label><input id="lg-most" type="number" min="100" max="100000" value="${d.MOST}" style="max-width:110px"><span style="align-self:center">MB</span><button class="btn">Save</button></form>
+					<p class="note" style="margin-top:12px">${num(d.COUNT)} lines since ${esc(stamp(d.SINCE) || "now")}: ${mb(d.RAW)}, stored as ${mb(d.SIZE)}. Passwords and keys are hidden by what they look like, so one in an unusual form can slip through. Database logs, the audit log and what the traps caught are never read.</p>
+					<p class="actions" style="margin-top:14px"><button class="btn" data-lg="logs-off">Stop collecting</button><button class="btn danger" data-lg="logs-clear">Delete what was collected</button></p></div>`
+				: `<div class="body"><p class="note">The logs of the websites, mail, the panel, SSH and the system lie in many files. Turned on, their new lines are collected every minute, so you can search all of them here at once. They are kept for ${d.KEEP} days, in at most ${num(d.MOST)} MB.</p><p class="actions" style="margin-top:14px"><button class="btn primary" data-lg="logs-on">Turn it on</button>${d.COUNT ? '<button class="btn danger" data-lg="logs-clear">Delete what was collected</button>' : ""}</p></div>`;
+			const act2 = (redo) => { main.onclick = async (e) => {
+				const b = e.target.closest("[data-lg]");
+				if (b) {
+					if (b.dataset.lg === "logs-clear" && !confirm("Delete everything collected here? The log files themselves stay on the server.")) return;
+					b.disabled = true;
+					if (await act({ action: b.dataset.lg, id: b.dataset.id || "" })) route(); else b.disabled = false;
+				}
+			}; };
+			if (d.ON !== "yes" && !d.COUNT) { main.innerHTML = `<div class="grid">${block("<h2>Search every log in one place</h2>", switches)}</div>`; act2(); return; }
+			const words = [...d.WORDS].sort((a, b) => b.length - a.length), rx = words.length ? new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi") : null;
+			const IP = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
+			/* a line's text: what was looked for is marked, addresses lead to their page */
+			const marked = (t) => { if (!rx) return esc(t); let out = "", at = 0; for (const m of t.matchAll(rx)) { out += esc(t.slice(at, m.index)) + `<mark>${esc(m[0])}</mark>`; at = m.index + m[0].length; } return out + esc(t.slice(at)); };
+			const text = (t) => { let out = "", at = 0; for (const m of t.matchAll(IP)) { if (m[0].split(".").some((x) => x > 255)) continue; out += marked(t.slice(at, m.index)) + `<a href="#address/${m[0]}">${marked(m[0])}</a>`; at = m.index + m[0].length; } return out + marked(t.slice(at)); };
+			const rows = (ls) => ls.map((l) => `<li class="${l.LEVEL ? "lg-" + l.LEVEL : ""}"><div class="lg-head"><time>${esc(full(l.TS))}</time><a href="${to({ file: l.LOG, source: l.SOURCE }, ["skip"])}" title="${esc(l.PATH)}">${esc(l.LOG)}</a>${l.LEVEL ? `<b>${l.LEVEL === "error" ? "Error" : "Warning"}</b>` : ""}<a class="lg-near" href="${to({ from: l.TS - 60, to: l.TS + 60 }, [...FIELDS, "hours", "skip"])}">What else happened then</a></div><p>${text(l.TEXT)}</p></li>`).join("");
+			const most = Math.max(1, ...d.BARS.map((b) => b.N)), count = Math.floor(d.TO / d.STEP) - Math.floor(d.FROM / d.STEP) + 1, first = Math.floor(d.FROM / d.STEP), known = new Map(d.BARS.map((b) => [b.TS / d.STEP, b.N]));
+			const from = q.get("hours") === "9600" && d.BARS.length ? Math.floor(d.BARS[0].TS / d.STEP) : first, n = Math.floor(d.TO / d.STEP) - from + 1;
+			const chart = d.TOTAL ? `<div class="lg-bars" role="group" aria-label="Lines over time">${Array.from({ length: n }, (_, i) => { const k = from + i, v = known.get(k) || 0, tip = `${full(k * d.STEP)}: ${plural(v, "line", "lines")}`; return v && d.STEP > 60 ? `<a href="${to({ from: k * d.STEP, to: (k + 1) * d.STEP - 1 }, ["hours", "skip"])}" title="${esc(tip)}" aria-label="${esc(tip)}"><i style="height:${Math.max(3, v / most * 100)}%"></i></a>` : `<span title="${esc(tip)}">${v ? `<i style="height:${Math.max(3, v / most * 100)}%"></i>` : ""}</span>`; }).join("")}</div><p class="lg-axis"><span>${esc(stamp(from * d.STEP))}</span><span>${esc(stamp(d.TO))}</span></p>` : "";
+			const logs = d.SOURCES.filter((s) => !q.get("source") || s.KEY === q.get("source")).flatMap((s) => s.LOGS), file = q.get("file") || "";
+			main.innerHTML = `<p class="lede">Every log of the server in one place: websites, mail, the panel, SSH and the system. All words must be in a line. Put "words in quotes" to keep them together, and -word to leave lines out.</p>
+				${d.STOPPED ? `<div class="warnline">${esc(d.STOPPED)}</div>` : d.ON !== "yes" ? `<div class="warnline">Collecting is off, so nothing new is added.</div>` : Date.now() / 1000 - d.AT > 900 ? `<div class="warnline">Nothing was collected since ${esc(stamp(d.AT) || "it was turned on")}. New lines may be missing.</div>` : d.BEHIND === "yes" ? `<div class="warnline">It is still reading older lines, so some may be missing for a few minutes.</div>` : ""}
+				<form class="field" id="lg-find"><label class="sr" for="lg-q">Words</label><input id="lg-q" type="search" class="lg-q" value="${esc(q.get("find") || "")}" placeholder="Words, an address, a name" maxlength="300" autocomplete="off" spellcheck="false">
+					<label class="sr" for="lg-source">Kind</label><select id="lg-source" class="btn">${opt([["", "Every log"], ...d.SOURCES.map((s) => [s.KEY, s.NAME])], q.get("source") || "")}</select>
+					<label class="sr" for="lg-file">Log</label><input id="lg-file" list="lg-files" value="${esc(file)}" placeholder="Website or log" autocomplete="off" spellcheck="false" style="max-width:220px"><datalist id="lg-files">${[...new Set(logs)].map((l) => `<option value="${esc(l)}">`).join("")}</datalist>
+					<label class="sr" for="lg-level">Level</label><select id="lg-level" class="btn">${opt([["", "Every line"], ["warning", "Warnings and errors"], ["error", "Errors only"]], q.get("level") || "")}</select>
+					<label class="sr" for="lg-hours">Time</label><select id="lg-hours" class="btn">${q.get("from") ? '<option value="" selected>The time picked</option>' : ""}${opt(HOURS, q.get("hours") || "")}</select><button class="btn primary">Search</button></form>
+				<div class="grid">${block(`<h2>${plural(d.TOTAL, "line", "lines")}</h2><p>${q.get("from") ? `${esc(full(d.FROM))} to ${esc(full(d.TO))}` : ""}</p>`, `<div class="body">${d.BACK ? `<div class="warnline">This was too much to look through at once, so only lines since ${esc(stamp(d.BACK))} were searched. Pick a shorter time or one log.</div>` : ""}${chart}${d.LINES.length ? `<ul class="lg-lines">${rows(d.LINES)}</ul>${d.TOTAL > d.LINES.length ? '<p class="actions" style="margin-top:14px"><button class="btn" id="lg-more">Show older lines</button></p>' : ""}` : `<p class="empty"><b>No line fits.</b>Try fewer words or a longer time.</p>`}</div>`)}</div>
+				<div class="grid half">${block("<h2>Saved searches</h2>", `<div class="body">${d.SAVED.length ? `<ul class="lg-saved">${d.SAVED.map((s) => { const n = new URLSearchParams({ hours: "24" }); for (const [k, v] of Object.entries(s.QUERY)) n.set(k === "words" ? "find" : k, v); return `<li><a href="#logs/${encodeURIComponent(n.toString())}"><b>${esc(s.NAME)}</b></a><span class="sub">${s.TELL === "yes" ? `Tells you by email${s.HIT ? `, last found ${esc(stamp(s.HIT))}` : ""}` : "Only saved"}</span><button type="button" class="btn" data-lg="logs-delete" data-id="${s.ID}" aria-label="Delete ${esc(s.NAME)}">Delete</button></li>`; }).join("")}</ul>` : `<p class="note">None yet. Search for something, then save it here.</p>`}
+					<form class="field" id="lg-save" style="margin-top:16px"><label class="sr" for="lg-name">Name</label><input id="lg-name" maxlength="60" placeholder="Name for this search" autocomplete="off"><label class="check" style="align-self:center"><input type="checkbox" id="lg-tell"> Email me about new lines, at most once an hour</label><button class="btn">Save this search</button></form></div>`)}
+					${block("<h2>What is kept</h2>", switches)}</div>`;
+			act2();
+			$("#lg-find").onsubmit = (e) => {
+				e.preventDefault();
+				const n = new URLSearchParams();
+				for (const [k, i] of [["find", "q"], ["source", "source"], ["file", "file"], ["level", "level"], ["hours", "hours"]]) { const v = $("#lg-" + i).value.trim(); if (v) n.set(k, v); }
+				if (!n.get("hours") && q.get("from")) { n.set("from", q.get("from")); n.set("to", q.get("to") || ""); }
+				refocus = "#lg-q";
+				const h = "#logs/" + encodeURIComponent(n.toString());
+				if (h === location.hash) route(); else location.hash = h;
+			};
+			$("#lg-source").onchange = $("#lg-level").onchange = $("#lg-hours").onchange = () => $("#lg-find").requestSubmit();
+			if ($("#lg-keep")) $("#lg-keep").onsubmit = async (e) => { e.preventDefault(); if (await act({ action: "logs-keep", days: $("#lg-days").value, most: $("#lg-most").value })) route(); };
+			$("#lg-save").onsubmit = async (e) => { e.preventDefault(); const f = { action: "logs-save", name: $("#lg-name").value.trim(), tell: $("#lg-tell").checked ? "yes" : "no" }; for (const k of FIELDS) f[k] = q.get(k) || ""; if (await act(f)) route(); };
+			let skip = d.LINES.length;
+			if ($("#lg-more")) $("#lg-more").onclick = async (e) => {
+				const b = e.currentTarget, n = new URLSearchParams(q);
+				b.disabled = true;
+				/* (the same end as the first page, so new lines don't move the others) */
+				n.delete("hours"); n.set("from", d.FROM); n.set("to", d.TO); n.set("skip", skip);
+				try {
+					const x = await get("logs", n.toString());
+					if (mine !== state.token) return;
+					main.querySelector(".lg-lines").insertAdjacentHTML("beforeend", rows(x.LINES));
+					skip += x.LINES.length;
+					if (!x.LINES.length || skip >= x.TOTAL || skip >= 5000) b.remove();
+				} catch (err) { say(err.message || String(err), true); }
+				b.disabled = false;
+			};
+		},
 		/* how everything hangs together (v-list-sys-graph) */
 		async graph(arg) {
 			const mine = state.token;
@@ -6019,9 +6096,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "websitecheck", "graph", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "websitecheck", "graph", "logs", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

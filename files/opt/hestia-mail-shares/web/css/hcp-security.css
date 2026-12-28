@@ -1295,3 +1295,32 @@ a.gr-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 	.gr-card { min-height: 44px; }
 	.gr-more { min-height: 44px; display: inline-flex; align-items: center; }
 }
+/* server logs: the lines as they are, with when and where above */
+.lg-q { flex: 1 1 300px; min-width: 0; }
+.lg-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; border-bottom: 1px solid var(--line); }
+.lg-bars > * { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.lg-bars i { display: block; width: 100%; border-radius: 2px 2px 0 0; background: var(--accent); }
+.lg-bars a:hover i, .lg-bars a:focus-visible i { background: var(--ink); }
+.lg-axis { display: flex; justify-content: space-between; margin: 6px 0 18px; color: var(--ink-3); font-size: 0.86rem; }
+.lg-lines { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.lg-lines li { padding: 9px 0 10px 12px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
+.lg-lines li.lg-error { border-left-color: var(--bad); }
+.lg-lines li.lg-warning { border-left-color: var(--warn); }
+.lg-head { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; font-size: 0.9rem; color: var(--ink-2); }
+.lg-head time { font-variant-numeric: tabular-nums; }
+.lg-head b { font-weight: 600; }
+.lg-error .lg-head b { color: var(--bad); }
+.lg-warning .lg-head b { color: var(--warn); }
+.lg-near { margin-left: auto; }
+.lg-lines p { margin: 4px 0 0; font: 0.88rem/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.lg-lines mark { background: color-mix(in srgb, var(--warn) 28%, transparent); color: inherit; border-radius: 2px; }
+.lg-saved { margin: 0; padding: 0; list-style: none; }
+.lg-saved li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.lg-saved .sub { grid-column: 1; }
+.lg-saved .btn { grid-column: 2; grid-row: 1 / span 2; }
+.lg-saved a { overflow-wrap: anywhere; }
+@media (max-width: 820px) {
+	#main .lg-head a { min-height: 32px; display: inline-flex; align-items: center; }
+	.lg-near { margin-left: 0; }
+	#lg-find > :is(input, select) { flex: 1 1 100%; max-width: none !important; }
+}

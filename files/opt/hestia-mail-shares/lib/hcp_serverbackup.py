@@ -97,6 +97,7 @@ LEAVE = (
     ('/srv/jail', "the SFTP jail (the accounts' homes seen a second time)"),
     ('/var/lib/hestia-mdm-offline/drawn', 'map squares drawn for a day'),
     ('/var/lib/hestia-mdm-offline/*.pmtiles', 'the offline map (made again with v-add-mdm-offline-map)'),
+    ('/var/lib/hestia-logs', 'the logs collected for searching (their files are kept by the system)'),
     ('/var/lib/hestia-restoretest/work-*', 'a restore test in progress'),
     ('{STATE}/work-*', 'a restore in progress'),
     ('/root/hst_backups', "the panel's own copies from its updates"),

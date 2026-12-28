@@ -243,6 +243,46 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		sd_run("v-change-sys-website-check finding " . quoteshellarg($key) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]), $code);
 		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. It comes back if it turns up in another place." : "Back on the list."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if (in_array($action, ["logs-on", "logs-off", "logs-keep", "logs-clear", "logs-save", "logs-delete"], true)) {
+		// the search of the server's logs: on or off, how long they are kept, saved searches (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		$done = ["logs-on" => "Collecting. The first lines are here in a minute or two.", "logs-off" => "Off. What was collected stays until you delete it.", "logs-keep" => "Saved.",
+			"logs-clear" => "Deleted. The log files themselves are still there.", "logs-save" => "Saved.", "logs-delete" => "Deleted."];
+		$cmd = ["logs-on" => "on", "logs-off" => "off", "logs-clear" => "clear"][$action] ?? "";
+		if ($action === "logs-keep") {
+			$days = (string) ($_POST["days"] ?? "");
+			$most = (string) ($_POST["most"] ?? "");
+			if (!preg_match('/^\d{1,3}$/D', $days) || !preg_match('/^\d{3,6}$/D', $most)) {
+				sd_out(["error" => "Keep 1 to 400 days, in 100 to 100000 MB."], 400);
+			}
+			$cmd = "keep " . (int) $days . " " . (int) $most;
+		} elseif ($action === "logs-delete") {
+			$id = (string) ($_POST["id"] ?? "");
+			if (!preg_match('/^\d{1,9}$/D', $id)) {
+				sd_out(["error" => "Pick a saved search."], 400);
+			}
+			$cmd = "delete " . $id;
+		} elseif ($action === "logs-save") {
+			$name = trim((string) ($_POST["name"] ?? ""));
+			if ($name === "" || mb_strlen($name) > 60 || preg_match('/[\x00-\x1f<>]/', $name)) {
+				sd_out(["error" => "Give it a name of at most 60 characters."], 400);
+			}
+			$cmd = "save " . quoteshellarg($name) . (($_POST["tell"] ?? "") === "yes" ? " tell" : " quiet") . " by=" . quoteshellarg((string) $_SESSION["user"]);
+			foreach (["find" => '/^[^\x00-\x1f]{1,300}$/Du', "source" => '/^[a-z]{1,12}$/D', "file" => '/^[\w.@-]{1,253}$/D', "level" => '/^(warning|error)$/D'] as $k => $re) {
+				$v = trim((string) ($_POST[$k] ?? ""));
+				if ($v !== "") {
+					if (!preg_match($re, $v)) {
+						sd_out(["error" => "That search can't be saved."], 400);
+					}
+					$cmd .= " " . quoteshellarg($k . "=" . $v);
+				}
+			}
+		}
+		$text = sd_run("v-change-sys-logs " . $cmd, $code);
+		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
+	}
 	if ($action === "outside-mark" || $action === "outside-look") {
 		// the outside view: a finding set aside or put back, or a look now (administrators only)
 		if ($sd_user !== "") {
@@ -1682,6 +1722,23 @@ if ($view === "vulnerabilities") {
 		sd_out(sd_json("v-list-sys-vulnerabilities json " . quoteshellarg($arg)));
 	}
 	sd_out(sd_json("v-list-sys-vulnerabilities json"));
+}
+// the server's logs, searched (v-list-sys-logs; administrators only: not in $sd_view_needs)
+if ($view === "logs") {
+	parse_str((string) ($_GET["arg"] ?? ""), $q);
+	$cmd = "v-list-sys-logs json viewer=" . quoteshellarg((string) $_SESSION["user"]);
+	foreach (["find" => '/^[^\x00-\x1f]{1,300}$/Du', "source" => '/^[a-z]{1,12}$/D', "file" => '/^[\w.@-]{1,253}$/D', "level" => '/^(warning|error)$/D',
+		"hours" => '/^\d{1,4}$/D', "from" => '/^\d{1,11}$/D', "to" => '/^\d{1,11}$/D', "skip" => '/^\d{1,4}$/D'] as $k => $re) {
+		$v = is_string($q[$k] ?? "") ? trim($q[$k] ?? "") : "";
+		if ($v === "") {
+			continue;
+		}
+		if (!preg_match($re, $v)) {
+			sd_out(["error" => $k === "find" ? "Search for at most 300 characters." : "That search doesn't look right."], 400);
+		}
+		$cmd .= " " . quoteshellarg($k . "=" . $v);
+	}
+	sd_out(sd_json($cmd));
 }
 // how everything the server knows hangs together (v-list-sys-graph; administrators only: not in $sd_view_needs)
 if ($view === "graph") {
