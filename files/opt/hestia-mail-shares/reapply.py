@@ -1210,9 +1210,11 @@ def crowdsec_bouncer():
 FIREWALL_DROPIN = '/etc/systemd/system/hestia-iptables.service.d/hestia-mail-shares.conf'
 FIREWALL_DROPIN_TEXT = '''# hestia-mail-shares: the decoy's list of trusted addresses made (empty) before the saved firewall
 # is loaded at boot; its rules name that list, and without it no rule at all is loaded. The decoy
-# fills it again within minutes.
+# fills it again within minutes. After it, the rules of the web apps' ports are written again: the
+# saved copy can be older than the newest app, whose visitors would then not reach it.
 [Service]
 ExecStartPre=-/sbin/ipset create -exist hcp-decoy-trusted hash:net
+ExecStartPost=-/usr/local/hestia/bin/v-update-sys-app-firewall
 '''
 
 

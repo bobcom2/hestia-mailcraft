@@ -442,16 +442,28 @@ def status(user, domain):
 CHAIN = 'HESTIA-APPS'
 
 
+def _port_rules():
+    """What the chain has to say, in order: (port, user id, what)."""
+    try:
+        nginx = [pwd.getpwnam('www-data').pw_uid]
+    except KeyError:
+        nginx = []
+    out = []
+    for port, user in sorted((int(a.get('PORT') or 0), u) for u, _, a in all_apps() if (a.get('PORT') or '').isdigit()):
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+        except KeyError:
+            continue
+        out += [(port, owner, 'ACCEPT') for owner in [0, uid] + nginx] + [(port, None, 'REJECT')]
+    return out
+
+
 def sync_firewall():
     """Each app's port answers only nginx (www-data: the domain's visitors), the app's own user
     and root: another user of the server can't reach someone's app past its domain. The rules are
     in the chain HESTIA-APPS (iptables and ip6tables, OUTPUT, loopback, the apps' port range),
     written again whole from the apps' settings."""
-    try:
-        nginx_uid = pwd.getpwnam('www-data').pw_uid
-    except KeyError:
-        nginx_uid = None
-    apps = sorted((int(a.get('PORT') or 0), u) for u, _, a in all_apps() if (a.get('PORT') or '').isdigit())
+    rules = _port_rules()
     for tool in ('iptables', 'ip6tables'):
         if not shutil.which(tool):
             continue
@@ -462,23 +474,37 @@ def sync_firewall():
         if run('-C', *jump).returncode != 0:
             run('-I', *jump)
         run('-F', CHAIN)
-        for port, user in apps:
-            try:
-                uid = pwd.getpwnam(user).pw_uid
-            except KeyError:
-                continue
-            for owner in [0, uid] + ([nginx_uid] if nginx_uid is not None else []):
+        for port, owner, what in rules:
+            if what == 'ACCEPT':
                 run('-A', CHAIN, '-p', 'tcp', '--dport', str(port), '-m', 'owner', '--uid-owner', str(owner), '-j', 'ACCEPT')
-            run('-A', CHAIN, '-p', 'tcp', '--dport', str(port), '-j', 'REJECT', '--reject-with', 'tcp-reset')
+            else:
+                run('-A', CHAIN, '-p', 'tcp', '--dport', str(port), '-j', 'REJECT', '--reject-with', 'tcp-reset')
         # A port of the range no app has: nobody's
         run('-A', CHAIN, '-p', 'tcp', '-m', 'owner', '!', '--uid-owner', '0', '-j', 'REJECT', '--reject-with', 'tcp-reset')
 
 
 def firewall_ok():
-    """Whether the chain is there and jumped to (the update repair checks it)."""
-    r = subprocess.run(['iptables', '-w', '-C', 'OUTPUT', '-o', 'lo', '-p', 'tcp', '--dport', '%d:%d' % (PORTS[0], PORTS[-1]), '-j', CHAIN],
-                       capture_output=True)
-    return r.returncode == 0
+    """Whether the chain is there, jumped to, and has the rules of every app and of no other, for IPv4
+    and IPv6 (the regular repair checks it: a firewall loaded from an older copy misses the newest apps,
+    and their visitors then get the domain's own site instead)."""
+    want = _port_rules()
+    for tool in ('iptables', 'ip6tables'):
+        if not shutil.which(tool):
+            continue
+        run = lambda *a: subprocess.run([tool, '-w'] + list(a), capture_output=True, text=True)
+        if run('-C', 'OUTPUT', '-o', 'lo', '-p', 'tcp', '--dport', '%d:%d' % (PORTS[0], PORTS[-1]), '-j', CHAIN).returncode != 0:
+            return False
+        have, last = [], False
+        for line in run('-S', CHAIN).stdout.splitlines():
+            if not line.startswith('-A '):
+                continue
+            port, owner = re.search(r'--dport (\d+)', line), re.search(r'--uid-owner (\d+)', line)
+            last = not port and '! --uid-owner 0' in line and '-j REJECT' in line
+            if port:
+                have.append((int(port.group(1)), int(owner.group(1)) if owner else None, 'ACCEPT' if '-j ACCEPT' in line else 'REJECT'))
+        if have != want or not last:
+            return False
+    return True
 
 
 def listening(port):

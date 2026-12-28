@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# info: write the firewall rules of the web apps' ports again
+# options: NONE
+#
+# example: v-update-sys-app-firewall
+#
+# This function lets each web app's port answer only the web server, the app's own user and root.
+# It runs when the saved firewall is loaded at boot: the saved copy can be older than the newest app.
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_apps as ap
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+ap.sync_firewall()
+if not ap.firewall_ok():
+    print("Error: the rules of the web apps' ports could not all be written", file=sys.stderr)
+    sys.exit(1)
