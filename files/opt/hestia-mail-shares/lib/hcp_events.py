@@ -382,7 +382,16 @@ READERS = (read_panel, read_mailcraft, read_roundcube, read_dovecot, read_exim, 
 
 
 def collect():
-    """Reads everything new. Returns {reader: error} for what failed (the rest still counts)."""
+    """Reads everything new. Returns {reader: error} for what failed (the rest still counts).
+    One run at a time (the 5-minute job and the watcher on the sign-in logs): a second one waits."""
+    import fcntl
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(os.path.join(STATE, 'collect.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _collect()
+
+
+def _collect():
     db = connect()
     failed = {}
     before = db.execute('SELECT COALESCE(MAX(id), 0) FROM events').fetchone()[0]

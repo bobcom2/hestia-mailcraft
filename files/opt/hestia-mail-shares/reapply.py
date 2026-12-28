@@ -1623,6 +1623,74 @@ def event_log():
         say("turned on Roundcube's sign-in log (%s)" % conf)
 
 
+# a sign-in is in the security event log within seconds: a watcher on the sign-in logs starts the
+# reading (v-update-security-events); the 5-minute job still reads whatever it missed
+EVENTS_NOW_LOGS = (os.path.join(HESTIA, 'log', 'auth.log'), '/var/log/jmap-proxy/auth.log',
+                   '/var/log/roundcube/userlogins.log', '/var/log/dovecot.log')
+EVENTS_NOW_SERVICE = f"""# HestiaCP kit (hcp_events): read new sign-ins into the security event log now
+[Unit]
+Description=HestiaCP kit: new sign-ins into the security event log
+# a sign-in log can be written many times a second: each write may start this
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-security-events quiet
+# then a short pause, so a busy mail log reads at most every few seconds
+ExecStartPost=/bin/sleep 5
+Nice=10
+"""
+
+
+def _events_now_path():
+    watch = ''.join('PathModified=%s\n' % p for p in EVENTS_NOW_LOGS if os.path.isdir(os.path.dirname(p)))
+    return f"""# HestiaCP kit (hcp_events): a sign-in log was written, the security event log reads it at once
+[Unit]
+Description=HestiaCP kit: watch the sign-in logs for the security event log
+
+[Path]
+{watch}Unit=hestia-events-now.service
+
+[Install]
+WantedBy=paths.target
+"""
+
+
+def events_now():
+    """The security event log takes a sign-in within seconds of it (hestia-events-now.path)."""
+    if not os.path.exists(os.path.join(HESTIA, 'bin', 'v-update-security-events')):
+        return
+    changed = False
+    for path, text in (('/etc/systemd/system/hestia-events-now.service', EVENTS_NOW_SERVICE),
+                       ('/etc/systemd/system/hestia-events-now.path', _events_now_path())):
+        if os.path.exists(path) and read(path) == text:
+            continue
+        if STATUS:
+            say('MISSING  ' + path)
+            continue
+        with open(path + '.new', 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.chmod(path + '.new', 0o644)
+        os.replace(path + '.new', path)
+        changed = True
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-events-now.path']).returncode == 0
+    if STATUS:
+        if not active:
+            say('MISSING  sign-ins reach the event log only every 5 minutes (hestia-events-now.path is not active)')
+        return
+    if changed:
+        subprocess.run(['systemctl', 'daemon-reload'])
+        say("put the event log's watcher on the sign-in logs in place")
+        if active:
+            subprocess.run(['systemctl', 'restart', 'hestia-events-now.path'])
+    if not active:
+        done = subprocess.run(['systemctl', 'enable', '--now', 'hestia-events-now.path'], capture_output=True, text=True)
+        if done.returncode == 0:
+            say('started hestia-events-now.path')
+        else:
+            once('events-now' + done.stderr, 'hestia-events-now.path could not be started: ' + done.stderr.strip()[:200])
+
+
 MFA_SOCKET = '/etc/systemd/system/hestia-mfa.socket'
 MFA_SOCKET_TEXT = '''# hestia-mail-shares: webmail (the JMAP proxy) asks about mailbox authenticators here; the answer
 # comes from v-ask-mailbox-security, as root. Only the proxy's group may write to the socket.
@@ -3732,7 +3800,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: read new sign-ins and actions into the security event log now
+# options: [quiet]
+#
+# example: v-update-security-events
+#
+# This function reads what is new in the sign-in logs (the panel, MailCraft, Roundcube, Dovecot,
+# Exim) and Hestia's activity log into the security event log at once. The kit's watcher
+# (hestia-events-now.path) starts it as soon as a sign-in log is written, so a sign-in is in
+# Sign-ins and events within seconds; v-update-security-history does the same every 5 minutes,
+# whatever the watcher missed. Two runs never read at the same time.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_events as ev
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    got = ev.collect()
+    if 'quiet' not in sys.argv[1:]:
+        print(json.dumps(got) if 'json' in sys.argv[1:] else 'Added %d event(s)%s' % (
+            got['added'], ''.join('; %s failed: %s' % kv for kv in got['failed'].items())))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)
