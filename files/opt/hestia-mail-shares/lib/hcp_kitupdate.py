@@ -50,6 +50,10 @@ LOCK = os.path.join(STATE, 'kit.lock')
 PKG_SUMS = '/var/lib/dpkg/info/hestia.md5sums'
 UPSTREAM = 'hestiacp/hestiacp'
 CHECK_EVERY = 6 * 3600
+# between those, one lookup of the kit branch's newest commit (with the cache's ETag, so it costs
+# nothing when nothing moved): a commit pushed after the last check is offered within this time,
+# not hours later (on 2026-12-28 a six-hour-old "newest" was put in and took the server back)
+HEAD_EVERY = 15 * 60
 KEEP_SAVED = 3
 SKIP = re.compile(r'(^|/)(__pycache__|\.git)(/|$)|\.pyc$')
 CORE_TOP = ('bin/', 'func/', 'web/')
@@ -482,12 +486,30 @@ def restore_core(status=False):
 
 # ------------------------------------------------------------------ looking
 
+def _head_moved(c, old):
+    """Whether the kit branch has a newer commit than the cached check offers (looked up at most
+    every HEAD_EVERY; a failed lookup changes nothing)."""
+    if not c.get('REPO') or not old.get('KIT', {}).get('LATEST'):
+        return False
+    now = int(time.time())
+    if now - old.get('HEAD_AT', 0) < HEAD_EVERY:
+        return False
+    old['HEAD_AT'] = now
+    _save(CACHE, old)
+    try:
+        sha = _api('repos/%s/commits/%s' % (c['REPO'], c['BRANCH']))['sha']
+    except Exception:
+        return False
+    return sha != old['KIT']['LATEST']
+
+
 def check(force=False):
     """What the sources hold now (every CHECK_EVERY, or at once with FORCE); news is announced."""
     c = conf()
     old = _load(CACHE)
     if not force and time.time() - old.get('AT', 0) < CHECK_EVERY:
-        return old
+        if not _head_moved(c, old):
+            return old
     out = {'AT': int(time.time()), 'ERRORS': [], 'RUNS': old.get('RUNS', []),
            'SOURCE': dict({k: c.get(k, '') for k in ('REPO', 'BRANCH', 'PATH', 'FORK', 'FORK_BRANCH')}, DEFAULT=c.get('DEFAULT', 'no'))}
     # the main HestiaCP
@@ -601,8 +623,10 @@ def _announce(old, new):
 
 # ------------------------------------------------------------------ putting a commit in
 
-def precheck(sha, replace_local=False):
-    """Refuses at once what install() would refuse, so the dashboard can say why before it starts."""
+def precheck(sha, replace_local=False, older=False):
+    """Refuses at once what install() would refuse, so the dashboard can say why before it starts.
+    A commit older than the branch's newest is refused unless OLDER: putting one in takes back
+    everything after it (the page offers only its newest, which may be out of date)."""
     c = conf()
     if not c.get('REPO'):
         raise Fail(sec.E_NOTEXIST, 'no fork is set (v-change-sys-patches kit-source)')
@@ -619,6 +643,17 @@ def precheck(sha, replace_local=False):
         cmp = {}
     if cmp.get('status') not in ('ahead', 'identical'):
         raise Fail(sec.E_INVALID, 'commit %s is not on %s of %s' % (sha[:12], c['BRANCH'], c['REPO']))
+    if cmp.get('status') == 'ahead' and not older:
+        newest = (cmp.get('commits') or [{}])[-1].get('sha', '')
+        try:
+            check(force=True)  # the page offered an old commit as the newest: let it show the real one
+        except Exception:
+            pass
+        n = cmp.get('ahead_by', 0)
+        raise Fail(sec.E_INVALID, 'commit %s is %d commit%s older than the newest on %s (%s): putting it in would take back '
+                   'what came after it. The list was out of date and is fresh now: put in the newest. To go back on '
+                   'purpose: v-change-sys-patches kit-install %s keep|replace ACTOR older'
+                   % (sha[:12], n, '' if n == 1 else 's', c['BRANCH'], newest[:12] or 'see the page', sha))
     if not replace_local:
         tick = 'tick "replace what is different here" to put the fork\'s in their place'
         local = local_changes()
@@ -655,21 +690,21 @@ def running():
         return True
 
 
-def start(sha, replace_local=False, actor=''):
+def start(sha, replace_local=False, actor='', older=False):
     """precheck(), then install() in the background (reapply.py can take minutes)."""
-    precheck(sha, replace_local)
+    precheck(sha, replace_local, older)
     me = os.path.join(sec.HESTIA, 'bin', 'v-change-sys-patches')
-    subprocess.Popen([me, 'kit-install-run', sha, 'replace' if replace_local else 'keep', actor or 'unknown'],
+    subprocess.Popen([me, 'kit-install-run', sha, 'replace' if replace_local else 'keep', actor or 'unknown'] + (['older'] if older else []),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
     return 'commit %s is going in; this page shows when it is over' % sha[:12]
 
 
-def install(sha, replace_local=False, actor=''):
+def install(sha, replace_local=False, actor='', older=False):
     """The kit and the fork's own HestiaCP files at commit SHA put in place, with reapply.py;
     what was here before comes back when that fails. Returns what happened."""
     import fcntl
-    c = precheck(sha, replace_local)
+    c = precheck(sha, replace_local, older)
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     with open(LOCK, 'w') as lk:
         try:

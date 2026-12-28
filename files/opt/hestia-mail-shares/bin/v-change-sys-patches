@@ -3,7 +3,7 @@
 # options: setting KEY VALUE [ACTOR] | ring DEVICE test|everyone [ACTOR] | hold DAYS [ACTOR] |
 #          release [ACTOR] | server-now security|all|PKG[,PKG] [ACTOR] | server-hold PKG [ACTOR] |
 #          server-unhold PKG [ACTOR] | server-scan | server-run | kit-check |
-#          kit-source REPO BRANCH PATH [FORK FORK_BRANCH] | kit-install COMMIT keep|replace [ACTOR] |
+#          kit-source REPO BRANCH PATH [FORK FORK_BRANCH] | kit-install COMMIT keep|replace [ACTOR] [older] |
 #          kit-token FILE|none
 #
 # example: v-change-sys-patches hold 14 admin
@@ -21,7 +21,8 @@
 # kit-check looks now for a new HestiaCP release and a new kit in the fork (lib/hcp_kitupdate.py);
 # kit-source sets that fork (REPO owner/name, BRANCH, PATH of the kit in it; FORK: the HestiaCP
 # fork, compared with the main HestiaCP). kit-install puts in the kit of COMMIT (in the
-# background, with a way back); "replace" also replaces files that were changed here. kit-token
+# background, with a way back); "replace" also replaces files that were changed here; a commit
+# older than the branch's newest is refused unless "older" (it takes back what came after). kit-token
 # takes a read-only GitHub token from FILE (and deletes FILE): 5000 lookups an hour, not 60.
 import json
 import os
@@ -51,10 +52,12 @@ try:
                 raise patch.Fail(patch.sec.E_ARGS, 'kit-token FILE|none')
             said = kit.set_token(a[1])
         elif what in ('kit-install', 'kit-install-run'):
+            older = 'older' in a[3:]
+            a = a[:3] + [x for x in a[3:] if x != 'older']
             if len(a) < 3 or a[2] not in ('keep', 'replace'):
-                raise patch.Fail(patch.sec.E_ARGS, 'kit-install COMMIT keep|replace [ACTOR]')
+                raise patch.Fail(patch.sec.E_ARGS, 'kit-install COMMIT keep|replace [ACTOR] [older]')
             run = kit.install if what == 'kit-install-run' else kit.start
-            said = run(a[1], a[2] == 'replace', a[3] if len(a) > 3 else '')
+            said = run(a[1], a[2] == 'replace', a[3] if len(a) > 3 else '', older)
         else:
             raise patch.Fail(patch.sec.E_INVALID, 'kit-check, kit-source or kit-install')
     elif what == 'server-run':
