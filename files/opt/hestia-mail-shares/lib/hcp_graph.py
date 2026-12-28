@@ -397,15 +397,20 @@ def _holes(g, days, now):
             at = 'website:' + str(f['WHERE']).lower()
         if at not in g.nodes:
             continue
-        names.setdefault((at, f['LEVEL']), []).append(f['NAME'])
+        names.setdefault((at, f['LEVEL']), []).append((f['NAME'], bool(f.get('FIXABLE', 1))))
         # each device's programs, and elsewhere what is urgent: the rest is told as a number
         if f['PART'] == 'devices' or f['LEVEL'] == 'now':
             p = '%s|%s' % (f['NAME'].lower(), f['VERSION'])
             n = g.add('program', p, f['NAME'], f['VERSION'], '#vulnerabilities/' + f['KEY'])
             g.why(n['ID'], level[f['LEVEL']], '%d known hole%s%s.' % (f['COUNT'], '' if f['COUNT'] == 1 else 's', ', repaired in version ' + f['FIX'] if f['FIX'] else ''))
             g.link(at, n['ID'], 'runs', note='maybe: matched by its name only' if f.get('SURE') == 'maybe' else '')
-    for (at, l), xs in sorted(names.items(), key=lambda x: ('now', 'high', 'medium').index(x[0][1])):
+    for (at, l), found in sorted(names.items(), key=lambda x: ('now', 'high', 'medium').index(x[0][1])):
         word = {'now': 'urgent', 'high': 'serious', 'medium': 'moderate'}[l]
+        xs = [n for n, fixable in found]
+        if not any(fixable for n, fixable in found):     # (nothing to install yet: say so, not "install")
+            g.why(at, level[l], '%d program%s with %s known holes: %s. No repaired version is out yet.' % (len(xs), '' if len(xs) == 1 else 's', word, ', '.join(xs[:3]) + (' and others' if len(xs) > 3 else '')),
+                  'Nothing to install yet: the vulnerability check will show when there is. Meanwhile keep these programs away from what comes in from outside.', '#vulnerabilities')
+            continue
         g.why(at, level[l], '%d program%s with %s known holes: %s.' % (len(xs), '' if len(xs) == 1 else 's', word, ', '.join(xs[:3]) + (' and others' if len(xs) > 3 else '')), 'Install the repaired version of each.' if l != 'medium' else 'Bring them up to date with the next updates.', '#vulnerabilities')
 
 
