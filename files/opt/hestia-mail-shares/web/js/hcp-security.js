@@ -2381,7 +2381,7 @@
 			const andro = d.ANDROID || {};
 			const win = d.WINDOWS || {};
 			const apl = d.APPLE || {};
-			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["control", "Firewall & USB"], ["updates", "Updates"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
+			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["control", "Firewall & USB"], ["updates", "Updates"], ["admin", "Admin rights"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
 			const nav = `<nav class="mdm-tabs" aria-label="Parts of Devices">${tabs.map(([k, t]) => `<a class="btn" href="#mdm${k ? "/" + k : ""}"${tab === k || (tab === "d" && !k) || (!tab && !k) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 			const lede = `<p class="lede">Every phone, tablet and computer that is enrolled, whose it is, and whether it keeps to the device policy. Nothing here can lock or erase a device from afar: marking one lost or retiring it takes away its access.</p>`;
 			const eventsTable = (list, withDevice) => (list.length
@@ -2943,6 +2943,37 @@
 				});
 				$("#lb-print").onclick = () => window.print();
 				draw();
+				return;
+			}
+			if (tab === "admin") {
+				/* temporary admin rights on the organization's PCs (v-list-mdm-admin) */
+				const a = await get("pcadmin");
+				if (mine !== state.token) return;
+				const pc = (x) => `<a class="rk-name" href="#mdm/d/${esc(encodeURIComponent(x.USER))}/${esc(x.DEVICE)}">${esc(x.NAME)}</a>`;
+				const len = (m) => (m >= 60 ? plural(m / 60, "hour", "hours") : `${m} minutes`);
+				const when = (t) => (t ? new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "");
+				const left = (s) => (s >= 60 ? `${Math.ceil(s / 60)} min left` : s > 0 ? "less than a minute left" : "");
+				const pick = (x) => `<label class="sr" for="pa-len-${x.ID}">For how long</label><select id="pa-len-${x.ID}" class="btn">${a.MINUTES.map((m) => `<option value="${m}"${m === x.MINUTES ? " selected" : ""}>${len(m)}</option>`).join("")}</select>`;
+				const waiting = a.WAITING.map((x) => `<li class="pa-ask"><div><p><b>${esc(x.PERSON)}</b> on ${pc(x)} <span class="sub">asked at ${esc(when(x.ASKED))}, for ${esc(len(x.MINUTES))}</span></p><p class="pa-why">${esc(x.REASON)}</p></div>
+					<form class="pa-do" data-ask="${x.ID}">${pick(x)}<button class="btn primary" type="submit">Approve</button><button class="btn" type="button" data-refuse="${x.ID}">Refuse</button></form></li>`).join("");
+				const active = a.ACTIVE.map((x) => `<tr><td><b>${esc(x.PERSON)}</b><span class="sub">${pc(x)}</span></td><td>${x.STATE === "granted" ? `${x.LATE ? pill("warn", "warn", "Not heard of since its end") : pill("bad", "warn", "Admin now")}<span class="sub">until ${esc(when(x.UNTIL))}${x.LATE ? "" : ", " + esc(left(x.LEFT))}</span>` : pill("off", "off", x.STATE === "approved" ? "Approved, not begun" : "Being taken back")}</td><td class="sub">${esc(x.REASON)}</td><td>${x.STATE === "ending" ? "" : `<button class="btn" type="button" data-end="${x.ID}">End now</button>`}</td></tr>`).join("");
+				const TONE = { expired: "off", ended: "off", refused: "off", lapsed: "off", cancelled: "off", failed: "warn", gone: "off" };
+				const past = a.PAST.map((x) => `<tr><td>${esc(new Date(x.ASKED * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</td><td>${esc(x.PERSON)}<span class="sub">${pc(x)}</span></td><td class="sub">${esc(x.REASON)}</td><td>${pill(TONE[x.STATE] || "off", x.STATE === "failed" ? "warn" : "off", x.SAY[0].toUpperCase() + x.SAY.slice(1))}${x.NOTE ? `<span class="sub">${esc(x.NOTE)}</span>` : ""}${x.ACTOR ? `<span class="sub">by ${esc(x.ACTOR)}</span>` : ""}</td></tr>`).join("");
+				main.innerHTML = nav + `<p class="lede">Somebody on one of the organization's Windows PCs can ask for admin rights for a short time, with the "Ask for admin rights" shortcut. Nothing is given until you approve it here; the PC takes it back by itself when the time is up, also after a restart. Never on personal devices.</p>
+					<div class="grid">${block(`<h2>Waiting for you</h2><p>${a.WAITING.length ? "" : "nothing"}</p>`, a.WAITING.length ? `<div class="body"><p class="note">A request lapses after ${a.WAIT} minutes without an answer. Approving asks for your password.</p><label class="sr" for="pa-pass">Your password</label><input id="pa-pass" type="password" placeholder="Your password" autocomplete="current-password"><ul class="pa-list">${waiting}</ul></div>` : `<p class="empty"><b>Nobody is waiting.</b>You are emailed when somebody asks.</p>`)}</div>
+					<div class="grid">${block("<h2>Admin rights now</h2>", a.ACTIVE.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Who</th><th>State</th><th>Why</th><th></th></tr></thead><tbody>${active}</tbody></table></div></div>` : `<p class="empty"><b>Nobody has admin rights from here right now.</b></p>`)}</div>
+					<div class="grid">${block("<h2>Before</h2>", a.PAST.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Asked</th><th>Who</th><th>Why</th><th>What became of it</th></tr></thead><tbody>${past}</tbody></table></div></div>` : `<p class="empty"><b>No requests yet.</b></p>`)}
+						${block("<h2>On which PCs</h2>", `<div class="body"><p>The shortcut is on each of the organization's Windows PCs that takes program updates from here (set up from version 2 of the updater: a PC set up before needs the command from its Updates part once more).</p><p class="sub">${a.PCS.length ? plural(a.PCS.length, "PC is", "PCs are") + " set up: " + a.PCS.map((p) => esc(p.NAME || "a PC")).join(", ") + "." : "No PC is set up yet."}</p></div>`)}</div>`;
+				const again = () => { if (mine === state.token && location.hash === "#mdm/admin") route(); };
+				main.querySelectorAll("form[data-ask]").forEach((f) => (f.onsubmit = async (e) => {
+					e.preventDefault();
+					const pass = $("#pa-pass");
+					if (!pass.value) { say("Type your password first.", true); pass.focus(); return; }
+					if (await act({ action: "mdm-admin-approve", request: f.dataset.ask, value: f.querySelector("select").value, password: pass.value })) again();
+				}));
+				main.querySelectorAll("[data-refuse]").forEach((b) => (b.onclick = async () => { if (await act({ action: "mdm-admin-refuse", request: b.dataset.refuse })) again(); }));
+				main.querySelectorAll("[data-end]").forEach((b) => (b.onclick = async () => { if (await act({ action: "mdm-admin-end", request: b.dataset.end })) again(); }));
+				if (a.WAITING.length || a.ACTIVE.length) setTimeout(() => { if (!document.activeElement || document.activeElement.id !== "pa-pass") again(); }, 20000);
 				return;
 			}
 			if (tab === "updates") {
@@ -6253,7 +6284,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 	pages.inert = true;
 	mark.className = "at";
 	/* the parts of Devices people go to by themselves */
-	const PARTS = { mdm: [["enrol", "Enroll a device"], ["software", "Software"], ["policy", "Policy"]].concat(USER_MODE ? [] : [["control", "Firewall & USB"], ["updates", "Updates"]], [["map", "Map"], ["report", "Report"], ["activity", "Activity"]]) };
+	const PARTS = { mdm: [["enrol", "Enroll a device"], ["software", "Software"], ["policy", "Policy"]].concat(USER_MODE ? [] : [["control", "Firewall & USB"], ["updates", "Updates"], ["admin", "Admin rights"]], [["map", "Map"], ["report", "Report"], ["activity", "Activity"]]) };
 	pages.innerHTML = `<div class="cols" style="--n:${cats.length}"><i class="beam" aria-hidden="true"></i>${cats.map((b, i) => `<section data-col="${b.dataset.cat}" style="--i:${i}" aria-labelledby="col-${b.dataset.cat}"><h2 id="col-${b.dataset.cat}">${b.querySelector(".full").innerHTML}</h2><ul>${[...b.nextElementSibling.querySelectorAll("a")].map((a) => [[a.dataset.view, a.textContent]].concat((PARTS[a.dataset.view] || []).map(([k, t]) => [a.dataset.view + "/" + k, t])).map(([to, t]) => `<li><a href="#${to}">${esc(t)}</a></li>`).join("")).join("")}</ul></section>`).join("")}</div>`;
 	let openCat = null, held = false, soon = 0;
 	const column = (b) => pages.querySelector(`[data-col="${b.dataset.cat}"]`);

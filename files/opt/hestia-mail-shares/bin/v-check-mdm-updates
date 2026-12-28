@@ -7,12 +7,13 @@
 # This function is called by the panel's page for the computer check (web/device-check). Read from
 # standard input, so that no secret is on a command line: {action: lookup, code}, {action:
 # updates-setup, code, serial, ip}, {action: updates-list, id, secret, packages, ...} or {action:
-# updates-done, id, secret, run, status, ...}. What a PC may be told is in lib/hcp_pcupdate.py.
+# updates-done, id, secret, run, status, ...}, and for admin rights {action: admin-ask|admin-check|admin-done, id, secret, ...}. What a PC may be told is in lib/hcp_pcupdate.py.
 import json
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
 import hcp_pcupdate as pcs
+import hcp_pcadmin as adm
 
 try:
     if os.geteuid() != 0:
@@ -33,8 +34,14 @@ try:
         r = pcs.listing(text('id'), text('secret'), q, text('ip'))
     elif what == 'updates-done':
         r = pcs.result(text('id'), text('secret'), q)
+    elif what == 'admin-ask':
+        r = adm.ask(text('id'), text('secret'), q)
+    elif what == 'admin-check':
+        r = adm.check(text('id'), text('secret'))
+    elif what == 'admin-done':
+        r = adm.done(text('id'), text('secret'), q)
     else:
-        raise pcs.Fail(pcs.sec.E_ARGS, 'lookup, updates-setup, updates-list or updates-done')
+        raise pcs.Fail(pcs.sec.E_ARGS, 'lookup, updates-setup, updates-list, updates-done, admin-ask, admin-check or admin-done')
     print(json.dumps(r))
 except pcs.sec.Fail as e:
     print('Error: %s' % e)

@@ -1400,3 +1400,11 @@ a.pt-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 	.pt-step { max-width: none; padding-left: 14px; }
 	.pt-step svg { transform: rotate(90deg); }
 }
+/* temporary admin rights: each request with its answer beside it */
+.pa-list { margin: 12px 0 0; padding: 0; list-style: none; }
+.pa-ask { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); }
+.pa-ask > div { flex: 1 1 320px; min-width: 0; }
+.pa-why { margin-top: 4px; overflow-wrap: anywhere; }
+.pa-do { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#pa-pass { max-width: 280px; margin-top: 8px; }
+@media (max-width: 760px) { .pa-do { width: 100%; } .pa-do > * { flex: 1 1 auto; } }

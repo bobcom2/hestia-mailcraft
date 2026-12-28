@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: approve, refuse or end temporary admin rights on a PC
+# options: approve REQUEST MINUTES [ACTOR] | refuse REQUEST [ACTOR] | end REQUEST [ACTOR] [json]
+#
+# example: v-change-mdm-admin approve 12 15 conduct
+#
+# This function answers a request for admin rights on one of the organization's Windows PCs. Approved,
+# the PC gives that person admin rights at its next look (within a minute while the request is open)
+# and takes them back when the time is up. (See lib/hcp_pcadmin.py.)
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_pcadmin as adm
+
+args = [a for a in sys.argv[1:] if a != 'json']
+try:
+    if os.geteuid() != 0:
+        raise adm.Fail(adm.sec.E_FORBIDEN, 'run as root')
+    what = args[0] if args else ''
+    if what == 'approve' and len(args) in (3, 4) and args[1].isdigit() and args[2].isdigit():
+        r = adm.decide(int(args[1]), True, int(args[2]), args[3] if len(args) > 3 else '')
+    elif what == 'refuse' and len(args) in (2, 3) and args[1].isdigit():
+        r = adm.decide(int(args[1]), False, 0, args[2] if len(args) > 2 else '')
+    elif what == 'end' and len(args) in (2, 3) and args[1].isdigit():
+        r = adm.end(int(args[1]), args[2] if len(args) > 2 else '')
+    else:
+        raise adm.Fail(adm.sec.E_ARGS, 'usage: v-change-mdm-admin approve REQUEST MINUTES [ACTOR] | refuse REQUEST [ACTOR] | end REQUEST [ACTOR]')
+    print(json.dumps(adm.listing()) if 'json' in sys.argv[1:] else r)
+except adm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

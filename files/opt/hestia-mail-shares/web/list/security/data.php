@@ -338,7 +338,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-enrollment" => "mdm", "mdm-merge" => "mdm", "mdm-separate" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
 			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
-			"mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
+			"mdm-admin-approve" => "mdm_manage", "mdm-admin-refuse" => "mdm_manage", "mdm-admin-end" => "mdm_manage", "mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
 			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
 			"mdm-windows-on" => "mdm_manage", "mdm-windows-off" => "mdm_manage", "mdm-windows-rules" => "mdm_manage",
@@ -646,7 +646,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$who = (string) ($_POST["user"] ?? "");
 		$id = (string) ($_POST["id"] ?? "");
 		$value = trim(preg_replace("/[\\x00-\\x1f<>]+/", " ", (string) ($_POST["value"] ?? "")));
-		$no_account = ["mdm-policy", "mdm-policy-preview", "mdm-android-signup", "mdm-android-sync", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-report-schedule", "mdm-report-send",
+		$no_account = ["mdm-admin-approve", "mdm-admin-refuse", "mdm-admin-end", "mdm-policy", "mdm-policy-preview", "mdm-android-signup", "mdm-android-sync", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-report-schedule", "mdm-report-send",
 			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-file", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules", "mdm-apple-sync",
 			"mdm-apk-add", "mdm-apk-delete", "mdm-asset-settings", "mdm-fw-add", "mdm-fw-change", "mdm-fw-on", "mdm-fw-off", "mdm-fw-delete", "mdm-drive-add", "mdm-drive-delete"];
 		if (!in_array($action, $no_account, true) && !preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who)) {
@@ -656,7 +656,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			sd_out(["error" => "Unknown device."], 400);
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
-		if (in_array($action, ["mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
+		if (in_array($action, ["mdm-admin-approve", "mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
 			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code", "mdm-desktop-code",
 			"mdm-fw-add", "mdm-fw-change", "mdm-fw-on", "mdm-fw-off", "mdm-fw-delete", "mdm-usb", "mdm-drive-add", "mdm-drive-delete",
 			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
@@ -669,6 +669,27 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				sleep(2);
 				sd_out(["error" => "That is not the password of " . $actor . "."], 403);
 			}
+		}
+		// temporary admin rights on a PC (v-change-mdm-admin): approve (the password again: it gives admin
+		// rights), refuse, or end sooner
+		if (in_array($action, ["mdm-admin-approve", "mdm-admin-refuse", "mdm-admin-end"], true)) {
+			if (!is_file("/usr/local/hestia/bin/v-change-mdm-admin")) {
+				sd_out(["error" => "Admin rights are not installed."], 404);
+			}
+			$rid = (string) ($_POST["request"] ?? "");
+			if (!preg_match('/^\d{1,9}$/', $rid)) {
+				sd_out(["error" => "Unknown request."], 400);
+			}
+			if ($action === "mdm-admin-approve" && !in_array($value, ["15", "30", "60", "120"], true)) {
+				sd_out(["error" => "Pick for how long."], 400);
+			}
+			$cmd = ["mdm-admin-approve" => "approve " . quoteshellarg($rid) . " " . quoteshellarg($value), "mdm-admin-refuse" => "refuse " . quoteshellarg($rid), "mdm-admin-end" => "end " . quoteshellarg($rid)][$action];
+			$text = sd_run("v-change-mdm-admin " . $cmd . " " . quoteshellarg($actor) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			sd_out(["ok" => ["mdm-admin-approve" => "Approved. The PC gives it within a minute and takes it back when the time is up.", "mdm-admin-refuse" => "Refused. They are told on the PC.", "mdm-admin-end" => "Ended. The PC takes it back within a minute."][$action], "ADMIN" => $data]);
 		}
 		// the device report by email (v-check-mdm-report): how often, or one now
 		if ($action === "mdm-report-schedule" || $action === "mdm-report-send") {
@@ -1681,7 +1702,7 @@ $sd_view_needs = [
 	"bans" => ["bans_view"], "allowlist" => ["bans_view"], "blocklists" => ["bans_view"], "status" => ["bans_view"],
 	"cloudflare" => ["cloudflare"],
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"], "mdmsoftware" => ["mdm", "mdm_all"],
-	"patches" => ["mdm_manage"], "mdmcontrol" => ["mdm_manage"],
+	"patches" => ["mdm_manage"], "pcadmin" => ["mdm_manage"], "mdmcontrol" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
 	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
 	"connected" => ["connected"], "connectedsite" => ["connected"], "mailrules" => ["mailrules"],
@@ -2141,6 +2162,13 @@ if ($view === "patches") {
 		sd_out(["error" => "The update manager is not installed."], 404);
 	}
 	sd_out(sd_json("v-list-sys-patches json"));
+}
+// temporary admin rights on the organization's PCs (v-list-mdm-admin)
+if ($view === "pcadmin") {
+	if (!is_file("/usr/local/hestia/bin/v-list-mdm-admin")) {
+		sd_out(["error" => "Admin rights are not installed."], 404);
+	}
+	sd_out(sd_json("v-list-mdm-admin json"));
 }
 // the firewall rules and the USB drives of the organization's Windows PCs (v-list-mdm-control)
 if ($view === "mdmcontrol") {

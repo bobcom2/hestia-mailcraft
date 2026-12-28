@@ -160,7 +160,7 @@ if (is_array($req) && ($req["action"] ?? "") === "programs") {
 	}
 	dc_out(["ok" => "programs"] + $r);
 }
-$feeds = ["updates-setup" => "v-check-mdm-updates", "updates-list" => "v-check-mdm-updates", "updates-done" => "v-check-mdm-updates", "desktop-setup" => "v-check-mdm-desktop"];
+$feeds = ["updates-setup" => "v-check-mdm-updates", "updates-list" => "v-check-mdm-updates", "updates-done" => "v-check-mdm-updates", "admin-ask" => "v-check-mdm-updates", "admin-check" => "v-check-mdm-updates", "admin-done" => "v-check-mdm-updates", "desktop-setup" => "v-check-mdm-desktop"];
 $feed = is_array($req) && is_string($req["action"] ?? null) ? $feeds[$req["action"]] ?? "" : "";
 if ($feed !== "" && is_file("/usr/local/hestia/bin/" . $feed)) {
 	// the program that updates a PC's programs, or a computer being set up for remote desktop

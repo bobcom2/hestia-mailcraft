@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: list requests for temporary admin rights on the organization's PCs
+# options: [json]
+#
+# example: v-list-mdm-admin json
+#
+# This function lists what waits for an answer, who has admin rights now and until when, and what
+# happened before. (See lib/hcp_pcadmin.py.)
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_pcadmin as adm
+
+if os.geteuid() != 0:
+    print('Error: run as root', file=sys.stderr)
+    sys.exit(1)
+r = adm.listing()
+if 'json' in sys.argv[1:]:
+    print(json.dumps(r))
+else:
+    for part in ('WAITING', 'ACTIVE', 'PAST'):
+        print('%s:' % part.title())
+        for x in r[part]:
+            print('  #%d %s on %s, %d min: %s (%s)' % (x['ID'], x['PERSON'], x['NAME'], x['MINUTES'], x['SAY'], time.strftime('%Y-%m-%d %H:%M', time.localtime(x['ASKED']))))
