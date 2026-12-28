@@ -44,6 +44,10 @@ PKI_CRT = os.path.join(DIR, 'exchange.crt')
 REQUEST = os.path.join(DIR, 'PushCertificateRequest')
 LOG = os.path.join(DIR, 'session.log')
 SIGN_SITE = 'https://mdmcert.download/'
+# what the enrollment profile is signed with, so the device shows it as verified: the panel's
+# certificate, or a website's (Hestia keeps those per user), whichever names the address used
+PANEL_CRT = os.path.join(sec.HESTIA, 'ssl', 'certificate.crt')
+PANEL_KEY = os.path.join(sec.HESTIA, 'ssl', 'certificate.key')
 APNS = 'https://api.push.apple.com/3/device/%s'
 PORTAL = 'https://identity.apple.com/pushcert/'
 MAX_BODY = 8 * 1024 * 1024
@@ -387,7 +391,55 @@ def profile(code, base):
         ]}
     mdm._event(db, c['USER'], None, 'changed', 'an Apple enrollment profile was handed out for a %s' % c['KIND'], c.get('ACTOR', ''))
     db.commit()
-    return plistlib.dumps(plist)
+    return _sign_profile(plistlib.dumps(plist), base)
+
+
+def _names(cert):
+    from cryptography import x509
+    try:
+        return [n.lower() for n in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)]
+    except x509.ExtensionNotFound:
+        return []
+
+
+def _covers(names, host):
+    return any(n == host or (n.startswith('*.') and host.split('.', 1)[-1] == n[2:] and host.count('.') == n.count('.')) for n in names)
+
+
+def _sign_profile(data, base):
+    """The profile signed (CMS, with the chain) by a certificate for the address it was fetched
+    from, so iOS and macOS show it as verified. Unsigned when none fits: it installs all the same."""
+    import glob
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.serialization import pkcs7
+    host = re.sub(r'^https://|:\d+$', '', base or '').lower()
+    pairs = [(PANEL_CRT, PANEL_KEY)]
+    for crt in sorted(glob.glob(os.path.join(sec.HESTIA, 'data', 'users', '*', 'ssl', host + '.crt'))):
+        pairs.append((crt, crt[:-4] + '.key'))
+    now = datetime.datetime.now(datetime.timezone.utc)
+    why = 'no certificate here names %s' % host
+    for crt, keyf in pairs:
+        try:
+            with open(crt, 'rb') as f:
+                chain = x509.load_pem_x509_certificates(f.read())
+            # a website's chain is kept beside its certificate (DOMAIN.ca)
+            if os.path.exists(crt[:-4] + '.ca') and crt != PANEL_CRT:
+                with open(crt[:-4] + '.ca', 'rb') as f:
+                    chain += x509.load_pem_x509_certificates(f.read())
+            leaf = chain[0]
+            if not _covers(_names(leaf), host) or leaf.not_valid_after_utc <= now:
+                continue
+            with open(keyf, 'rb') as f:
+                key = serialization.load_pem_private_key(f.read(), password=None)
+            b = pkcs7.PKCS7SignatureBuilder().set_data(data).add_signer(leaf, key, hashes.SHA256())
+            for extra in chain[1:]:
+                b = b.add_certificate(extra)
+            return b.sign(serialization.Encoding.DER, [pkcs7.PKCS7Options.Binary])
+        except (OSError, ValueError, TypeError) as e:
+            why = 'signing with %s did not work: %s' % (crt, e)
+    _log('profile left unsigned', why)
+    return data
 
 
 # ------------------------------------------------------------------ what the devices send
