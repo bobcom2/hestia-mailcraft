@@ -25,7 +25,7 @@ param([string]$Code = '__CODE__', [switch]$Refresh, [switch]$Remove, [switch]$Ag
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Server = '__SERVER__'
-$Version = '2'
+$Version = '3'
 $AgentState = Join-Path (Join-Path $env:ProgramFiles 'Hestia Agent') 'state.json'
 $Name = 'wg-dc'
 $Dir = Join-Path $env:ProgramData 'HestiaTunnel'
@@ -36,6 +36,13 @@ $Task = 'Hestia tunnel'
 $WG = Join-Path $env:ProgramFiles 'WireGuard'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+# as the agent's module, what went wrong is the last thing said: the agent tells the server that line
+trap {
+	if (-not $Agent) { break }
+	Write-Output ("It stopped at line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.Exception.Message)".Trim())
+	exit 1
+}
+
 function Test-Admin {
 	$id = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 	return $id.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -43,7 +50,14 @@ function Test-Admin {
 
 function Write-Log([string]$text) {
 	try { Write-EventLog -LogName Application -Source 'HestiaTunnel' -EventId 1 -Message $text } catch { }
-	if (-not $Refresh) { Write-Host $text }
+	if (-not $Refresh -and -not $Agent) { Write-Host $text }
+}
+
+# WireGuard's own program, run to its end: what it answered. (Not called with & and 2>$null: Windows
+# PowerShell takes anything such a program writes as an error for a failure, and stops the script.)
+function Invoke-WireGuard([string]$arguments) {
+	$p = Start-Process -FilePath (Join-Path $WG 'wireguard.exe') -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+	return [int]$p.ExitCode
 }
 
 function Set-Private([string]$path) {
@@ -139,11 +153,16 @@ function Set-DailyTask {
 function Set-Tunnel([string]$given, [string]$private) {
 	$text = $given.Replace('__PRIVATE_KEY__', $private)
 	$old = if (Test-Path $Conf) { Get-Content -Raw $Conf } else { '' }
-	if ($old -eq $text) { return $false }
+	# (the same configuration is left alone only where its service is there: a setup that stopped
+	# half way has the file and no tunnel)
+	if ($old -eq $text -and (Get-Service "WireGuardTunnel`$$Name" -ErrorAction SilentlyContinue)) { return $false }
 	[IO.File]::WriteAllText($Conf, $text, (New-Object Text.UTF8Encoding $false))
-	& (Join-Path $WG 'wireguard.exe') /uninstalltunnelservice $Name 2>$null | Out-Null
-	Start-Sleep -Seconds 2
-	& (Join-Path $WG 'wireguard.exe') /installtunnelservice $Conf | Out-Null
+	if (Get-Service "WireGuardTunnel`$$Name" -ErrorAction SilentlyContinue) {
+		Invoke-WireGuard "/uninstalltunnelservice $Name" | Out-Null
+		Start-Sleep -Seconds 2
+	}
+	$said = Invoke-WireGuard "/installtunnelservice `"$Conf`""
+	if ($said -ne 0) { throw "WireGuard did not take the tunnel (it answered $said)." }
 	return $true
 }
 
@@ -160,7 +179,7 @@ try { New-EventLog -LogName Application -Source 'HestiaTunnel' -ErrorAction Stop
 
 if ($Remove) {
 	Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
-	if (Test-Path (Join-Path $WG 'wireguard.exe')) { & (Join-Path $WG 'wireguard.exe') /uninstalltunnelservice $Name 2>$null | Out-Null }
+	if (Test-Path (Join-Path $WG 'wireguard.exe')) { Invoke-WireGuard "/uninstalltunnelservice $Name" | Out-Null }
 	Remove-Item -Recurse -Force $Dir -ErrorAction SilentlyContinue
 	Write-Output $(if ($Agent) { 'The tunnel is taken away from this PC.' } else { 'The tunnel is taken away from this PC. Remove it under Directory, Tunnel too.' })
 	exit 0
@@ -187,7 +206,7 @@ if ($Refresh) {
 # as the agent's module, a tunnel this PC has already (set up by hand, or by an earlier version) stays
 $known = $false
 if ($Agent -and -not $Refresh) {
-	try { $known = [bool]"$((Get-Content -Raw $State | ConvertFrom-Json).secret)" -and (Test-Path $Conf) } catch { }
+	try { $known = [bool]"$((Get-Content -Raw $State | ConvertFrom-Json).secret)" -and (Test-Path $Conf) -and [bool](Get-Service "WireGuardTunnel`$$Name" -ErrorAction SilentlyContinue) } catch { }
 }
 if ($known) {
 	Set-DailyTask
