@@ -337,7 +337,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
 			"mdm-enrollment" => "mdm", "mdm-merge" => "mdm", "mdm-separate" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
-			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
+			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-agent" => "mdm_manage", "mdm-agent-code" => "mdm_manage", "mdm-agent-module" => "mdm_manage", "mdm-agent-remove" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
 			"mdm-admin-approve" => "mdm_manage", "mdm-admin-refuse" => "mdm_manage", "mdm-admin-end" => "mdm_manage", "mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
 			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
@@ -657,7 +657,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		// the password again for what opens access or changes the rules: a session left open can't
 		if (in_array($action, ["mdm-admin-approve", "mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
-			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code", "mdm-desktop-code",
+			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code", "mdm-desktop-code", "mdm-agent-code", "mdm-agent-module",
 			"mdm-fw-add", "mdm-fw-change", "mdm-fw-on", "mdm-fw-off", "mdm-fw-delete", "mdm-usb", "mdm-drive-add", "mdm-drive-delete",
 			"mdm-apple-request", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
 			$fp = tmpfile();
@@ -812,6 +812,37 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				"remove" => "The PC takes the updater off itself at its next call, within the hour.",
 			][$what];
 			sd_out(["ok" => $done, "UPDATES" => $data]);
+		}
+		// the agent on a Windows PC (v-list-mdm-agent, v-change-mdm-agent): how it stands, a one-time code
+		// that sets it up, its modules switched on and off, and taking it off
+		if (str_starts_with($action, "mdm-agent")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-mdm-agent")) {
+				sd_out(["error" => "The agent is not installed."], 404);
+			}
+			$what = substr($action, 10);
+			$pc = quoteshellarg($who) . " " . quoteshellarg($id);
+			$part = explode(":", $value) + ["", ""];
+			if ($what === "module" && (!preg_match('/^[a-z]{2,20}$/', $part[0]) || !in_array($part[1], ["on", "off"], true))) {
+				sd_out(["error" => "Unknown module."], 400);
+			}
+			$cmd = [
+				"" => "v-list-mdm-agent " . $pc,
+				"code" => "v-change-mdm-agent code " . $pc . " " . quoteshellarg($actor),
+				"module" => "v-change-mdm-agent module " . $pc . " " . quoteshellarg($part[0]) . " " . quoteshellarg($part[1]) . " " . quoteshellarg($actor),
+				"remove" => "v-change-mdm-agent remove " . $pc . " " . quoteshellarg($actor),
+			][$what] ?? "";
+			$text = $cmd === "" ? "" : sd_run($cmd . " json", $code);
+			$data = $cmd !== "" && $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			$done = [
+				"" => "",
+				"code" => "The command for this PC is ready.",
+				"module" => "Switched " . $part[1] . ". The PC follows at its next call, within half an hour.",
+				"remove" => "The PC takes the agent and its modules off itself at its next call, within half an hour.",
+			][$what];
+			sd_out(["ok" => $done, "AGENT" => $data]);
 		}
 		// remote desktop on a PC or Mac (v-change-mdm-desktop): how it stands, a one-time code that sets
 		// it up, and taking it off

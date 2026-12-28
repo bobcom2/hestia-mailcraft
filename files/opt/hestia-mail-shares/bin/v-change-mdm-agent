@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+# info: set the agent up on a PC, switch its modules, or take it off
+# options: code USER DEVICE [ACTOR] | module USER DEVICE NAME on|off [ACTOR] | remove USER DEVICE [ACTOR]
+#
+# example: v-change-mdm-agent module alice 0123456789abcdef desktop on
+#
+# code makes a one-time code that sets the agent up on a Windows PC of the organization (run once on
+# the PC by an administrator; the dashboard shows the command). From then on the agent keeps itself
+# and its modules up to date, with files signed by this server. module switches one of them on or
+# off for the PC (updates: program updates and admin rights; desktop: remote desktop); the PC
+# follows at its next call, within half an hour. remove lets the PC go: the agent takes its modules
+# and itself off at its next call.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_pcagent as agent
+
+try:
+    if os.geteuid() != 0:
+        raise agent.Fail(agent.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 6
+    if a[0] == 'code' and a[2]:
+        r = agent.new_code(a[1], a[2], a[3])
+        said = 'code %s, for %d minutes' % (r['CODE'], r['MINUTES'])
+    elif a[0] == 'module' and a[4] in ('on', 'off'):
+        said = agent.module(a[1], a[2], a[3], a[4] == 'on', a[5])
+        r = {'DONE': said}
+    elif a[0] == 'remove' and a[2]:
+        said = agent.remove(a[1], a[2], a[3])
+        r = {'DONE': said}
+    else:
+        raise agent.Fail(agent.sec.E_ARGS, 'usage: v-change-mdm-agent code|module|remove ...')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s.' % said)
+except agent.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -9,6 +9,9 @@
 // ?script=desktop|desktop-mac[&code=CODE] is the helper that lets a PC or Mac be controlled from the
 // dashboard (v-change-mdm-desktop code); it POSTs {action: desktop-setup, ...} once (v-check-mdm-desktop).
 // ?script=desktop-screen is the source of the program that shares a PC's screen; the helper builds it.
+// ?script=agent&code=CODE is the agent for a Windows PC (v-change-mdm-agent code), which sets the
+// other pieces up and keeps them and itself up to date with files this server signs; it POSTs
+// {action: agent-setup|agent-hello|agent-file, ...} (v-check-mdm-agent).
 // No sign-in: a code from the security dashboard, or a registered computer's secret, is the proof.
 use function Hestiacp\quoteshellarg\quoteshellarg;
 
@@ -72,6 +75,21 @@ $dir = "/opt/hestia-mail-shares/device-check/";
 
 if (($_SERVER["REQUEST_METHOD"] ?? "") === "GET") {
 	$kind = (string) ($_GET["script"] ?? "");
+	if ($kind === "agent" && is_file("/usr/local/hestia/bin/v-check-mdm-agent")) {
+		// made whole by the kit (its key and this server's address in it), for a code that is good
+		$code = strtoupper(preg_replace("/[^A-Za-z0-9]/", "", (string) ($_GET["code"] ?? "")));
+		[$text, $rc] = dc_feed("v-check-mdm-agent", (string) json_encode(["action" => "script", "code" => substr($code, 0, 20), "server" => $server]));
+		$r = $rc === 0 ? json_decode($text, true) : null;
+		header("Content-Type: text/plain; charset=utf-8");
+		if (!is_array($r) || !is_string($r["SCRIPT"] ?? null)) {
+			sleep(1);
+			echo "Write-Host 'That code is wrong, was used already or has expired (codes last 15 minutes): make a new one in the security dashboard.' -ForegroundColor Yellow\r\n";
+			exit();
+		}
+		header('Content-Disposition: inline; filename="hestia-agent.ps1"');
+		echo $r["SCRIPT"];
+		exit();
+	}
 	$file = ["windows" => "hestia-computer-check.ps1", "unix" => "hestia-computer-check.sh", "updates" => "hestia-updates.ps1",
 		"desktop" => "hestia-desktop.ps1", "desktop-mac" => "hestia-desktop.pl", "desktop-screen" => "hestia-screen.cs"][$kind] ?? "";
 	if ($file === "" || !is_file($dir . $file)) {
@@ -160,10 +178,13 @@ if (is_array($req) && ($req["action"] ?? "") === "programs") {
 	}
 	dc_out(["ok" => "programs"] + $r);
 }
-$feeds = ["updates-setup" => "v-check-mdm-updates", "updates-list" => "v-check-mdm-updates", "updates-done" => "v-check-mdm-updates", "admin-ask" => "v-check-mdm-updates", "admin-check" => "v-check-mdm-updates", "admin-done" => "v-check-mdm-updates", "desktop-setup" => "v-check-mdm-desktop"];
+$feeds = ["updates-setup" => "v-check-mdm-updates", "updates-list" => "v-check-mdm-updates", "updates-done" => "v-check-mdm-updates", "admin-ask" => "v-check-mdm-updates", "admin-check" => "v-check-mdm-updates", "admin-done" => "v-check-mdm-updates", "desktop-setup" => "v-check-mdm-desktop",
+	"agent-setup" => "v-check-mdm-agent", "agent-hello" => "v-check-mdm-agent", "agent-file" => "v-check-mdm-agent"];
 $feed = is_array($req) && is_string($req["action"] ?? null) ? $feeds[$req["action"]] ?? "" : "";
 if ($feed !== "" && is_file("/usr/local/hestia/bin/" . $feed)) {
 	// the program that updates a PC's programs, or a computer being set up for remote desktop
+	// (the address the PC came by: what its agent's files are signed for)
+	$req["server"] = $server;
 	$req["ip"] = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : (string) ($_SERVER["REMOTE_ADDR"] ?? "");
 	[$text, $rc] = dc_feed($feed, (string) json_encode($req, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
 	$r = $rc === 0 ? json_decode($text, true) : null;

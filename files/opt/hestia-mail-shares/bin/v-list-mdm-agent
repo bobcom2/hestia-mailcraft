@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+# info: list the agent on the PCs
+# options: [USER DEVICE] [json]
+#
+# example: v-list-mdm-agent alice 0123456789abcdef
+#
+# This function shows one PC's agent (its version, when it last called, its modules and what went
+# wrong), or every PC that has the agent.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_pcagent as agent
+
+try:
+    if os.geteuid() != 0:
+        raise agent.Fail(agent.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    r = agent.of_device(a[0], a[1]) if len(a) > 1 else agent.overview()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    elif len(a) > 1:
+        print('set up: %s; version %s (current: %s)' % (r['ON'], r.get('VERSION') or '-', r['CURRENT']))
+        for m in r['MODULES']:
+            print('%-10s %-3s version %-4s current %-4s %s' % (m['NAME'], m['ON'], m['VERSION'] or '-', m['CURRENT'], m['ERROR']))
+    else:
+        for p in r['PCS']:
+            print('%s %-24s version %-4s ring %-8s %s' % (p['ID'], p['NAME'][:24], p['VERSION'] or '-', p['RING'], 'not heard of lately' if p['LATE'] == 'yes' else ''))
+except agent.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

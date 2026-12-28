@@ -672,6 +672,57 @@
 		running: () => pill("warn", "warn", "Going in now"),
 		itself: () => `By hand<span class="sub">the updater itself runs on it</span>`,
 	};
+	/* the agent on a Windows PC (lib/hcp_pcagent.py): set up once, then it keeps its modules and itself up to date */
+	async function showAgent(x) {
+		const box = $("#md-agent");
+		const ask = async (what, more = {}) => act({ action: "mdm-agent" + what, user: x.USER, id: x.ID, ...more });
+		let a = null;
+		try {
+			const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-agent", user: x.USER, id: x.ID }) });
+			a = await r.json();
+		} catch (e) { a = { error: "The agent could not be read." }; }
+		if (!box.isConnected) return;
+		if (!a.AGENT) { box.innerHTML = `<p class="empty">${esc(a.error || "The agent could not be read.")}</p>`; return; }
+		a = a.AGENT;
+		const mods = a.MODULES || [];
+		const setup = `<form class="field" id="md-ag-new"><label class="sr" for="md-ag-pass">Your password</label><input id="md-ag-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn primary" type="submit">${a.ON === "yes" ? "Set it up again" : "Set this PC up"}</button></form><div id="md-ag-code" aria-live="polite"></div>`;
+		const wire = () => {
+			$("#md-ag-new").onsubmit = async (e) => {
+				e.preventDefault();
+				const r = await ask("-code", { password: $("#md-ag-pass").value });
+				if (!r) return;
+				$("#md-ag-pass").value = "";
+				$("#md-ag-code").innerHTML = `<p>On ${esc(x.NAME)}, open PowerShell as an administrator and run this within ${esc(r.AGENT.MINUTES)} minutes. It works once, on this PC only.</p><pre class="cmd" tabindex="0">irm "${esc(location.origin)}/device-check/?script=agent&amp;code=${esc(r.AGENT.CODE)}" | iex</pre>`;
+			};
+		};
+		if (a.ON !== "yes" || a.LEAVING) {
+			box.innerHTML = `<div class="body">${a.LEAVING ? `<p>The agent takes its modules and itself off this PC at its next call.</p>` : `<p>This PC has no agent yet. Setting it up puts one small program on it, which runs as Windows itself and calls here every ${esc(a.EVERY)} minutes. It sets up the modules you switch on below and keeps them, and itself, up to date, so nothing has to be run on the PC again. It only takes files this server has signed.</p>
+				${mods.some((m) => m.BY_HAND === "yes") ? `<p>${mods.filter((m) => m.BY_HAND === "yes").map((m) => esc(m.TITLE)).join(" and ")} ${mods.filter((m) => m.BY_HAND === "yes").length > 1 ? "were" : "was"} set up by hand on this PC: the agent takes ${mods.filter((m) => m.BY_HAND === "yes").length > 1 ? "them" : "it"} over and brings ${mods.filter((m) => m.BY_HAND === "yes").length > 1 ? "them" : "it"} up to date.</p>` : ""}
+				${setup}`}</div>`;
+			if (!a.LEAVING) wire();
+			return;
+		}
+		const behind = a.VERSION && a.CURRENT && Number(a.VERSION) < Number(a.CURRENT);
+		const state = (m) => (m.ON !== "yes" ? (m.VERSION ? pill("warn", "warn", "Being taken off") : pill("off", "off", "Off"))
+			: m.ERROR ? pill("bad", "ban", "Could not be set up") : !m.VERSION ? pill("warn", "warn", "Waiting for the PC") : Number(m.VERSION) < Number(m.CURRENT) ? pill("warn", "warn", "Update on its way") : pill("good", "ok", "Up to date"));
+		box.innerHTML = `<div class="body"><p>${a.LATE === "yes" ? pill("warn", "warn", "Not heard of lately") + " " : ""}${a.SEEN ? `It last called ${esc(stamp(a.SEEN))}, and calls every ${esc(a.EVERY)} minutes while the PC is on.` : "Set up. Its first call has not come yet."}
+				Agent version ${esc(a.VERSION || "?")}${behind ? `; version ${esc(a.CURRENT)} is on its way` : ""}. ${a.RING === "test" ? "This PC is in the test ring: new versions reach it at once." : `New versions reach this PC ${plural(a.DELAY_DAYS, "day", "days")} after the test ring.`}</p>
+				${a.ERROR ? `<p>${pill("bad", "ban", "Its own update failed")} ${esc(a.ERROR)}</p>` : ""}</div>
+			<div class="scroll"><table><thead><tr><th>Module</th><th>State</th><th class="num">Version</th><th></th></tr></thead><tbody>${mods.map((m) => `<tr><td><b>${esc(m.TITLE)}</b><span class="sub">${esc(m.SAYS)}</span></td><td>${state(m)}${m.ERROR && m.ON === "yes" ? `<span class="sub">${esc(m.ERROR)}</span>` : ""}</td><td class="num">${esc(m.VERSION || "")}${m.VERSION && m.VERSION !== m.CURRENT ? `<span class="sub">current: ${esc(m.CURRENT)}</span>` : ""}</td><td><span class="actions"><button class="btn" data-ag-mod="${esc(m.NAME)}:${m.ON === "yes" ? "off" : "on"}">${m.ON === "yes" ? "Switch off" : "Switch on"}</button></span></td></tr>`).join("")}</tbody></table></div>
+			<div class="body"><form class="field" id="md-ag-do"><label class="sr" for="md-ag-pw">Your password</label><input id="md-ag-pw" type="password" placeholder="Your password, to switch a module" autocomplete="current-password"></form>
+				<details class="numbers"><summary>Set it up again, or take it off</summary><p class="note">Setting it up again is only needed if the agent was removed on the PC itself.</p>${setup}<p class="actions"><button class="btn" data-ag-remove>Take the agent off this PC</button></p></details></div>`;
+		wire();
+		$("#md-ag-do").onsubmit = (e) => e.preventDefault();
+		box.querySelectorAll("[data-ag-mod]").forEach((b) => (b.onclick = async () => {
+			b.disabled = true;
+			if (await ask("-module", { value: b.dataset.agMod, password: $("#md-ag-pw").value })) showAgent(x); else b.disabled = false;
+		}));
+		box.querySelector("[data-ag-remove]").onclick = async (e) => {
+			if (!confirm(`Take the agent and its modules off ${x.NAME}?`)) return;
+			e.target.disabled = true;
+			if (await ask("-remove")) showAgent(x); else e.target.disabled = false;
+		};
+	}
 	async function showUpdates(x) {
 		const box = $("#md-upd");
 		const ask = async (what, more = {}) => act({ action: "mdm-updates" + what, user: x.USER, id: x.ID, ...more });
@@ -2757,12 +2808,14 @@
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
 						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${manage && x.PLATFORM === "windows" && x.STATE !== "retired" ? block("<h2>Program updates</h2><p>from Microsoft's public catalog</p>", `<div class="flush" id="md-upd"><p class="empty">Reading the updates…</p></div>`) : ""}${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
 						["desk", "Remote desktop", manage && ["windows", "macos"].includes(x.PLATFORM) && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block(`<h2>Remote desktop</h2><p>${x.PLATFORM === "macos" ? "Its screen" : "Its screen, or a desktop of your own"}, in this browser</p>`, `<div class="flush" id="md-desk"><p class="empty">Looking for the computer…</p></div>`)}</div>` : ""],
+						["agent", "Agent", manage && x.PLATFORM === "windows" && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block("<h2>Agent</h2><p>one program that keeps the rest set up and up to date</p>", `<div class="flush" id="md-agent"><p class="empty">Reading the agent…</p></div>`)}</div>` : ""],
 						["usb", "USB drives", manage && ["windows", "macos"].includes(x.PLATFORM) && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid" id="md-usb">${block("<h2>USB drives</h2>", `<p class="empty">Reading the list…</p>`)}</div>` : ""],
 						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
 						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
 						["history", "History", `<div class="grid">${sightBox}${block(`<h2>What happened to it</h2><p>last 90 days</p>`, deviceHistory(ev.EVENTS.filter((e) => e.DEVICE === x.ID)))}</div>`],
 					])}`;
 				if ($("#md-upd")) showUpdates(x);
+				if ($("#md-agent")) showAgent(x);
 				if ($("#md-desk")) showDesk(x, x.REMOTE && x.REMOTE.SETUP ? x.REMOTE : null);
 				if ($("#md-usb")) (async () => {
 					let c;

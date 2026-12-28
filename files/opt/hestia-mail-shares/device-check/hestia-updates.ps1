@@ -12,7 +12,9 @@
 # What the task does: it sends __SERVER__ the names and versions of the programs on this PC that have an
 # update in Microsoft's public catalog, asks which of them may go in, and puts those in. It takes
 # nothing else from the server: a program that is not on this PC, or a version the catalog does not
-# offer as an update, is refused here. It never runs commands it is sent, and never updates itself.
+# offer as an update, is refused here. It never runs commands it is sent, and never updates itself:
+# where the Hestia agent is set up (hestia-agent.ps1), that puts a newer version of this script in
+# place, after checking the server's signature on it (-Agent, and -SetupCode the first time).
 # It needs PowerShell 7 (from the Microsoft Store, or: winget install Microsoft.PowerShell).
 #
 # Temporary admin rights (from version 2): setting it up also adds an "Ask for admin rights" shortcut to
@@ -23,12 +25,13 @@
 # Administrators group, and taken out again when the time is up: the time is kept here, so it also
 # happens when the server can't be reached, and after a restart.
 # To take it away: run the copy with -Remove as an administrator, or let the PC go in the dashboard.
-param([switch]$Run, [switch]$Remove, [switch]$Admin)
+param([switch]$Run, [switch]$Remove, [switch]$Admin, [switch]$Agent, [string]$SetupCode)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Server = '__SERVER__'
 $Code = '__CODE__'
-$Version = '2'
+if ($SetupCode) { $Code = $SetupCode }
+$Version = '3'
 $Dir = Join-Path $env:ProgramFiles 'Hestia Updates'
 $Copy = Join-Path $Dir 'hestia-updates.ps1'
 $State = Join-Path $Dir 'state.json'
@@ -184,20 +187,32 @@ function Install-Task {
 
 function Install-All {
 	if (-not (Test-Admin)) { throw 'Open PowerShell as an administrator and run the command there.' }
-	if ($Code -notmatch '^[A-Z0-9]{12}$') { throw 'Get the command in the security dashboard: Devices, this PC, Programs.' }
+	# the agent bringing a newer version: this PC has signed up already, and stays who it is
+	$known = $false
+	if ($Agent -and -not $SetupCode) {
+		try { $known = [bool]"$((Get-Content -LiteralPath $State -Raw | ConvertFrom-Json).secret)" } catch { }
+		if (-not $known) { throw 'This PC has not signed up for program updates yet: the agent needs a code for it.' }
+	} elseif ($Code -notmatch '^[A-Z0-9]{12}$') { throw 'Get the command in the security dashboard: Devices, this PC, Programs.' }
 	if (-not (Get-Pwsh)) { throw 'PowerShell 7 is needed first: winget install Microsoft.PowerShell. Then run the command again.' }
 	Write-Host "This PC will take program updates from $Server." -ForegroundColor Cyan
 	New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 	Set-Private $Dir
-	Write-Host 'Fetching and checking Microsoft''s update module...'
-	Install-Module2
-	Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=updates" -OutFile $Copy
-	$r = Send @{ action = 'updates-setup'; code = $Code; serial = (Get-Serial) }
-	[IO.File]::WriteAllText($State, (@{ id = $r.ID; secret = $r.SECRET } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+	if (-not $known -or -not (Test-Path -LiteralPath $Module)) {
+		Write-Host 'Fetching and checking Microsoft''s update module...'
+		Install-Module2
+	}
+	# (from the agent: the file it checked, which is this one)
+	if ($Agent) { Copy-Item -LiteralPath $PSCommandPath -Destination $Copy -Force } else { Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=updates" -OutFile $Copy }
+	$name = 'This PC'
+	if (-not $known) {
+		$r = Send @{ action = 'updates-setup'; code = $Code; serial = (Get-Serial) }
+		[IO.File]::WriteAllText($State, (@{ id = $r.ID; secret = $r.SECRET } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+		$name = "$($r.NAME)"
+	}
 	Install-Task
 	Install-AdminParts
 	Start-ScheduledTask -TaskName $Task
-	Write-Host "Done: $($r.NAME) is set up. Its list shows in the dashboard in a minute." -ForegroundColor Green
+	Write-Host "Done: $name is set up. Its list shows in the dashboard in a minute." -ForegroundColor Green
 }
 
 # ---- temporary admin rights

@@ -19,15 +19,18 @@
 #  - Share the screen: it starts the program above, which asks for a user name and password of this PC
 #    too and has Windows check them. Then the administrator and the person at the PC use the same screen,
 #    under a bar that says who is connected and has a button that ends it.
-# It takes no other order: it never runs commands it is sent, and never updates itself. Without a session
+# It takes no other order: it never runs commands it is sent, and never updates itself (where the Hestia
+# agent is set up, that puts a newer version of this script in place, after checking the server's
+# signature on it: -Agent, and -SetupCode the first time). Without a session
 # nothing looks at the screen.
 # To take it away: run the copy with -Remove as an administrator, or let the PC go in the dashboard.
-param([switch]$Run, [switch]$Remove)
+param([switch]$Run, [switch]$Remove, [switch]$Agent, [string]$SetupCode)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Server = '__SERVER__'
 $Code = '__CODE__'
-$Version = '4'
+if ($SetupCode) { $Code = $SetupCode }
+$Version = '5'
 $Dir = Join-Path $env:ProgramFiles 'Hestia Remote Desktop'
 $Copy = Join-Path $Dir 'hestia-desktop.ps1'
 $State = Join-Path $Dir 'state.json'
@@ -101,7 +104,8 @@ function Build-Screen {
 	$csc = @('FrameworkArm64', 'Framework64', 'Framework' | ForEach-Object { Join-Path $env:windir "Microsoft.NET\$_\v4.0.30319\csc.exe" } | Where-Object { Test-Path -LiteralPath $_ })[0]
 	if (-not $csc) { throw 'this Windows has no compiler (.NET Framework 4)' }
 	$source = Join-Path $Dir 'hestia-screen.cs'
-	Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=desktop-screen" -OutFile $source
+	# (from the agent: the source it checked, which lies beside this script)
+	if ($Agent) { Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSCommandPath) 'hestia-screen.cs') -Destination $source -Force } else { Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=desktop-screen" -OutFile $source }
 	Stop-Screen
 	New-Item -ItemType Directory -Force -Path $ShareDir | Out-Null
 	Set-Private $ShareDir -Readable
@@ -148,7 +152,12 @@ function Send([hashtable]$body) {
 
 function Install-All {
 	if (-not (Test-Admin)) { throw 'Open PowerShell as an administrator and run the command there.' }
-	if ($Code -notmatch '^[A-Z0-9]{12}$') { throw 'Get the command in the security dashboard: Devices, this PC, Remote desktop.' }
+	# the agent bringing a newer version: this PC has signed up already, and stays who it is
+	$known = $false
+	if ($Agent -and -not $SetupCode) {
+		try { $known = [bool]"$((Get-Content -LiteralPath $State -Raw | ConvertFrom-Json).secret)" } catch { }
+		if (-not $known) { throw 'This PC has not signed up for remote desktop yet: the agent needs a code for it.' }
+	} elseif ($Code -notmatch '^[A-Z0-9]{12}$') { throw 'Get the command in the security dashboard: Devices, this PC, Remote desktop.' }
 	$why = Get-Why
 	if ($why -eq 'edition') { Write-Host 'This PC has Windows Home, which has no Remote Desktop. Its screen can be shared.' }
 	if ($why -eq 'policy') { Write-Host 'A policy on this PC keeps Remote Desktop off. Its screen can be shared.' }
@@ -159,10 +168,13 @@ function Install-All {
 	try { $before = [bool](Get-Content -LiteralPath $State -Raw | ConvertFrom-Json).turned_on } catch { }
 	New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 	Set-Private $Dir
-	Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=desktop" -OutFile $Copy
-	$r = Send @{ action = 'desktop-setup'; code = $Code; kind = 'windows'; serial = (Get-Serial) }
-	[IO.File]::WriteAllText($State, (@{ id = $r.ID; secret = $r.SECRET; turned_on = ($before -or $why -eq 'off') } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
-	if ($why -eq 'off') {
+	if ($Agent) { Copy-Item -LiteralPath $PSCommandPath -Destination $Copy -Force } else { Invoke-WebRequest -UseBasicParsing -Uri "$Server/device-check/?script=desktop" -OutFile $Copy }
+	$r = @{ NAME = 'This PC' }
+	if (-not $known) {
+		$r = Send @{ action = 'desktop-setup'; code = $Code; kind = 'windows'; serial = (Get-Serial) }
+		[IO.File]::WriteAllText($State, (@{ id = $r.ID; secret = $r.SECRET; turned_on = ($before -or $why -eq 'off') } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+	}
+	if ($why -eq 'off' -and -not $known) {
 		Set-ItemProperty -LiteralPath "$Terminal\WinStations\RDP-Tcp" -Name 'UserAuthentication' -Value 1
 		Set-ItemProperty -LiteralPath $Terminal -Name 'fDenyTSConnections' -Value 0
 		Write-Host 'Remote Desktop was off: it is on now. Windows'' firewall is left as it was, so it does not open to the network.'
