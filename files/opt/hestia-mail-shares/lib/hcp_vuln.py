@@ -129,17 +129,48 @@ MAKERS = [
 ]
 
 
+DOC = '/usr/share/doc'
+
+
+def built_here(name, after='', doc=None):
+    """The holes a package built on this server names as closed in its changelog: in the entries newer than
+    AFTER, the newest version an archive offers. No list can know of those."""
+    import gzip
+    import zlib
+    out = set()
+    for f in ('changelog.Debian.gz', 'changelog.gz'):
+        try:
+            with gzip.open(os.path.join(doc or DOC, name, f), 'rt', encoding='utf-8', errors='replace') as h:
+                text = h.read(2_000_000)
+        except (OSError, EOFError, zlib.error):
+            continue
+        on = False
+        for line in text.splitlines():
+            head = re.match(r'\S+ \(([^)\s]+)\) ', line)
+            if head:
+                on = not after or deb_older(after, head[1])
+                if not on:
+                    break       # (the newest entry stands first)
+            elif on and not re.search(r'revert|not affected|not fixed|unfixed|incomplete', line, re.I):
+                out.update(re.findall(r'CVE-\d{4}-\d{4,}', line))
+        break
+    return out
+
+
 def packages():
-    """[{'name', 'src', 'version', 'ubuntu'}] of the installed packages. UBUNTU: whether it is Ubuntu's own build."""
+    """[{'name', 'src', 'version', 'ubuntu', 'fixed'}] of the installed packages. UBUNTU: whether it is Ubuntu's own
+    build. FIXED: the holes a build made here closes by itself."""
     out = []
     r = subprocess.run(['dpkg-query', '-W', '-f', '${db:Status-Abbrev}\t${Package}\t${source:Package}\t${Version}\t${source:Version}\t${Maintainer}\n'],
                        capture_output=True, text=True, timeout=60)
-    origin = {}
+    origin, base = {}, {}
     try:
         import apt
         for p in apt.Cache():
             if p.installed:
                 origin[p.shortname] = {o.origin for o in p.installed.origins if o.origin}
+                if not origin[p.shortname]:     # (no archive offers this very version: built here, or an older one)
+                    base[p.shortname] = _newest([v.version for v in p.versions if any(o.origin for o in v.origins)], deb_older)
     except Exception:
         pass
     for line in r.stdout.splitlines():
@@ -150,7 +181,8 @@ def packages():
         o = origin.get(name) or set()
         # (one no longer offered has no origin left: then its maintainer and version tell)
         own = 'Ubuntu' in o or any(x.startswith('UbuntuESM') for x in o) or (not o and ('ubuntu.com' in by or 'debian.org' in by) and not re.search(r'deb\.?sury|nodesource|pgdg|maria~', version))
-        out.append({'name': name, 'src': src or name, 'version': version, 'sver': sver or version, 'ubuntu': own})
+        fixed = sorted(built_here(name, base[name])) if own and name in base and not deb_older(version, base[name]) else []
+        out.append({'name': name, 'src': src or name, 'version': version, 'sver': sver or version, 'ubuntu': own, 'fixed': fixed})
     return out
 
 
@@ -430,7 +462,10 @@ def group(m, part, where, who, kind, name, version, holes, how, sure='yes', note
 
 def check_server(m, pkgs, running='', restart=''):
     """RUNNING: `uname -r`. Returns (rows, packages from elsewhere that no list knows)."""
-    rows, unknown, by_src = [], [], {}
+    rows, unknown, by_src, here, closed = [], [], {}, {}, {}
+    for p in pkgs:      # (a build made here that closes holes by itself: all parts of the same build count)
+        if p.get('fixed'):
+            here.setdefault((p['src'], p.get('sver') or p['version']), set()).update(p['fixed'])
     kernel = next((p for p in pkgs if p['name'] in ('linux-image-' + running, 'linux-image-unsigned-' + running)), None) if running else None
     for p in pkgs:
         if p['ubuntu']:
@@ -438,6 +473,10 @@ def check_server(m, pkgs, running='', restart=''):
                 continue        # (the kernel is judged once, below, by the running one)
             # (Canonical's list speaks of the source's version; a part of it can carry another: libldb2 of Samba)
             holes = m.ubuntu(p['name'], p.get('sver') or p['version'])
+            mine = here.get((p['src'], p.get('sver') or p['version']))
+            if mine:
+                closed.setdefault(p['src'], set()).update(c for c in holes if c in mine)
+                holes = {c: h for c, h in holes.items() if c not in mine}
             if holes:
                 g = by_src.setdefault(p['src'], [p.get('sver') or p['version'], {}, []])
                 g[1].update(holes)
@@ -454,6 +493,8 @@ def check_server(m, pkgs, running='', restart=''):
     for src, (version, holes, names) in by_src.items():
         g = group(m, 'server', 'this server', '', 'Ubuntu package', src, version, holes, 'ubuntu', fix_with='apt')
         g['PACKAGES'] = sorted(names)[:40]
+        if closed.get(src):
+            g['CLOSED'] = sorted(closed[src])[:40]
         rows.append(g)
     if kernel:
         src = re.sub(r'^linux-(signed|unsigned|restricted)(-|$)', r'linux\2', kernel['src'])
