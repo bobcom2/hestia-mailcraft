@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+# info: list how accounts, mailboxes, devices, websites and addresses hang together
+# options: [json] [days=DAYS] [ID]
+#
+# example: v-list-sys-graph account:alice
+#
+# This function lists everything the kit knows of (DAYS: how far back sign-ins count, 30), or one thing with
+# all that is linked to it, what somebody could get at who got into it, and what leads to it.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_graph as g
+
+args = sys.argv[1:]
+as_json = 'json' in args
+days = next((a[5:] for a in args if a.startswith('days=')), '30')
+ids = [a for a in args if a != 'json' and not a.startswith('days=')]
+if os.geteuid() != 0 or not days.isdigit() or not 1 <= int(days) <= 400 or len(ids) > 1:
+    print('Error: ' + ('run as root' if os.geteuid() != 0 else 'usage: v-list-sys-graph [json] [days=1-400] [ID]'), file=sys.stderr)
+    sys.exit(1)
+r = g.one(ids[0], int(days)) if ids else g.listing(int(days))
+if r is None:
+    print('Error: nothing by that name', file=sys.stderr)
+    sys.exit(3)
+if as_json:
+    print(json.dumps(r))
+elif not ids:
+    for n in r['NODES']:
+        print('%-6s %-9s %s%s  (%d links)' % (n['LEVEL'], n['KIND'], n['ID'].split(':', 1)[1], ', ' + n['NAME'] if n['NAME'] != n['ID'].split(':', 1)[1] else '', n['LINKS']))
+else:
+    print('%s %s' % (r['NODE']['KIND'], r['NODE']['NAME']))
+    for w in r['NODE']['WHY']:
+        print('  ! ' + w)
+    for l in r['LINKS']:
+        print('  %s %s' % (l['TEXT'], l['NODE']['NAME']))
+    for title, rows in (('Somebody who got into it could get at:', r['REACH']), ('What leads to it:', r['INTO'])):
+        print(title)
+        for x in rows:
+            print('  %d  %s (%s: %s)' % (x['STEP'], x['NODE']['NAME'], x['VIA'], x['BY']))
+for m in r['MISSING']:
+    print('Not read: ' + m, file=sys.stderr)

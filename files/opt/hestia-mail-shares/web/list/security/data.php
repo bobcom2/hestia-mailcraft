@@ -1683,6 +1683,17 @@ if ($view === "vulnerabilities") {
 	}
 	sd_out(sd_json("v-list-sys-vulnerabilities json"));
 }
+// how everything the server knows hangs together (v-list-sys-graph; administrators only: not in $sd_view_needs)
+if ($view === "graph") {
+	if ($arg === "") {
+		sd_out(sd_json("v-list-sys-graph json"));
+	}
+	if (!preg_match('/^(server|account|mailbox|device|website|database|program|visitor|address|group|site):[^\x00-\x1f]{1,400}$/D', $arg)) {
+		sd_out(["error" => "Pick something from the list."], 400);
+	}
+	$found = sd_json("v-list-sys-graph json " . quoteshellarg($arg));
+	sd_out(isset($found["NODE"]) ? $found : ["NODE" => null]);
+}
 // weak spots of the websites here (v-update-sys-website-check; administrators only: not in $sd_view_needs)
 if ($view === "websitecheck") {
 	sd_out(sd_json("v-list-sys-website-check json"));

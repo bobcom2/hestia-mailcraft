@@ -1258,3 +1258,40 @@ a.sm-pin:hover, a.sm-pin:focus-visible { filter: brightness(0.8); outline: 2px s
 #main .itab-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 /* buttons in a line of text that wraps */
 #main p > :is(.btn, select) { margin-block: 3px; }
+/* connections: the thing in the middle, what leads to it on the left, where it leads on the right */
+.gr-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.gr-name span { overflow-wrap: anywhere; }
+.gr-name svg, .gr-card > svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.gr-why { display: flex; gap: 6px 14px; align-items: baseline; flex-wrap: wrap; }
+.gr-why ul { margin: 0; padding: 0; list-style: none; flex: 1 1 34ch; max-width: 78ch; }
+.gr-why li + li { margin-top: 4px; }
+.gr-pic { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, 0.8fr) minmax(0, 1fr); gap: 0 clamp(48px, 9vw, 130px); align-items: center; margin-top: 26px; padding: 26px 24px; border-radius: 8px; background: var(--sunk); }
+.gr-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.gr-lines path { fill: none; stroke: var(--field); stroke-width: 1.4; opacity: 0.6; }
+.gr-lines path.high { stroke: var(--bad); opacity: 1; }
+.gr-side { position: relative; display: grid; gap: 18px; }
+.gr-set { display: grid; gap: 6px; }
+.gr-set > p { color: var(--ink-2); font-size: 0.93rem; }
+.gr-set > p::first-letter { text-transform: uppercase; }
+.gr-card { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 36px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); text-decoration: none; }
+a.gr-card:hover { border-color: var(--accent); background: var(--accent-wash); }
+.gr-card > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gr-card.high { border-color: var(--bad); }
+.gr-card em { margin-left: auto; color: var(--bad); line-height: 0; }
+.gr-card em svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; }
+.gr-mid { position: relative; min-width: 0; }
+.gr-this { flex-direction: column; gap: 5px; padding: 18px 14px; border-width: 2px; border-color: var(--act); text-align: center; }
+.gr-this.high { border-color: var(--bad); }
+.gr-this > svg { width: 28px; height: 28px; }
+.gr-this b { max-width: 100%; overflow-wrap: anywhere; }
+.gr-this > span { max-width: 100%; white-space: normal; color: var(--ink-2); font-size: 0.93rem; }
+.gr-level { display: block; margin-top: 4px; }
+.gr-note { margin-top: 18px; }
+.gr-more { justify-self: start; padding: 4px 0; }
+@media (max-width: 860px) {
+	.gr-pic { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 18px 14px; }
+	.gr-lines { display: none; }
+	.gr-mid { order: -1; }
+	.gr-card { min-height: 44px; }
+	.gr-more { min-height: 44px; display: inline-flex; align-items: center; }
+}

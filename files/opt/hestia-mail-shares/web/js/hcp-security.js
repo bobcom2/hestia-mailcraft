@@ -1787,7 +1787,7 @@
 		let html = back;
 		if (d.PROFILE && d.PROFILE.LOGINS) {
 			const p = d.PROFILE;
-			html += `<div class="grid">${block(`<div class="who"><h2>${esc(p.USER)}</h2>${pill("good", "ok", "Account")}</div><p>security profile</p>`, `<div class="body"><dl class="facts">
+			html += `<div class="grid">${block(`<div class="who"><h2>${esc(p.USER)}</h2>${pill("good", "ok", "Account")}</div><p>security profile</p>`, `<div class="body">${USER_MODE ? "" : `<p class="actions" style="margin:0 0 14px"><a class="btn" href="#graph/${encodeURIComponent("account:" + p.USER)}">Connections</a></p>`}<dl class="facts">
 				<div><dt>Logins</dt><dd>${num(p.LOGINS)}</dd></div><div><dt>Last login</dt><dd>${esc(stamp(p.LAST_LOGIN))}</dd></div><div><dt>From</dt><dd>${esc([p.LAST_PLACE.city, p.LAST_PLACE.region, p.LAST_PLACE.country].filter(Boolean).join(", ") || "Unknown")}</dd></div><div><dt>Browsers</dt><dd>${num(p.VISITORS.length)}</dd></div>${(p.METROS || []).length ? `<div><dt>Signs in from</dt><dd>${p.METROS.map((m) => `${esc(m.NAME)} <span class="muted">${plural(m.COUNT, "login", "logins")}</span>`).join("<br>")}<span class="sub">US metro areas: a new one asks for a step up</span></dd></div>` : ""}</dl></div>`)}</div>${itemTabs("account", "About this account", [
 				["places", "Known places" + count(p.PLACES.length), `<div class="grid">${block("<h2>Known places</h2><p>where it signs in from</p>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>Place</th><th>Network</th><th>Time zone</th><th class="num">Logins</th><th>First</th><th>Last</th></tr></thead><tbody>${p.PLACES.map((x) => `<tr><td>${esc([x.CITY, x.REGION, country(x.COUNTRY)].filter(Boolean).join(", "))}</td><td>${esc(x.NETWORK || "")}<span class="sub mono">${esc(x.ASN || "")}</span></td><td>${esc(x.TZ || "")}</td><td class="num">${num(x.COUNT)}</td><td class="when">${esc(stamp(x.FIRST))}</td><td class="when">${esc(stamp(x.LAST))}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
 				["logins", "Last logins" + count(p.RECENT.length), `<div class="grid">${block("<h2>Last logins</h2>", `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>Address</th><th>What it asked for</th></tr></thead><tbody>${p.RECENT.map((l) => `<tr><td class="when">${esc(stamp(l.TS))}</td><td>${ipLink(l.IP)}</td><td>${l.first ? pill("off", "ok", "First login: the baseline") : (l.reasons || []).length ? `${pill("warn", "warn", "Step up")} <span class="sub">${esc(l.reasons.join("; "))}</span>` : pill("good", "ok", "Known place")}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>`],
@@ -1810,7 +1810,7 @@
 				const t = { tz_mismatch: `browser says ${n.browser_tz}, the address is in ${n.ip_place || n.ip_tz} (${n.ip_tz})`, impossible_travel: `${num(n.km)} km in ${n.hours} h, ${n.from} to ${n.to}`, hosting_network: `${n.as_org || ""} ${n.asn || ""}`, known_attacker: `${n.ip}: ${n.alerts} alerts in 90 days`, country_disagrees: `GeoIP ${n.geoip}, Cloudflare ${n.cloudflare}`, gps_far_from_ip: `${num(n.km)} km apart`, relinked: n.first ? `first visit to ${n.site === "panel" ? "the panel" : n.site || "another website"} in this browser (a browser keeps a cookie per website), recognized by ${String(n.by || "").replace("+", " and ")}` : `came back without its cookie, linked back by ${String(n.by || "").replace("+", " and ")}` }[n.kind] || "";
 				return `<li>${flagPill(n.kind)} <span>${esc(t)}</span> <span class="when">${esc(stamp(n.ts))}</span></li>`;
 			};
-			return `<div class="grid">${block(`<div class="who"><h2 class="mono">${esc(v.VISITOR)}</h2>${v.USER ? pill("good", "ok", "Linked to " + v.USER) : pill("off", "off", "Guest")}</div>`, `<div class="body"><dl class="facts">
+			return `<div class="grid">${block(`<div class="who"><h2 class="mono">${esc(v.VISITOR)}</h2>${v.USER ? pill("good", "ok", "Linked to " + v.USER) : pill("off", "off", "Guest")}</div>`, `<div class="body">${USER_MODE ? "" : `<p class="actions" style="margin:0 0 14px"><a class="btn" href="#graph/${encodeURIComponent("visitor:" + v.VISITOR)}">Connections</a></p>`}<dl class="facts">
 				<div><dt>Role</dt><dd>${esc(v.ROLE)}</dd></div>
 				<div><dt>Domains</dt><dd>${esc([...new Set(v.EVENTS.map((e) => (e.HOST === "panel" ? "the panel" : e.HOST)).filter(Boolean))].join(", ") || "Unknown")}</dd></div>
 				<div><dt>Account</dt><dd>${v.USER ? uLink(v.USER) : "None yet"}</dd></div>
@@ -4946,6 +4946,76 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				if (await act(b.dataset.vk ? { action: "vulnerability-mark", key: b.dataset.vk, state: b.dataset.to } : { action: "vulnerability-check" })) route(); else b.disabled = false;
 			};
 		},
+		/* how everything hangs together (v-list-sys-graph) */
+		async graph(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Connections</h2>", wait(true));
+			const r = await get("graph", arg || "");
+			if (mine !== state.token) return;
+			const KIND = { server: ["Server", "Servers"], account: ["Account", "Accounts"], mailbox: ["Mailbox", "Mailboxes"], device: ["Device", "Devices"], website: ["Website", "Websites"], database: ["Database", "Databases"], program: ["Program", "Programs"], visitor: ["Visitor", "Visitors"], address: ["Address", "Addresses"], group: ["Group", "Groups"], site: ["Connected site", "Connected sites"] };
+			const DRAW = { server: '<rect x="4" y="4.500" width="16" height="6" rx="1.500"/><rect x="4" y="13.500" width="16" height="6" rx="1.500"/><path d="M7.500 7.500h.01M7.500 16.500h.01"/>', account: '<circle cx="12" cy="8.500" r="3.500"/><path d="M5 20c.6-4 3.300-6 7-6s6.400 2 7 6"/>', mailbox: '<rect x="3.500" y="6" width="17" height="12" rx="2"/><path d="M4.500 7.500l7.500 6 7.500-6"/>', device: '<rect x="4" y="5" width="16" height="11" rx="1.500"/><path d="M9 20h6M12 16v4"/>', website: '<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9.500h17"/>', database: '<ellipse cx="12" cy="6.500" rx="7" ry="2.500"/><path d="M5 6.500v11c0 1.400 3.100 2.500 7 2.500s7-1.100 7-2.500v-11M5 12c0 1.400 3.100 2.500 7 2.500s7-1.100 7-2.500"/>', program: '<path d="M12 3.500l7.500 4v9l-7.500 4-7.500-4v-9zM4.500 7.500l7.500 4 7.500-4M12 11.500v9"/>', visitor: '<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M3.500 9h17M9 14l2.500 2.200L15.500 12"/>', address: '<path d="M12 20.500s6.500-6 6.500-10.500a6.500 6.500 0 00-13 0c0 4.500 6.500 10.500 6.500 10.500z"/><circle cx="12" cy="10" r="2.300"/>', group: '<circle cx="9" cy="9" r="3"/><circle cx="16.500" cy="10" r="2.300"/><path d="M3.500 19c.5-3.400 2.600-5 5.500-5s5 1.600 5.500 5M15.500 14.300c2.600 0 4.400 1.300 5 4.200"/>', site: '<path d="M10 14a4 4 0 005.700 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3A4 4 0 0011 18.700l1-1"/>' };
+			const LEVEL = { high: pill("bad", "ban", "Urgent"), medium: pill("warn", "off", "Look at it"), low: pill("off", "off", "Good to know"), "": "" };
+			const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${DRAW[k] || ""}</svg>`;
+			const to = (id) => `#graph/${esc(encodeURIComponent(id))}`;
+			const name = (n) => `<a class="gr-name" href="${to(n.ID)}">${icon(n.KIND)}<span>${esc(n.NAME)}</span></a>`;
+			const what = (n) => `${KIND[n.KIND][0]}${n.SUB ? `, ${n.SUB}` : ""}`;
+			const lost = (r.MISSING || []).length ? `<div class="warnline">Not everything could be read, so something may be missing here: ${esc(r.MISSING.join("; "))}.</div>` : "";
+			if (arg) {
+				const n = r.NODE;
+				if (!n) { main.innerHTML = `<div class="grid">${block("<h2>Not found</h2>", `<p class="empty"><b>This is not here any more.</b>It was removed, or nothing was seen of it in the last 30 days. <a href="#graph">Everything</a></p>`)}</div>`; return; }
+				/* the picture: what leads here on the left, where it leads on the right, as many of each kind as fit */
+				const FEW = 5, sides = { no: new Map(), yes: new Map() };
+				for (const l of r.LINKS) { const m = sides[l.OUT]; if (!m.has(l.REL)) m.set(l.REL, []); m.get(l.REL).push(l); }
+				const card = (l) => `<a class="gr-card ${l.NODE.LEVEL}" href="${to(l.NODE.ID)}" title="${esc(`${n.NAME} ${l.TEXT} ${l.NODE.NAME}`)}">${icon(l.NODE.KIND)}<span>${esc(l.NODE.NAME)}</span>${l.NODE.LEVEL === "high" ? `<em>${ICON.ban}<span class="sr">urgent</span></em>` : ""}</a>`;
+				const side = (m) => [...m.values()].map((xs) => `<div class="gr-set"><p>${esc(xs[0].TEXT)}</p>${xs.slice(0, FEW).map(card).join("")}${xs.length > FEW ? `<a class="gr-more" href="#gr-all">and ${xs.length - FEW} more</a>` : ""}</div>`).join("");
+				const picture = `<div class="gr-pic"><svg class="gr-lines" aria-hidden="true"></svg><div class="gr-side">${side(sides.no)}</div><div class="gr-mid"><div class="gr-card gr-this ${n.LEVEL}">${icon(n.KIND)}<b>${esc(n.NAME)}</b><span>${esc(what(n))}</span></div></div><div class="gr-side">${side(sides.yes)}</div></div>`;
+				const walk = (xs) => { const cut = xs.slice(0, 60); return `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>How</th><th class="num">Steps away</th></tr></thead><tbody>${cut.map((x) => `<tr><td>${name(x.NODE)}<span class="sub">${esc(what(x.NODE))}</span></td><td>${x.STEP > 1 ? `<span class="sub">through ${esc(x.VIA)}</span>` : ""}${esc(x.BY)}</td><td class="num">${x.STEP}</td></tr>`).join("")}</tbody></table></div></div>${xs.length > cut.length ? `<p class="note">and ${xs.length - cut.length} more</p>` : ""}`; };
+				const page = n.TO ? `<a class="btn" href="${esc(n.TO.startsWith("#vulnerabilities/") ? "#vulnerabilities/" + encodeURIComponent(n.TO.slice(17)) : n.TO)}">Open its own page</a>` : "";
+				main.innerHTML = `<p class="lede">${esc(n.NAME)} and everything the server has seen connected to it. Sign-ins count for ${r.DAYS} days. Click anything to put it in the middle.</p>${lost}
+					<div class="grid">${block(`<h2>${esc(n.NAME)}</h2><p>${esc(what(n))}</p>`, `<div class="body">${n.WHY.length ? `<div class="gr-why">${LEVEL[n.LEVEL]}<ul>${n.WHY.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}<p class="actions">${page}<a class="btn" href="#graph">Everything</a></p></div>${r.LINKS.length ? picture : `<p class="empty"><b>Nothing is connected to it.</b></p>`}`)}</div>
+					<div class="grid half">${block("<h2>If somebody got into it</h2><p>what they could get at next</p>", r.ALL === "yes" ? `<p class="empty"><b>Everything on this server.</b>${n.KIND === "server" ? "" : "It leads to an administrator."}</p>${r.REACH.length ? walk(r.REACH) : ""}` : r.REACH.length ? walk(r.REACH) : `<p class="empty"><b>Nothing further that is known.</b></p>`)}
+						${block("<h2>What leads to it</h2><p>who or what could open it</p>", r.INTO.length ? walk(r.INTO) : `<p class="empty"><b>Nothing that is known.</b></p>`)}</div>
+					<p class="note gr-note">These two lists say what is possible with the way things are set up. They don't say that anybody did it.</p>
+					${r.LINKS.length ? `<div class="grid" id="gr-all">${block(`<h2>Every connection</h2><p>${r.LINKS.length}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Connection</th><th>What</th><th>Last seen</th></tr></thead><tbody>${r.LINKS.map((l) => `<tr><td>${esc(l.TEXT)}${l.NOTE ? `<span class="sub">${esc(l.NOTE)}</span>` : ""}</td><td>${name(l.NODE)}<span class="sub">${esc(what(l.NODE))}</span>${l.NODE.LEVEL === "high" || l.NODE.LEVEL === "medium" ? `<span class="gr-level">${LEVEL[l.NODE.LEVEL]}</span>` : ""}</td><td>${l.LAST ? esc(stamp(l.LAST)) : ""}${l.COUNT > 1 ? `<span class="sub">${plural(l.COUNT, "time", "times")}</span>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
+				const pic = main.querySelector(".gr-pic");
+				if (!pic) return;
+				/* the lines follow the cards, so they are drawn from where those really are */
+				const lines = () => {
+					const svg = pic.querySelector("svg.gr-lines"), box = pic.getBoundingClientRect(), mid = pic.querySelector(".gr-this").getBoundingClientRect();
+					if (getComputedStyle(svg).display === "none") return;
+					svg.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
+					svg.innerHTML = [...pic.querySelectorAll(".gr-side")].map((s, right) => [...s.querySelectorAll("a")].map((a) => {
+						const b = a.getBoundingClientRect(), y1 = b.top + b.height / 2 - box.top, y2 = mid.top + mid.height / 2 - box.top, x1 = (right ? b.left : b.right) - box.left, x2 = (right ? mid.right : mid.left) - box.left, half = (x1 + x2) / 2;
+						return `<path class="${a.classList.contains("high") ? "high" : ""}" d="M${x1} ${y1}C${half} ${y1} ${half} ${y2} ${x2} ${y2}"/>`;
+					}).join("")).join("");
+				};
+				lines();
+				const eye = new ResizeObserver(() => (pic.isConnected ? lines() : eye.disconnect()));
+				eye.observe(pic);
+				main.onclick = (e) => { if (e.target.closest(".gr-more")) { e.preventDefault(); $("#gr-all").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); } };
+				return;
+			}
+			const first = r.NODES.filter((n) => n.LEVEL === "high" || n.LEVEL === "medium"), kinds = Object.keys(KIND).filter((k) => r.NODES.some((n) => n.KIND === k)), MOST = 100;
+			const table = (xs) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>What</th><th>Why</th><th class="num">Connections</th><th></th></tr></thead><tbody>${xs.map((n) => `<tr><td>${name(n)}<span class="sub">${esc(what(n))}</span></td><td>${esc(n.WHY[0] || "")}</td><td class="num">${num(n.LINKS)}</td><td>${LEVEL[n.LEVEL]}</td></tr>`).join("")}</tbody></table></div></div>`;
+			main.innerHTML = `<p class="lede">Who uses what, and where it leads: accounts, mailboxes, devices, websites and visitors, joined from everything the server knows. Open one to see what is connected to it.</p>${lost}
+				<div class="grid">${block(`<h2>Find something</h2><p>${plural(r.NODES.length, "thing", "things")}, ${plural(r.LINKS, "connection", "connections")}</p>`, `<div class="vi-tools"><div class="seg" role="group" aria-label="Show"><button type="button" class="btn" data-gk="" aria-pressed="true">All</button>${kinds.filter((k) => k !== "server").map((k) => `<button type="button" class="btn" data-gk="${k}" aria-pressed="false">${KIND[k][1]} <span class="n">${num(r.NODES.filter((n) => n.KIND === k).length)}</span></button>`).join("")}</div><label class="sr" for="gr-q">Find by name</label><input id="gr-q" class="vi-q" type="search" placeholder="Name, address or account" autocomplete="off" spellcheck="false"></div><div id="gr-found" aria-live="polite"></div>`)}</div>`;
+			const found = $("#gr-found");
+			let kind = "";
+			const show = () => {
+				const q = $("#gr-q").value.trim().toLowerCase(), free = !q && !kind;
+				const xs = free ? first : r.NODES.filter((n) => (!kind || n.KIND === kind) && (!q || `${n.NAME} ${n.SUB} ${n.ID}`.toLowerCase().includes(q)));
+				found.innerHTML = `<h3 class="sub-h">${free ? "Look at these first" : plural(xs.length, "found", "found")}</h3>` + (xs.length ? table(xs.slice(0, MOST)) + (xs.length > MOST ? `<p class="note">The first ${MOST} are shown. Type a name to find the others.</p>` : "") : `<p class="empty"><b>${free ? "Nothing stands out." : "Nothing by that name."}</b>${free ? "Pick a kind above, or type a name." : ""}</p>`);
+			};
+			show();
+			$("#gr-q").oninput = show;
+			main.onclick = (e) => {
+				const b = e.target.closest("[data-gk]");
+				if (!b) return;
+				kind = b.dataset.gk;
+				main.querySelectorAll("[data-gk]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+				show();
+			};
+		},
 		/* weak spots of the websites here (v-update-sys-website-check) */
 		async websitecheck(arg) {
 			const mine = state.token;
@@ -4991,7 +5061,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			if (site) {
 				const its = (xs) => xs.filter((f) => f.SITE === site.SITE), a = its(live), b = its(fine), c = its(gone);
 				main.innerHTML = `<p class="lede">${esc(site.SITE)}, of ${esc(site.USER)}. ${site.AT ? `${site.PAGES ? `${plural(site.PAGES, "page", "pages")} opened` : "No page could be opened"} on ${esc(stamp(site.AT))}.` : "Not looked at yet."}</p>
-					<div class="grid">${block("<h2>How deep to look</h2>", `<div class="body"><p class="actions" style="margin:0">${depth(site)}<button class="btn" data-wn="${esc(site.SITE)}"${busy ? " disabled" : ""}>Check this website now</button></p>
+					<div class="grid">${block("<h2>How deep to look</h2>", `<div class="body"><p class="actions" style="margin:0">${depth(site)}<a class="btn" href="#graph/${esc(encodeURIComponent("website:" + site.SITE))}">Connections</a><button class="btn" data-wn="${esc(site.SITE)}"${busy ? " disabled" : ""}>Check this website now</button></p>
 						<p class="note" style="margin:8px 0 0">"Look and try" also puts harmless marks into search boxes and addresses, to see whether they come back as code or reach the database. Forms that send something are never sent.</p>
 						${site.VIEWS ? `<p class="note" style="margin:8px 0 0">${plural(site.VIEWS, "page was", "pages were")} also opened in a real browser, not signed in.${site.REFUSED ? ` ${plural(site.REFUSED, "thing they tried to send was", "things they tried to send were")} stopped.` : ""}</p>` : ""}
 						${site.NOTE ? `<p class="note" style="margin:8px 0 0">Not looked at to the end: ${esc(site.NOTE)}.</p>` : ""}${site.POSTS ? `<p class="note" style="margin:8px 0 0">${plural(site.POSTS, "form that sends something was", "forms that send something were")} seen and left alone.</p>` : ""}</div>`)}</div>
@@ -5949,9 +6019,9 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "websitecheck", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "websitecheck", "graph", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
