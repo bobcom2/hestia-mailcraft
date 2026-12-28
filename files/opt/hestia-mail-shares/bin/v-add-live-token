@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# info: make the token a signed-in page connects to live updates with
+# options: USER own|all [json]
+#
+# example: v-add-live-token alice own
+#
+# This function signs a token for USER's page (lib/hcp_live.py), good for 15 minutes: with it the
+# page hears that there is news about USER's own account (own), or about every account (all: the
+# panel asks for that only for someone whose role reads every account's events). It carries no
+# data. The panel calls it for the signed-in user; nothing else should.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_live as live
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['', '']
+    if a[1] not in ('own', 'all'):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-add-live-token USER own|all [json]')
+    if not os.path.isdir(os.path.join(sec.HESTIA, 'data', 'users', a[0])) or '/' in a[0] or a[0].startswith('.'):
+        raise sec.Fail(sec.E_NOTEXIST, 'no such user')
+    print(json.dumps(live.token(a[0], a[1] == 'all')))
+except sec.Fail as e:
+    print('Error: %s' % e, file=sys.stderr)
+    sys.exit(e.code)

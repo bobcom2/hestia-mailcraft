@@ -421,9 +421,18 @@ def _collect():
                        [int(time.time()) - KEEP_DAYS * 86400] + held)
             _mark(db, 'trimmed', int(time.time()))
             db.commit()
-        added = db.execute('SELECT COALESCE(MAX(id), 0) FROM events').fetchone()[0] - before
+        newest = db.execute('SELECT COALESCE(MAX(id), 0) FROM events').fetchone()[0]
+        added = newest - before
+        accounts = [r[0] for r in db.execute("SELECT DISTINCT account FROM events WHERE id > ? AND account != ''", (before,))] if added else []
     finally:
         db.close()
+    if added:
+        # pages showing the log are told there is news (hcp_live; nothing when live updates are off)
+        try:
+            import hcp_live
+            hcp_live.events_added(accounts, newest)
+        except Exception:
+            pass
     return {'added': added, 'failed': failed}
 
 

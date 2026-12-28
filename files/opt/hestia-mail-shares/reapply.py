@@ -1433,6 +1433,37 @@ def mdm_report():
         once('mdm-report' + done.stdout[:100], 'the device report could not be mailed: ' + (done.stdout + done.stderr).strip()[:200])
 
 
+def live_updates():
+    """Live updates (v-change-sys-live): when they are on, Centrifugo in its pinned version and
+    running, its configuration as the kit writes it now, and its place in the panel's nginx there
+    (an update of HestiaCP writes that file anew)."""
+    cmd = os.path.join(HESTIA, 'bin', 'v-change-sys-live')
+    conf = os.path.join(HESTIA, 'conf', 'live.conf')
+    if not os.path.exists(cmd) or not os.path.exists(conf) or "ON='yes'" not in read(conf):
+        return
+    if os.path.join(HERE, 'lib') not in sys.path:
+        sys.path.insert(0, os.path.join(HERE, 'lib'))
+    import hcp_live
+    running = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live.service']).returncode == 0
+    routed = '# hestia kit: live updates' in read(os.path.join(HESTIA, 'nginx', 'conf', 'nginx.conf'))
+    try:
+        same = json.loads(read(hcp_live.CONFIG)) == hcp_live.config()
+    except (OSError, ValueError):
+        same = False
+    current = hcp_live.installed() == hcp_live.VERSION
+    if running and routed and same and current:
+        return
+    if STATUS:
+        say('MISSING  live updates: ' + ('Centrifugo (hestia-live.service) is not running' if not running else "its place in the panel's nginx" if not routed
+                                         else 'its configuration is not the current one' if not same else 'Centrifugo is not the pinned version'))
+        return
+    done = subprocess.run([cmd, 'on'], capture_output=True, text=True)
+    if done.returncode == 0:
+        say('live updates: Centrifugo, its configuration and panel route put right')
+    else:
+        once('live' + done.stdout[:100], 'live updates could not be put back: ' + (done.stdout + done.stderr).strip()[:200])
+
+
 def mdm_remote():
     """Remote access to phones (v-change-sys-mdm-remote): when it is on, its relay running and its
     place in the panel's nginx there (an update of HestiaCP writes that file anew)."""
@@ -3564,9 +3595,10 @@ def security_dashboard():
     # (and devices' check-ins getting through a CrowdSec ban, later again)
     # (and the trap catches list the server may publish, later still)
     # (and what a website may read about itself with its site key, after that)
+    # (and live updates, a websocket of their own)
     if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
             and '(app|windows|apple)[.]php' in read(nginx) and '/trap-catches.txt' in read(nginx) and 'location ^~ /trap-catches/' in read(nginx)
-            and 'location = /api/site-security/' in read(nginx)
+            and 'location = /api/site-security/' in read(nginx) and 'location = /mdm/remote/live' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         # its certificate came (or went): the panel sends people there from then on (or stops)
         if os.path.join(HERE, 'lib') not in sys.path:
@@ -3800,7 +3832,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, live_updates, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

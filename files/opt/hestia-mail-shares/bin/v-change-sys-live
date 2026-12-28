@@ -1,0 +1,145 @@
+#!/usr/bin/python3
+# info: turn live updates for the panel and the security dashboard on or off
+# options: on|off|status [json]
+#
+# example: v-change-sys-live on
+#
+# This function sets up live updates (lib/hcp_live.py): pages such as Sign-ins and events show what
+# is new within seconds, without being loaded again. On: Centrifugo (a small program that holds the
+# browsers' websockets, thousands of them) is downloaded from its GitHub releases in a pinned
+# version, checked against its pinned SHA-256, and started as hestia-live.service on
+# 127.0.0.1:8797; the panel's nginx hands it /mdm/remote/live. A page connects with a token the
+# panel signs for the signed-in user (v-add-live-token) and hears only "there is news"; the rows
+# themselves still come from the panel, by the reader's role. Off: the service stopped, the route
+# taken out; the pages work as before, loaded by hand.
+import json
+import os
+import re
+import subprocess
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_security as sec
+import hcp_live as live
+
+UNIT = '/etc/systemd/system/hestia-live.service'
+NGINX = '/usr/local/hestia/nginx/conf/nginx.conf'
+MARK = '# hestia kit: live updates'
+BLOCK = '''		%s
+		location = %s {
+			access_log off;
+			proxy_pass http://127.0.0.1:%d/connection/websocket;
+			proxy_http_version 1.1;
+			proxy_set_header Upgrade $http_upgrade;
+			proxy_set_header Connection "Upgrade";
+			proxy_set_header Host $http_host;
+			proxy_set_header X-Real-IP $remote_addr;
+			proxy_read_timeout 120s;
+			proxy_send_timeout 120s;
+			proxy_buffering off;
+		}
+
+''' % (MARK, live.PATH, live.PORT)
+SERVICE = '''# HestiaCP kit (v-change-sys-live): Centrifugo, holding the browsers' websockets for live updates
+[Unit]
+Description=HestiaCP kit: live updates for the panel (Centrifugo)
+After=network.target hestia-vault.service
+
+[Service]
+# the launcher reads the two keys as root and starts Centrifugo as an unprivileged user
+ExecStart=/usr/bin/python3 -s /opt/hestia-mail-shares/lib/hcp_live.py serve
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=131072
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+'''
+
+
+def nginx(want):
+    """The live location in the panel's nginx: added or taken out; True when it changed."""
+    with open(NGINX, encoding='utf-8') as f:
+        old = f.read()
+    text = re.sub(r'\t\t' + re.escape(MARK) + r'\n\t\tlocation = [^\n]* \{.*?\n\t\t\}\n\n', '', old, flags=re.S)
+    if want:
+        # before the phones' relay, which has the rest of /mdm/remote/, or else before the pages
+        anchor = next((x for x in ('\t\t# hestia kit: remote access to phones\n', '\t\tlocation ~ \\.php$ {') if x in text), None)
+        if not anchor:
+            raise sec.Fail(sec.E_INVALID, "the panel's nginx configuration has an unexpected shape")
+        text = text.replace(anchor, BLOCK + anchor, 1)
+    if text == old:
+        return False
+    with open(NGINX + '.hcp-before', 'w', encoding='utf-8') as f:
+        f.write(old)
+    with open(NGINX, 'w', encoding='utf-8') as f:
+        f.write(text)
+    test = subprocess.run(['/usr/local/hestia/nginx/sbin/hestia-nginx', '-t', '-c', NGINX], capture_output=True, text=True)
+    if test.returncode != 0:
+        with open(NGINX, 'w', encoding='utf-8') as f:
+            f.write(old)
+        raise sec.Fail(sec.E_INVALID, "the panel's nginx would not take it: " + test.stderr.strip()[-200:])
+    subprocess.run(['/usr/local/hestia/nginx/sbin/hestia-nginx', '-c', NGINX, '-s', 'reload'], capture_output=True)
+    return True
+
+
+def status():
+    running = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live.service']).returncode == 0
+    try:
+        routed = MARK in open(NGINX, encoding='utf-8').read()
+    except OSError:
+        routed = False
+    out = {'ON': 'yes' if live.on() else 'no', 'RUNNING': 'yes' if running else 'no', 'ROUTED': 'yes' if routed else 'no',
+           'VERSION': live.installed(), 'PINNED': live.VERSION, 'PORT': live.PORT, 'CLIENTS': 0, 'USERS': 0}
+    if running:
+        out.update(live.info())
+    return out
+
+
+try:
+    if os.geteuid() != 0:
+        raise sec.Fail(sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:]]
+    as_json = 'json' in a
+    a = [x for x in a if x != 'json'] + ['status']
+    what = a[0]
+    if what == 'on':
+        fresh = live.install()
+        changed = live.write_config()
+        live._key(live.TOKEN_KEY)
+        live._key(live.API_KEY)
+        with open(live.CONF, 'w') as f:
+            f.write("ON='yes'\n")
+        os.chmod(live.CONF, 0o644)
+        old = open(UNIT).read() if os.path.exists(UNIT) else ''
+        if old != SERVICE:
+            with open(UNIT, 'w') as f:
+                f.write(SERVICE)
+            subprocess.run(['systemctl', 'daemon-reload'], check=True)
+        active = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live.service']).returncode == 0
+        subprocess.run(['systemctl', 'enable', 'hestia-live.service'], check=True, capture_output=True)
+        if not active or fresh or changed or old != SERVICE:
+            subprocess.run(['systemctl', 'restart', 'hestia-live.service'], check=True)
+        nginx(True)
+    elif what == 'off':
+        with open(live.CONF, 'w') as f:
+            f.write("ON='no'\n")
+        subprocess.run(['systemctl', 'disable', '--now', 'hestia-live.service'], capture_output=True)
+        nginx(False)
+    elif what != 'status':
+        raise sec.Fail(sec.E_ARGS, 'usage: v-change-sys-live on|off|status [json]')
+    s = status()
+    if as_json:
+        print(json.dumps(s))
+    else:
+        print('Live updates: %s; Centrifugo %s, %s; panel route %s; pages connected: %d (%d people)' % (
+            'on' if s['ON'] == 'yes' else 'off', s['VERSION'] or 'not installed', 'running' if s['RUNNING'] == 'yes' else 'stopped',
+            'in place' if s['ROUTED'] == 'yes' else 'not there', s['CLIENTS'], s['USERS']))
+except sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
+except (OSError, subprocess.CalledProcessError) as e:
+    print('Error: %s' % e)
+    sys.exit(sec.E_INVALID)

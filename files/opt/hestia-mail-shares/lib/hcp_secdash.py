@@ -764,6 +764,18 @@ location = /trap-catches.txt {
 	add_header Cache-Control "public, max-age=300" always;
 	add_header X-Robots-Tag "noindex, nofollow" always;
 }
+# live updates (v-change-sys-live): a websocket, straight to Centrifugo
+location = /mdm/remote/live {
+	access_log off;
+	proxy_pass http://127.0.0.1:8797/connection/websocket;
+	proxy_set_header Host $host;
+	proxy_set_header X-Real-IP $remote_addr;
+	proxy_set_header Upgrade $http_upgrade;
+	proxy_set_header Connection "Upgrade";
+	proxy_read_timeout 120s;
+	proxy_send_timeout 120s;
+	proxy_buffering off;
+}
 # remote access to phones (v-change-sys-mdm-remote): a websocket, straight to its relay
 location ^~ /mdm/remote/ {
 	access_log off;

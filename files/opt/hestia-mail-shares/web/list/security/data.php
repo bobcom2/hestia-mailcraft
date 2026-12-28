@@ -1703,7 +1703,7 @@ $sd_view_needs = [
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"], "mdmsoftware" => ["mdm", "mdm_all"],
 	"patches" => ["mdm_manage"], "pcadmin" => ["mdm_manage"], "mdmcontrol" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
-	"events" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
+	"events" => ["history", "sites"], "live" => ["history", "sites"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
 	"connected" => ["connected"], "connectedsite" => ["connected"], "mailrules" => ["mailrules"],
 	"lookalikes" => ["sites", "sites_all"], "trapcatches" => ["traps"],
 ];
@@ -1959,6 +1959,14 @@ if ($view === "mfa") {
 	sd_out($d + ["ME" => $me, "ROOT" => $me === $root ? "yes" : "no", "EVERY" => $every ? "yes" : "no",
 		"CAN_RESET" => $sd_can("mfa_reset") ? "yes" : "no", "CAN_LIFT" => $sd_can("mfa_lift") ? "yes" : "no",
 		"CAN_RULES" => $every && $sd_can("access") ? "yes" : "no"]);
+}
+if ($view === "live") {
+	// live updates (v-change-sys-live): the token this page connects with. It names the signed-in
+	// user and what they may hear news of: every account's events with "history", else their own.
+	// The news is only that there is some; the rows still come from the views below, by role
+	$t = is_file("/usr/local/hestia/bin/v-add-live-token")
+		? sd_json("v-add-live-token " . quoteshellarg((string) $_SESSION["user"]) . " " . ($sd_can("history") ? "all" : "own") . " json") : null;
+	sd_out(is_array($t) && !empty($t["TOKEN"]) ? $t : ["OFF" => "yes"]);
 }
 if ($view === "events") {
 	// the security event log (v-list-security-events): everything with "history"; a user (or an

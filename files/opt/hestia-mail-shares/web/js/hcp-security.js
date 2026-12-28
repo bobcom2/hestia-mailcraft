@@ -75,6 +75,54 @@
 		if (data && data.error) throw new Error(data.error);
 		return data;
 	}
+	/* Live updates (v-change-sys-live): one websocket to Centrifugo, opened with a token the panel signs
+	   for this user. A message says only that a channel has news; the page then asks the panel as it
+	   always does. live.watch(prefix, onNews, onState) for the page shown; live.stop() when it is left.
+	   States: "on", "wait" (connecting again), "off" (this server has no live updates). */
+	const live = (() => {
+		let ws = null, wanted = null, timer = 0, renew = 0, tries = 0, was = false, n = 1;
+		const tell = (s) => { if (wanted) wanted.state(s); };
+		const again = () => { clearTimeout(timer); if (wanted) timer = setTimeout(open, Math.min(30000, 1000 * 2 ** tries++) + Math.random() * 500); };
+		const shut = () => { clearTimeout(timer); clearTimeout(renew); const old = ws; ws = null; if (old) { old.onclose = null; try { old.close(); } catch (e) { /* gone already */ } } };
+		async function open() {
+			if (!wanted || ws || document.hidden) return;
+			const mine = wanted;
+			let t;
+			try { t = await get("live"); } catch (e) { tell("wait"); return again(); }
+			if (wanted !== mine || ws) return;
+			if (!t || !t.TOKEN) { tell("off"); return; }
+			const sock = ws = new WebSocket(`wss://${location.host}${t.PATH}`);
+			sock.onopen = () => sock.send(JSON.stringify({ id: n++, connect: { token: t.TOKEN, name: "hcp" } }));
+			sock.onmessage = (e) => {
+				for (const line of String(e.data).split("\n")) {
+					let m;
+					try { m = JSON.parse(line); } catch (err) { continue; }
+					if (!m || typeof m !== "object") continue;
+					if (!Object.keys(m).length) { sock.send("{}"); continue; }      // its ping: answered
+					if (m.connect) {
+						tries = 0;
+						tell("on");
+						// what happened while it was away is asked for once
+						if (was && wanted) wanted.news();
+						was = true;
+						// a new token before this one runs out (the panel gives none once signed out)
+						clearTimeout(renew);
+						if (m.connect.expires && m.connect.ttl > 90) renew = setTimeout(async () => {
+							try { const r = await get("live"); if (ws === sock && r && r.TOKEN) sock.send(JSON.stringify({ id: n++, refresh: { token: r.TOKEN } })); } catch (err) { /* closed when it runs out, opened again */ }
+						}, (m.connect.ttl - 60) * 1000);
+					}
+					if (m.push && m.push.pub && wanted && String(m.push.channel || "").startsWith(wanted.prefix)) wanted.news(m.push.pub.data);
+				}
+			};
+			sock.onclose = () => { if (ws === sock) { ws = null; clearTimeout(renew); tell("wait"); again(); } };
+		}
+		document.addEventListener("visibilitychange", () => { if (!wanted) return; if (document.hidden) { shut(); } else { tries = 0; open(); } });
+		return {
+			watch(prefix, news, state) { shut(); was = false; tries = 0; wanted = { prefix, news, state: state || (() => {}) }; open(); },
+			stop() { wanted = null; shut(); },
+		};
+	})();
+
 	async function act(fields) {
 		const body = new URLSearchParams({ token: TOKEN, ...fields });
 		const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body });
@@ -4371,11 +4419,12 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 			const devName = (v) => v.DEVICE ? `${v.DEVICE.NAME}${v.DEVICE.NUMBER ? " (#" + v.DEVICE.NUMBER + ")" : ""}${v.DEVICE.HOW === "probably" ? ", probably" : ""}` : "";
 			const devLine = (v, plain) => !v.DEVICE ? "" : plain ? `<br><span class="note">Device: ${esc(devName(v))}</span>`
 				: `<br><span class="note" title="${v.DEVICE.HOW === "probably" ? "A managed device of this account was last at this address and runs the system this browser names" : "A browser or record this device is known by"}">Device: <a href="#mdm/d/${esc(v.DEVICE.ID)}">${esc(v.DEVICE.NAME)}${v.DEVICE.NUMBER ? " (#" + esc(v.DEVICE.NUMBER) + ")" : ""}</a>${v.DEVICE.HOW === "probably" ? ", probably" : ""}</span>`;
-			const rows = d.EVENTS.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}${e.COUNT > 1 ? `<br><span class="note">${plural(e.COUNT, "time", "times")}, until ${esc(stamp(e.LAST))}</span>` : ""}</td>
+			const rowsOf = (list) => list.map((e) => `<tr><td class="when">${esc(stamp(e.TS))}${e.COUNT > 1 ? `<br><span class="note">${plural(e.COUNT, "time", "times")}, until ${esc(stamp(e.LAST))}</span>` : ""}</td>
 				<td>${tone(e)}<br><span class="note">${esc(SRC[e.SOURCE] || e.SOURCE)}</span></td>
 				<td>${e.MAILBOX ? link("mailbox", e.MAILBOX) : esc(e.ACCOUNT)}${e.MAILBOX && e.ACCOUNT ? `<br><span class="note">${esc(e.ACCOUNT)}</span>` : ""}${devLine(e)}</td>
 				<td class="mono">${e.IP ? `${link("ip", e.IP)}${d.ALL === "yes" ? ` <a class="note" href="#address/${encodeURIComponent(e.IP)}" title="Everything known about this address">look up</a>` : ""}` : ""}${e.COUNTRY ? `<br><span class="note">${esc(e.COUNTRY)}</span>` : ""}</td>
 				<td>${e.ACTOR ? `<b>${esc(e.ACTOR)}</b>: ` : ""}${esc(e.DETAIL)}${e.AGENT ? `<br><span class="note">${esc(e.AGENT.slice(0, 120))}</span>` : ""}${flags(e.FLAGS)}</td></tr>`).join("");
+			const rows = rowsOf(d.EVENTS);
 			// one mailbox: where it usually signs in from, and (with the permission) allowing a place ahead of a trip
 			const P = d.PLACES, PK = { country: "Countries", region: "Regions", network: "Networks", client: "Clients" };
 			const placeBox = !P ? "" : block(`<h2>Usual places of ${esc(P.MAILBOX)}</h2><p>${P.LEARNING === "yes" ? `still learning: ${plural(P.SIGNINS, "sign-in", "sign-ins")} so far (needs ${P.LEARN_SIGNINS} over ${P.LEARN_DAYS} days)` : `${plural(P.SIGNINS, "sign-in", "sign-ins")} since ${esc(stamp(P.FIRST))}`}</p>`,
@@ -4406,11 +4455,41 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 			const accBox = A && (d.ALL === "yes" ? A.length : A.length > 1) ? block(`<h2>By account</h2><p>${esc(period)}: open one for its own trail</p>`,
 				`<div class="body flush"><div class="scroll"><table><thead><tr><th>Account</th><th class="num">Events</th><th class="num">Sign-ins</th><th class="num">Wrong passwords</th><th class="num">Mailboxes</th><th>Last</th></tr></thead><tbody>${A.slice(0, 50).map((r) => `<tr><td><a href="#events/${esc(encodeURIComponent(go({ account: r.ACCOUNT })))}"><b>${esc(r.ACCOUNT)}</b></a></td><td class="num">${num(r.EVENTS)}</td><td class="num">${num(r.SIGNINS)}</td><td class="num">${r.FAILED ? `<a href="#events/${esc(encodeURIComponent(go({ account: r.ACCOUNT, kind: "signin_failed" })))}">${num(r.FAILED)}</a>` : "0"}</td><td class="num">${num(r.MAILBOXES)}</td><td class="when">${esc(stamp(r.LAST))}</td></tr>`).join("")}</tbody></table></div></div>`) : "";
 			const table = (list) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>Mailbox or account</th><th>Address</th><th>Details</th></tr></thead><tbody>${list}</tbody></table></div></div>`;
-			main.querySelector(".grid").outerHTML = `<div class="rp-noprint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">${sealed}<span class="note">${sealText}</span></div>` + tools
+			main.querySelector(".grid").outerHTML = `<div class="rp-noprint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">${sealed}<span class="note">${sealText}</span><span id="ev-live"></span></div>` + tools
 				+ (placeBox ? `<div class="grid rp-noprint">${placeBox}</div>` : "") + `<div class="grid" id="ev-list"></div>` + (accBox ? `<div class="grid rp-noprint">${accBox}</div>` : "");
 			$("#ev-list").innerHTML = block(`<h2>${q.get("account") ? `Trail of ${esc(q.get("account"))}` : "Events"}</h2><p>${d.EVENTS.length >= 300 ? "the newest 300" : plural(d.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`,
 				d.EVENTS.length ? table(rows) + more
 					: `<p class="empty"><b>Nothing found.</b>Try a longer period or fewer filters. The log is filled every 5 minutes.</p>`);
+			// live (v-change-sys-live): told there is news, the newest page asks for its rows again and
+			// shows them in place; an older page ("Older") stays as it is
+			if (!q.get("before")) {
+				let due = 0, busy = false, shown = d.EVENTS.length ? d.EVENTS[0].ID : 0;
+				const fresh = async () => {
+					if (mine !== state.token) return live.stop();
+					if (busy) { due = 1; return; }
+					busy = true;
+					try {
+						const x = await get("events", q.toString());
+						if (mine !== state.token || !$("#ev-list")) return;
+						d.EVENTS = x.EVENTS;
+						const top = x.EVENTS.length ? x.EVENTS[0].ID : 0;
+						const head = `<h2>${q.get("account") ? `Trail of ${esc(q.get("account"))}` : "Events"}</h2><p>${x.EVENTS.length >= 300 ? "the newest 300" : plural(x.EVENTS.length, "event", "events")}${d.ALL === "yes" ? "" : ", of your own mail and panel account"}</p>`;
+						$("#ev-list").innerHTML = block(head, x.EVENTS.length ? table(rowsOf(x.EVENTS)) + (x.EVENTS.length >= 300 ? `<p class="rp-noprint" style="margin:12px"><a class="btn" href="#events/${esc(encodeURIComponent(go({ before: x.EVENTS[x.EVENTS.length - 1].ID })))}">Older</a></p>` : "")
+							: `<p class="empty"><b>Nothing found.</b>Try a longer period or fewer filters.</p>`);
+						if (top !== shown) { shown = top; const first = $("#ev-list tbody tr"); if (first) first.animate([{ background: "color-mix(in srgb, currentColor 14%, transparent)" }, { background: "transparent" }], 1800); }
+					} catch (e) { /* asked again at the next news */ } finally {
+						busy = false;
+						if (due) { due = 0; setTimeout(fresh, 1500); }
+					}
+				};
+				let soon = 0;
+				live.watch("events:", () => { clearTimeout(soon); soon = setTimeout(fresh, 400); }, (s) => {
+					const el = $("#ev-live");
+					if (mine !== state.token || !el) return;
+					el.innerHTML = s === "on" ? `<span title="New sign-ins and events show here by themselves, within seconds">${pill("good", "ok", "Live")}</span>`
+						: s === "wait" ? `<span title="Connecting again; meanwhile, load the page again to see what is new">${pill("off", "off", "Live: connecting")}</span>` : "";
+				});
+			} else { live.stop(); }
 			if ($("#ev-saved")) $("#ev-saved").onchange = (e) => { if (e.target.value) location.hash = "#events/" + encodeURIComponent(e.target.value); };
 			if ($("#ev-save")) $("#ev-save").onsubmit = async (e) => { e.preventDefault(); if (await act({ action: "events-filter", what: "add", name: $("#ev-save-name").value.trim(), query: current })) route(); };
 			if ($("#ev-forget")) $("#ev-forget").onclick = async (e) => { if (await act({ action: "events-filter", what: "delete", name: e.target.dataset.name })) route(); };
@@ -6397,6 +6476,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 		/* (a mailbox's panel has no entry of its own in the menu: it is opened from a mailbox's name) */
 		const view = views[name] && (ALLOWED.includes(name) || (name === "mailbox" && can("mailbox_act"))) ? name : HOME, arg = decodeURIComponent(rest.join("/") || "");
 		const mine = ++state.token;
+		live.stop();        // (a page that is live asks for it again as it is drawn)
 		redraw = null;
 		main.onclick = main.onchange = main.onsubmit = null;
 		hideTip();
