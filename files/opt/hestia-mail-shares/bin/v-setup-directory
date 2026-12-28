@@ -165,8 +165,32 @@ def incus():
         sh(['incus', 'profile', 'create', 'lan'])
         sh(['incus', 'profile', 'device', 'add', 'lan', 'eth0', 'nic', 'nictype=bridged', 'parent=br0', 'name=eth0'])
         say('Profile "lan": a network card on br0.')
+    rsyslog_signals()
     say('Incus is ready: %s' % sh(['incus', 'version']).stdout.strip().replace('\n', ', '))
     d.note('Incus set up for the directory')
+
+
+RSYSLOG_RULES = '/etc/apparmor.d/rsyslog.d'
+RSYSLOG_PROFILE = '/etc/apparmor.d/usr.sbin.rsyslogd'
+
+
+def rsyslog_signals():
+    """This server's rsyslog profile also applies to rsyslog inside Incus containers and refuses
+    every signal from the container's own systemd: log rotation in the container then fails (it
+    tells rsyslog to reopen its files) and rsyslog there cannot be stopped. One line allows it."""
+    path = os.path.join(RSYSLOG_RULES, 'hcp-incus')
+    if not os.path.isdir(RSYSLOG_RULES) or not os.path.exists(RSYSLOG_PROFILE) or os.path.exists(path):
+        return
+    with open(path, 'w') as f:
+        f.write('# HestiaCP kit: the systemd of an Incus container may signal the rsyslog inside that container\n'
+                '# (log rotation tells it to reopen its files, a stop ends it). Without this line the profile of\n'
+                '# this server, which also applies to rsyslog in containers, refuses every such signal.\n'
+                'signal (receive) peer=incus-**,\n')
+    if sh(['apparmor_parser', '-r', RSYSLOG_PROFILE], check=False).returncode != 0:
+        os.remove(path)
+        say('rsyslog\'s profile did not take the line for containers: left as it was (log rotation in a container may fail).')
+        return
+    say('rsyslog\'s profile: containers may signal their own rsyslog (log rotation inside them works).')
 
 
 # --- the domain controller -----------------------------------------------------------------------
@@ -214,6 +238,15 @@ network:
       nameservers: {addresses: [%(fwd)s]}
 EOF
 chmod 600 /etc/netplan/10-hcp.yaml
+# Samba answers DNS here and systemd-resolved is off: the wait for the network must not ask
+# systemd-resolved (netplan adds --dns), or it fails at every start of the container
+mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
+cat > /etc/systemd/system/systemd-networkd-wait-online.service.d/50-hcp-no-resolved.conf <<EOF
+[Service]
+ExecStart=
+ExecStart=/lib/systemd/systemd-networkd-wait-online -i eth0:degraded
+ExecStart=/lib/systemd/systemd-networkd-wait-online --any -o routable -i eth0
+EOF
 netplan apply
 systemctl disable --now systemd-resolved || true
 rm -f /etc/resolv.conf
