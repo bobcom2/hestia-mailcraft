@@ -3203,11 +3203,14 @@ def crowdsec_unenforced():
 # connection slot costs almost nothing until used, so the limit is a ceiling: it starts at
 # PANEL_CONNECTIONS and doubles, up to PANEL_CONNECTIONS_MAX, whenever the panel logs that it ran
 # out. Never lowered. reapply.py puts the start value back after a Hestia update.
+# Live updates (lib/hcp_live.py) hold a connection open for every page that is open, and one
+# passed on takes two slots: the start value leaves room for some 4,000 pages, the ceiling for
+# some 16,000. The worker's limit of open files is raised with it where it would be too low.
 PANEL_NGINX_CONF = '/usr/local/hestia/nginx/conf/nginx.conf'
 PANEL_NGINX = '/usr/local/hestia/nginx/sbin/hestia-nginx'
 PANEL_NGINX_LOG = '/var/log/hestia/nginx-error.log'
-PANEL_CONNECTIONS = 2048
-PANEL_CONNECTIONS_MAX = 16384
+PANEL_CONNECTIONS = 8192
+PANEL_CONNECTIONS_MAX = 32768
 PANEL_SEEN = '/usr/local/hestia/data/crowdsec/.panel-capacity-seen'
 
 
@@ -3224,6 +3227,12 @@ def panel_capacity(at_least=PANEL_CONNECTIONS):
     if not m or int(m.group(2)) >= want:
         return 0
     text = old[:m.start(2)] + str(want) + old[m.end(2):]
+    # open files: a connection is one, a file it sends another
+    files = re.search(r'(?m)^(\s*worker_rlimit_nofile\s+)(\d+)(\s*;)', text)
+    if files and int(files.group(2)) < want * 2:
+        text = text[:files.start(2)] + str(want * 2) + text[files.end(2):]
+    elif not files:
+        text = re.sub(r'(?m)^(\s*worker_processes\s+[^;]+;[^\n]*\n)', lambda x: x.group(1) + 'worker_rlimit_nofile %d;\n' % max(65535, want * 2), text, count=1)
     with open(PANEL_NGINX_CONF, 'w', encoding='utf-8') as f:
         f.write(text)
     if _run([PANEL_NGINX, '-t', '-c', PANEL_NGINX_CONF], 30)[0] != 0:
