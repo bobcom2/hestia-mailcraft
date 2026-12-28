@@ -6,7 +6,8 @@
 #
 # This function answers one request of the management client on an Apple device (the page
 # /mdm/apple.php hands it over): SERVICE is enroll (standard input holds the enrollment code,
-# the profile is printed), checkin or server (standard input holds the Mdm-Signature header on
+# the profile is printed; a second line may hold the footprint visitor of the browser that
+# downloads it), checkin or server (standard input holds the Mdm-Signature header on
 # its first line, then the message).
 import os
 import sys
@@ -20,7 +21,11 @@ try:
     a = sys.argv[1:] + ['', '', '']
     body = sys.stdin.buffer.read(apple.MAX_BODY + 20000)
     sig = ''
-    if a[0] in ('checkin', 'server'):
+    if a[0] == 'enroll':
+        # the code, then (on a second line) the browser that downloads the profile
+        body, _, visitor = body.partition(b'\n')
+        sig = visitor.decode('ascii', 'replace').strip()
+    elif a[0] in ('checkin', 'server'):
         # the Mdm-Signature header comes first, on its own line (not in the environment: sudo drops it)
         head, _, body = body.partition(b'\n')
         sig = head.decode('ascii', 'replace').strip()

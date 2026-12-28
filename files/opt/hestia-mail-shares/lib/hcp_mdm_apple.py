@@ -125,7 +125,9 @@ def connect():
         CREATE TABLE IF NOT EXISTS apple_rules (ref TEXT, about TEXT, hash TEXT DEFAULT '', state TEXT DEFAULT '', why TEXT DEFAULT '',
             at INTEGER DEFAULT 0, PRIMARY KEY (ref, about));
     ''')
-    for add in ("apple_devices ADD COLUMN account_hash TEXT DEFAULT ''", "apple_commands ADD COLUMN about TEXT DEFAULT ''"):
+    for add in ("apple_devices ADD COLUMN account_hash TEXT DEFAULT ''", "apple_commands ADD COLUMN about TEXT DEFAULT ''",
+                # the browser that downloaded the profile, given to the device record when it enrolls
+                "apple_devices ADD COLUMN visitor TEXT DEFAULT ''"):
         try:
             db.execute('ALTER TABLE ' + add)
         except Exception:
@@ -134,7 +136,7 @@ def connect():
 
 
 ROW = ('ref', 'udid', 'mdm', 'user', 'ownership', 'kind', 'cert_fp', 'token', 'push_magic', 'unlock_token', 'topic',
-       'created', 'enrolled', 'last_seen', 'last_ip', 'info_at', 'apps_at', 'actor', 'rule_hash')
+       'created', 'enrolled', 'last_seen', 'last_ip', 'info_at', 'apps_at', 'actor', 'rule_hash', 'visitor')
 
 
 def _row(db, where, args):
@@ -357,8 +359,10 @@ def _identity(ref):
     return p12, password, hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
 
 
-def profile(code, base):
-    """The enrollment profile for one device, made for an enrollment code (used up by this)."""
+def profile(code, base, visitor=''):
+    """The enrollment profile for one device, made for an enrollment code (used up by this).
+    VISITOR: the footprint's visitor of the browser that downloads it, on the device itself."""
+    visitor = visitor if re.fullmatch(r'[0-9a-f-]{8,40}', visitor or '') else ''
     if not ready():
         raise Fail(sec.E_NOTEXIST, 'Apple management is not set up or is off')
     if not re.fullmatch(r'https://[a-z0-9.-]+(:\d{1,5})?', base or ''):
@@ -370,8 +374,8 @@ def profile(code, base):
     ref = secrets.token_hex(8)
     p12, password, fp = _identity(ref)
     with db:
-        db.execute('INSERT INTO apple_devices (ref, user, ownership, kind, cert_fp, created, actor) VALUES (?,?,?,?,?,?,?)',
-                   (ref, c['USER'], c['OWNERSHIP'], c['KIND'], fp, int(time.time()), c.get('ACTOR', '')))
+        db.execute('INSERT INTO apple_devices (ref, user, ownership, kind, cert_fp, created, actor, visitor) VALUES (?,?,?,?,?,?,?,?)',
+                   (ref, c['USER'], c['OWNERSHIP'], c['KIND'], fp, int(time.time()), c.get('ACTOR', ''), visitor))
     mdm._step(db, c['CODE'], 'opened', ref=ref)
     id_uuid, mdm_uuid = str(uuid.uuid4()).upper(), str(uuid.uuid4()).upper()
     host = re.sub(r'^https://|:\d+$', '', base)
@@ -505,6 +509,9 @@ def _record(db, row, msg):
                        (did, user, name, kind or row['kind'], plat or 'ios', row['ownership'], now, now))
             found = mdm._one(db, user, did)
         mdm._set(db, found['id'], provider='apple', provider_id=row['udid'], ownership=row['ownership'], last_seen=now, maker='Apple')
+        if row.get('visitor') and row['visitor'] not in found['visitors']:
+            # the browser that downloaded the profile: a passkey sign-in from it counts for this device
+            mdm._set(db, found['id'], visitors=found['visitors'] + [row['visitor']])
         mdm._put(db, found['id'], 'managed', 'yes', 'managed', 'Apple device management')
         db.execute('UPDATE apple_devices SET mdm = ? WHERE ref = ?', (found['id'], row['ref']))
         mdm._event(db, user, found, 'enrolled', 'put under Apple management as %s' % mdm.OWNERSHIP_WORDS.get(row['ownership'], row['ownership']),
@@ -1174,7 +1181,8 @@ class Provider:
 
 def serve(service, body, base, ip='', sig=''):
     if service == 'enroll':
-        return profile(body.decode('utf-8', 'replace').strip() if isinstance(body, bytes) else body, base)
+        # (SIG: for an enrollment, the browser that downloads the profile)
+        return profile(body.decode('utf-8', 'replace').strip() if isinstance(body, bytes) else body, base, sig)
     if service == 'checkin':
         return checkin(body, sig, ip)
     if service == 'server':

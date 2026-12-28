@@ -107,9 +107,12 @@ function hcp_fp_middleware() {
 	if (PHP_SAPI === "cli" || !hcp_fp_on() || !empty($_SESSION["user"])) {
 		return;
 	}
-	// managed devices talking to the server are not visitors: their check-ins stay in Devices
+	// managed devices talking to the server are not visitors: their check-ins stay in Devices. The
+	// Apple profile's download is a browser on the device, though: counted, so the device record
+	// knows that browser (a passkey sign-in from it then counts for the device)
 	$fp_path = (string) parse_url((string) ($_SERVER["REQUEST_URI"] ?? ""), PHP_URL_PATH);
-	if (preg_match('#^/mdm/(app|apple|windows)\.php$|^/mdm/remote/#', $fp_path)) {
+	$fp_apple_dl = $fp_path === "/mdm/apple.php" && ($_SERVER["REQUEST_METHOD"] ?? "") === "GET" && ($_GET["s"] ?? "") === "enroll";
+	if (!$fp_apple_dl && preg_match('#^/mdm/(app|apple|windows)\.php$|^/mdm/remote/#', $fp_path)) {
 		return;
 	}
 	$_SESSION["hcp_role"] = "guest";

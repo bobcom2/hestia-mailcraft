@@ -56,7 +56,10 @@ if (!is_resource($proc)) {
 	http_response_code(500);
 	exit();
 }
-fwrite($pipes[0], $service === "enroll" ? $body : $sig . "\n" . $body);
+// enroll: the code, then the browser that downloads the profile (the footprint's visitor), so the
+// device record knows it; the others: the signature, then the message
+$visitor = preg_replace("/[^0-9a-f-]/", "", strtolower((string) ($_SESSION["hcp_fp_visitor"] ?? "")));
+fwrite($pipes[0], $service === "enroll" ? $body . "\n" . substr($visitor, 0, 40) : $sig . "\n" . $body);
 fclose($pipes[0]);
 $out = (string) stream_get_contents($pipes[1]);
 fclose($pipes[1]);
