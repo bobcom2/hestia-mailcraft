@@ -354,7 +354,7 @@ if [ -n "$AUTO" ]; then
 	SCHED=yes
 else
 	if [ -z "$S_ID" ] && [ -z "$CODE" ]; then
-		echo 'This computer is not registered yet. Get a code in the security dashboard (Devices, Register a computer) and use the command it shows.'
+		echo 'This computer is not registered yet. Get a code in the security dashboard (Devices, Enroll a device, Computer) and run the command it shows.'
 		exit 1
 	fi
 
@@ -390,13 +390,30 @@ if [ -n "$S_ID" ]; then
 else
 	BODY="{\"action\":\"register\",\"code\":$(js "$CODE"),\"info\":$INFO}"
 fi
-ANSWER=$(printf '%s' "$BODY" | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- "$SERVER/device-check/" 2>/dev/null)
+post() { printf '%s' "$1" | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- "$SERVER/device-check/" 2>/dev/null; }
+ANSWER=$(post "$BODY")
 WANT_LIST=$(field "$ANSWER" WANT)
 if [ -n "$AUTO" ]; then
 	[ "$WANT_LIST" = yes ] && send_software "$S_USER" "$S_ID" "$S_SECRET" > /dev/null
 	exit 0
 fi
 ERR=$(field "$ANSWER" error)
+if [ -n "$S_ID" ] && printf '%s' "$ERR" | grep -qE "not registered|doesn't exist"; then
+	# the server no longer has this registration (the computer or its account was removed or
+	# renamed): keep the old file beside it, never delete it, and register again with a code
+	ASIDE="$STATE.old-$(date +%Y%m%d-%H%M%S)"
+	mv "$STATE" "$ASIDE"
+	echo "The server no longer knows this computer's registration (made for the account $S_USER): the computer or its account was removed or renamed there. The old registration was kept as $ASIDE."
+	if [ -z "$CODE" ]; then
+		echo 'To register it again, get a code in the security dashboard (Devices, Enroll a device, Computer) and run the command it shows.'
+		exit 1
+	fi
+	echo 'Registering it again with the code.'
+	S_USER=''; S_ID=''; S_SECRET=''
+	ANSWER=$(post "{\"action\":\"register\",\"code\":$(js "$CODE"),\"info\":$INFO}")
+	WANT_LIST=$(field "$ANSWER" WANT)
+	ERR=$(field "$ANSWER" error)
+fi
 if [ -n "$ERR" ] || [ -z "$(field "$ANSWER" ok)" ]; then
 	echo "The server refused it: ${ERR:-$ANSWER}"
 	exit 1

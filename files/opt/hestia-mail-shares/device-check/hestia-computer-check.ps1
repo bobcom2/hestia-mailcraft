@@ -316,6 +316,10 @@ function Send([hashtable]$body) {
 		return Invoke-RestMethod -Method Post -Uri "$Server/device-check/" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Depth 5 -Compress)))
 	} catch {
 		$msg = $_.ErrorDetails.Message
+		# Windows PowerShell 5.1 often leaves ErrorDetails empty: read the server's answer itself
+		if (-not $msg -and $_.Exception.Response) {
+			try { $msg = (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { }
+		}
 		try { $msg = ($msg | ConvertFrom-Json).error } catch { }
 		throw "The server refused it: $msg"
 	}
@@ -339,7 +343,7 @@ if ($Auto) {
 	return
 }
 if (-not $saved -and -not $Code) {
-	Write-Host 'This computer is not registered yet. Get a code in the security dashboard (Devices, Register a computer) and use the command it shows.' -ForegroundColor Yellow
+	Write-Host 'This computer is not registered yet. Get a code in the security dashboard (Devices, Enroll a device, Computer) and run the command it shows.' -ForegroundColor Yellow
 	return
 }
 
@@ -373,11 +377,28 @@ $info.scheduled = $(if ($want) { 'yes' } else { 'no' })
 
 if ($saved) {
 	$secret = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR(($saved.secret | ConvertTo-SecureString)))
-	$r = Send @{ action = 'check'; user = $saved.user; id = $saved.id; secret = $secret; info = $info }
-	Write-Host 'Checked in.' -ForegroundColor Green
-	$secretNow = $secret; $userNow = $saved.user; $idNow = $saved.id
-	if ($r.CHANGES) { $r.CHANGES | ForEach-Object { Write-Host "  Changed: $_" -ForegroundColor Yellow } }
-} else {
+	$gone = $false
+	try { $r = Send @{ action = 'check'; user = $saved.user; id = $saved.id; secret = $secret; info = $info } }
+	catch { if ("$($_.Exception.Message)" -notmatch "not registered|doesn't exist") { throw }; $gone = $true }
+	if ($gone) {
+		# the server no longer has this registration (the computer or its account was removed or
+		# renamed): keep the old file beside it, never delete it, and register again with a code
+		$aside = "$State.old-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+		Move-Item -LiteralPath $State -Destination $aside
+		Write-Host "The server no longer knows this computer's registration (made for the account $($saved.user)): the computer or its account was removed or renamed there. The old registration was kept as $aside." -ForegroundColor Yellow
+		if (-not $Code) {
+			Write-Host 'To register it again, get a code in the security dashboard (Devices, Enroll a device, Computer) and run the command it shows.' -ForegroundColor Yellow
+			return
+		}
+		Write-Host 'Registering it again with the code.'
+		$saved = $null
+	} else {
+		Write-Host 'Checked in.' -ForegroundColor Green
+		$secretNow = $secret; $userNow = $saved.user; $idNow = $saved.id
+		if ($r.CHANGES) { $r.CHANGES | ForEach-Object { Write-Host "  Changed: $_" -ForegroundColor Yellow } }
+	}
+}
+if (-not $saved) {
 	$r = Send @{ action = 'register'; code = $Code; info = $info }
 	New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 	[ordered]@{ user = $r.USER; id = $r.ID; secret = ($r.SECRET | ConvertTo-SecureString -AsPlainText -Force | ConvertFrom-SecureString) } | ConvertTo-Json | Set-Content -Path $State -Encoding UTF8

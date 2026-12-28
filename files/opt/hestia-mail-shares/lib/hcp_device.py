@@ -262,7 +262,10 @@ def _watch(way, *args):
 def check(user, did, secret, info, ip=''):
     """A computer that is registered, checking in again: returns what changed."""
     data = clean(info)
-    devices = load(user)
+    try:
+        devices = load(user)
+    except Fail:
+        devices = []    # its account is gone (renamed or removed): the same answer as a removed computer
     dev = next((d for d in devices if d['ID'] == did), None)
     if not dev or not hmac.compare_digest(dev['SECRET'], hashlib.sha256(str(secret or '').encode()).hexdigest()):
         if not dev:
