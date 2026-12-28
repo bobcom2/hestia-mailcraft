@@ -5219,6 +5219,20 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				return;
 			}
 			const last = r.LAST, busy = r.BUSY === "yes", all = arg === "all", unfixed = arg === "unfixed", tries = arg === "attacks";
+			/* where: everything, this server, the websites, or one computer */
+			const placeOf = (x) => (x.PART === "devices" ? x.KEY.split("|").slice(0, 2).join("|") : x.PART);
+			const open = r.FOUND.filter((x) => !x.GONE && !x.FINE), places = [["", "Everywhere", open.length]];
+			if (r.FOUND.some((x) => x.PART === "server")) places.push(["server", "This server", open.filter((x) => x.PART === "server").length]);
+			if (r.FOUND.some((x) => x.PART === "sites")) places.push(["sites", "Websites", open.filter((x) => x.PART === "sites").length]);
+			[...new Map(r.FOUND.filter((x) => x.PART === "devices").map((x) => [placeOf(x), x.WHERE])).entries()].sort((a, b) => a[1].localeCompare(b[1]))
+				.forEach(([k, name]) => places.push([k, name, open.filter((x) => placeOf(x) === k).length]));
+			const at = places.some((p) => p[0] === state.vulnAt) ? state.vulnAt : "";
+			const here = (x) => !at || (x.KEY + "|").startsWith(at + "|");
+			const whereBar = places.length > 2 ? `<div class="vi-tools" id="vu-at" style="padding:0">${places.length > 7
+				? `<label for="vu-at-in">Show</label><select id="vu-at-in" class="vi-q as-s">${places.map((p) => `<option value="${esc(p[0])}"${p[0] === at ? " selected" : ""}>${esc(p[1])} (${num(p[2])})</option>`).join("")}</select>`
+				: `<div class="seg" role="group" aria-label="Show">${places.map((p) => `<button type="button" class="btn" data-at="${esc(p[0])}" aria-pressed="${p[0] === at}">${esc(p[1])} <span class="n">${num(p[2])}</span></button>`).join("")}</div>`}</div>` : "";
+			r.FOUND = r.FOUND.filter(here);
+			r.IGNORED = (r.IGNORED || []).filter(here);
 			const live = r.FOUND.filter((x) => !x.GONE && !x.FINE), fine = r.FOUND.filter((x) => !x.GONE && x.FINE), gone = r.FOUND.filter((x) => x.GONE);
 			const first = live.filter((x) => x.LEVEL === "now" || (x.LEVEL === "high" && x.FIX && x.WITH !== "pro"));
 			const can = live.filter((x) => !first.includes(x) && x.FIX), not = live.filter((x) => !first.includes(x) && !x.FIX);
@@ -5238,20 +5252,24 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 					${last && !c.devices ? `<p class="note" style="margin:8px 0 0">No computer has sent its programs yet. They come from the computer check on the <a href="#mdm">Devices</a> page.</p>` : ""}
 					${r.UNKNOWN.length ? `<p class="note" style="margin:8px 0 0">On no list, so not checked: ${esc(r.UNKNOWN.join(", "))}.</p>` : ""}
 					<p class="actions" style="margin:12px 0 0"><button class="btn" data-vc${busy ? " disabled" : ""}>Check now</button></p></div>`)}</div>
+				${last ? whereBar : ""}
 				${last ? `<div class="grid">${block(`<h2>Do these first</h2><p>${first.length}</p>`, first.length ? table(first) : `<p class="empty"><b>Nothing urgent.</b>No hole here is known to be attacked, and nothing urgent is waiting for an update.</p>`)}</div>` : ""}
-				${r.TRIES && r.TRIES.AT ? `<div class="grid">${block(`<h2>Attacks on known holes</h2><p>since ${esc(day(r.TRIES.SINCE))}</p>`, r.TRIES.LIST.length ? `<p class="note" style="margin:12px 0 0">From your websites' logs, read every few minutes. You get an email when software you have was attacked and the website answered.</p><div class="body flush"><div class="scroll"><table><thead><tr><th>Result</th><th>What they tried</th><th>Websites</th><th>Attacks</th><th>Last</th></tr></thead><tbody>${r.TRIES.LIST.slice(0, tries ? 300 : 8).map((t) => `<tr><td>${RESULT[t.RESULT]}</td><td><b>${esc(t.NAME)}</b><span class="sub">${esc(t.CVE)}</span></td><td>${esc(t.SITES.slice(0, 3).join(", "))}${t.SITES.length > 3 ? `<span class="sub">and ${t.SITES.length - 3} more</span>` : ""}</td><td><a href="#vulnerabilities/${esc(encodeURIComponent("attack|" + t.CVE))}">${plural(t.COUNT, "attack", "attacks")}</a><span class="sub">from ${plural(t.IPS, "address", "addresses")}</span></td><td>${esc(stamp(t.LAST))}</td></tr>`).join("")}</tbody></table></div></div>${r.TRIES.LIST.length > 8 ? `<div class="body"><a href="#vulnerabilities${tries ? "" : "/attacks"}">${tries ? "Show fewer" : `Show all ${r.TRIES.LIST.length}`}</a></div>` : ""}` : `<p class="empty"><b>No attack on a known hole.</b>Nothing in your websites' logs looks like one.</p>`)}</div>` : ""}
+				${r.TRIES && r.TRIES.AT && (!at || at === "sites") ? `<div class="grid">${block(`<h2>Attacks on known holes</h2><p>since ${esc(day(r.TRIES.SINCE))}</p>`, r.TRIES.LIST.length ? `<p class="note" style="margin:12px 0 0">From your websites' logs, read every few minutes. You get an email when software you have was attacked and the website answered.</p><div class="body flush"><div class="scroll"><table><thead><tr><th>Result</th><th>What they tried</th><th>Websites</th><th>Attacks</th><th>Last</th></tr></thead><tbody>${r.TRIES.LIST.slice(0, tries ? 300 : 8).map((t) => `<tr><td>${RESULT[t.RESULT]}</td><td><b>${esc(t.NAME)}</b><span class="sub">${esc(t.CVE)}</span></td><td>${esc(t.SITES.slice(0, 3).join(", "))}${t.SITES.length > 3 ? `<span class="sub">and ${t.SITES.length - 3} more</span>` : ""}</td><td><a href="#vulnerabilities/${esc(encodeURIComponent("attack|" + t.CVE))}">${plural(t.COUNT, "attack", "attacks")}</a><span class="sub">from ${plural(t.IPS, "address", "addresses")}</span></td><td>${esc(stamp(t.LAST))}</td></tr>`).join("")}</tbody></table></div></div>${r.TRIES.LIST.length > 8 ? `<div class="body"><a href="#vulnerabilities${tries ? "" : "/attacks"}">${tries ? "Show fewer" : `Show all ${r.TRIES.LIST.length}`}</a></div>` : ""}` : `<p class="empty"><b>No attack on a known hole.</b>Nothing in your websites' logs looks like one.</p>`)}</div>` : ""}
 				${can.length ? `<div class="grid">${block(`<h2>Can be updated</h2><p>${can.length}</p>`, table(all ? can : can.slice(0, 15)) + (can.length > 15 ? `<div class="body"><a href="#vulnerabilities${all ? "" : "/all"}">${all ? "Show fewer" : `Show all ${can.length}`}</a></div>` : ""))}</div>` : ""}
 				${not.length ? `<div class="grid">${block(`<h2>No fix out yet</h2><p>${not.length}</p>`, `<p class="note" style="margin:12px 0 0">There is nothing to install for these yet. They move up by themselves when a fix comes out or attacks start.</p>${unfixed ? table(not) : ""}<div class="body"><a href="#vulnerabilities${unfixed ? "" : "/unfixed"}">${unfixed ? "Hide them" : `Show all ${not.length}`}</a></div>`)}</div>` : ""}
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
 				${gone.length ? `<div class="grid">${block(`<h2>Gone</h2><p>in the last 60 days</p>`, table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20), "Gone since"))}</div>` : ""}
 				${(r.IGNORED || []).length ? `<div class="grid">${block(`<h2>Ignored in scans</h2><p>${r.IGNORED.length}</p>`, `<p class="note" style="margin:12px 0 0">The checks leave these out, whatever is found against them. They are not counted anywhere, and you get no email about them.</p><div class="body flush"><div class="scroll"><table><thead><tr><th>Software</th><th>Where</th><th>Ignored</th><th></th></tr></thead><tbody>${r.IGNORED.map((x) => `<tr><td><b>${esc(x.NAME)}</b></td><td>${esc(x.WHERE)}</td><td>${esc(stamp(x.AT))}<span class="sub">by ${esc(x.BY)}</span></td><td><span class="actions"><button class="btn" data-vk="${esc(x.KEY)}" data-to="check">Check it again</button></span></td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
 			main.onclick = async (e) => {
+				const pick = e.target.closest("#vu-at [data-at]");
+				if (pick) { state.vulnAt = pick.dataset.at; route(); return; }
 				const b = e.target.closest("[data-vk],[data-vc]");
 				if (!b) return;
 				if (b.dataset.to === "ignore" && !window.confirm(`Ignore ${b.dataset.name} on ${b.dataset.where} in every scan from now on?\n\nNothing found against it later will be shown, counted or emailed, until you press "Check it again".`)) return;
 				b.disabled = true;
 				if (await act(b.dataset.vk ? { action: "vulnerability-mark", key: b.dataset.vk, state: b.dataset.to } : { action: "vulnerability-check" })) route(); else b.disabled = false;
 			};
+			main.onchange = (e) => { if (e.target.id === "vu-at-in") { state.vulnAt = e.target.value; route(); } };
 		},
 		/* the server's logs, searched (v-list-sys-logs) */
 		async logs(arg) {
