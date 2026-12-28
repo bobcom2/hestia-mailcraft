@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: set up the management of iPhones, iPads and Macs
-# options: status | request EMAIL [COUNTRY] [renew] | upload-file | cert FILE [force] | on | off | rules off|all | sync
+# options: status | request EMAIL [COUNTRY] [renew] | upload-file | cert FILE [force] | on | off | rules off|all | sync [now]
 #
 # example: v-change-sys-mdm-apple request admin@example.com US
 #
@@ -16,7 +16,8 @@
 #   on | off        lets devices enroll and be woken, or not (enrolled devices keep their profile)
 #   rules off|all   gives the organization's own and handed-out devices the policy's rules, or not: a
 #                   passcode, and on Macs the firewall and USB drives
-#   sync            asks every enrolled device to report again (run by itself every few hours)
+#   sync [now]      asks every enrolled device to report again (run by itself every few hours,
+#                   skipping a device that reported in the last 8 hours; now: every device)
 import json
 import os
 import sys
@@ -56,7 +57,7 @@ try:
     elif what == 'rules':
         d = apple.set_rules(a[1])
     elif what == 'sync':
-        d = apple.sync()
+        d = apple.sync(a[1] == 'now')
     else:
         raise mdm.Fail(mdm.sec.E_ARGS, 'status, request, upload-file, cert, on, off, rules or sync')
     if as_json:

@@ -1036,9 +1036,10 @@ def rules(dev):
     return out
 
 
-def sync():
+def sync(now_all=False):
     """Every few hours each device is asked to report again (and once a day for its apps); old
-    orders that never got through are dropped."""
+    orders that never got through are dropped. NOW_ALL (the dashboard's button): every device,
+    also one that reported a moment ago, with its apps too."""
     if not ready():
         return {'ASKED': 0}
     db = connect()
@@ -1055,11 +1056,11 @@ def sync():
     asked = 0
     for r in db.execute('SELECT ref FROM apple_devices WHERE enrolled > 0 AND token != ?', ('',)).fetchall():
         row = _row(db, 'ref = ?', (r[0],))
-        if now - row['info_at'] < REFRESH_HOURS * 3600:
+        if not now_all and now - row['info_at'] < REFRESH_HOURS * 3600:
             continue
         _queue(db, row['ref'], 'DeviceInformation', {'Queries': QUERIES})
         _queue(db, row['ref'], 'SecurityInfo')
-        if row['ownership'] != 'byod' and now - row['apps_at'] > APPS_HOURS * 3600:
+        if row['ownership'] != 'byod' and (now_all or now - row['apps_at'] > APPS_HOURS * 3600):
             _queue(db, row['ref'], 'InstalledApplicationList', {'ManagedAppsOnly': False})
         if push(row):
             asked += 1

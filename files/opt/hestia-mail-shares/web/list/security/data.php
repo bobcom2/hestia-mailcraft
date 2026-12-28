@@ -997,7 +997,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				$cmd = "rules " . $to;
 				$said = $to === "all" ? "The organization's own and handed-out Apple devices are asked for a passcode now." : "The passcode rule is taken back.";
 			} elseif (in_array($step, ["on", "off", "sync"], true)) {
-				$cmd = $step;
+				$cmd = $step === "sync" ? "sync now" : $step;
 				$said = ["on" => "iPhones, iPads and Macs can enroll now.", "off" => "Apple management is off.",
 					"sync" => "Every enrolled Apple device was asked to report again."][$step];
 			} else {
