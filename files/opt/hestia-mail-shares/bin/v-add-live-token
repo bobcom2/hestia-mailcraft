@@ -1,13 +1,15 @@
 #!/usr/bin/python3
 # info: make the token a signed-in page connects to live updates with
-# options: USER own|all [json]
+# options: USER PART=own|all... [json]
 #
-# example: v-add-live-token alice own
+# example: v-add-live-token alice events=own mdm=own
+# example: v-add-live-token admin events=all holds=all mdm=all bans=all
 #
 # This function signs a token for USER's page (lib/hcp_live.py), good for 15 minutes: with it the
-# page hears that there is news about USER's own account (own), or about every account (all: the
-# panel asks for that only for someone whose role reads every account's events). It carries no
-# data. The panel calls it for the signed-in user; nothing else should.
+# page hears that there is news in each PART named (events, holds, mdm, bans): about USER's own
+# account (own), or about every account (all: the panel asks for that only for someone whose role
+# sees every account's). It carries no data. The panel calls it for the signed-in user; nothing
+# else should.
 import json
 import os
 import sys
@@ -18,12 +20,13 @@ import hcp_live as live
 try:
     if os.geteuid() != 0:
         raise sec.Fail(sec.E_FORBIDEN, 'run as root')
-    a = [x for x in sys.argv[1:] if x != 'json'] + ['', '']
-    if a[1] not in ('own', 'all'):
-        raise sec.Fail(sec.E_ARGS, 'usage: v-add-live-token USER own|all [json]')
+    a = [x for x in sys.argv[1:] if x != 'json'] + ['']
+    scopes = dict(x.split('=', 1) for x in a[1:] if '=' in x)
+    if not scopes or [k for k, v in scopes.items() if k not in live.NAMESPACES or v not in ('own', 'all')] or len(scopes) != len([x for x in a[1:] if x]):
+        raise sec.Fail(sec.E_ARGS, 'usage: v-add-live-token USER PART=own|all... [json] (parts: %s)' % ', '.join(live.NAMESPACES))
     if not os.path.isdir(os.path.join(sec.HESTIA, 'data', 'users', a[0])) or '/' in a[0] or a[0].startswith('.'):
         raise sec.Fail(sec.E_NOTEXIST, 'no such user')
-    print(json.dumps(live.token(a[0], a[1] == 'all')))
+    print(json.dumps(live.token(a[0], scopes)))
 except sec.Fail as e:
     print('Error: %s' % e, file=sys.stderr)
     sys.exit(e.code)

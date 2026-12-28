@@ -1451,10 +1451,22 @@ def live_updates():
     except (OSError, ValueError):
         same = False
     current = hcp_live.installed() == hcp_live.VERSION
-    if running and routed and same and current:
+    # its watcher on held sign-ins, devices and bans: running, and started after the kit's code last changed
+    watching = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live-watch.service']).returncode == 0
+    if watching and not STATUS:
+        since = subprocess.run(['systemctl', 'show', 'hestia-live-watch.service', '-p', 'ActiveEnterTimestampMonotonic', '--value'], capture_output=True, text=True).stdout.strip()
+        try:
+            up = time.clock_gettime(time.CLOCK_MONOTONIC) - int(since) / 1e6
+            if time.time() - os.path.getmtime(hcp_live.__file__) < up:
+                subprocess.run(['systemctl', 'restart', 'hestia-live-watch.service'])
+                say('live updates: the watcher started again with the new code')
+        except (ValueError, OSError):
+            pass
+    if running and routed and same and current and watching:
         return
     if STATUS:
         say('MISSING  live updates: ' + ('Centrifugo (hestia-live.service) is not running' if not running else "its place in the panel's nginx" if not routed
+                                         else 'its watcher (hestia-live-watch.service) is not running' if not watching
                                          else 'its configuration is not the current one' if not same else 'Centrifugo is not the pinned version'))
         return
     done = subprocess.run([cmd, 'on'], capture_output=True, text=True)

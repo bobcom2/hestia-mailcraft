@@ -22,6 +22,7 @@ import hcp_security as sec
 import hcp_live as live
 
 UNIT = '/etc/systemd/system/hestia-live.service'
+WATCH_UNIT = '/etc/systemd/system/hestia-live-watch.service'
 NGINX = '/usr/local/hestia/nginx/conf/nginx.conf'
 MARK = '# hestia kit: live updates'
 BLOCK = '''		%s
@@ -57,6 +58,25 @@ PrivateTmp=yes
 [Install]
 WantedBy=multi-user.target
 '''
+WATCH = '''# HestiaCP kit (v-change-sys-live): tells the live pages when held sign-ins, devices or bans changed
+[Unit]
+Description=HestiaCP kit: live updates, the watcher on held sign-ins, devices and bans
+After=hestia-live.service
+PartOf=hestia-live.service
+
+[Service]
+ExecStart=/usr/bin/python3 -s /opt/hestia-mail-shares/lib/hcp_live.py watch
+Restart=on-failure
+RestartSec=5
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=hestia-live.service
+'''
 
 
 def nginx(want):
@@ -91,7 +111,8 @@ def status():
         routed = MARK in open(NGINX, encoding='utf-8').read()
     except OSError:
         routed = False
-    out = {'ON': 'yes' if live.on() else 'no', 'RUNNING': 'yes' if running else 'no', 'ROUTED': 'yes' if routed else 'no',
+    watching = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live-watch.service']).returncode == 0
+    out = {'ON': 'yes' if live.on() else 'no', 'RUNNING': 'yes' if running else 'no', 'ROUTED': 'yes' if routed else 'no', 'WATCHING': 'yes' if watching else 'no',
            'VERSION': live.installed(), 'PINNED': live.VERSION, 'PORT': live.PORT, 'CLIENTS': 0, 'USERS': 0}
     if running:
         out.update(live.info())
@@ -114,18 +135,25 @@ try:
             f.write("ON='yes'\n")
         os.chmod(live.CONF, 0o644)
         old = open(UNIT).read() if os.path.exists(UNIT) else ''
-        if old != SERVICE:
+        old_watch = open(WATCH_UNIT).read() if os.path.exists(WATCH_UNIT) else ''
+        if old != SERVICE or old_watch != WATCH:
             with open(UNIT, 'w') as f:
                 f.write(SERVICE)
+            with open(WATCH_UNIT, 'w') as f:
+                f.write(WATCH)
             subprocess.run(['systemctl', 'daemon-reload'], check=True)
         active = subprocess.run(['systemctl', 'is-active', '--quiet', 'hestia-live.service']).returncode == 0
         subprocess.run(['systemctl', 'enable', 'hestia-live.service'], check=True, capture_output=True)
         if not active or fresh or changed or old != SERVICE:
             subprocess.run(['systemctl', 'restart', 'hestia-live.service'], check=True)
+        subprocess.run(['systemctl', 'enable', 'hestia-live-watch.service'], check=True, capture_output=True)
+        # (the watcher runs the kit's own code: started again, so it is the code in place now)
+        subprocess.run(['systemctl', 'restart', 'hestia-live-watch.service'], check=True)
         nginx(True)
     elif what == 'off':
         with open(live.CONF, 'w') as f:
             f.write("ON='no'\n")
+        subprocess.run(['systemctl', 'disable', '--now', 'hestia-live-watch.service'], capture_output=True)
         subprocess.run(['systemctl', 'disable', '--now', 'hestia-live.service'], capture_output=True)
         nginx(False)
     elif what != 'status':
@@ -134,9 +162,9 @@ try:
     if as_json:
         print(json.dumps(s))
     else:
-        print('Live updates: %s; Centrifugo %s, %s; panel route %s; pages connected: %d (%d people)' % (
+        print('Live updates: %s; Centrifugo %s, %s; watcher %s; panel route %s; pages connected: %d (%d people)' % (
             'on' if s['ON'] == 'yes' else 'off', s['VERSION'] or 'not installed', 'running' if s['RUNNING'] == 'yes' else 'stopped',
-            'in place' if s['ROUTED'] == 'yes' else 'not there', s['CLIENTS'], s['USERS']))
+            'running' if s['WATCHING'] == 'yes' else 'stopped', 'in place' if s['ROUTED'] == 'yes' else 'not there', s['CLIENTS'], s['USERS']))
 except sec.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

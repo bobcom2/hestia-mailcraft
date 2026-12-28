@@ -80,16 +80,15 @@
 	   always does. live.watch(prefix, onNews, onState) for the page shown; live.stop() when it is left.
 	   States: "on", "wait" (connecting again), "off" (this server has no live updates). */
 	const live = (() => {
-		let ws = null, wanted = null, timer = 0, renew = 0, tries = 0, was = false, n = 1;
-		const tell = (s) => { if (wanted) wanted.state(s); };
+		let ws = null, wanted = null, timer = 0, renew = 0, tries = 0, was = false, n = 1, cur = "wait", idle = 0;
+		const tell = (s) => { cur = s; if (wanted) wanted.state(s); };
 		const again = () => { clearTimeout(timer); if (wanted) timer = setTimeout(open, Math.min(30000, 1000 * 2 ** tries++) + Math.random() * 500); };
 		const shut = () => { clearTimeout(timer); clearTimeout(renew); const old = ws; ws = null; if (old) { old.onclose = null; try { old.close(); } catch (e) { /* gone already */ } } };
 		async function open() {
 			if (!wanted || ws || document.hidden) return;
-			const mine = wanted;
 			let t;
 			try { t = await get("live"); } catch (e) { tell("wait"); return again(); }
-			if (wanted !== mine || ws) return;
+			if (!wanted || ws) return;
 			if (!t || !t.TOKEN) { tell("off"); return; }
 			const sock = ws = new WebSocket(`wss://${location.host}${t.PATH}`);
 			sock.onopen = () => sock.send(JSON.stringify({ id: n++, connect: { token: t.TOKEN, name: "hcp" } }));
@@ -118,10 +117,57 @@
 		}
 		document.addEventListener("visibilitychange", () => { if (!wanted) return; if (document.hidden) { shut(); } else { tries = 0; open(); } });
 		return {
-			watch(prefix, news, state) { shut(); was = false; tries = 0; wanted = { prefix, news, state: state || (() => {}) }; open(); },
-			stop() { wanted = null; shut(); },
+			// (the connection is this person's, with every channel they may hear: the page shown picks its
+			// own by PREFIX, so going from one live page to another keeps it open)
+			watch(prefix, news, state) {
+				clearTimeout(idle);
+				wanted = { prefix, news, state: state || (() => {}) };
+				if (ws && cur === "on") wanted.state("on"); else if (cur === "off") wanted.state("off"); else { tries = 0; open(); }
+			},
+			stop() { wanted = null; clearTimeout(idle); idle = setTimeout(() => { if (!wanted) { shut(); was = false; if (cur !== "off") cur = "wait"; } }, 4000); },
 		};
 	})();
+
+	/* A page its view draws whole (Held sign-ins, Devices, Bans): on news it is drawn again where it
+	   stands, unless a field has the focus or a form is open (then a button offers it); AUTO false:
+	   always the button (a page in the middle of something, such as an enrollment). */
+	function liveRedraw(prefix, mine, again, auto) {
+		let soon = 0, pending = false, now = "wait", running = false;
+		const mark = () => {
+			let el = $("#live-mark");
+			if (!el) { main.insertAdjacentHTML("afterbegin", `<div id="live-mark" class="rp-noprint" style="display:flex;justify-content:flex-end;gap:8px;align-items:center;margin:0 0 6px"></div>`); el = $("#live-mark"); }
+			return el;
+		};
+		const busy = () => {
+			const a = document.activeElement;
+			return (a && main.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || !!main.querySelector("details[open] form") || !!document.querySelector("dialog[open]") || String(getSelection() || "").length > 0;
+		};
+		const draw = () => {
+			if (mine !== state.token) return;
+			mark().innerHTML = pending ? `<button class="btn primary" id="live-now" title="Something changed while you were busy here">New activity: show it</button>`
+				: now === "on" ? `<span title="This page shows what is new by itself, within seconds">${pill("good", "ok", "Live")}</span>`
+				: now === "wait" ? `<span title="Connecting again; meanwhile, load the page again to see what is new">${pill("off", "off", "Live: connecting")}</span>` : "";
+			if ($("#live-now")) $("#live-now").onclick = run;
+		};
+		const run = async () => {
+			if (mine !== state.token || running) return;
+			running = true;
+			pending = false;
+			const y = scrollY;
+			main.style.minHeight = main.offsetHeight + "px";       // (the page keeps its height while it is drawn again)
+			try { await again(); } catch (e) { /* drawn again at the next news */ }
+			if (mine !== state.token) return;
+			main.style.minHeight = "";
+			scrollTo(0, y);
+			running = false;
+			draw();
+		};
+		live.watch(prefix, () => {
+			clearTimeout(soon);
+			soon = setTimeout(() => { if (mine !== state.token) return; if (!auto || busy()) { pending = true; draw(); } else run(); }, 600);
+		}, (st) => { now = st; draw(); });
+	}
+	const LIVE_PAGES = { holds: "holds:", bans: "bans:", mdm: "mdm:" };
 
 	async function act(fields) {
 		const body = new URLSearchParams({ token: TOKEN, ...fields });
@@ -6506,6 +6552,12 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 		}
 		if (mine !== state.token) return;
 		main.removeAttribute("aria-busy");
+		/* live (v-change-sys-live): these pages are drawn again when there is news of what they show.
+		   Devices: only its lists by themselves; a device's own page, the enroll page and the rest offer it */
+		if (LIVE_PAGES[view]) {
+			const auto = view !== "mdm" || ["", "activity"].includes(arg.split("/")[0]);
+			liveRedraw(LIVE_PAGES[view], mine, () => views[view](arg), auto);
+		}
 		/* drawing the view again removed the control that was used: give the focus to the one in its place, unless it has moved on */
 		const now = document.activeElement;
 		if (back && (!now || now === document.body || main.contains(now))) ($(back) || main).focus({ preventScroll: true });

@@ -13,7 +13,13 @@ dashboard's hand it /mdm/remote/live. Nothing else of it is reachable from outsi
                   newest row's number). The page then asks the panel as it always does, so roles,
                   "only my own account" and the record of who read the log all hold as before
 
-Channels: events:all (who may read every account's events), events:user.NAME (one account's).
+Channels, each as NAME:all (who may see every account's) and NAME:user.ACCOUNT (one account's):
+events (Sign-ins and events), holds (Held sign-ins), mdm (Devices), bans (Bans; all only).
+
+The event log says so itself when it took rows. Held sign-ins, devices and bans are written from
+many places (Dovecot's sign-in check, check-ins, CrowdSec itself), so a small watcher
+(hestia-live-watch.service, "watch" below) looks at their data every two seconds, only to read,
+and publishes when something changed.
 
 The program is downloaded from the project's GitHub releases, a version and SHA-256 pinned here;
 a file that does not match is not installed. Its two keys are conf/live-token.key and
@@ -29,6 +35,7 @@ import pwd
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -55,7 +62,12 @@ TOKEN_SECONDS = 15 * 60
 PATH = '/mdm/remote/live'
 MAX_SOCKETS = 20000
 PER_USER = 24
-NAMESPACES = ('events',)
+NAMESPACES = ('events', 'holds', 'mdm', 'bans')
+ONLY_ALL = ('bans',)            # no per-account channel: the server's bans are one list
+MDM_DB = '/var/lib/hestia-mdm/mdm.db'
+HOLD_DB = '/var/lib/hestia-mfa/mfa.db'
+WATCH_SECONDS = 2
+BANS_SECONDS = 4
 USER_RE = r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}'
 
 
@@ -212,22 +224,29 @@ def _b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
 
 
-def channels(user, everything):
-    out = ['events:user.' + user]
-    if everything:
-        out.insert(0, 'events:all')
+def channels(user, scopes):
+    """SCOPES: {namespace: 'all' | 'own'}, as the panel worked them out from the user's role."""
+    out = []
+    for name in NAMESPACES:
+        how = scopes.get(name)
+        if how == 'all':
+            out.append(name + ':all')
+        if how in ('all', 'own') and name not in ONLY_ALL:
+            out.append('%s:user.%s' % (name, user))
     return out
 
 
-def token(user, everything=False):
-    """What a signed-in page connects with: {TOKEN, EXPIRES, CHANNELS, PATH}. EVERYTHING: the user
-    may read every account's events (the caller, the panel, knows the role)."""
+def token(user, scopes):
+    """What a signed-in page connects with: {TOKEN, EXPIRES, CHANNELS, PATH}. SCOPES: what the
+    user may hear news of (the caller, the panel, knows the role): {namespace: 'all' | 'own'}."""
     if not re.fullmatch(USER_RE, user or ''):
         raise Fail(sec.E_INVALID, 'not a user name')
     if not on():
         raise Fail(sec.E_NOTEXIST, 'live updates are off')
     now = int(time.time())
-    chans = channels(user, everything)
+    chans = channels(user, scopes)
+    if not chans:
+        raise Fail(sec.E_FORBIDEN, 'nothing this user may hear news of')
     head = _b64(json.dumps({'alg': 'HS256', 'typ': 'JWT'}, separators=(',', ':')).encode())
     body = _b64(json.dumps({'sub': user, 'iat': now, 'exp': now + TOKEN_SECONDS, 'channels': chans}, separators=(',', ':')).encode())
     sig = hmac.new(_key(TOKEN_KEY).encode(), (head + '.' + body).encode(), hashlib.sha256).digest()
@@ -271,7 +290,131 @@ def info():
         return {}
 
 
+# --- the watcher: held sign-ins, devices, bans -----------------------------------------------------
+
+def _ro(path):
+    return sqlite3.connect('file:%s?mode=ro' % path, uri=True, timeout=2)
+
+
+def _owners():
+    """{mail domain: account}, read again every ten minutes."""
+    import glob
+    now = time.time()
+    if now - _owners.at > 600:
+        found = {}
+        for conf in glob.glob(os.path.join(HESTIA, 'data', 'users', '*', 'mail.conf')):
+            try:
+                with open(conf, encoding='utf-8', errors='replace') as f:
+                    for m in re.finditer(r"^DOMAIN='([^']+)'", f.read(), re.M):
+                        found[m.group(1).lower()] = os.path.basename(os.path.dirname(conf))
+            except OSError:
+                pass
+        _owners.map, _owners.at = found, now
+    return _owners.map
+
+
+_owners.map, _owners.at = {}, 0
+
+
+def _holds_now():
+    """What Held sign-ins shows, as one figure per mail domain: {domain: figure}. A hold made,
+    tried again or answered, a mailbox locked or let out, a guessing ban made or lifted changes it."""
+    dom = "lower(substr(mailbox, instr(mailbox, '@') + 1))"
+    out = {}
+    db = _ro(HOLD_DB)
+    try:
+        for sql in ("SELECT %s, COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(attempts), 0), COALESCE(SUM(unicode(state) * (id %% 9973 + 1)), 0) FROM holds GROUP BY 1",
+                    "SELECT %s, COUNT(*), COALESCE(SUM(since), 0), 0, 0 FROM locked GROUP BY 1",
+                    "SELECT %s, COUNT(*), COALESCE(SUM(since), 0), COALESCE(SUM(tries), 0), 0 FROM staff_holds GROUP BY 1",
+                    "SELECT %s, COUNT(*), COALESCE(SUM(until), 0), COALESCE(SUM(fails), 0), COALESCE(SUM(unicode(state)), 0) FROM guess_bans GROUP BY 1"):
+            try:
+                for r in db.execute(sql % dom):
+                    out.setdefault(r[0] or '', []).append(tuple(r[1:]))
+            except sqlite3.Error:
+                pass          # (a table this server does not have yet)
+    finally:
+        db.close()
+    return {d: tuple(v) for d, v in out.items()}
+
+
+def _mdm_now(since):
+    """(the newest device event's number, the accounts of those after SINCE)."""
+    db = _ro(MDM_DB)
+    try:
+        top = db.execute('SELECT COALESCE(MAX(id), 0) FROM events').fetchone()[0]
+        users = [r[0] for r in db.execute("SELECT DISTINCT user FROM events WHERE id > ? AND user != ''", (since,))] if since is not None and top > since else []
+    finally:
+        db.close()
+    return top, users
+
+
+def _bans_now():
+    """The bans made on this server that stand now (not the blocklists'), as one figure."""
+    path = sec._crowdsec_db()
+    if not path:
+        return None
+    db = _ro(path)
+    try:
+        return db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM decisions WHERE until > strftime('%Y-%m-%d %H:%M:%S', 'now') "
+                          "AND type = 'ban' AND origin IN ('crowdsec', 'cscli') AND simulated = 0").fetchone()
+    finally:
+        db.close()
+
+
+def watch_once(last):
+    """One look: publishes what changed since LAST (the figures of the look before; filled here).
+    Returns the channels told. The first look only takes the figures."""
+    told, first = [], not last
+    try:
+        now = _holds_now()
+        was = last.get('holds')
+        if was is not None and now != was:
+            owners = _owners()
+            who = {owners.get(d, '') for d in set(now) | set(was) if now.get(d) != was.get(d)}
+            told += ['holds:all'] + ['holds:user.' + u for u in sorted(who) if re.fullmatch(USER_RE, u or '')]
+        last['holds'] = now
+    except (sqlite3.Error, OSError):
+        pass
+    try:
+        top, users = _mdm_now(last.get('mdm'))
+        if last.get('mdm') is not None and top != last['mdm']:
+            told += ['mdm:all'] + ['mdm:user.' + u for u in users if re.fullmatch(USER_RE, u or '')]
+        last['mdm'] = top
+    except (sqlite3.Error, OSError):
+        pass
+    if time.time() - last.get('bans_at', 0) >= BANS_SECONDS:
+        try:
+            now = _bans_now()
+            if now is not None:
+                if last.get('bans') is not None and now != last['bans']:
+                    told.append('bans:all')
+                last['bans'] = now
+            last['bans_at'] = time.time()
+        except (sqlite3.Error, OSError):
+            pass
+    if told and not first:
+        publish(told, {'t': int(time.time())})
+    return told
+
+
+def watch():
+    """The watcher's service: a look every WATCH_SECONDS, for as long as live updates are on."""
+    last = {}
+    while True:
+        started = time.time()
+        if on():
+            try:
+                watch_once(last)
+            except Exception:
+                pass
+        else:
+            last.clear()
+        time.sleep(max(0.5, WATCH_SECONDS - (time.time() - started)))
+
+
 if __name__ == '__main__':
     import sys
     if sys.argv[1:] == ['serve']:
         serve()
+    elif sys.argv[1:] == ['watch']:
+        watch()
