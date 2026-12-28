@@ -39,7 +39,9 @@ if ($service === "enroll") {
 		http_response_code(405);
 		exit();
 	}
-	$sig = (string) ($_SERVER["HTTP_MDM_SIGNATURE"] ?? "");
+	// base64 on one line: it goes to v-check-mdm-apple as the first line of its input (sudo drops
+	// environment variables, so it can't go that way)
+	$sig = (string) preg_replace('/\s+/', "", (string) ($_SERVER["HTTP_MDM_SIGNATURE"] ?? ""));
 	$body = (string) file_get_contents("php://input", false, null, 0, 8388609);
 	if ($body === "" || strlen($body) > 8388608 || $sig === "" || strlen($sig) > 16384) {
 		http_response_code(400);
@@ -49,12 +51,12 @@ if ($service === "enroll") {
 
 $ip = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : (string) ($_SERVER["REMOTE_ADDR"] ?? "");
 $cmd = "/usr/bin/timeout 60 " . HESTIA_CMD . "v-check-mdm-apple " . escapeshellarg($service) . " " . escapeshellarg("https://" . $hp) . " " . escapeshellarg($ip);
-$proc = proc_open($cmd, [0 => ["pipe", "r"], 1 => ["pipe", "w"], 2 => ["pipe", "w"]], $pipes, null, ["HCP_MDM_SIGNATURE" => $sig, "PATH" => "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]);
+$proc = proc_open($cmd, [0 => ["pipe", "r"], 1 => ["pipe", "w"], 2 => ["pipe", "w"]], $pipes, null, ["PATH" => "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]);
 if (!is_resource($proc)) {
 	http_response_code(500);
 	exit();
 }
-fwrite($pipes[0], $body);
+fwrite($pipes[0], $service === "enroll" ? $body : $sig . "\n" . $body);
 fclose($pipes[0]);
 $out = (string) stream_get_contents($pipes[1]);
 fclose($pipes[1]);

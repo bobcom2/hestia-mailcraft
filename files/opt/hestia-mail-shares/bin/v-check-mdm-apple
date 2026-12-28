@@ -2,12 +2,12 @@
 # info: answer an iPhone, iPad or Mac's device management request
 # options: SERVICE BASE_URL [IP]
 #
-# example: v-check-mdm-apple server https://panel.example.com:8083 203.0.113.5 < request.plist
+# example: v-check-mdm-apple server https://panel.example.com:8083 203.0.113.5 < signature-and-request
 #
 # This function answers one request of the management client on an Apple device (the page
 # /mdm/apple.php hands it over): SERVICE is enroll (standard input holds the enrollment code,
-# the profile is printed), checkin or server (standard input holds the message, the signature
-# is in the environment variable HCP_MDM_SIGNATURE).
+# the profile is printed), checkin or server (standard input holds the Mdm-Signature header on
+# its first line, then the message).
 import os
 import sys
 sys.path.insert(0, '/opt/hestia-mail-shares/lib')
@@ -18,8 +18,15 @@ try:
     if os.geteuid() != 0:
         raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
     a = sys.argv[1:] + ['', '', '']
-    body = sys.stdin.buffer.read(apple.MAX_BODY + 1)
-    out = apple.serve(a[0], body, a[1], a[2], os.environ.get('HCP_MDM_SIGNATURE', ''))
+    body = sys.stdin.buffer.read(apple.MAX_BODY + 20000)
+    sig = ''
+    if a[0] in ('checkin', 'server'):
+        # the Mdm-Signature header comes first, on its own line (not in the environment: sudo drops it)
+        head, _, body = body.partition(b'\n')
+        sig = head.decode('ascii', 'replace').strip()
+    if len(body) > apple.MAX_BODY:
+        raise mdm.Fail(mdm.sec.E_INVALID, 'the message is too big')
+    out = apple.serve(a[0], body, a[1], a[2], sig)
     sys.stdout.buffer.write(out)
 except mdm.sec.Fail as e:
     print('Error: %s' % e)
