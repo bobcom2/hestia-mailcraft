@@ -3676,7 +3676,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 			/* ---- Apple management ---- */
 			if (tab === "apple" && manage) {
 				const step = (done, title, body) => `<li class="mdm-step"><b>${done ? pill("good", "ok", "Done") : pill("off", "off", "To do")} ${title}</b><div>${body}</div></li>`;
-				const at = apl.STEP || "request", order = ["request", "send", "decrypt", "apple", "off", "done"];
+				const at = apl.STEP || "request", order = ["request", "sign", "off", "done"];
 				const past = (s) => order.indexOf(at) > order.indexOf(s);
 				const pass = (id) => `<label class="sr" for="${id}">Your password</label><input id="${id}" type="password" placeholder="Your password" autocomplete="current-password">`;
 				const until = apl.CERT_UNTIL ? new Date(apl.CERT_UNTIL * 1000).toLocaleDateString() : "";
@@ -3684,28 +3684,24 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 				const steps = `<ol class="plain-list mdm-steps">
 					${step(past("request"), "Make the request on this server", past("request")
 						? `For <span class="mono">${esc(apl.EMAIL)}</span>, made ${seen(apl.MADE)}.`
-						: `<p>This server makes the key for the push certificate and keeps it. The email address is where the signed request is sent; it does not have to be the Apple ID.</p>
+						: `<p>This server makes the key for the push certificate and keeps it. The email address goes in the request; it does not have to be the Apple ID.</p>
 						<form class="field" id="ap-req"><label class="sr" for="ap-email">Email address</label><input id="ap-email" type="email" placeholder="Email address" required value="${esc(apl.EMAIL || "")}">
 						<label class="sr" for="ap-country">Country</label><input id="ap-country" size="3" maxlength="2" value="US" aria-label="Two-letter country code">${pass("ap-pass1")}<button class="btn primary">Make the request</button></form>`)}
-					${step(past("send"), "Have it signed by mdmcert.download", past("send")
-						? `Sent ${seen(apl.SENT)}.`
-						: at === "send" ? `<p>Apple only takes a request signed by a company it knows. mdmcert.download is a free service, run by the people behind MicroMDM, that signs it for servers like this one. Pressing the button sends them the request and the email address above. Nothing else leaves this server, and the key stays here.</p>
-						<div class="field">${pass("ap-pass2")}<button class="btn primary" type="button" id="ap-send">Send it to mdmcert.download</button></div>
-						<p class="note">The first time, mdmcert.download may email a link to confirm the address first. Open it, then press the button again.</p>` : "After the request is made.")}
-					${step(past("decrypt"), "Open the file they email", past("decrypt")
-						? "Opened."
-						: at === "decrypt" ? `<p>The email has a file named like <span class="mono">mdm_signed_request…plist.b64.p7</span>. It is locked so that only this server can open it. Save it, then choose it here.</p>
-						<form class="field" id="ap-dec"><label class="sr" for="ap-p7">The emailed file</label><input id="ap-p7" type="file" required>${pass("ap-pass3")}<button class="btn primary">Open it</button></form>
-						<p class="note">No email after an hour? Check the spam folder, or <button class="btn link" type="button" id="ap-resend">send the request again</button>.</p>` : "After it is signed.")}
-					${step(past("apple"), "Upload it at Apple and download the certificate", past("apple")
+					${step(past("sign"), "Have it signed at mdmcert.download", past("sign")
 						? "Done."
-						: at === "apple" ? `<ol class="plain-list"><li><button class="btn" type="button" id="ap-file">Download the request</button></li>
+						: at === "sign" ? `<p>Apple only takes a request signed by a company it knows. mdmcert.download signs it for free for open source device management like this, for organizations only (Apple's rule: not for personal use). Only the request leaves this server; the key stays here.</p>
+						<ol class="plain-list"><li><button class="btn" type="button" id="ap-file">Download the request</button> <span class="sub">(push.csr)</span></li>
+						<li>Open <a href="https://mdmcert.download/" target="_blank" rel="noopener noreferrer">mdmcert.download</a> and sign in with GitHub or GitLab. The first time, it asks you to register the organization and accept its terms.</li>
+						<li>On its <b>Sign</b> page, upload <span class="mono">push.csr</span> and download the signed request it gives back.</li></ol>` : "After the request is made.")}
+					${step(past("sign"), "Upload it at Apple and download the certificate", past("sign")
+						? "Done."
+						: at === "sign" ? `<ol class="plain-list">
 						<li>Open <a href="https://identity.apple.com/pushcert/" target="_blank" rel="noopener noreferrer">identity.apple.com/pushcert</a> and sign in with an Apple ID. Use one the organization keeps, not a personal one: the certificate can only be renewed with the same Apple ID.</li>
-						<li>${renewing ? "Press <b>Renew</b> next to the certificate you have" : "Press <b>Create a Certificate</b>"}, accept the terms, and upload the request.</li>
-						<li>Download the certificate Apple makes (a <span class="mono">.pem</span> file) and choose it in the next step.</li></ol>` : "After the file is opened.")}
+						<li>${renewing ? "Press <b>Renew</b> next to the certificate you have" : "Press <b>Create a Certificate</b>"}, accept the terms, and upload the signed request from mdmcert.download.</li>
+						<li>Download the certificate Apple makes (a <span class="mono">.pem</span> file) and choose it in the next step.</li></ol>` : "After it is signed.")}
 					${step(past("off"), "Put the certificate on this server", past("off")
 						? `${esc(apl.TOPIC)}, valid until ${esc(until)}.`
-						: at === "apple" ? `<form class="field" id="ap-cert"><label class="sr" for="ap-pem">The certificate from Apple</label><input id="ap-pem" type="file" accept=".pem,.cer,.crt" required>${pass("ap-pass4")}<button class="btn primary">Put it in</button></form>
+						: at === "sign" ? `<form class="field" id="ap-cert"><label class="sr" for="ap-pem">The certificate from Apple</label><input id="ap-pem" type="file" accept=".pem,.cer,.crt" required>${pass("ap-pass4")}<button class="btn primary">Put it in</button></form>
 						${renewing ? `<p class="note">It has to be the renewal of the certificate in use now. A new one would mean enrolling every device again.</p>` : ""}` : "After Apple gives it.")}
 					</ol>`;
 				const isOn = apl.ON === "yes", warn = apl.TOPIC && apl.DAYS_LEFT <= 30;
@@ -3719,7 +3715,7 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					${isOn ? `<div class="grid">${block(`<h2>Give devices rules</h2><p>${apl.RULES === "all" ? "on" : "off"}</p>`, `<div class="body">
 						<p>When the device <a href="#mdm/policy/apple">policy</a> asks for a screen lock, the organization's own and handed-out iPhones, iPads and Macs can be given a rule that makes them ask for a passcode and lock themselves when idle (the policy's idle minutes; iPhones and iPads at most 5). Macs are also given the <a href="#mdm/policy/mac">policy's</a> firewall and its rule on USB drives. Personal devices are never given any of it. Off takes everything back.</p>
 						<form class="field" id="ap-rules"><label for="ap-rules-to">Rules</label><select id="ap-rules-to"><option value="off"${apl.RULES !== "all" ? " selected" : ""}>Off</option><option value="all"${apl.RULES === "all" ? " selected" : ""}>On</option></select>${pass("ap-pass6")}<button class="btn">Save</button></form></div>`)}</div>` : ""}
-					<div class="grid">${block(`<h2>${apl.TOPIC && !renewing ? "Renewing the push certificate" : "Getting the push certificate"}</h2><p>${apl.TOPIC && !renewing ? "once a year" : "five steps, two of them by email and at Apple"}</p>`, `<div class="body">
+					<div class="grid">${block(`<h2>${apl.TOPIC && !renewing ? "Renewing the push certificate" : "Getting the push certificate"}</h2><p>${apl.TOPIC && !renewing ? "once a year" : "four steps, two of them at mdmcert.download and Apple"}</p>`, `<div class="body">
 						${apl.TOPIC && !renewing
 							? `<p>Apple's push certificate lasts a year. A month before it runs out, the alerts say so. Renew it with the same Apple ID, and the devices stay enrolled.</p>
 							<form class="field" id="ap-renew">${pass("ap-pass7")}<button class="btn">Start the renewal</button></form>
@@ -3731,7 +3727,6 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 						<li><b>Personal devices:</b> no serial number, IMEI or apps are kept, and no rules are sent. Apple also keeps a personal device's own data out of reach of management.</li>
 						<li><b>The owner stays in charge:</b> the profile can be removed on the device (Settings, General, VPN &amp; Device Management on an iPhone or iPad; System Settings, Privacy &amp; Security, Profiles on a Mac). That shows here.</li>
 						<li><b>Not here:</b> Apple Business Manager and supervision, so no activation lock bypass, no silent app installs, and no lost mode. Jailbreaks are not reported by Apple; the browser signs stay as they are.</li></ul></div>`)}</div>`;
-				const text = async (input) => { const f = input.files[0]; return f ? f.text() : ""; };
 				if ($("#ap-req")) $("#ap-req").onsubmit = async (e) => {
 					e.preventDefault();
 					if (await act({ action: "mdm-apple-request", email: $("#ap-email").value, country: $("#ap-country").value, password: $("#ap-pass1").value })) route();
@@ -3740,23 +3735,17 @@ ${andro.ENTERPRISE ? `<label for="md-how">How</label><select id="md-how"><option
 					e.preventDefault();
 					if (await act({ action: "mdm-apple-request", email: apl.EMAIL || "", country: "US", renew: "yes", password: $("#ap-pass7").value })) route();
 				};
-				if ($("#ap-send")) $("#ap-send").onclick = async () => { if (await act({ action: "mdm-apple-send", password: $("#ap-pass2").value })) route(); };
-				if ($("#ap-resend")) $("#ap-resend").onclick = async () => { if (await act({ action: "mdm-apple-send", password: $("#ap-pass3").value })) route(); };
-				if ($("#ap-dec")) $("#ap-dec").onsubmit = async (e) => {
-					e.preventDefault();
-					if (await act({ action: "mdm-apple-decrypt", file: await text($("#ap-p7")), password: $("#ap-pass3").value })) route();
-				};
 				if ($("#ap-file")) $("#ap-file").onclick = async () => {
 					const r = await act({ action: "mdm-apple-file" });
 					if (!r || !r.FILE) return;
 					const bin = Uint8Array.from(atob(r.FILE), (c) => c.charCodeAt(0));
 					const a = document.createElement("a");
-					a.href = URL.createObjectURL(new Blob([bin], { type: "application/octet-stream" }));
-					a.download = "PushCertificateRequest.plist";
+					a.href = URL.createObjectURL(new Blob([bin], { type: "application/pkcs10" }));
+					a.download = "push.csr";
 					document.body.append(a);
 					a.click();
 					a.remove();
-					say("Downloaded. Upload it at Apple.");
+					say("Downloaded. Upload it on mdmcert.download's Sign page.");
 				};
 				if ($("#ap-cert")) $("#ap-cert").onsubmit = async (e) => {
 					e.preventDefault();

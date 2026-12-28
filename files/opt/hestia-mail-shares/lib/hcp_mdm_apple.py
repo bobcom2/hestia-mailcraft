@@ -7,10 +7,11 @@ answers with what to report or do. Every message the device sends is signed with
 this server's own certificate authority gave it in the profile, so nothing else is needed at
 the web server.
 
-Getting the push certificate: `csr EMAIL` makes the push key and its request, plus a key and
-certificate for the exchange with mdmcert.download; `send` asks mdmcert.download to sign the
-request (they email the result, encrypted); `decrypt FILE` turns that file into the request to
-upload at Apple's Push Certificates Portal; `cert FILE` takes the certificate Apple gives back."""
+Getting the push certificate: `request EMAIL` makes the push key and its request (a CSR);
+`csr_file()` gives the request, which the administrator signs at mdmcert.download (signed in with
+GitHub or GitLab, for a registered organization) and uploads at Apple's Push Certificates Portal;
+`cert FILE` takes the certificate Apple gives back. mdmcert.download's old API, which emailed the
+signed request, is gone (since December 2026 it only answers that it is deprecated)."""
 import base64
 import datetime
 import hashlib
@@ -37,13 +38,12 @@ CA_CRT = os.path.join(DIR, 'ca.crt')
 PUSH_KEY = os.path.join(DIR, 'push.key')
 PUSH_CSR = os.path.join(DIR, 'push.csr')
 PUSH_CRT = os.path.join(DIR, 'push.crt')
+# left by the old emailed exchange with mdmcert.download: only ever removed now
 PKI_KEY = os.path.join(DIR, 'exchange.key')
 PKI_CRT = os.path.join(DIR, 'exchange.crt')
 REQUEST = os.path.join(DIR, 'PushCertificateRequest')
 LOG = os.path.join(DIR, 'session.log')
-MDMCERT_URL = 'https://mdmcert.download/api/v1/signrequest'
-# the key mdmcert.download gives every self-hosted server (published with MicroMDM's mdmctl)
-MDMCERT_KEY = 'f847aea2ba06b41264d587b229e2712c89b1490a1208b7ff1aafab5bb40d47bc'
+SIGN_SITE = 'https://mdmcert.download/'
 APNS = 'https://api.push.apple.com/3/device/%s'
 PORTAL = 'https://identity.apple.com/pushcert/'
 MAX_BODY = 8 * 1024 * 1024
@@ -161,22 +161,20 @@ def status():
     db = connect()
     n = db.execute("SELECT COUNT(*), MAX(last_seen) FROM apple_devices WHERE enrolled > 0").fetchone()
     waiting = db.execute('SELECT COUNT(*) FROM apple_commands WHERE done = 0').fetchone()[0]
-    renewing = c.get('RENEW') == 'yes' and (os.path.exists(PUSH_CSR) or os.path.exists(REQUEST))
+    renewing = c.get('RENEW') == 'yes' and os.path.exists(PUSH_CSR)
     if topic and not renewing:
         step = 'done' if c.get('ON') == 'yes' else 'off'
-    elif os.path.exists(REQUEST):
-        step = 'apple'
     elif os.path.exists(PUSH_CSR):
-        step = 'decrypt' if c.get('SENT') else 'send'
+        step = 'sign'
     else:
         step = 'request'
     now = int(time.time())
     return {'ON': 'yes' if ready() else 'no', 'STEP': step, 'EMAIL': c.get('EMAIL', ''), 'MADE': int(c.get('MADE') or 0),
-            'SENT': int(c.get('SENT') or 0), 'TOPIC': topic, 'CERT_UNTIL': until,
+            'TOPIC': topic, 'CERT_UNTIL': until,
             'DAYS_LEFT': (until - now) // 86400 if until else 0, 'DEVICES': n[0] or 0, 'LAST_SEEN': n[1] or 0,
             'WAITING': waiting, 'RULES': c.get('RULES') if c.get('RULES') == 'all' else 'off',
             'LAST_PUSH_ERROR': c.get('LAST_PUSH_ERROR', ''), 'LAST_PUSH_ERROR_AT': int(c.get('LAST_PUSH_ERROR_AT') or 0),
-            'REQUEST': 'yes' if os.path.exists(REQUEST) else 'no', 'PORTAL': PORTAL, 'REFRESH_HOURS': REFRESH_HOURS}
+            'SIGN_SITE': SIGN_SITE, 'PORTAL': PORTAL, 'REFRESH_HOURS': REFRESH_HOURS}
 
 
 # ------------------------------------------------------------------ the push certificate
@@ -189,15 +187,14 @@ def _openssl(args, data=None, env=None):
 
 
 def make_request(email, country='US', renew=False):
-    """The push key (kept when renewing: Apple then keeps the same topic) and its request, and a
-    fresh key and certificate for the exchange with mdmcert.download."""
+    """The push key (kept when renewing: Apple then keeps the same topic) and its request."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
     email = str(email or '').strip()
     if not re.fullmatch(r'[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}', email):
-        raise Fail(sec.E_INVALID, 'an email address, please: mdmcert.download sends the signed request there')
+        raise Fail(sec.E_INVALID, 'an email address, please: it goes in the request')
     country = str(country or 'US').strip().upper()
     if not re.fullmatch(r'[A-Z]{2}', country):
         raise Fail(sec.E_INVALID, 'a two-letter country code, such as US')
@@ -215,85 +212,20 @@ def make_request(email, country='US', renew=False):
         x509.NameAttribute(NameOID.COMMON_NAME, 'mdm-push'), x509.NameAttribute(NameOID.COUNTRY_NAME, country),
         x509.NameAttribute(NameOID.EMAIL_ADDRESS, email)])).sign(key, hashes.SHA256()))
     _write(PUSH_CSR, csr.public_bytes(serialization.Encoding.PEM))
-    pki = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'mdmcert.download')])
-    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(pki.public_key())
-            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
-            .not_valid_after(now + datetime.timedelta(days=365))
-            .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=True, content_commitment=False, data_encipherment=False,
-                                         key_agreement=False, key_cert_sign=False, crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
-            .sign(pki, hashes.SHA256()))
-    _write(PKI_KEY, pem(pki))
-    _write(PKI_CRT, cert.public_bytes(serialization.Encoding.PEM), 0o644)
-    for old in (REQUEST,):
+    for old in (REQUEST, PKI_KEY, PKI_CRT):
         if os.path.exists(old):
             os.remove(old)
-    _note(EMAIL=email, COUNTRY=country, MADE=int(time.time()), SENT=0, RENEW='yes' if renew else '')
+    _note(EMAIL=email, COUNTRY=country, MADE=int(time.time()), RENEW='yes' if renew else '')
     return status()
 
 
-def send_request():
-    """Ask mdmcert.download to sign the request. They email the signed request to the address in
-    it, encrypted for the exchange certificate made here."""
-    c = conf()
-    if not (os.path.exists(PUSH_CSR) and os.path.exists(PKI_CRT) and c.get('EMAIL')):
-        raise Fail(sec.E_NOTEXIST, 'make the request first')
-    with open(PUSH_CSR, 'rb') as f:
-        csr = f.read()
-    with open(PKI_CRT, 'rb') as f:
-        crt = f.read()
-    body = json.dumps({'csr': base64.b64encode(csr).decode(), 'email': c['EMAIL'], 'key': MDMCERT_KEY,
-                       'encrypt': base64.b64encode(crt).decode()}).encode()
-    req = urllib.request.Request(MDMCERT_URL, data=body, method='POST', headers={
-        'Content-Type': 'application/json', 'User-Agent': 'HestiaCP device management'})
+def csr_file():
+    """The request (PEM CSR) to sign at mdmcert.download: their Sign page takes it as it is."""
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            said = r.read(4096).decode('utf-8', 'replace')
-    except urllib.error.HTTPError as e:
-        raise Fail(sec.E_CONNECT, 'mdmcert.download said no (%s): %s' % (e.code, e.read(300).decode('utf-8', 'replace')))
-    except OSError as e:
-        raise Fail(sec.E_CONNECT, 'mdmcert.download could not be reached: %s' % e)
-    _note(SENT=int(time.time()))
-    return {'SAID': said[:300], 'EMAIL': c['EMAIL']}
-
-
-def decrypt(text):
-    """The file mdmcert.download emailed (hex-encoded encrypted data) turned into the request to
-    upload at Apple's portal."""
-    if not (os.path.exists(PKI_KEY) and os.path.exists(PKI_CRT)):
-        raise Fail(sec.E_NOTEXIST, 'make the request first: the file can only be opened with the key made with it')
-    raw = text if isinstance(text, bytes) else str(text).encode()
-    s = re.sub(rb'\s+', b'', raw)
-    try:
-        der = bytes.fromhex(s.decode()) if re.fullmatch(rb'[0-9a-fA-F]+', s) else base64.b64decode(s, validate=True)
-    except ValueError:
-        der = raw
-    tmp = tempfile.mkdtemp(dir=DIR)
-    try:
-        src = os.path.join(tmp, 'in.der')
-        with open(src, 'wb') as f:
-            f.write(der)
-        try:
-            out = _openssl(['cms', '-decrypt', '-inform', 'DER', '-in', src, '-recip', PKI_CRT, '-inkey', PKI_KEY, '-binary'])
-        except Fail:
-            out = _openssl(['smime', '-decrypt', '-inform', 'DER', '-in', src, '-recip', PKI_CRT, '-inkey', PKI_KEY, '-binary'])
-    except Fail:
-        raise Fail(sec.E_INVALID, "that is not the file from mdmcert.download for this request (it can't be opened with this server's key)")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if not out or len(out) > 1024 * 1024:
-        raise Fail(sec.E_INVALID, 'the file opened, but held nothing useful')
-    _write(REQUEST, out)
-    return {'BYTES': len(out)}
-
-
-def request_file():
-    try:
-        with open(REQUEST, 'rb') as f:
+        with open(PUSH_CSR, 'rb') as f:
             return f.read()
     except OSError:
-        raise Fail(sec.E_NOTEXIST, 'there is no request to upload yet')
+        raise Fail(sec.E_NOTEXIST, 'there is no request yet: make it first')
 
 
 def install_cert(text, force=False):

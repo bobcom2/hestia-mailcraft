@@ -343,7 +343,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
 			"mdm-windows-on" => "mdm_manage", "mdm-windows-off" => "mdm_manage", "mdm-windows-rules" => "mdm_manage",
 			"mdm-fw-add" => "mdm_manage", "mdm-fw-change" => "mdm_manage", "mdm-fw-on" => "mdm_manage", "mdm-fw-off" => "mdm_manage", "mdm-fw-delete" => "mdm_manage", "mdm-usb" => "mdm_manage", "mdm-drive-add" => "mdm_manage", "mdm-drive-delete" => "mdm_manage",
-			"mdm-apple-request" => "mdm_manage", "mdm-apple-send" => "mdm_manage", "mdm-apple-decrypt" => "mdm_manage",
+			"mdm-apple-request" => "mdm_manage",
 			"mdm-apple-file" => "mdm_manage", "mdm-apple-cert" => "mdm_manage", "mdm-apple-on" => "mdm_manage",
 			"mdm-apple-off" => "mdm_manage", "mdm-apple-rules" => "mdm_manage", "mdm-apple-sync" => "mdm_manage",
 			"mdm-policy-preview" => "mdm_manage", "mdm-report-schedule" => "mdm_manage", "mdm-report-send" => "mdm_manage",
@@ -647,7 +647,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$id = (string) ($_POST["id"] ?? "");
 		$value = trim(preg_replace("/[\\x00-\\x1f<>]+/", " ", (string) ($_POST["value"] ?? "")));
 		$no_account = ["mdm-admin-approve", "mdm-admin-refuse", "mdm-admin-end", "mdm-policy", "mdm-policy-preview", "mdm-android-signup", "mdm-android-sync", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-report-schedule", "mdm-report-send",
-			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-file", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules", "mdm-apple-sync",
+			"mdm-apple-request", "mdm-apple-file", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules", "mdm-apple-sync",
 			"mdm-apk-add", "mdm-apk-delete", "mdm-asset-settings", "mdm-fw-add", "mdm-fw-change", "mdm-fw-on", "mdm-fw-off", "mdm-fw-delete", "mdm-drive-add", "mdm-drive-delete"];
 		if (!in_array($action, $no_account, true) && !preg_match('/^[[:alnum:]][-.\w]{0,30}$/', $who)) {
 			sd_out(["error" => "Unknown account."], 400);
@@ -659,7 +659,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		if (in_array($action, ["mdm-admin-approve", "mdm-policy", "mdm-found", "mdm-compromised", "mdm-retire", "mdm-allow-root", "mdm-wipe", "mdm-android-signup", "mdm-windows-on", "mdm-windows-off", "mdm-windows-rules", "mdm-remote", "mdm-locate", "mdm-track", "mdm-logs",
 			"mdm-watch", "mdm-install", "mdm-remove", "mdm-signout", "mdm-updates-code", "mdm-desktop-code",
 			"mdm-fw-add", "mdm-fw-change", "mdm-fw-on", "mdm-fw-off", "mdm-fw-delete", "mdm-usb", "mdm-drive-add", "mdm-drive-delete",
-			"mdm-apple-request", "mdm-apple-send", "mdm-apple-decrypt", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
+			"mdm-apple-request", "mdm-apple-cert", "mdm-apple-on", "mdm-apple-off", "mdm-apple-rules"], true)) {
 			$fp = tmpfile();
 			fwrite($fp, (string) ($_POST["password"] ?? "") . "\n");
 			$ip = function_exists("get_real_user_ip") ? (string) get_real_user_ip() : "";
@@ -973,16 +973,16 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 					sd_out(["error" => "An email address and a two-letter country code, please."], 400);
 				}
 				$cmd = "request " . quoteshellarg($email) . " " . quoteshellarg($country) . (($_POST["renew"] ?? "") === "yes" ? " renew" : "");
-				$said = "The request is made. Next: send it to mdmcert.download.";
-			} elseif ($step === "decrypt" || $step === "cert") {
+				$said = "The request is made. Next: download it and have it signed at mdmcert.download.";
+			} elseif ($step === "cert") {
 				$text = (string) ($_POST["file"] ?? "");
 				if ($text === "" || strlen($text) > 4194304) {
 					sd_out(["error" => "Choose the file first."], 400);
 				}
 				$file = tmpfile();
-				fwrite($file, $step === "cert" && !str_contains($text, "BEGIN") ? (string) base64_decode($text) : $text);
-				$cmd = $step . " " . quoteshellarg(stream_get_meta_data($file)["uri"]) . ($step === "cert" && ($_POST["force"] ?? "") === "yes" ? " force" : "");
-				$said = $step === "cert" ? "The push certificate is in. iPhones, iPads and Macs can enroll now." : "The file is open. Next: upload the request at Apple.";
+				fwrite($file, !str_contains($text, "BEGIN") ? (string) base64_decode($text) : $text);
+				$cmd = "cert " . quoteshellarg(stream_get_meta_data($file)["uri"]) . (($_POST["force"] ?? "") === "yes" ? " force" : "");
+				$said = "The push certificate is in. iPhones, iPads and Macs can enroll now.";
 			} elseif ($step === "file") {
 				$text = sd_run("v-change-sys-mdm-apple upload-file", $code);
 				if ($code !== 0) {
@@ -996,10 +996,9 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				}
 				$cmd = "rules " . $to;
 				$said = $to === "all" ? "The organization's own and handed-out Apple devices are asked for a passcode now." : "The passcode rule is taken back.";
-			} elseif (in_array($step, ["send", "on", "off", "sync"], true)) {
+			} elseif (in_array($step, ["on", "off", "sync"], true)) {
 				$cmd = $step;
-				$said = ["send" => "Sent. mdmcert.download emails the signed request to that address, usually within minutes.",
-					"on" => "iPhones, iPads and Macs can enroll now.", "off" => "Apple management is off.",
+				$said = ["on" => "iPhones, iPads and Macs can enroll now.", "off" => "Apple management is off.",
 					"sync" => "Every enrolled Apple device was asked to report again."][$step];
 			} else {
 				sd_out(["error" => "Unknown step."], 400);
