@@ -5172,7 +5172,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				<td><b>${esc(x.NAME)}</b> ${esc(x.VERSION)}<span class="sub">${esc(x.KIND)}${x.RUNS === "yes" ? ", running" : x.RUNS === "no" ? ", not running" : ""}</span>${closed(x)}</td><td>${place(x)}</td>
 				<td><a href="#vulnerabilities/${esc(encodeURIComponent(x.KEY))}">${plural(x.COUNT, "hole", "holes")}</a><span class="sub">${x.HOLES[0] ? `${esc(x.HOLES[0].CVE)}: ${why(x.HOLES[0])}` : ""}</span>${x.TRIED && (x.TRIED.COUNT || first.includes(x)) ? `<span class="sub">${attacks(x)}</span>` : ""}</td>
 				<td>${x.GONE ? esc(stamp(x.GONE)) : `<span class="sub">${todo(x)}</span>`}${x.FINE ? `<span class="sub">set aside by ${esc(x.FINE)}</span>` : ""}</td>
-				<td><span class="actions">${x.GONE ? "" : `<button class="btn" data-vk="${esc(x.KEY)}" data-to="${x.FINE ? "open" : "fine"}">${x.FINE ? "Put back" : "It's fine"}</button>`}</span></td></tr>`;
+				<td><span class="actions">${x.GONE ? "" : `<button class="btn" data-vk="${esc(x.KEY)}" data-to="${x.FINE ? "open" : "fine"}">${x.FINE ? "Put back" : "It's fine"}</button><button class="btn" data-vk="${esc(x.KEY)}" data-to="ignore" data-name="${esc(x.NAME)}" data-where="${esc(x.WHERE)}">Ignore in scans</button>`}</span></td></tr>`;
 			const table = (xs, end) => `<div class="body flush"><div class="scroll"><table><thead><tr><th>How urgent</th><th>Software</th><th>Where</th><th>Known holes</th><th>${end || "What to do"}</th><th></th></tr></thead><tbody>${xs.map(row).join("")}</tbody></table></div></div>`;
 			const failed = r.LISTS.filter((l) => l.ERROR), c = r.COUNT || {};
 			const NAMES = { ubuntu: "Ubuntu", nvd: "NVD", kev: "attacked now (CISA)", epss: "chance of attack (EPSS)", npm: "JavaScript", PyPI: "Python", Packagist: "PHP" };
@@ -5189,10 +5189,12 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				${can.length ? `<div class="grid">${block(`<h2>Can be updated</h2><p>${can.length}</p>`, table(all ? can : can.slice(0, 15)) + (can.length > 15 ? `<div class="body"><a href="#vulnerabilities${all ? "" : "/all"}">${all ? "Show fewer" : `Show all ${can.length}`}</a></div>` : ""))}</div>` : ""}
 				${not.length ? `<div class="grid">${block(`<h2>No fix out yet</h2><p>${not.length}</p>`, `<p class="note" style="margin:12px 0 0">There is nothing to install for these yet. They move up by themselves when a fix comes out or attacks start.</p>${unfixed ? table(not) : ""}<div class="body"><a href="#vulnerabilities${unfixed ? "" : "/unfixed"}">${unfixed ? "Hide them" : `Show all ${not.length}`}</a></div>`)}</div>` : ""}
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
-				${gone.length ? `<div class="grid">${block(`<h2>Gone</h2><p>in the last 60 days</p>`, table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20), "Gone since"))}</div>` : ""}`;
+				${gone.length ? `<div class="grid">${block(`<h2>Gone</h2><p>in the last 60 days</p>`, table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20), "Gone since"))}</div>` : ""}
+				${(r.IGNORED || []).length ? `<div class="grid">${block(`<h2>Ignored in scans</h2><p>${r.IGNORED.length}</p>`, `<p class="note" style="margin:12px 0 0">The checks leave these out, whatever is found against them. They are not counted anywhere, and you get no email about them.</p><div class="body flush"><div class="scroll"><table><thead><tr><th>Software</th><th>Where</th><th>Ignored</th><th></th></tr></thead><tbody>${r.IGNORED.map((x) => `<tr><td><b>${esc(x.NAME)}</b></td><td>${esc(x.WHERE)}</td><td>${esc(stamp(x.AT))}<span class="sub">by ${esc(x.BY)}</span></td><td><span class="actions"><button class="btn" data-vk="${esc(x.KEY)}" data-to="check">Check it again</button></span></td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
 			main.onclick = async (e) => {
 				const b = e.target.closest("[data-vk],[data-vc]");
 				if (!b) return;
+				if (b.dataset.to === "ignore" && !window.confirm(`Ignore ${b.dataset.name} on ${b.dataset.where} in every scan from now on?\n\nNothing found against it later will be shown, counted or emailed, until you press "Check it again".`)) return;
 				b.disabled = true;
 				if (await act(b.dataset.vk ? { action: "vulnerability-mark", key: b.dataset.vk, state: b.dataset.to } : { action: "vulnerability-check" })) route(); else b.disabled = false;
 			};

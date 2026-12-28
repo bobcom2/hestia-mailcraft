@@ -208,11 +208,11 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		}
 		$key = (string) ($_POST["key"] ?? "");
 		$state = (string) ($_POST["state"] ?? "");
-		if (!preg_match('/^(server|sites|devices)\|[^\x00-\x1f]{1,500}$/', $key) || !in_array($state, ["fine", "open"], true)) {
+		if (!preg_match('/^(server|sites|devices)\|[^\x00-\x1f]{1,500}$/', $key) || !in_array($state, ["fine", "open", "ignore", "check"], true)) {
 			sd_out(["error" => "Pick a finding."], 400);
 		}
 		sd_run("v-change-sys-vulnerability " . quoteshellarg($key) . " " . $state . " by=" . quoteshellarg((string) $_SESSION["user"]), $code);
-		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. You'll hear if it becomes more urgent." : "Back on the list."] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
+		sd_out($code === 0 ? ["ok" => $state === "fine" ? "Set aside. You'll hear if it becomes more urgent." : ($state === "ignore" ? "Ignored. The checks leave it out from now on." : ($state === "check" ? "It is checked again from the next check on." : "Back on the list."))] : ["error" => "It could not be saved."], $code === 0 ? 200 : 400);
 	}
 	if ($action === "website-check-mark" || $action === "website-check-depth" || $action === "website-check-now") {
 		// the website check: a finding set aside or put back, how deep a website is looked at, or a check now (administrators only)

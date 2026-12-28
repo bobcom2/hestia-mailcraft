@@ -620,6 +620,7 @@ def connect(path=None):
         CREATE TABLE IF NOT EXISTS found (key TEXT PRIMARY KEY, part TEXT, level TEXT, data TEXT, first INTEGER, last INTEGER,
             gone INTEGER DEFAULT 0, fine TEXT DEFAULT '', fine_at INTEGER DEFAULT 0, told TEXT DEFAULT '[]');
         CREATE TABLE IF NOT EXISTS runs (at INTEGER PRIMARY KEY, took REAL, data TEXT);
+        CREATE TABLE IF NOT EXISTS ignored (key TEXT PRIMARY KEY, name TEXT, place TEXT, by TEXT, at INTEGER);
     ''')
     return db
 
@@ -734,6 +735,8 @@ def run(now=None, renew=True, tell=True, say=lambda t: None, ldb=None, db=None, 
             except Exception as e:      # (a server without device management has none to look at)
                 wrong['devices'] = type(e).__name__
         first = not db.execute('SELECT 1 FROM runs').fetchone()
+        skip = {r[0] for r in db.execute('SELECT key FROM ignored')}      # (a person took these out of the checks)
+        rows = [r for r in rows if r['KEY'] not in skip]
         new = store(db, rows, now, parts)
         db.execute('INSERT OR REPLACE INTO runs VALUES (?, ?, ?)', (now, round(time.time() - began, 1), json.dumps({'COUNT': count, 'UNKNOWN': unknown, 'BAD': bad, 'WRONG': wrong})))
         db.execute('DELETE FROM runs WHERE at < ?', (now - 400 * 86400,))
@@ -754,7 +757,7 @@ def _busy():
 
 
 def listing(db=None, ldb=None):
-    out = {'ON': 'yes' if conf_on() else 'no', 'BUSY': 'yes' if _busy() else 'no', 'LAST': None, 'OVERDUE': 'no', 'FOUND': [], 'LISTS': [], 'COUNT': {}, 'UNKNOWN': [], 'WRONG': {}}
+    out = {'ON': 'yes' if conf_on() else 'no', 'BUSY': 'yes' if _busy() else 'no', 'LAST': None, 'OVERDUE': 'no', 'FOUND': [], 'IGNORED': [], 'LISTS': [], 'COUNT': {}, 'UNKNOWN': [], 'WRONG': {}}
     if db is None and not os.path.exists(os.path.join(HOME, 'found.db')):
         return out
     own, db = db is None, db or connect()
@@ -762,6 +765,7 @@ def listing(db=None, ldb=None):
         for data, first, gone, fine, fine_at in db.execute('SELECT data, first, gone, fine, fine_at FROM found'):
             out['FOUND'].append(dict(json.loads(data), FIRST=first, GONE=gone, FINE=fine, FINE_AT=fine_at))
         out['FOUND'].sort(key=lambda r: (LEVELS.index(r['LEVEL']), not r['FIX'], r['PART'], r['WHERE'], r['NAME'].lower()))
+        out['IGNORED'] = [{'KEY': k, 'NAME': n, 'WHERE': p, 'BY': b, 'AT': a} for k, n, p, b, a in db.execute('SELECT key, name, place, by, at FROM ignored ORDER BY name COLLATE NOCASE, place')]
         r = db.execute('SELECT at, took, data FROM runs ORDER BY at DESC LIMIT 1').fetchone()
         if r:
             d = json.loads(r[2])
@@ -778,8 +782,22 @@ def listing(db=None, ldb=None):
 
 
 def mark(key, state, by='', db=None):
+    """fine / open: set aside or put back. ignore: this software in this place is left out of every check from
+    now on, whatever is found against it later. check: it is looked at again from the next check on."""
     own, db = db is None, db or connect()
     try:
+        if state in ('ignore', 'check'):
+            if state == 'ignore':
+                r = db.execute('SELECT data FROM found WHERE key = ?', (key,)).fetchone()
+                if not r:
+                    raise Fail('no such finding')
+                d = json.loads(r[0])
+                db.execute('INSERT OR REPLACE INTO ignored VALUES (?, ?, ?, ?, ?)', (key, d['NAME'], d['WHERE'], (by or 'root')[:60], int(time.time())))
+                db.execute('DELETE FROM found WHERE key = ?', (key,))
+            elif not db.execute('DELETE FROM ignored WHERE key = ?', (key,)).rowcount:
+                raise Fail('it is not ignored')
+            db.commit()
+            return
         n = db.execute('UPDATE found SET fine = ?, fine_at = ? WHERE key = ?', ((by or 'root')[:60] if state == 'fine' else '', int(time.time()), key)).rowcount
         db.commit()
         if not n:
