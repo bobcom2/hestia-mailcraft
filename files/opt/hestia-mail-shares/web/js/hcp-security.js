@@ -3207,6 +3207,10 @@
 					const short = (x) => esc(String(x || "").slice(0, 12));
 					const hrow = h.LATEST ? (h.LATEST === h.INSTALLED ? pill("good", "ok", "Up to date") : pill("warn", "warn", "HestiaCP " + h.LATEST + " is out")) : pill("off", "ok", "Not looked yet");
 					const runs = (k.RUNS || []).slice(0, 5);
+					/* Centrifugo, which live updates run on: the kit names its version, so a newer one is only told */
+					const L = k.LIVE, lrow = !L ? "" : `<h3>Live updates</h3><p>${L.ON !== "yes" ? pill("off", "off", "Off") : !L.INSTALLED ? pill("bad", "ban", "Not installed") : L.INSTALLED !== L.PINNED ? pill("warn", "warn", "Not the kit's version") : L.NEWER === "yes" ? pill("warn", "warn", "Centrifugo " + L.LATEST + " is out") : L.LATEST ? pill("good", "ok", "Up to date") : pill("off", "ok", "Not looked yet")}
+						This server has Centrifugo ${esc(L.INSTALLED || "?")}${L.INSTALLED && L.INSTALLED !== L.PINNED ? `; the kit names ${esc(L.PINNED)}, which is put in at the kit's next check` : ""}${L.LATEST ? `; the newest release is ${L.URL ? `<a href="${esc(L.URL)}" target="_blank" rel="noopener noreferrer">${esc(L.LATEST)}</a>` : esc(L.LATEST)}${L.DATE ? ` <span class="sub">${esc(String(L.DATE).slice(0, 10))}</span>` : ""}` : ""}.
+						${L.NEWER === "yes" ? "The kit names the version it downloads, with its checksum: the new one comes in with a kit update that names it." : ""}</p>`;
 					let kitHtml = "";
 					if (k.CONFIGURED !== "yes") kitHtml = `<p>No fork is set for the kit yet. On the server: <span class="mono">v-change-sys-patches kit-source OWNER/REPO BRANCH PATH</span>.</p>`;
 					else if (kit) {
@@ -3227,6 +3231,7 @@
 						${k.RUNNING === "yes" ? `<p>${pill("warn", "warn", "Your fork is going in now")} This page looks again by itself.</p>` : ""}
 						<h3>HestiaCP</h3><p>${hrow} This server has ${esc(h.INSTALLED || "?")}${h.LATEST ? `; the newest release is ${esc(h.LATEST)}` : ""}. It comes in with the server's packages above.</p>
 						${f ? (f.RELEASE_BEHIND === undefined ? `<p>Your HestiaCP fork is ${plural(f.BEHIND, "commit", "commits")} behind the main HestiaCP and ${plural(f.AHEAD, "commit", "commits")} ahead.</p>` : f.RELEASE_BEHIND ? `<p>${pill("warn", "warn", "Behind the release")} Your HestiaCP fork lacks ${plural(f.RELEASE_BEHIND, "commit", "commits")} of HestiaCP's release${h.LATEST ? " (" + esc(h.LATEST) + ")" : ""}: merge it into your fork's branch.</p>` : `<p>${pill("good", "ok", "Has the release")} Your HestiaCP fork has all of HestiaCP's release${h.LATEST ? " (" + esc(h.LATEST) + ")" : ""}, and ${plural(f.RELEASE_AHEAD, "commit", "commits")} of its own.</p>`) + (f.BEHIND ? `<p>${f.RELEASE_BEHIND === undefined ? "" : `Not in a release yet: ${plural(f.BEHIND, "commit", "commits")} on HestiaCP's main for its next version${f.RELEASE_BEHIND ? "" : " (your fork takes them when that version is out)"}.`}</p>${(f.NEW_UPSTREAM || []).length ? `<ul class="u-list-bulleted">${f.NEW_UPSTREAM.slice(0, 5).map((c) => `<li><span class="mono">${esc(c.SHA)}</span> ${esc(c.TEXT)}</li>`).join("")}</ul>` : ""}` : "") : ""}
+						${lrow}
 						<h3>The kit</h3>${kitHtml}
 						${(k.ERRORS || []).length ? `<p>${pill("bad", "ban", "Could not look")} ${esc(k.ERRORS.join("; "))}</p>` : ""}
 						${k.LIMITED ? `<p>${pill("warn", "warn", "GitHub asked to wait")} GitHub lets this server look ${k.SIGNED_IN === "yes" ? "5000" : "60"} times an hour, and that is used up${k.LIMITED !== "?" ? `; it can look again after ${esc(k.LIMITED)}` : ""}. What is shown is from ${esc(stamp(k.KIT_AT || k.AT))}.</p>` : ""}

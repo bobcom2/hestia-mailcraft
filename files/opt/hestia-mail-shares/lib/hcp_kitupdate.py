@@ -58,6 +58,7 @@ KEEP_SAVED = 3
 SKIP = re.compile(r'(^|/)(__pycache__|\.git)(/|$)|\.pyc$')
 CORE_TOP = ('bin/', 'func/', 'web/')
 CORE_SKIP = re.compile(r'^web/inc/vendor/|(^|/)(__pycache__|\.git)(/|$)|\.pyc$')
+CENTRIFUGO = 'centrifugal/centrifugo'
 AGENT = 'hestia-kit-update'
 # in the fork's kit folder but not in the kit here: the Android app's source, and system files
 KIT_LEAVE = re.compile(r'^android-app/')
@@ -523,6 +524,25 @@ def check(force=False):
         out['HESTIA'] = dict(old.get('HESTIA') or {}, INSTALLED=out['HESTIA']['INSTALLED'])
     except Exception as e:
         out['ERRORS'].append('HestiaCP releases: %s' % str(e)[:120])
+    # Centrifugo, which live updates run on (lib/hcp_live.py). The kit names one version and its
+    # checksum, so a newer release is only told here: it comes in with a kit that names it.
+    try:
+        import hcp_live as live
+        have = live.installed() or ''
+        if have or live.on():
+            out['LIVE'] = {'INSTALLED': have, 'PINNED': live.VERSION, 'ON': 'yes' if live.on() else 'no'}
+            try:
+                r = _api('repos/%s/releases/latest' % CENTRIFUGO)
+                latest = str(r.get('tag_name') or '').lstrip('v')
+                out['LIVE'].update(LATEST=latest, DATE=r.get('published_at') or '', URL=r.get('html_url') or '',
+                                   NEWER='yes' if _newer(latest, live.VERSION) else 'no')
+            except Limited as e:
+                out['LIMITED'] = str(e) or '?'
+                out['LIVE'] = dict(old.get('LIVE') or {}, **out['LIVE'])
+            except Exception as e:
+                out['ERRORS'].append('Centrifugo releases: %s' % str(e)[:120])
+    except Exception as e:
+        out['ERRORS'].append('live updates: %s' % str(e)[:120])
     # the HestiaCP fork against the main HestiaCP
     if c.get('FORK'):
         try:
@@ -603,6 +623,14 @@ def check(force=False):
     return out
 
 
+def _newer(a, b):
+    """True when version A is past version B (numbers between dots; anything else: not)."""
+    try:
+        return tuple(int(x) for x in a.split('.')) > tuple(int(x) for x in b.split('.'))
+    except ValueError:
+        return False
+
+
 def _announce(old, new):
     try:
         import hcp_patch as patch
@@ -614,6 +642,13 @@ def _announce(old, new):
                       '<p>This server has %s. HestiaCP comes from its apt repository: the update shows under Devices, Updates, '
                       'once the repository has it. The kit is put back by itself after it; your fork\'s HestiaCP files wait '
                       'for a fork commit on the new version.</p>' % h['INSTALLED'])
+    v, ov = new.get('LIVE') or {}, old.get('LIVE') or {}
+    if v.get('NEWER') == 'yes' and v.get('LATEST') != ov.get('LATEST'):
+        patch._notify('Centrifugo %s is out' % v['LATEST'],
+                      '<p>Live updates on this server run on Centrifugo %s. The kit names the version it downloads, with its '
+                      'checksum, so the new one comes in with a kit update that names it: nothing to do on the server. '
+                      'What changed: <a href="%s">%s</a>. It shows under Devices, Updates, Control panel.</p>'
+                      % (v.get('INSTALLED') or v.get('PINNED') or '?', v.get('URL', '').replace('"', ''), v.get('URL', '').replace('<', '&lt;')))
     k, ok_ = new.get('KIT', {}), old.get('KIT', {})
     if k.get('LATEST') and k['LATEST'] != ok_.get('LATEST') and ok_.get('LATEST') and k.get('SAME') != 'yes':
         patch._notify('A newer version of your fork is out',
