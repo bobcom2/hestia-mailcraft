@@ -2434,6 +2434,34 @@ WantedBy=timers.target
 """,
 }
 
+CLOUD_UNITS = {
+    '/etc/systemd/system/hestia-cloud.service': f"""# HestiaCP kit (hcp_cloud): containers, virtual machines and cloud accounts looked at; it reports and changes nothing
+[Unit]
+Description=HestiaCP kit: cloud and container check
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-cloud
+Nice=10
+MemoryMax=400M
+TimeoutStartSec=900
+LogLevelMax=warning
+""",
+    '/etc/systemd/system/hestia-cloud.timer': """# HestiaCP kit (hcp_cloud): every ten minutes (the containers each time, a cloud account once a day)
+[Unit]
+Description=HestiaCP kit: cloud and container check, every ten minutes
+
+[Timer]
+OnBootSec=6min
+OnUnitInactiveSec=10min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
 CONNECTORS_UNITS = {
     '/etc/systemd/system/hestia-connectors.service': f"""# HestiaCP kit (hcp_connect): new security events sent on to the connectors the owner made
 [Unit]
@@ -2560,6 +2588,12 @@ def triage():
     """The AI triage's look at new alerts (v-update-triage) and its timer."""
     if os.path.exists(f'{HESTIA}/bin/v-update-triage'):
         _always(TRIAGE_UNITS, 'hestia-triage.timer', 'new security alerts are not read by the AI', "the AI triage's")
+
+
+def cloud():
+    """The cloud and container check (v-update-cloud) and its timer."""
+    if os.path.exists(f'{HESTIA}/bin/v-update-cloud'):
+        _always(CLOUD_UNITS, 'hestia-cloud.timer', 'containers and cloud accounts are not looked at', "the cloud and container check's")
 
 
 def connectors():
@@ -3947,7 +3981,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, sandbox_mail, triage, connectors, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, live_updates, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, sandbox_mail, triage, connectors, cloud, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, live_updates, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

@@ -4738,7 +4738,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", reported: "Reported by another system", "reported-alert": "Alert from another system", "reported-urgent": "Urgent alert from another system", connector: "Connector", outside: "Seen from outside", vulnerability: "Known hole in software", "website-check": "Weak spot on a website", "vulnerability-attack": "Attack on a known hole, answered" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", reported: "Reported by another system", "reported-alert": "Alert from another system", "reported-urgent": "Urgent alert from another system", connector: "Connector", "cloud-urgent": "Cloud or container: serious finding", "cloud-finding": "Cloud or container finding", "container-new": "New container", "container-gone": "Container gone", "container-state": "Container started or stopped", "engine-new": "New container engine", outside: "Seen from outside", vulnerability: "Known hole in software", "website-check": "Weak spot on a website", "vulnerability-attack": "Attack on a known hole, answered" };
 			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps", api: "Another system (API)" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
@@ -5400,6 +5400,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 			const open = r.FOUND.filter((x) => !x.GONE && !x.FINE), places = [["", "Everywhere", open.length]];
 			if (r.FOUND.some((x) => x.PART === "server")) places.push(["server", "This server", open.filter((x) => x.PART === "server").length]);
 			if (r.FOUND.some((x) => x.PART === "sites")) places.push(["sites", "Websites", open.filter((x) => x.PART === "sites").length]);
+			if (r.FOUND.some((x) => x.PART === "containers")) places.push(["containers", "Containers", open.filter((x) => x.PART === "containers").length]);
 			[...new Map(r.FOUND.filter((x) => x.PART === "devices").map((x) => [placeOf(x), x.WHERE])).entries()].sort((a, b) => a[1].localeCompare(b[1]))
 				.forEach(([k, name]) => places.push([k, name, open.filter((x) => placeOf(x) === k).length]));
 			const at = places.some((p) => p[0] === state.vulnAt) ? state.vulnAt : "";
@@ -5798,6 +5799,44 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
 				${gone.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20)))}</div>` : ""}`;
 		},
+		/* cloud and containers (lib/hcp_cloud.py): what runs beside the server and what its cloud accounts allow */
+		async cloud() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Cloud and containers</h2>", wait());
+			const r = await get("cloud");
+			if (mine !== state.token) return;
+			const LEVEL = { high: ["bad", "warn", "High"], medium: ["warn", "off", "Medium"], low: ["off", "off", "Low"] };
+			const open = r.FINDINGS.filter((f) => !f.GONE && !f.FINE), rest = r.FINDINGS.filter((f) => f.GONE || f.FINE);
+			const partOf = (f) => r.PART_NAMES[f.PART] || f.PART;
+			const frow = (f) => `<tr><td>${f.GONE ? pill("good", "ok", "Gone") : f.FINE ? pill("off", "off", "Marked fine") : pill(...LEVEL[f.LEVEL])}<span class="sub">${esc(partOf(f))}</span></td>
+				<td><b>${esc(f.TITLE)}</b><div class="av-why">${esc(f.MEANS)}</div>${f.GONE ? "" : `<div class="av-why"><b>What to do:</b> ${esc(f.FIX)}</div>`}</td>
+				<td class="when">since ${esc(stamp(f.FIRST))}${f.FINE ? `<span class="sub">by ${esc(f.FINE)}</span>` : ""}</td>
+				<td class="actions">${f.GONE ? "" : `${f.FIXABLE && !f.FINE ? `<button class="btn primary" data-cl="fix" data-key="${esc(f.KEY)}" data-ask="${esc(f.FIXABLE)}">Fix it</button> ` : ""}<button class="btn" data-cl="${f.FINE ? "again" : "fine"}" data-key="${esc(f.KEY)}">${f.FINE ? "Count it again" : "It is fine"}</button>`}</td></tr>`;
+			const boxes = r.THINGS.filter((t) => t.PART === "containers");
+			const trow = (t) => `<tr><td><b>${esc(t.NAME)}</b><span class="sub">${t.KIND === "vm" ? "Virtual machine" : "Container"}, ${esc(t.ENGINE)}</span></td><td>${t.STATE === "running" ? pill("good", "ok", "Running") : pill("off", "off", "Stopped")}${t.AUTOSTART === "yes" ? `<span class="sub">starts with the server</span>` : ""}</td>
+				<td>${esc(t.OS || "")}${t.ADDRESSES.length ? `<span class="sub">${esc(t.ADDRESSES.join(", "))}</span>` : ""}</td><td>${esc([t.CPU && `${t.CPU} CPU`, t.MEMORY].filter(Boolean).join(", ") || "No limit")}</td>
+				<td>${(() => { const n = open.filter((f) => f.KEY.startsWith(`containers|${t.KEY}|`)); const worst = ["high", "medium", "low"].find((l) => n.some((f) => f.LEVEL === l)); return worst ? `${pill(...LEVEL[worst])}<span class="sub">${plural(n.length, "finding", "findings")}</span>` : pill("good", "ok", "Nothing found"); })()}</td></tr>`;
+			const P = r.PARTS, when = (p) => (P[p] ? (P[p].ERROR ? `could not be looked at: ${esc(P[p].ERROR)}` : `looked at ${esc(stamp(P[p].AT))}${P[p].NOTE ? `; ${esc(P[p].NOTE)}` : ""}`) : "not looked at yet");
+			main.innerHTML = `<p class="lede">What runs beside this server (containers and virtual machines) and what its cloud accounts allow. The check <b>reports</b>: it changes nothing in a container or an account. What it finds counts in the <a href="#risk">risk score</a>, and known holes inside running containers show under <a href="#vulnerabilities">Vulnerabilities</a>.</p>
+				<div class="grid">${block("<h2>How it stands</h2>", `<div class="body"><p class="av-sum" style="margin:0 0 10px">${r.ON === "yes" ? pill("good", "ok", "On") : pill("off", "off", "Off")} ${r.COUNT.high ? pill("bad", "warn", `${num(r.COUNT.high)} high`) : ""} ${r.COUNT.medium ? pill("warn", "off", `${num(r.COUNT.medium)} medium`) : ""} ${pill("off", "off", `${num(r.COUNT.low)} low`)}</p>
+					<p style="margin:0">Containers and virtual machines: ${when("containers")}${r.ENGINES.length ? ` (${esc(r.ENGINES.join(", "))})` : ""}.</p>
+					${Object.keys(r.ACCOUNTS || {}).map((a) => `<p style="margin:6px 0 0">${esc(r.PART_NAMES[a] || a)}: ${r.ACCOUNTS[a].CONNECTED === "yes" ? `${esc(r.ACCOUNTS[a].NAME || "connected")}, ${when(a)}` : esc(r.ACCOUNTS[a].HOW || "not connected")}.</p>`).join("")}
+					<p class="actions" style="margin:12px 0 0"><button class="btn primary" data-cl="now">Look now</button> <button class="btn" data-cl="${r.ON === "yes" ? "off" : "on"}">${r.ON === "yes" ? "Switch off" : "Switch on"}</button></p></div>`)}</div>
+				<div class="grid">${block(`<h2>Findings</h2><p>${plural(open.length, "open finding", "open findings")}</p>`, open.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Level</th><th>Finding</th><th>When</th><th></th></tr></thead><tbody>${open.map(frow).join("")}</tbody></table></div></div>
+					<div class="body"><p class="note" style="margin:0">High and medium findings count in the risk score and are told once. A low one is shown only. Mark one as fine when it is meant to be so.</p></div>` : `<p class="empty"><b>Nothing found.</b>Nothing risky in how the containers and accounts are set up.</p>`)}</div>
+				<div class="grid">${block(`<h2>Containers and virtual machines</h2><p>${num(boxes.length)} listed</p>`, boxes.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Name</th><th>State</th><th>System and address</th><th>Limits</th><th>Found</th></tr></thead><tbody>${boxes.map(trow).join("")}</tbody></table></div></div>
+					<div class="body"><p class="note" style="margin:0">One that is made, started, stopped or deleted shows on <a href="#events">Sign-ins and events</a>, and a new one is sent to your connectors as an alert.</p></div>` : `<p class="empty"><b>None here.</b>This server runs no container or virtual machine.</p>`)}</div>
+				${rest.length ? `<div class="grid">${block(`<h2>Gone or marked fine</h2><p>${plural(rest.length, "finding", "findings")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>State</th><th>Finding</th><th>When</th><th></th></tr></thead><tbody>${rest.map(frow).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
+			main.onclick = async (ev) => {
+				const b = ev.target.closest("[data-cl]");
+				if (!b) return;
+				const what = b.dataset.cl;
+				if (what === "fix" && !confirm(`${b.dataset.ask}\n\nThis changes the setting in your cloud account now.`)) return;
+				b.disabled = true;
+				if (what === "now") say("Looking…");
+				if (await act(what === "now" ? { action: "cloud-now", part: "all" } : { action: "cloud-" + what, key: b.dataset.key || "" })) route(); else b.disabled = false;
+			};
+		},
 		/* custom dashboards (lib/hcp_boards.py): pages an administrator puts together from ready widgets */
 		async boards(arg) {
 			const mine = state.token;
@@ -5853,6 +5892,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				vulnerabilities: (d) => (d.TOTAL ? `<dl class="bd-stats">${Object.entries(d.LEVELS).sort((a, c) => Object.keys(LEVEL).indexOf(a[0]) - Object.keys(LEVEL).indexOf(c[0])).map(([k, v]) => `<div><dt>${esc(LEVEL[k] || cap(k))}</dt><dd>${num(v)}</dd></div>`).join("")}</dl>${d.TOP.length ? `<ul class="bd-list" style="margin-top:14px">${d.TOP.map((x) => `<li><b>${esc(x.NAME)} ${esc(x.VERSION || "")}</b><span class="sub">${esc(x.WHERE || "")}</span>${x.FIX ? `Fixed in ${esc(x.FIX)}` : "No fixed version is known"}</li>`).join("")}</ul>` : ""}` : none("No known hole.", "")),
 				triage: (d) => (d.ITEMS.length ? `<ul class="bd-list">${d.ITEMS.map((x) => `<li>${x.URGENCY >= 80 ? pill("bad", "warn", "Today") : x.URGENCY >= 50 ? pill("warn", "off", "This week") : pill("off", "off", "Not urgent")} <a href="${esc(x.LINK || "#triage")}"><b>${esc(x.TITLE)}</b></a><span class="sub">${esc(x.SAYS || x.VERDICT || "")}</span>${esc(x.NEXT || "")}</li>`).join("")}</ul>${d.WAITING ? `<p class="note" style="margin:10px 0 0">${plural(d.WAITING, "alert waits", "alerts wait")} to be read</p>` : ""}` : none(d.ON === "yes" ? "No alert was read yet." : "The AI triage is off.", d.WAITING ? `${plural(d.WAITING, "alert waits", "alerts wait")}.` : "")),
 				sandbox: (d) => `<dl class="bd-stats"><div><dt>Dangerous files</dt><dd>${num(d.COUNTS.dangerous)}</dd></div><div><dt>Suspicious files</dt><dd>${num(d.COUNTS.suspicious)}</dd></div><div><dt>Mail watch</dt><dd>${d.MAIL === "yes" ? "On" : "Off"}</dd></div><div><dt>Website watch</dt><dd>${d.WEB === "yes" ? "On" : "Off"}</dd></div></dl>`,
+				cloud: (d) => `<dl class="bd-stats"><div><dt>Containers and virtual machines</dt><dd>${num(d.THINGS)}<small>${num(d.RUNNING)} running</small></dd></div><div><dt>High findings</dt><dd>${num(d.COUNT.high)}</dd></div><div><dt>Medium findings</dt><dd>${num(d.COUNT.medium)}</dd></div></dl>${d.TOP.length ? `<ul class="bd-list" style="margin-top:14px">${d.TOP.map((x) => `<li>${esc(x.TITLE)}</li>`).join("")}</ul>` : ""}`,
 				connectors: (d) => (d.LIST.length ? `<ul class="bd-list">${d.LIST.map((x) => `<li>${pill(...(CON[x.STATE] || CON.off))} <b>${esc(x.NAME)}</b><span class="sub">${esc(x.KIND_NAME)}</span></li>`).join("")}</ul>` : none("No connector yet.", "Nothing is sent anywhere but your email.")),
 			};
 			const body = (w, i) => {
@@ -7128,9 +7168,9 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", connectors: "Connectors", boards: "My dashboards", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", connectors: "Connectors", boards: "My dashboards", cloud: "Cloud and containers", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches", "boards", "connectors", "triage"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches", "boards", "connectors", "triage", "cloud"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

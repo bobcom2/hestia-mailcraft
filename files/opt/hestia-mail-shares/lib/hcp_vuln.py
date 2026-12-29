@@ -723,7 +723,7 @@ def _devices():
     return inv.everywhere()['PROGRAMS'], names
 
 
-def run(now=None, renew=True, tell=True, say=lambda t: None, ldb=None, db=None, server=None, found=None, devices=None):
+def run(now=None, renew=True, tell=True, say=lambda t: None, ldb=None, db=None, server=None, found=None, devices=None, containers=None):
     """One check. SERVER, FOUND and DEVICES replace what is really here in tests."""
     now, began = int(now or time.time()), time.time()
     own_l, own_d = ldb is None, db is None
@@ -744,6 +744,22 @@ def run(now=None, renew=True, tell=True, say=lambda t: None, ldb=None, db=None, 
                 say('the server: %d packages' % len(pkgs))
             except (OSError, subprocess.SubprocessError) as e:
                 wrong['server'] = str(e)[:160]
+            try:        # the same lists judge the packages inside the running containers (hcp_cloud reads them; nothing is changed there)
+                import hcp_cloud
+                boxes = containers if containers is not None else (hcp_cloud.container_packages() if server is None else [])
+                n = 0
+                for box, cpkgs in boxes:
+                    r, _ = check_server(m, cpkgs)
+                    for g in r:
+                        g.update(PART='containers', WHERE='container ' + box, KEY='containers|%s|%s' % (box, g['KEY'].split('|', 2)[2]))
+                    rows += r
+                    n += len(cpkgs)
+                parts.append('containers')
+                if boxes:
+                    count['containers'] = n
+                    say('the containers: %d packages in %d' % (n, len(boxes)))
+            except Exception as e:      # (no engine, or one that does not answer: the rest is still checked)
+                wrong['containers'] = type(e).__name__
         if all(e in have for e in lists.ECOSYSTEMS):
             r, count['sites'] = check_sites(m, found if found is not None else sites(), running() if found is None else None)
             rows += r

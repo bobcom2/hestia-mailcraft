@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: the cloud and container check: containers, virtual machines and the server's cloud accounts
+# options: [PART] [json]
+#
+# example: v-update-cloud containers
+#
+# This function is run every ten minutes by hestia-cloud.timer: the containers are looked at
+# each time, a cloud account once a day. With PART (containers, cloudflare, aws, github) that
+# part is looked at now. It reports and changes nothing.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloud as cloud
+
+try:
+    if os.geteuid() != 0:
+        raise cloud.Fail(cloud.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    if a and a[0] not in cloud.PART_NAMES and a[0] != 'all':
+        raise cloud.Fail(cloud.sec.E_ARGS, 'a part: ' + ', '.join(cloud.PART_NAMES))
+    r = cloud.run([a[0]] if a and a[0] != 'all' else None, force=bool(a))
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except cloud.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

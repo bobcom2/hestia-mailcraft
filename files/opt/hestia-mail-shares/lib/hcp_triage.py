@@ -335,7 +335,7 @@ def _from_vuln():
             continue
         holes = sorted(v.get('HOLES') or [], key=lambda h: (not h.get('NOW'), -(h.get('SCORE') or 0)))[:3]
         yield ('vuln|%s|%s' % (v['KEY'], v.get('FIX') or ''), 'holes', 'vulnerability', 0, '%s %s on %s' % (v.get('NAME'), v.get('VERSION'), v.get('WHERE')), '#vulnerabilities',
-               {'what': 'a program with known holes, marked urgent', 'where': {'server': 'on the server itself', 'sites': 'in a website', 'devices': 'on a computer or phone'}.get(v.get('PART'), v.get('PART')),
+               {'what': 'a program with known holes, marked urgent', 'where': {'server': 'on the server itself', 'sites': 'in a website', 'devices': 'on a computer or phone', 'containers': 'inside a container on the server'}.get(v.get('PART'), v.get('PART')),
                 'on': v.get('WHERE'), 'kind': v.get('KIND'), 'program': v.get('NAME'), 'version': v.get('VERSION'), 'fixed in': v.get('FIX') or 'no fix yet',
                 'holes in all': v.get('COUNT'), 'sure it is this version': v.get('SURE'), 'note': _text(v.get('NOTE'), 200),
                 'worst holes': [{'id': h.get('CVE'), 'score of 10': h.get('SCORE'), 'chance of use in 30 days': h.get('CHANCE'),
@@ -353,7 +353,17 @@ def _from_outside():
                dict(facts, what='something the internet can see of this server'))
 
 
-COLLECTORS = (('hold', _from_holds), ('box', _from_sandbox), ('av', _from_antivirus), ('vuln', _from_vuln), ('out', _from_outside))
+def _from_cloud():
+    import hcp_cloud
+    for f in hcp_cloud.listing()['FINDINGS']:
+        if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
+            continue
+        yield ('cloud|%s' % f['KEY'], 'holes', 'cloud', int(f.get('FIRST') or 0), _text(f['TITLE'], 120), '#cloud',
+               {'what': 'a finding of the cloud and container check', 'part': hcp_cloud.PART_NAMES.get(f['PART'], f['PART']), 'level': f['LEVEL'], 'finding': f['TITLE'], 'what it means': f['MEANS'],
+                'what the check suggests': f['FIX']})
+
+
+COLLECTORS = (('hold', _from_holds), ('box', _from_sandbox), ('av', _from_antivirus), ('vuln', _from_vuln), ('out', _from_outside), ('cloud', _from_cloud))
 
 
 def collect(db, now=None):

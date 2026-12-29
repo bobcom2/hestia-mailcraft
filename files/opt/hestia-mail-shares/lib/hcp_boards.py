@@ -36,6 +36,7 @@ CATALOG = {
     'sandbox': ('Malware sandbox', 'Files found dangerous or suspicious, and the two watches.', 1, '#sandbox'),
     'connectors': ('Connectors', 'Where events are sent on, and whether each works.', 1, '#connectors'),
     'reported': ('From your other systems', 'The newest events reported through the events API.', 2, '#events'),
+    'cloud': ('Cloud and containers', 'Containers and virtual machines, and the open findings.', 1, '#cloud'),
     'note': ('Note', 'A text of your own: a reminder, a contact, a link.', 1, ''),
 }
 
@@ -281,6 +282,13 @@ def _d_sandbox():
     return {'COUNTS': s.get('COUNTS', {}), 'MAIL': (s.get('MAIL') or {}).get('ON', 'no'), 'WEB': (s.get('WEB') or {}).get('ON', 'no')}
 
 
+def _d_cloud():
+    import hcp_cloud
+    c = hcp_cloud.listing()
+    return {'COUNT': c['COUNT'], 'THINGS': len(c['THINGS']), 'RUNNING': len([t for t in c['THINGS'] if t.get('STATE') == 'running']),
+            'TOP': [{'LEVEL': f['LEVEL'], 'TITLE': f['TITLE']} for f in c['FINDINGS'] if not f['GONE'] and not f['FINE'] and f['LEVEL'] != 'low'][:4]}
+
+
 def _d_connectors():
     import hcp_connect
     return {'LIST': [{'NAME': c['NAME'], 'KIND_NAME': c['KIND_NAME'], 'STATE': 'off' if c['ON'] != 'yes' else 'failing' if c['ERROR'] else 'working' if c['LAST_OK'] else 'new'}
@@ -322,6 +330,8 @@ def data(kinds, now=None):
             out[k] = part('sandbox', _d_sandbox)
         elif k == 'connectors':
             out[k] = part('connectors', _d_connectors)
+        elif k == 'cloud':
+            out[k] = part('cloud', _d_cloud)
         elif k == 'note':
             out[k] = {}
         if k in out and out[k] is None:

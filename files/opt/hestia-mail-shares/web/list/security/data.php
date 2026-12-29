@@ -289,6 +289,36 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-change-sys-logs " . $cmd, $code);
 		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if (str_starts_with($action, "cloud-")) {
+		// the cloud and container check (v-change-cloud, v-update-cloud): on or off, a finding marked, a fix pressed, a look now (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if (!is_file("/usr/local/hestia/bin/v-change-cloud")) {
+			sd_out(["error" => "The cloud and container check is not installed."], 404);
+		}
+		$by = quoteshellarg((string) $_SESSION["user"]);
+		$what = (string) substr($action, 6);
+		$key = (string) ($_POST["key"] ?? "");
+		if ($what === "now") {
+			$part = (string) ($_POST["part"] ?? "all");
+			if (!in_array($part, ["all", "containers", "cloudflare", "aws", "github"], true)) {
+				sd_out(["error" => "Pick a part."], 400);
+			}
+			$text = sd_run("v-update-cloud " . $part . " json", $code);
+		} elseif (in_array($what, ["on", "off"], true)) {
+			$text = sd_run("v-change-cloud " . $what . " " . $by . " json", $code);
+		} elseif (in_array($what, ["fine", "again", "fix"], true) && $key !== "" && strlen($key) <= 400 && !preg_match('/[\x00-\x1f]/', $key)) {
+			$text = sd_run("v-change-cloud " . $what . " " . quoteshellarg($key) . " " . $by . " json", $code);
+		} else {
+			sd_out(["error" => "Pick a finding."], 400);
+		}
+		$data = $code === 0 ? json_decode($text, true) : null;
+		if (!is_array($data)) {
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		sd_out(["ok" => ucfirst((string) ($data["ok"] ?? "Done."))]);
+	}
 	if (str_starts_with($action, "board-")) {
 		// custom dashboards (v-change-security-board): an administrator's own pages (administrators only)
 		if ($sd_user !== "") {
@@ -2078,6 +2108,13 @@ if ($view === "websitecheck") {
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
 // the malware sandbox: how it stands and the files it examined, or one file (administrators only:
 // not in $sd_view_needs)
+if ($view === "cloud") {
+	// containers, virtual machines and cloud accounts with what the check found (administrators only: not in $sd_view_needs)
+	if (!is_file("/usr/local/hestia/bin/v-list-cloud")) {
+		sd_out(["error" => "The cloud and container check is not installed."], 404);
+	}
+	sd_out(sd_json("v-list-cloud json"));
+}
 if ($view === "boards" || $view === "board-start") {
 	// custom dashboards: an administrator's own pages and those shared with them (administrators only: not in $sd_view_needs)
 	if (!is_file("/usr/local/hestia/bin/v-list-security-boards")) {

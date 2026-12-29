@@ -389,7 +389,7 @@ def _holes(g, days, now):
     for f in hcp_vuln.listing()['FOUND']:
         if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
             continue
-        if f['PART'] == 'server':
+        if f['PART'] in ('server', 'containers'):     # (a container's holes are the server's: it carries them)
             at = SERVER
         elif f['PART'] == 'devices':
             at = 'device:' + f['KEY'].split('|')[1]
@@ -458,6 +458,14 @@ def _seen_outside(g, days, now):
         kind, _, name = f['KEY'].partition(':')
         at = next((w for w in ('website:' + name, 'website:' + re.sub(r'^www[.]', '', name)) if w in g.nodes), SERVER) if kind != 'port' else SERVER
         g.why(at, f['LEVEL'], 'Seen from outside: %s.' % f['TITLE'].rstrip('.'), re.split(r'(?<=[.]) ', str(f['FIX'] or ''))[0], '#outside')
+
+
+def _cloud(g, days, now):
+    import hcp_cloud
+    for f in hcp_cloud.listing()['FINDINGS']:
+        if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
+            continue
+        g.why(SERVER, f['LEVEL'], f['TITLE'].rstrip('.') + '.', f['FIX'], '#cloud')
 
 
 def _updates(g, days, now):
@@ -535,7 +543,7 @@ def _groups(g, days, now):
 
 
 PARTS = (('accounts, mailboxes and websites', _accounts), ('devices', _devices), ('sign-ins', _signins), ('visitors', _visitors), ('bans', _bans), ('held mailboxes', _holds),
-         ('known holes', _holes), ('attacks on known holes', _tried), ('the website check', _weak), ('leaked passwords', _leaked), ('the outside view', _seen_outside), ('updates', _updates), ('which websites use which databases', _uses), ('groups and connected sites', _groups))
+         ('known holes', _holes), ('attacks on known holes', _tried), ('the website check', _weak), ('leaked passwords', _leaked), ('the outside view', _seen_outside), ('cloud and containers', _cloud), ('updates', _updates), ('which websites use which databases', _uses), ('groups and connected sites', _groups))
 
 
 def build(days=30, now=None):

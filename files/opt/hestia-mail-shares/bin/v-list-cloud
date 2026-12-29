@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: what the cloud and container check lists and found
+# options: [json]
+#
+# example: v-list-cloud
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_cloud as cloud
+
+try:
+    if os.geteuid() != 0:
+        raise cloud.Fail(cloud.sec.E_FORBIDEN, 'run as root')
+    r = cloud.listing()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    else:
+        print('check: %s; open findings: %s' % ('on' if r['ON'] == 'yes' else 'off', ', '.join('%d %s' % (n, l) for l, n in r['COUNT'].items())))
+        for t in r['THINGS']:
+            print('  %-10s %-9s %-24s %-8s %s' % (t.get('ENGINE', ''), t.get('KIND', ''), t.get('NAME', ''), t.get('STATE', ''), ', '.join(t.get('RISKY') or [])))
+        for f in r['FINDINGS']:
+            print('  %-6s %s%s' % (f['LEVEL'], f['TITLE'], ' (gone)' if f['GONE'] else ' (marked fine)' if f['FINE'] else ''))
+except cloud.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
