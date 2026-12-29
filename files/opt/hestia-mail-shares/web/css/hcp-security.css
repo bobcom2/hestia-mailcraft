@@ -1440,3 +1440,4 @@ pre.psh-kept { max-height: 60vh; overflow: auto; margin: 0 0 10px; padding: 12px
 .av-file { display: block; max-width: 46ch; overflow-wrap: anywhere; font-size: 0.86em; }
 .av-why { max-width: 62ch; margin-top: 4px; color: var(--ink-2); }
 .av-why b { color: var(--ink); }
+.tri-sent { margin: 0; max-height: 420px; overflow: auto; font: 12px/1.55 var(--mono, ui-monospace, Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); }

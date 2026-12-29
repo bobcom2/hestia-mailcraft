@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# info: change the AI triage: its key, on or off, the morning note, the models, an alert read again
+# options: key FILE|none | on|off [ACTOR] | summary on|off|now | hour 0-23 | most N | model NAME | local MODEL|off | again KEY|failed|all [ACTOR] [json]
+#
+# example: v-change-triage key /root/claude.key
+#
+# key sets the Claude API key, read from FILE (which is then deleted) and tried before it is
+# kept; "none" removes it. on and off switch the reading of alerts. Before an alert leaves the
+# server the names in it (accounts, mailboxes, the server's domains and addresses, devices) are
+# swapped for stand-ins; what was found in mail is never sent: it is read by a model on this
+# server, set with local (a model the Ollama on this server has), or it waits. summary switches
+# the morning note, or sends one now; hour is when it is sent. most is how many alerts a day may
+# go to Claude. again has one alert, the failed ones or all read once more.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_triage as triage
+
+try:
+    if os.geteuid() != 0:
+        raise triage.Fail(triage.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 3
+    if a[0] == 'key' and a[1]:
+        r = triage.set_key(a[1])
+    elif a[0] == 'summary' and a[1] == 'now':
+        r = triage.morning_now()
+    elif a[0] in ('on', 'off'):
+        r = triage.change(a[0], '', a[1])
+    elif a[0]:
+        r = triage.change(a[0], a[1], a[2])
+    else:
+        raise triage.Fail(triage.sec.E_ARGS, 'usage: v-change-triage key FILE|none | on|off | summary on|off|now | hour 0-23 | most N | model NAME | local MODEL|off | again KEY|failed|all')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except triage.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

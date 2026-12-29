@@ -289,6 +289,33 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-change-sys-logs " . $cmd, $code);
 		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if (str_starts_with($action, "triage-")) {
+		// the AI triage (v-change-triage): on or off, the morning note, an alert read again (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if (!is_file("/usr/local/hestia/bin/v-change-triage")) {
+			sd_out(["error" => "The AI triage is not installed."], 404);
+		}
+		$by = quoteshellarg((string) $_SESSION["user"]);
+		$what = (string) substr($action, 7);
+		$to = (string) ($_POST["to"] ?? "");
+		if ($what === "switch" && in_array($to, ["on", "off"], true)) {
+			$cmd = "v-change-triage " . $to . " " . $by;
+		} elseif ($what === "summary" && in_array($to, ["on", "off"], true)) {
+			$cmd = "v-change-triage summary " . $to . " " . $by;
+		} elseif ($what === "again" && ($to === "failed" || preg_match('/^[a-z]+\|[A-Za-z0-9|._ :@\/-]{1,300}$/', $to))) {
+			$cmd = "v-change-triage again " . quoteshellarg($to) . " " . $by;
+		} else {
+			sd_out(["error" => "That cannot be changed here."], 400);
+		}
+		$text = sd_run($cmd . " json", $code);
+		$data = $code === 0 ? json_decode($text, true) : null;
+		if (!is_array($data)) {
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		sd_out(["ok" => (string) ($data["ok"] ?? "Done.")]);
+	}
 	if (str_starts_with($action, "sandbox-")) {
 		// the malware sandbox (v-check-sandbox-file, v-change-sandbox): a file or a link examined, the
 		// outside lists asked again, one file sent to VirusTotal, a file deleted (administrators only)
@@ -1952,6 +1979,13 @@ if ($view === "websitecheck") {
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
 // the malware sandbox: how it stands and the files it examined, or one file (administrators only:
 // not in $sd_view_needs)
+if ($view === "triage") {
+	// the AI triage: the alerts with what the AI said of each, or what was sent (administrators only: not in $sd_view_needs)
+	if (!is_file("/usr/local/hestia/bin/v-list-triage")) {
+		sd_out(["error" => "The AI triage is not installed."], 404);
+	}
+	sd_out(sd_json("v-list-triage" . ($arg === "sent" ? " sent" : "") . " json"));
+}
 if ($view === "sandbox") {
 	if (!is_file("/usr/local/hestia/bin/v-list-sandbox")) {
 		sd_out(["error" => "The malware sandbox is not installed."], 404);

@@ -1,0 +1,25 @@
+#!/usr/bin/python3
+# info: the AI triage's look every five minutes: new alerts noted, a few read, the morning note
+# options: [json]
+#
+# example: v-update-triage
+#
+# This function is run every five minutes by hestia-triage.timer. It notes the security alerts
+# that are new. While the triage is on (v-change-triage on) it has a few of them read by the AI,
+# which says what each most likely is, why, how urgent it is and what to do next, and once a day
+# it emails the morning note. It explains and ranks; it changes nothing on the server.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_triage as triage
+
+try:
+    if os.geteuid() != 0:
+        raise triage.Fail(triage.sec.E_FORBIDEN, 'run as root')
+    r = triage.run()
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except triage.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -5798,6 +5798,50 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
 				${gone.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20)))}</div>` : ""}`;
 		},
+		/* AI triage (v-update-triage): every alert with what the AI said of it; it explains and ranks only */
+		async triage(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>AI triage</h2>", wait());
+			const sent = arg === "sent";
+			const r = await get("triage", sent ? "sent" : "");
+			if (mine !== state.token) return;
+			if (sent) {
+				main.innerHTML = `<p class="lede"><a href="#triage">&larr; AI triage</a></p>
+					<p class="lede">Every request of the last ${r.KEEP_SENT} days, exactly as it left. Names of accounts, mailboxes, your domains, devices and this server's addresses were swapped for stand-ins first; what stands here is all the AI saw.</p>
+					${(r.SENT || []).length ? r.SENT.map((x) => `<div class="grid">${block(`<h2>${esc(stamp(x.AT))}</h2><p>${x.TO === "local" ? "to the model on this server" : "to Claude"} (${esc(x.MODEL)}): ${esc(x.WHAT)}${x.ALERTS ? `, ${plural(x.ALERTS, "alert", "alerts")}` : ""}. ${esc(x.RESULT)}</p>`,
+						`<div class="body"><pre class="tri-sent">${esc(x.TEXT)}</pre></div>`)}</div>`).join("") : `<div class="grid">${block("<h2>Nothing was sent</h2>", `<p class="empty"><b>No request yet.</b>Nothing has left the server.</p>`)}</div>`}`;
+				return;
+			}
+			const VERDICT = { attack: ["bad", "ban"], "likely attack": ["bad", "warn"], unclear: ["warn", "off"], "likely harmless": ["off", "ok"], harmless: ["good", "ok"] };
+			const level = (u) => (u >= 80 ? pill("bad", "warn", "Today") : u >= 50 ? pill("warn", "off", "This week") : u >= 20 ? pill("off", "off", "When convenient") : pill("good", "ok", "Nothing to do"));
+			const read = r.ITEMS.filter((i) => i.AT), waits = r.ITEMS.filter((i) => !i.AT);
+			const row = (i) => `<tr><td>${level(i.URGENCY)}<span class="sub">${i.URGENCY} of 100</span></td><td>${pill(...(VERDICT[i.VERDICT] || ["off", "off"]), i.SAYS || i.VERDICT)}</td>
+				<td><a href="${esc(i.LINK || "#triage")}"><b>${esc(i.TITLE)}</b></a><div class="av-why">${esc(i.REASON)}</div><div class="av-why"><b>Next:</b> ${esc(i.NEXT)}</div></td>
+				<td class="when">${esc(stamp(i.AT))}<span class="sub">${i.PRIVATE === "yes" ? "read on this server" : "read by Claude"}</span><button class="btn" data-again="${esc(i.KEY)}" style="margin-top:6px">Read again</button></td></tr>`;
+			const wrow = (i) => `<tr><td><a href="${esc(i.LINK || "#triage")}"><b>${esc(i.TITLE)}</b></a>${i.ERROR ? `<span class="sub">${esc(i.ERROR)}</span>` : ""}</td>
+				<td>${i.WAITS === "local" ? (r.LOCAL ? "Waits for the model on this server" : "Found in mail: stays on the server, and no model here is set") : i.WAITS === "given up" ? "Not read after three tries" : r.ON === "yes" ? "At the next look" : "Triage is off"}</td><td class="when">${esc(stamp(i.TS))}</td></tr>`;
+			const failed = waits.some((i) => i.WAITS === "given up");
+			main.innerHTML = `<p class="lede">Every security alert is read by an AI that says what it most likely is, why, how urgent it is and what to do next. It <b>explains and ranks only</b>: it cannot ban, hold or change anything.</p>
+				<div class="grid">${block("<h2>How it stands</h2>", `<div class="body"><p class="av-sum" style="margin:0 0 10px">${r.ON === "yes" ? pill("good", "ok", "On") : pill("off", "off", "Off")} ${r.KEY === "yes" ? pill("good", "ok", `Claude: ${r.MODEL}`) : pill("warn", "off", "Claude: no key")} ${r.LOCAL ? pill(r.LOCAL_RUNS === "yes" ? "good" : "warn", r.LOCAL_RUNS === "yes" ? "ok" : "off", `On this server: ${r.LOCAL}`) : pill("off", "off", "No model on this server")} ${r.SUMMARY === "yes" ? pill("good", "ok", `Morning note after ${r.HOUR}:00`) : pill("off", "off", "No morning note")}</p>
+					<p style="margin:0">In the last day ${plural(r.TODAY.ALERTS, "alert", "alerts")} went to Claude, about $${r.TODAY.COST.toFixed(2)}; in 30 days ${num(r.MONTH.ALERTS)}, about $${r.MONTH.COST.toFixed(2)}. At most ${num(r.MOST)} a day are sent.${r.LAST ? ` Last look ${esc(stamp(r.LAST))}.` : ""}</p>
+					${r.NOTE ? `<p class="note" style="margin:10px 0 0"><b>${esc(r.NOTE.charAt(0).toUpperCase() + r.NOTE.slice(1))}.</b></p>` : ""}
+					${r.KEY !== "yes" ? `<p class="note" style="margin:10px 0 0">Claude needs an API key from your Anthropic Console account. Put the key in a file on the server, then as root: <code>v-change-triage key /root/key.txt</code>. The key is tried, kept for root only, and the file is deleted.</p>` : ""}
+					<p class="actions" style="margin:12px 0 0"><button class="btn${r.ON === "yes" ? "" : " primary"}" data-switch="${r.ON === "yes" ? "off" : "on"}"${r.KEY === "yes" || r.ON === "yes" ? "" : " disabled"}>${r.ON === "yes" ? "Switch off" : "Switch on"}</button> <button class="btn" data-summary="${r.SUMMARY === "yes" ? "off" : "on"}">${r.SUMMARY === "yes" ? "Stop the morning note" : "Send the morning note"}</button>${failed ? ` <button class="btn" data-again="failed">Try the unread again</button>` : ""}</p></div>`)}
+				${block("<h2>What leaves the server</h2>", `<div class="body"><p style="margin:0">Before an alert goes to Claude, the names in it are swapped for stand-ins such as <code>account-1</code> or <code>mailbox-2@domain-1.example</code>: accounts, mailboxes, your domains, device names, PC user names and this server's own addresses. They are put back in the answer here. An alert in which a known name is still found is not sent. Addresses of outsiders are sent as they are, and so is a look-alike domain: it is somebody else's name, though it resembles yours.</p>
+					<p class="note" style="margin:10px 0 0"><b>What was found in mail never leaves.</b> It is read by a model that runs on this server${r.LOCAL ? ` (${esc(r.LOCAL)})` : ", once one is set: until then it waits"}. Anthropic may keep what it is sent for 30 days.</p>
+					<p class="actions" style="margin:12px 0 0"><a class="btn" href="#triage/sent">See what was sent</a></p></div>`)}</div>
+				<div class="grid">${block(`<h2>Read</h2><p>${plural(read.length, "alert", "alerts")}, the most urgent first</p>`, read.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>How soon</th><th>What it is</th><th>Alert</th><th>Read</th></tr></thead><tbody>${read.map(row).join("")}</tbody></table></div></div>
+					<div class="body"><p class="note" style="margin:0">An AI wrote these from what each alert holds. It can be wrong: open the alert before acting on a verdict.</p></div>` : `<p class="empty"><b>No alert was read yet.</b>${r.ON === "yes" ? "New alerts are read every five minutes." : "Switch the triage on to have the alerts read."}</p>`)}</div>
+				${waits.length ? `<div class="grid">${block(`<h2>Not read yet</h2><p>${plural(waits.length, "alert", "alerts")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Alert</th><th>Why not</th><th>When</th></tr></thead><tbody>${waits.slice(0, 100).map(wrow).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
+			main.onclick = async (ev) => {
+				const b = ev.target.closest("[data-switch],[data-summary],[data-again]");
+				if (!b) return;
+				if (b.dataset.switch === "on" && !confirm("Switch the AI triage on? From now on the alerts go to Claude, with names swapped for stand-ins. What was found in mail stays on the server.")) return;
+				b.disabled = true;
+				const f = b.dataset.switch ? { action: "triage-switch", to: b.dataset.switch } : b.dataset.summary ? { action: "triage-summary", to: b.dataset.summary } : { action: "triage-again", to: b.dataset.again };
+				if (await act(f)) route(); else b.disabled = false;
+			};
+		},
 		/* the malware sandbox (v-check-sandbox-file): a file examined without running it */
 		async sandbox(arg) {
 			const mine = state.token;
@@ -6837,7 +6881,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
 	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches"];
 	let redraw = null;

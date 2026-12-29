@@ -1,0 +1,41 @@
+#!/usr/bin/python3
+# info: the AI triage: how it stands and the alerts it read, or what was sent
+# options: [sent] [json]
+#
+# example: v-list-triage
+#
+# Lists the security alerts with what the AI said of each: what it most likely is, how urgent
+# (0 to 100), why and what to do next. With "sent" it lists the last requests exactly as they
+# left the server, names swapped for stand-ins.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_triage as triage
+
+try:
+    if os.geteuid() != 0:
+        raise triage.Fail(triage.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    r = triage.status(sent='sent' in a)
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    elif 'sent' in a:
+        for x in r['SENT']:
+            print('--- %s  to %s (%s): %s, %d alerts, %d tokens in, %d out: %s' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(x['AT'])), x['TO'], x['MODEL'], x['WHAT'], x['ALERTS'], x['IN'], x['OUT'], x['RESULT']))
+            print(x['TEXT'])
+    else:
+        print('triage: %s; Claude key: %s; model: %s; model on this server: %s%s' % ('on' if r['ON'] == 'yes' else 'off', 'set' if r['KEY'] == 'yes' else 'none', r['MODEL'],
+                                                                            r['LOCAL'] or 'none', '' if r['LOCAL_RUNS'] == 'yes' else ' (no Ollama running)'))
+        print('last day: %d alerts sent to Claude, about $%.2f; 30 days: %d, about $%.2f; waiting: %d (%d for the model on this server)%s' % (
+            r['TODAY']['ALERTS'], r['TODAY']['COST'], r['MONTH']['ALERTS'], r['MONTH']['COST'], r['WAITING'], r['WAITING_LOCAL'], '; ' + r['NOTE'] if r['NOTE'] else ''))
+        for i in r['ITEMS']:
+            print('%3s  %-17s %s' % (i['URGENCY'] if i['AT'] else '', i['SAYS'] or ('waits' if i['WAITS'] != 'given up' else 'not read'), i['TITLE'][:90]))
+            if i['AT']:
+                print('       %s  Next: %s' % (i['REASON'], i['NEXT']))
+            elif i['ERROR']:
+                print('       %s' % i['ERROR'])
+except triage.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
