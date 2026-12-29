@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 # info: change the cloud and container check: on or off, mark a finding as fine, or put it back
-# options: on|off | fine KEY | again KEY [ACTOR] [json]
+# options: on|off | fine KEY | again KEY | fix KEY [ACTOR] [json]
+#
+# 'fix' changes the one setting at Cloudflare that the finding names (minimum TLS 1.2, or Always
+# Use HTTPS on); it is what the page's Fix button runs, and no check runs it by itself.
 #
 # example: v-change-cloud fine "containers|incus/dc|nesting" conduct
 import json

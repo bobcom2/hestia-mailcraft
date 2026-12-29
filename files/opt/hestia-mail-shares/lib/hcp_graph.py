@@ -462,9 +462,7 @@ def _seen_outside(g, days, now):
 
 def _cloud(g, days, now):
     import hcp_cloud
-    for f in hcp_cloud.listing()['FINDINGS']:
-        if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
-            continue
+    for f in hcp_cloud.counted():
         g.why(SERVER, f['LEVEL'], f['TITLE'].rstrip('.') + '.', f['FIX'], '#cloud')
 
 

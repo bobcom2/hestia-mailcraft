@@ -7,7 +7,10 @@ or a new engine installed. The known holes of the packages inside a running cont
 by the vulnerability check (hcp_vuln), which asks this module for them.
 
 It reports. Nothing in a container, a virtual machine or a cloud account is changed by a check;
-the only changes are the fixes a person presses on the page, and only where a part offers one.
+the only changes are the fixes a person presses on the page, and only two settings at Cloudflare offer one.
+
+Cloudflare: every domain the server's token (or an account's own) reaches, with how it is set: encryption to
+the server, old TLS, http left open, DNSSEC, a paused domain, and an address that points to a name nobody holds.
 
 A finding has a level (high, medium, low), a plain title, what it means and what to do. One that
 is told once stays quiet until it is gone and comes back. A person can mark one as fine."""
@@ -331,7 +334,214 @@ def _part_containers(db, now, first):
     return things, found, note, bool(note)
 
 
-PARTS = {'containers': _part_containers}
+# ------------------------------------------------------------------ Cloudflare
+
+# the fixes a person may press: a setting at Cloudflare that is safe to tighten and easy to put back
+CF_FIXES = {'min-tls': ('min_tls_version', '1.2', 'Cloudflare now refuses TLS older than 1.2 for %s. To put it back: SSL/TLS > Edge Certificates > Minimum TLS Version.'),
+            'always-https': ('always_use_https', 'on', 'Cloudflare now sends every http:// visitor of %s on to https://. To put it back: SSL/TLS > Edge Certificates > Always Use HTTPS.')}
+CF_LOOKUPS = 60     # names asked of DNS in one look
+
+
+def _cf():
+    import hcp_cloudflare as cf
+    return cf
+
+
+def _cf_tokens(cf):
+    """[(owner, token, settings)]: the server's token, and each account's own."""
+    out = []
+    for owner in [None] + cf.users_with_token():
+        conf = cf.read_conf(owner)
+        if conf.get('TOKEN'):
+            out.append((owner or 'server', conf['TOKEN'], conf))
+    return out
+
+
+def cloudflare_zone(zone, settings, dnssec, records, zones=(), status=lambda name: ''):
+    """(thing, findings) of one zone. SETTINGS: {id: value}; DNSSEC: Cloudflare's answer, None when it could not be
+    read; ZONES: every zone name of the account; STATUS(name): what DNS answers for a name ('NXDOMAIN', ...)."""
+    name, s, found = _text(zone.get('name'), 120), settings or {}, []
+    proxied = [r for r in records or [] if r.get('proxied')]
+
+    def add(what, level, title, means, fix, fixable='', group=''):
+        f = finding('cloudflare', '%s|%s' % (name, what), level, '%s: %s' % (name, title), means, fix, fixable)
+        f.update(GROUP=group, WHERE=name)
+        found.append(f)
+
+    if zone.get('paused'):
+        add('paused', 'medium', 'Cloudflare is paused', 'Visitors go straight to the server: Cloudflare filters nothing and hides nothing for this domain.',
+            'Switch it back on at Cloudflare: Overview > Advanced Actions > Enable Cloudflare on Site.')
+    ssl = s.get('ssl')
+    if proxied:        # (these settings only touch what goes through Cloudflare)
+        if ssl == 'off':
+            add('ssl', 'high', 'encryption is off at Cloudflare', 'Visitors reach the websites of this domain without encryption: what they send can be read on the way.',
+                'At Cloudflare: SSL/TLS > Overview, choose Full (strict).')
+        elif ssl == 'flexible':
+            add('ssl', 'high', 'Cloudflare talks to this server without encryption (Flexible)', 'The visitor sees a lock, but between Cloudflare and this server everything travels in the open.',
+                'At Cloudflare: SSL/TLS > Overview, choose Full (strict). The websites here need a valid certificate first.')
+        elif ssl == 'full':
+            add('ssl', 'medium', 'Cloudflare does not check this server\'s certificate (Full)', 'Somebody between Cloudflare and this server could pose as the server and not be noticed.',
+                'At Cloudflare: SSL/TLS > Overview, choose Full (strict). The websites here need a valid certificate first.', group='Cloudflare does not check the server\'s certificate (Full)')
+        if s.get('min_tls_version') in ('1.0', '1.1'):
+            add('min-tls', 'medium', 'old TLS versions are accepted (from %s)' % s['min_tls_version'], 'TLS 1.0 and 1.1 are retired and have known weaknesses; every browser of the last ten years speaks 1.2.',
+                'Set the minimum TLS version to 1.2 (the button does it), or at Cloudflare: SSL/TLS > Edge Certificates > Minimum TLS Version.',
+                'Set the minimum TLS version of %s to 1.2 at Cloudflare?' % name, 'Old TLS versions are accepted')
+        if s.get('always_use_https') == 'off' and ssl != 'off':
+            add('always-https', 'medium', 'Always Use HTTPS is off', 'A visitor who opens an http:// address is not sent on to https:// by Cloudflare, so that visit can be read or changed on the way unless the website itself sends them on.',
+                'Turn on Always Use HTTPS (the button does it), or at Cloudflare: SSL/TLS > Edge Certificates > Always Use HTTPS.',
+                'Turn on Always Use HTTPS for %s at Cloudflare?' % name, 'Always Use HTTPS is off')
+        if s.get('development_mode') == 'on':
+            add('development', 'low', 'development mode is on', 'Cloudflare\'s cache is passed by for now. It switches itself off after three hours.', 'Nothing, unless it stays on.')
+        if s.get('security_level') == 'essentially_off':
+            add('security-level', 'low', 'the security level is "essentially off"', 'Cloudflare challenges almost no visitor, however bad the address\'s name.', 'At Cloudflare: Security > Settings, choose Medium.')
+    if dnssec is not None and dnssec.get('status') not in ('active', 'pending'):
+        add('dnssec', 'low', 'DNSSEC is off', 'The domain\'s DNS answers are not signed, so a forged answer cannot be told from a real one.',
+            'At Cloudflare: DNS > Settings > Enable DNSSEC, then enter the DS record it shows at the domain\'s registrar.', group='DNSSEC is off')
+    for r in records or []:
+        target = str(r.get('content') or '').rstrip('.').lower()
+        if r.get('type') != 'CNAME' or not re.fullmatch(r'[a-z0-9_][a-z0-9_.-]{0,252}', target) or any(target == z or target.endswith('.' + z) for z in zones):
+            continue
+        if status(target) == 'NXDOMAIN':
+            add('dangling:' + _text(r.get('name'), 120), 'medium', '%s points to a name that does not exist (%s)' % (_text(r.get('name'), 120), target),
+                'Whoever registers or claims that name answers for this address of yours: a page, cookies and mail of the domain can be taken over.',
+                'Remove the record if the service is no longer used, or point it at where the service is now.')
+    return ({'KEY': 'cloudflare/' + name, 'NAME': name, 'STATE': 'paused' if zone.get('paused') else _text(zone.get('status'), 20) or 'unknown', 'PLAN': _text((zone.get('plan') or {}).get('name'), 40),
+             'SSL': _text(ssl, 20), 'MIN_TLS': _text(s.get('min_tls_version'), 8), 'HTTPS': 'on' if s.get('always_use_https') == 'on' else 'off',
+             'DNSSEC': 'unknown' if dnssec is None else 'on' if dnssec.get('status') == 'active' else 'pending' if dnssec.get('status') == 'pending' else 'off',
+             'RECORDS': len(records or []), 'PROXIED': len(proxied), 'ZONE_ID': _text(zone.get('id'), 40)}, found)
+
+
+def _part_cloudflare(db, now, first):
+    cf = _cf()
+    tokens = _cf_tokens(cf)
+    if not tokens:
+        return None
+    notes, lists = [], []
+    for owner, tok, conf in tokens:
+        who = 'the server\'s token' if owner == 'server' else 'the token of %s' % owner
+        try:
+            lists.append((owner, tok, cf.api_all(tok, '/zones')))
+        except cf.Fail as e:
+            notes.append('%s: %s' % (who, e))
+    if not lists:
+        raise Fail(sec.E_CONNECT, notes[0])
+    names = {z.get('name') for _, _, zs in lists for z in zs}
+    asked, left = {}, [CF_LOOKUPS]
+
+    def status(target):
+        if target not in asked:
+            if left[0] <= 0 or not shutil.which('dig'):
+                return ''
+            left[0] -= 1
+            m = re.search(r'status: ([A-Z]+)', _run(['dig', '+noall', '+comments', '+time=3', '+tries=1', target, 'A'], 10) or '')
+            asked[target] = m.group(1) if m else ''
+        return asked[target]
+
+    things, found, seen, failed = [], [], set(), bool(notes)
+    for owner, tok, zs in lists:
+        for z in zs[:300]:
+            if z.get('id') in seen or not re.fullmatch(r'[0-9a-f]{32}', str(z.get('id'))):
+                continue
+            seen.add(z['id'])
+            try:
+                settings = {x.get('id'): x.get('value') for x in cf.api(tok, 'GET', '/zones/%s/settings' % z['id']).get('result') or []}
+                records = cf.api_all(tok, '/zones/%s/dns_records' % z['id'])
+            except cf.Fail:
+                failed = True
+                notes.append('%s could not be read' % _text(z.get('name'), 80))
+                continue
+            try:
+                dnssec = cf.api(tok, 'GET', '/zones/%s/dnssec' % z['id']).get('result') or {}
+            except cf.Fail:
+                dnssec = None
+            t, f = cloudflare_zone(z, settings, dnssec, records, names, status)
+            t['OWNER'] = owner
+            things.append(t)
+            found += f
+    # who may sign in to the account without a second step (only when the token may read the members)
+    for owner, tok, conf in tokens:
+        acct = conf.get('ACCOUNT_ID', '')
+        if not re.fullmatch(r'[0-9a-f]{32}', acct):
+            continue
+        try:
+            for m in cf.api_all(tok, '/accounts/%s/members' % acct):
+                u = m.get('user') or {}
+                if u.get('two_factor_authentication_enabled') is False and m.get('status') == 'accepted':
+                    mail = str(u.get('email') or '')
+                    shown = re.sub(r'^(..)[^@]*', r'\1…', mail) if '@' in mail else 'a member'
+                    f = finding('cloudflare', 'account|2fa|%s' % _text(u.get('id') or mail, 40), 'high', 'Cloudflare account: %s signs in without a second step' % shown,
+                                'With that password alone somebody changes where every domain of the account points.', 'Turn on two-step sign-in for that member at Cloudflare: My Profile > Authentication.')
+                    f.update(GROUP='', WHERE='account')
+                    found.append(f)
+        except cf.Fail:
+            notes.append('who signs in without a second step is not checked (the token may not read the account\'s members)')
+    return things, found, '; '.join(dict.fromkeys(notes)), failed
+
+
+def fix(key, actor=''):
+    """A person pressed Fix on a finding that offers it: the one setting is changed at Cloudflare, and nothing else."""
+    now = int(time.time())
+    db = connect()
+    try:
+        r = db.execute('SELECT data, gone, part FROM findings WHERE key = ?', (key,)).fetchone()
+        if not r or r[1]:
+            raise Fail(sec.E_NOTEXIST, 'no such open finding')
+        f = json.loads(r[0])
+        zone, what = (key.split('|', 2) + ['', ''])[1:3]
+        if r[2] != 'cloudflare' or not f.get('FIXABLE') or what not in CF_FIXES:
+            raise Fail(sec.E_INVALID, 'this finding has no fix button: it is for a person to decide and change')
+        t = db.execute('SELECT data FROM things WHERE key = ?', ('cloudflare/' + zone,)).fetchone()
+        t = json.loads(t[0]) if t else {}
+        if not re.fullmatch(r'[0-9a-f]{32}', t.get('ZONE_ID', '')):
+            raise Fail(sec.E_NOTEXIST, 'the domain is no longer listed: look again first')
+        cf = _cf()
+        tok = cf.read_conf(None if t.get('OWNER', 'server') == 'server' else t['OWNER']).get('TOKEN')
+        if not tok:
+            raise Fail(sec.E_NOTEXIST, 'the Cloudflare token for this domain is no longer set')
+        setting, value, said = CF_FIXES[what]
+        try:
+            got = cf.api(tok, 'PATCH', '/zones/%s/settings/%s' % (t['ZONE_ID'], setting), {'value': value}).get('result') or {}
+        except cf.CloudflareError as e:
+            if set(e.codes) & {9109, 10000, 1015, 7003} or re.search(r'[Aa]uth|permission', str(e)):
+                raise Fail(sec.E_FORBIDEN, 'Cloudflare refused: the token on this server may not change this setting. Give the token the permission "Zone Settings: Edit", or change it at Cloudflare yourself')
+            raise Fail(sec.E_CONNECT, str(e))
+        except cf.Fail as e:
+            raise Fail(sec.E_CONNECT, str(e))
+        if got.get('value') != value:
+            raise Fail(sec.E_CONNECT, 'Cloudflare did not take the change')
+        t['MIN_TLS' if what == 'min-tls' else 'HTTPS'] = value
+        db.execute('UPDATE things SET data = ? WHERE key = ?', (json.dumps(t), 'cloudflare/' + zone))
+        db.execute('UPDATE findings SET gone = ? WHERE key = ?', (now, key))
+        db.commit()
+        _event('action', 'Cloud and containers: fixed at Cloudflare by button. %s' % (said % zone), actor)
+        return {'ok': said % zone}
+    finally:
+        db.close()
+
+
+def counted():
+    """The open high and medium findings as they count in the risk score and for the triage: one each, and one for
+    the same finding on many domains (thirteen domains with the same setting are one thing to do, not thirteen)."""
+    out, groups = [], {}
+    for f in listing()['FINDINGS']:
+        if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
+            continue
+        if f.get('GROUP'):
+            groups.setdefault((f['PART'], f['LEVEL'], f['GROUP']), []).append(f)
+        else:
+            out.append(f)
+    for (part, level, title), fs in groups.items():
+        if len(fs) == 1:
+            out.append(fs[0])
+            continue
+        names = sorted(f.get('WHERE', '') for f in fs)
+        out.append(dict(fs[0], KEY='%s|group|%s' % (part, re.sub(r'\W+', '-', title.lower())[:40]), FIRST=min(f['FIRST'] for f in fs),
+                        TITLE='%s on %d domains at %s: %s%s' % (title, len(fs), PART_NAMES.get(part, part), ', '.join(names[:3]), ' and %d more' % (len(names) - 3) if len(names) > 3 else '')))
+    out.sort(key=lambda f: (LEVELS.index(f['LEVEL']), f['TITLE']))
+    return out
+
+
+PARTS = {'containers': _part_containers, 'cloudflare': _part_cloudflare}
 
 
 # ------------------------------------------------------------------ the check
@@ -380,8 +590,8 @@ def run(parts=None, now=None, force=False, tell=True):
                 continue
             try:
                 got = fn(db, now, not row[1])
-            except Fail as e:
-                db.execute('INSERT INTO parts (part, at, error) VALUES (?, ?, ?) ON CONFLICT(part) DO UPDATE SET at = excluded.at, error = excluded.error', (part, now, str(e)[:200]))
+            except Exception as e:      # (a part that cannot be looked at is told; the others still are)
+                db.execute('INSERT INTO parts (part, at, error) VALUES (?, ?, ?) ON CONFLICT(part) DO UPDATE SET at = excluded.at, error = excluded.error', (part, now, (str(e) or type(e).__name__)[:200]))
                 db.commit()
                 said.append('%s: %s' % (PART_NAMES[part], e))
                 continue
@@ -426,11 +636,20 @@ def listing():
 
 
 def accounts(db=None):
-    """Which cloud accounts are connected, for the page (parts add theirs)."""
-    return {}
+    """Which cloud accounts are connected, for the page."""
+    out = {}
+    try:
+        tokens = _cf_tokens(_cf())
+        out['cloudflare'] = ({'CONNECTED': 'yes', 'NAME': _text(tokens[0][2].get('ACCOUNT_NAME'), 80) or 'connected'} if tokens else
+                             {'CONNECTED': 'no', 'HOW': 'not connected (a Cloudflare token is set on the panel\'s Security page, Cloudflare tab)'})
+    except Exception:
+        pass
+    return out
 
 
 def change(what, value='', actor=''):
+    if what == 'fix':
+        return fix(value, actor)
     db = connect()
     try:
         if what in ('on', 'off'):
@@ -446,7 +665,7 @@ def change(what, value='', actor=''):
             out = {'ok': '"%s" is marked as fine: it no longer counts.' % title if what == 'fine' else '"%s" counts again.' % title}
             _event('action', 'Cloud and containers: "%s" was %s.' % (title, 'marked as fine' if what == 'fine' else 'put back'), actor)
         else:
-            raise Fail(sec.E_ARGS, 'on | off | fine KEY | again KEY')
+            raise Fail(sec.E_ARGS, 'on | off | fine KEY | again KEY | fix KEY')
         db.commit()
         return out
     finally:

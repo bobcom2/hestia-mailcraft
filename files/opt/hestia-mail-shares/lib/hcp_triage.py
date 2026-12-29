@@ -355,9 +355,7 @@ def _from_outside():
 
 def _from_cloud():
     import hcp_cloud
-    for f in hcp_cloud.listing()['FINDINGS']:
-        if f['GONE'] or f['FINE'] or f['LEVEL'] == 'low':
-            continue
+    for f in hcp_cloud.counted():
         yield ('cloud|%s' % f['KEY'], 'holes', 'cloud', int(f.get('FIRST') or 0), _text(f['TITLE'], 120), '#cloud',
                {'what': 'a finding of the cloud and container check', 'part': hcp_cloud.PART_NAMES.get(f['PART'], f['PART']), 'level': f['LEVEL'], 'finding': f['TITLE'], 'what it means': f['MEANS'],
                 'what the check suggests': f['FIX']})

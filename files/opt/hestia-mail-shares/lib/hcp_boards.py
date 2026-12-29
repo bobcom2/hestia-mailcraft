@@ -285,8 +285,8 @@ def _d_sandbox():
 def _d_cloud():
     import hcp_cloud
     c = hcp_cloud.listing()
-    return {'COUNT': c['COUNT'], 'THINGS': len(c['THINGS']), 'RUNNING': len([t for t in c['THINGS'] if t.get('STATE') == 'running']),
-            'TOP': [{'LEVEL': f['LEVEL'], 'TITLE': f['TITLE']} for f in c['FINDINGS'] if not f['GONE'] and not f['FINE'] and f['LEVEL'] != 'low'][:4]}
+    return {'COUNT': c['COUNT'], 'THINGS': len([t for t in c['THINGS'] if t.get('PART') == 'containers']), 'RUNNING': len([t for t in c['THINGS'] if t.get('STATE') == 'running']),
+            'ZONES': len([t for t in c['THINGS'] if t.get('PART') == 'cloudflare']), 'TOP': [{'LEVEL': f['LEVEL'], 'TITLE': f['TITLE']} for f in hcp_cloud.counted()][:4]}
 
 
 def _d_connectors():
