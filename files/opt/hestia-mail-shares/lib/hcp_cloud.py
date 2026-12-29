@@ -7,7 +7,8 @@ or a new engine installed. The known holes of the packages inside a running cont
 by the vulnerability check (hcp_vuln), which asks this module for them.
 
 It reports. Nothing in a container, a virtual machine or a cloud account is changed by a check;
-the only changes are the fixes a person presses on the page, and only two settings at Cloudflare offer one.
+the only changes are the fixes a person presses on the page, and only three settings at Cloudflare offer one
+(minimum TLS 1.2, Always Use HTTPS, and Full (strict) when every certificate was just seen to be valid).
 
 Cloudflare: every domain the server's token (or an account's own) reaches, with how it is set: encryption to
 the server, old TLS, http left open, DNSSEC, a paused domain, and an address that points to a name nobody holds.
@@ -20,11 +21,14 @@ main branches, deploy keys that write. It needs a read-only token (v-change-clou
 A finding has a level (high, medium, low), a plain title, what it means and what to do. One that
 is told once stays quiet until it is gone and comes back. A person can mark one as fine."""
 import calendar
+import glob
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -347,7 +351,10 @@ def _part_containers(db, now, first):
 
 # the fixes a person may press: a setting at Cloudflare that is safe to tighten and easy to put back
 CF_FIXES = {'min-tls': ('min_tls_version', '1.2', 'Cloudflare now refuses TLS older than 1.2 for %s. To put it back: SSL/TLS > Edge Certificates > Minimum TLS Version.'),
-            'always-https': ('always_use_https', 'on', 'Cloudflare now sends every http:// visitor of %s on to https://. To put it back: SSL/TLS > Edge Certificates > Always Use HTTPS.')}
+            'always-https': ('always_use_https', 'on', 'Cloudflare now sends every http:// visitor of %s on to https://. To put it back: SSL/TLS > Edge Certificates > Always Use HTTPS.'),
+            'ssl': ('ssl', 'strict', 'Cloudflare now checks this server\'s certificate for %s (Full (strict)). To put it back: SSL/TLS > Overview > Full.')}
+CF_FIELD = {'min-tls': 'MIN_TLS', 'always-https': 'HTTPS', 'ssl': 'SSL'}
+CF_NAMES_MOST = 40      # addresses of one domain whose certificate is looked at; with more, no button is offered
 CF_LOOKUPS = 60     # names asked of DNS in one look
 
 
@@ -366,9 +373,60 @@ def _cf_tokens(cf):
     return out
 
 
-def cloudflare_zone(zone, settings, dnssec, records, zones=(), status=lambda name: ''):
+def _origins(record, records):
+    """The addresses a proxied record leads to, followed through the domain's own records only: [] when it leaves
+    them (what answers there cannot be judged from here)."""
+    names = {}
+    for x in records or []:
+        names.setdefault(str(x.get('name') or '').lower().rstrip('.'), []).append(x)
+    cur = [record]
+    for _ in range(6):
+        if cur and all(x.get('type') in ('A', 'AAAA') for x in cur):
+            return [str(x.get('content')) for x in cur]
+        if len(cur) != 1 or cur[0].get('type') != 'CNAME':
+            return []
+        cur = [x for x in names.get(str(cur[0].get('content') or '').lower().rstrip('.'), []) if x.get('type') in ('A', 'AAAA', 'CNAME')]
+    return []
+
+
+def origin_cert(name, address, timeout=6):
+    """'' when what answers at ADDRESS for NAME shows a certificate that Full (strict) takes: trusted, for that name,
+    and not about to end. Else why not, in words. (A Cloudflare Origin CA certificate is not known here: no button.)"""
+    try:
+        with socket.create_connection((address, 443), timeout) as raw, ssl.create_default_context().wrap_socket(raw, server_hostname=name.replace('*', 'any')) as t:
+            left = ssl.cert_time_to_seconds(t.getpeercert()['notAfter']) - time.time()
+        return '' if left > 3 * 86400 else 'its certificate ends within three days'
+    except ssl.SSLCertVerificationError as e:
+        return 'its certificate is not valid (%s)' % _text(e.verify_message or 'not trusted', 80)
+    except (OSError, ssl.SSLError, ValueError, KeyError):
+        return 'nothing answered with a certificate on port 443'
+
+
+def cert_checker():
+    """origin_cert, asked at this machine's own address where the record names its public one (NAT), each once."""
+    local, asked = {}, {}
+    for path in glob.glob(sec.HESTIA + '/data/ips/*'):
+        try:
+            with open(path, encoding='utf-8') as f:
+                nat = re.search(r"NAT='([^']*)'", f.read())
+        except OSError:
+            continue
+        local[os.path.basename(path)] = os.path.basename(path)
+        if nat and nat.group(1):
+            local[nat.group(1)] = os.path.basename(path)
+
+    def check(name, address):
+        k = (name, local.get(address, address))
+        if k not in asked:
+            asked[k] = origin_cert(*k)
+        return asked[k]
+    return check
+
+
+def cloudflare_zone(zone, settings, dnssec, records, zones=(), status=lambda name: '', cert=None):
     """(thing, findings) of one zone. SETTINGS: {id: value}; DNSSEC: Cloudflare's answer, None when it could not be
-    read; ZONES: every zone name of the account; STATUS(name): what DNS answers for a name ('NXDOMAIN', ...)."""
+    read; ZONES: every zone name of the account; STATUS(name): what DNS answers for a name ('NXDOMAIN', ...);
+    CERT(name, address): '' when the certificate shown there is valid, else why not (None: not looked at)."""
     name, s, found = _text(zone.get('name'), 120), settings or {}, []
     proxied = [r for r in records or [] if r.get('proxied')]
 
@@ -389,8 +447,19 @@ def cloudflare_zone(zone, settings, dnssec, records, zones=(), status=lambda nam
             add('ssl', 'high', 'Cloudflare talks to this server without encryption (Flexible)', 'The visitor sees a lock, but between Cloudflare and this server everything travels in the open.',
                 'At Cloudflare: SSL/TLS > Overview, choose Full (strict). The websites here need a valid certificate first.')
         elif ssl == 'full':
+            # strict is offered by button only when every address that goes through Cloudflare shows a valid certificate
+            why = 'the certificates were not looked at' if not cert else 'it has more than %d addresses' % CF_NAMES_MOST if len(proxied) > CF_NAMES_MOST else ''
+            for r in proxied if not why else []:
+                at = _origins(r, records)
+                bad = 'where it points is outside this domain\'s records' if not at else next((w for w in (cert(str(r.get('name')), a) for a in at) if w), '')
+                if bad:
+                    why = '%s: %s' % (_text(r.get('name'), 120), bad)
+                    break
             add('ssl', 'medium', 'Cloudflare does not check this server\'s certificate (Full)', 'Somebody between Cloudflare and this server could pose as the server and not be noticed.',
-                'At Cloudflare: SSL/TLS > Overview, choose Full (strict). The websites here need a valid certificate first.', group='Cloudflare does not check the server\'s certificate (Full)')
+                'Every address of this domain that goes through Cloudflare shows a valid certificate, so Full (strict) is safe: the button switches it, or at Cloudflare: SSL/TLS > Overview.' if not why else
+                'Not ready for Full (strict) yet (%s). Give that address a valid certificate first, then at Cloudflare: SSL/TLS > Overview, choose Full (strict).' % why,
+                '' if why else 'Switch %s to Full (strict) at Cloudflare? Every address of it that goes through Cloudflare shows a valid certificate right now.' % name,
+                'Cloudflare does not check the server\'s certificate (Full)')
         if s.get('min_tls_version') in ('1.0', '1.1'):
             add('min-tls', 'medium', 'old TLS versions are accepted (from %s)' % s['min_tls_version'], 'TLS 1.0 and 1.1 are retired and have known weaknesses; every browser of the last ten years speaks 1.2.',
                 'Set the minimum TLS version to 1.2 (the button does it), or at Cloudflare: SSL/TLS > Edge Certificates > Minimum TLS Version.',
@@ -446,7 +515,7 @@ def _part_cloudflare(db, now, first):
             asked[target] = m.group(1) if m else ''
         return asked[target]
 
-    things, found, seen, failed = [], [], set(), bool(notes)
+    things, found, seen, failed, certs = [], [], set(), bool(notes), cert_checker()
     for owner, tok, zs in lists:
         for z in zs[:300]:
             if z.get('id') in seen or not re.fullmatch(r'[0-9a-f]{32}', str(z.get('id'))):
@@ -463,7 +532,7 @@ def _part_cloudflare(db, now, first):
                 dnssec = cf.api(tok, 'GET', '/zones/%s/dnssec' % z['id']).get('result') or {}
             except cf.Fail:
                 dnssec = None
-            t, f = cloudflare_zone(z, settings, dnssec, records, names, status)
+            t, f = cloudflare_zone(z, settings, dnssec, records, names, status, certs)
             t['OWNER'] = owner
             things.append(t)
             found += f
@@ -509,6 +578,14 @@ def fix(key, actor=''):
             raise Fail(sec.E_NOTEXIST, 'the Cloudflare token for this domain is no longer set')
         setting, value, said = CF_FIXES[what]
         try:
+            if what == 'ssl':       # looked at again at the moment of pressing: yesterday's certificates do not count
+                now_is = (cf.api(tok, 'GET', '/zones/%s/settings/ssl' % t['ZONE_ID']).get('result') or {}).get('value')
+                if now_is != 'full':
+                    raise Fail(sec.E_INVALID, 'the domain is no longer on Full at Cloudflare (it is on %s): look again first' % _text(now_is, 20))
+                again = cloudflare_zone({'name': zone, 'id': t['ZONE_ID']}, {'ssl': 'full'}, None, cf.api_all(tok, '/zones/%s/dns_records' % t['ZONE_ID']), (), cert=cert_checker())[1]
+                again = [x for x in again if x['KEY'] == key]
+                if not again or not again[0]['FIXABLE']:
+                    raise Fail(sec.E_INVALID, 'not switched. %s' % (again[0]['FIX'] if again else 'Nothing of this domain goes through Cloudflare any more.'))
             got = cf.api(tok, 'PATCH', '/zones/%s/settings/%s' % (t['ZONE_ID'], setting), {'value': value}).get('result') or {}
         except cf.CloudflareError as e:
             if set(e.codes) & {9109, 10000, 1015, 7003} or re.search(r'[Aa]uth|permission', str(e)):
@@ -518,7 +595,7 @@ def fix(key, actor=''):
             raise Fail(sec.E_CONNECT, str(e))
         if got.get('value') != value:
             raise Fail(sec.E_CONNECT, 'Cloudflare did not take the change')
-        t['MIN_TLS' if what == 'min-tls' else 'HTTPS'] = value
+        t[CF_FIELD[what]] = value
         db.execute('UPDATE things SET data = ? WHERE key = ?', (json.dumps(t), 'cloudflare/' + zone))
         db.execute('UPDATE findings SET gone = ? WHERE key = ?', (now, key))
         db.commit()

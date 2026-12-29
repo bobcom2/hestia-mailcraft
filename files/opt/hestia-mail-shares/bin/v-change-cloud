@@ -2,8 +2,8 @@
 # info: change the cloud and container check: on or off, mark a finding as fine, or put it back
 # options: on|off | fine KEY | again KEY | fix KEY | aws-key FILE|delete | github-token FILE|delete [ACTOR] [json]
 #
-# 'fix' changes the one setting at Cloudflare that the finding names (minimum TLS 1.2, or Always
-# Use HTTPS on); it is what the page's Fix button runs, and no check runs it by itself.
+# 'fix' changes the one setting at Cloudflare that the finding names (minimum TLS 1.2, Always Use
+# HTTPS on, or Full (strict) after the certificates were looked at again); it is what the page's Fix button runs, and no check runs it by itself.
 #
 # 'aws-key' and 'github-token' give the check a read-only key from a file (tried once, then kept
 # in conf/, for root only); 'delete' in place of the file takes it away again.
