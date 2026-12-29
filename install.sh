@@ -305,6 +305,14 @@ if [ "$with_crowdsec" = yes ]; then
 	"$HERE/crowdsec.sh" || echo "    (CrowdSec wasn't set up completely: run ./crowdsec.sh again to see why)"
 fi
 
+say "Malware sandbox: what it examines files with (Security > Malware sandbox)"
+# bubblewrap shuts the examiner in (without it nothing is examined); the rest reads programs,
+# Office files, archives and YARA rules, and a missing one only leaves its part out
+for pkg in bubblewrap python3-yara python3-pefile python3-olefile 7zip; do
+	dpkg -s "$pkg" > /dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$pkg" > /dev/null 2>&1 \
+		|| echo "    ($pkg couldn't be installed: the sandbox works without it, but examines less)"
+done
+
 say "Web apps: Node.js, Python and other apps behind web domains (WEB > Apps)"
 # git: Deploy clones and pulls with it
 if ! command -v git > /dev/null; then
