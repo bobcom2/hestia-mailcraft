@@ -343,7 +343,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
 			"mdm-enrollment" => "mdm", "mdm-merge" => "mdm", "mdm-separate" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
-			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-shell" => "mdm_manage", "mdm-shell-session" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-agent" => "mdm_manage", "mdm-agent-code" => "mdm_manage", "mdm-agent-module" => "mdm_manage", "mdm-agent-remove" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
+			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-shell" => "mdm_manage", "mdm-shell-session" => "mdm_manage", "mdm-antivirus" => "mdm_manage", "mdm-antivirus-scan" => "mdm_manage", "mdm-antivirus-handled" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-agent" => "mdm_manage", "mdm-agent-code" => "mdm_manage", "mdm-agent-module" => "mdm_manage", "mdm-agent-remove" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
 			"mdm-admin-approve" => "mdm_manage", "mdm-admin-refuse" => "mdm_manage", "mdm-admin-end" => "mdm_manage", "mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
 			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
@@ -818,6 +818,29 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				"remove" => "The PC takes the updater off itself at its next call, within the hour.",
 			][$what];
 			sd_out(["ok" => $done, "UPDATES" => $data]);
+		}
+		// a PC's antivirus (v-list-mdm-antivirus, v-change-mdm-antivirus): how it stands, a scan asked of
+		// it, and a threat marked as dealt with
+		if (str_starts_with($action, "mdm-antivirus")) {
+			if (!is_file("/usr/local/hestia/bin/v-change-mdm-antivirus")) {
+				sd_out(["error" => "Antivirus management is not installed."], 404);
+			}
+			$what = (string) substr($action, 14);
+			$pc = quoteshellarg($who) . " " . quoteshellarg($id);
+			if (($what === "scan" && !in_array($value, ["quick", "full", "update"], true)) || ($what === "handled" && !preg_match('/^[0-9A-Za-z{}-]{1,64}$/', $value))) {
+				sd_out(["error" => "That is not something to ask for."], 400);
+			}
+			$cmd = [
+				"" => "v-list-mdm-antivirus " . $pc,
+				"scan" => "v-change-mdm-antivirus scan " . $pc . " " . quoteshellarg($value) . " " . quoteshellarg($actor),
+				"handled" => "v-change-mdm-antivirus handled " . $pc . " " . quoteshellarg($value) . " " . quoteshellarg($actor),
+			][$what] ?? "";
+			$text = $cmd === "" ? "" : sd_run($cmd . " json", $code);
+			$data = $cmd !== "" && $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+			}
+			sd_out($what === "" ? ["ok" => "", "ANTIVIRUS" => $data] : ["ok" => (string) ($data["ok"] ?? "Done.")]);
 		}
 		// the agent on a Windows PC (v-list-mdm-agent, v-change-mdm-agent): how it stands, a one-time code
 		// that sets it up, its modules switched on and off, and taking it off
@@ -1755,7 +1778,7 @@ $sd_view_needs = [
 	"bans" => ["bans_view"], "allowlist" => ["bans_view"], "blocklists" => ["bans_view"], "status" => ["bans_view"],
 	"cloudflare" => ["cloudflare"],
 	"mdm" => ["mdm", "mdm_all"], "mdmaddress" => ["mdm", "mdm_all"], "mdmmapstate" => ["mdm", "mdm_all"], "mdmevents" => ["mdm", "mdm_all"], "mdmtile" => ["mdm", "mdm_all"], "mdmreport" => ["mdm", "mdm_all"], "mdmsoftware" => ["mdm", "mdm_all"],
-	"patches" => ["mdm_manage"], "pcadmin" => ["mdm_manage"], "mdmcontrol" => ["mdm_manage"],
+	"patches" => ["mdm_manage"], "pcadmin" => ["mdm_manage"], "mdmantivirus" => ["mdm_manage"], "mdmcontrol" => ["mdm_manage"],
 	"response" => ["response"], "restore" => ["restore"], "roles" => ["access"],
 	"events" => ["history", "sites"], "live" => [], "now" => ["history"], "mfa" => ["mfa_reset", "mfa_lift"], "holds" => ["hold_release"], "mailbox" => ["mailbox_act"],
 	"connected" => ["connected"], "connectedsite" => ["connected"], "mailrules" => ["mailrules"],
@@ -2254,6 +2277,13 @@ if ($view === "pcadmin") {
 		sd_out(["error" => "Admin rights are not installed."], 404);
 	}
 	sd_out(sd_json("v-list-mdm-admin json"));
+}
+// the antivirus of the organization's computers, and this server's own (v-list-mdm-antivirus)
+if ($view === "mdmantivirus") {
+	if (!is_file("/usr/local/hestia/bin/v-list-mdm-antivirus")) {
+		sd_out(["error" => "Antivirus management is not installed."], 404);
+	}
+	sd_out(sd_json("v-list-mdm-antivirus json"));
 }
 // the firewall rules and the USB drives of the organization's Windows PCs (v-list-mdm-control)
 if ($view === "mdmcontrol") {

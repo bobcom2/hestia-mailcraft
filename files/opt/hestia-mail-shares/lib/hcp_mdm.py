@@ -79,12 +79,13 @@ LABELS = {'os_version': 'System version', 'screen_lock': 'Screen lock', 'idle_lo
           'passkey': 'Passkey', 'patch': 'Security update', 'play_protect': 'Play Protect', 'usb_debug': 'USB debugging',
           'unknown_sources': 'Apps from outside the store', 'managed': 'Under management', 'check_in': 'Last check',
           'auto_check': 'Checks itself daily', 'signatures': 'Antivirus up to date', 'tpm': 'TPM 2.0 security chip',
-          'boot': 'Bootloader locked, system unchanged'}
+          'boot': 'Bootloader locked, system unchanged', 'threat': 'Threat still on it'}
 VALUES = {'screen_lock': ('yes', 'no'), 'encryption': ('yes', 'no', 'partial'), 'firewall': ('yes', 'no'),
           'antivirus': ('yes', 'no'), 'updates': ('auto', 'manual', 'off'), 'secure_boot': ('yes', 'no'),
           'rooted': ('no', 'yes', 'suspected'), 'passkey': ('yes', 'no'), 'play_protect': ('yes', 'no'),
           'usb_debug': ('yes', 'no'), 'unknown_sources': ('yes', 'no'), 'managed': ('yes', 'no'),
-          'auto_check': ('yes', 'no'), 'signatures': ('yes', 'no'), 'tpm': ('yes', 'no'), 'boot': ('yes', 'no')}
+          'auto_check': ('yes', 'no'), 'signatures': ('yes', 'no'), 'tpm': ('yes', 'no'), 'boot': ('yes', 'no'),
+          'threat': ('yes', 'no')}
 AUTO_DAYS = 14               # a computer that checks itself daily is missed after this long
 DEFAULT_POLICY = {
     'own': {'SCREEN_LOCK': 'yes', 'ENCRYPTION': 'yes', 'FIREWALL': 'yes', 'ANTIVIRUS': 'yes', 'PASSKEY': 'yes',
@@ -1188,6 +1189,7 @@ def _fix(rule, dev):
         'secure_boot': 'Turn Secure Boot on in its firmware (UEFI) settings.',
         'tpm': 'Turn the security chip (TPM, PTT or fTPM) on in its firmware (UEFI) settings.',
         'signatures': 'Update its antivirus: Windows Security, Virus & threat protection, Protection updates.',
+        'threat': 'Open Windows Security, Virus & threat protection, and remove what it found. Then run a full scan.',
         'updates': 'Let Windows install its updates by itself: Settings, Windows Update.',
         'rooted': 'A rooted or jailbroken device is not allowed. Ask the administrator.',
         'check_in': 'Run the computer check on it again.' if computer else 'Sign in to the panel on it.',
@@ -1216,6 +1218,11 @@ def evaluate(dev, post, pol, now=None):
     if computer:
         rule('FIREWALL', 'firewall', 'Its firewall is off.', 'No word yet on its firewall.')
         rule('ANTIVIRUS', 'antivirus', 'It has no antivirus running.', 'No word yet on its antivirus.')
+        # what its antivirus found and could not deal with (hcp_antivirus): only a PC that tells of it has this
+        found = post.get('threat')
+        if p.get('ANTIVIRUS') == 'yes' and found and found['VALUE'] == 'yes':
+            fails.append({'RULE': 'threat', 'WHAT': 'Its antivirus found a threat that is still there%s.' % (': ' + found['NOTE'] if found.get('NOTE') else ''),
+                          'EVIDENCE': found['EVIDENCE']})
         limit = int(p.get('IDLE_LOCK_MINUTES') or 0)
         if limit:
             idle = str((post.get('idle_lock') or {}).get('VALUE', ''))
@@ -1446,7 +1453,7 @@ def sync(db=None):
                 # what device management read itself is not replaced by what the script read
                 if version:
                     _put(db, dev['id'], 'os_version', version, 'reported', keep=('managed',))
-                for item in ('screen_lock', 'encryption', 'firewall', 'antivirus', 'updates', 'secure_boot'):
+                for item in ('screen_lock', 'encryption', 'firewall', 'antivirus', 'updates', 'secure_boot', 'signatures'):
                     if post.get(item) not in (None, ''):
                         _put(db, dev['id'], item, post[item], 'reported',
                              post.get('antivirus_name', '') if item == 'antivirus' else '', keep=('managed',))

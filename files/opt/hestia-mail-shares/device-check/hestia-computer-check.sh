@@ -156,7 +156,21 @@ if [ "$PLATFORM" = macos ]; then
 	esac
 	# the Mac's own protection against bad programs: Gatekeeper, with XProtect behind it
 	case "$(spctl --status 2>/dev/null)" in
-	*'assessments enabled'*) add_posture antivirus yes 'Protection against bad programs'; add_posture antivirus_name 'Gatekeeper and XProtect' 'Protection' ;;
+	*'assessments enabled'*)
+		add_posture antivirus yes 'Protection against bad programs'
+		# XProtect's definitions: their version, and when Apple last sent new ones (it does every few weeks)
+		XP=/Library/Apple/System/Library/CoreServices/XProtect.bundle
+		XV=$(defaults read "$XP/Contents/Info" CFBundleShortVersionString 2>/dev/null)
+		XM=$(stat -f %m "$XP/Contents/Info.plist" 2>/dev/null)
+		case "$XV$XM" in
+		''|*[!0-9.]*) add_posture antivirus_name 'Gatekeeper and XProtect' 'Protection' ;;
+		*)
+			add_posture antivirus_name "Gatekeeper and XProtect $XV ($(date -r "${XM:-0}" +%Y-%m-%d 2>/dev/null))" 'Protection'
+			case "$XM" in
+			''|*[!0-9]*) ;;
+			*) if [ $(( $(date +%s) - XM )) -gt $(( 60 * 86400 )) ]; then add_posture signatures no 'Protection up to date'; else add_posture signatures yes 'Protection up to date'; fi ;;
+			esac ;;
+		esac ;;
 	*'assessments disabled'*) add_posture antivirus no 'Protection against bad programs' ;;
 	esac
 	case "$(defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled 2>/dev/null)" in

@@ -66,6 +66,8 @@ MODULES = {
                 'SAYS': "Lets you open the PC's Remote Desktop, or share its screen, from the dashboard."},
     'tunnel': {'FILE': 'hestia-tunnel-setup.ps1', 'PARTS': [], 'DEFAULT': 'no', 'TITLE': 'Tunnel to the domain controller',
                'SAYS': 'Keeps an always-on WireGuard tunnel to the domain controller, from before anyone signs in. It installs WireGuard on the PC.'},
+    'antivirus': {'FILE': 'hestia-antivirus.ps1', 'PARTS': [], 'DEFAULT': 'yes', 'TITLE': 'Antivirus',
+                  'SAYS': 'Tells how the PC\'s antivirus stands, what it found and what it is told to skip, and starts a scan when you ask for one.'},
     'shell': {'FILE': 'hestia-shell.ps1', 'PARTS': ['hestia-shell.cs'], 'DEFAULT': 'no', 'TITLE': 'Command shell',
               'SAYS': "Lets you open Windows PowerShell on the PC from the dashboard, after a user name and password of the PC. Every session is kept, and shown on the PC's screen."},
 }
@@ -329,6 +331,12 @@ def module(user, did, name, on, actor=''):
             db.execute('INSERT OR REPLACE INTO agent_modules (device, name, wanted) VALUES (?,?,?)', (did, name, 'yes' if on else 'no'))
             mdm._event(db, dev['user'], dev, 'changed', '%s switched %s for its agent' % (MODULES[name]['TITLE'].lower(), 'on' if on else 'off'), actor)
         more = ''
+        if name == 'antivirus' and not on:
+            # (nothing it found stays held against the PC)
+            import hcp_antivirus as antivirus
+            antivirus.connect().close()
+            with db:
+                antivirus.left(db, did)
         if name == 'tunnel' and not on and _tunnel_leave(did):
             more = '; its place in the tunnel is taken away now'
         return '%s is %s; the PC follows at its next call%s' % (MODULES[name]['TITLE'], 'on' if on else 'off', more)
@@ -443,7 +451,7 @@ def hello(did, secret, data, ip='', server=''):
 
 def _module_code(name, dev):
     """A module's own one-time code, so that it can sign up as it does when set up by hand. The
-    computer check, the tunnel and the command shell need none: they speak as the agent."""
+    computer check, the tunnel, the antivirus and the command shell need none: they speak as the agent."""
     if name == 'updates':
         import hcp_pcupdate as pcs
         return pcs.new_code(dev['user'], dev['id'], 'the agent')['CODE']

@@ -673,6 +673,61 @@
 		itself: () => `By hand<span class="sub">the updater itself runs on it</span>`,
 	};
 	/* the agent on a Windows PC (lib/hcp_pcagent.py): set up once, then it keeps its modules and itself up to date */
+	/* antivirus (v-list-mdm-antivirus): shared by the Devices page and a PC's own tab */
+	const AV = {
+		day: (t) => (t ? new Date(t * 1000).toLocaleDateString("en", { year: "numeric", month: "short", day: "numeric" }) : "never"),
+		runs: (p) => (!p.SEEN && p.RUNS === undefined ? "" : p.RUNS === "yes" ? pill("good", "ok", "Runs") : p.RUNS === "no" ? pill("bad", "ban", "Not running") : pill("off", "off", "No word yet")),
+		current: (p) => (p.CURRENT === "yes" ? pill("good", "ok", "Up to date") : p.CURRENT === "no" ? pill("warn", "warn", "Out of date") : pill("off", "off", "Not known")),
+		severity: (t) => pill({ severe: "bad", high: "bad", moderate: "warn" }[t.SEVERITY] || "off", { severe: "ban", high: "ban", moderate: "warn" }[t.SEVERITY] || "off", t.SEVERITY === "unknown" ? "Severity not known" : t.SEVERITY[0].toUpperCase() + t.SEVERITY.slice(1)),
+		became: (t) => (t.OPEN === "yes" ? pill("bad", "ban", "Still there") + `<span class="sub">${esc(t.STATUS)}</span>` : `${esc(t.STATUS[0].toUpperCase() + t.STATUS.slice(1))}${t.WHY && t.WHY !== "dealt with" ? `<span class="sub">${esc(t.WHY === "handled" ? "marked as dealt with by an administrator" : t.WHY)}</span>` : ""}`),
+		where: (t) => (t.FILES.length ? ((w) => `<span class="mono av-file" title="${esc(w)}">${esc(w.length > 130 ? w.slice(0, 130) + "…" : w)}</span>`)(t.FILES[0].replace(/^[A-Za-z]+:_/, "")) + `${t.FILES.length > 1 ? `<span class="sub">and ${plural(t.FILES.length - 1, "more place", "more places")}</span>` : ""}` : `<span class="sub">not said</span>`),
+		threat: (t) => `<b>${esc(t.NAME)}</b><span class="sub">${esc(t.CATEGORY)}${t.RAN === "yes" ? ", it ran" : ""}${t.WHO ? ", " + esc(t.WHO) : ""}</span>`,
+	};
+	/* one PC's antivirus (v-list-mdm-antivirus USER DEVICE): how it stands, scans from here, what it
+	   found and what it is told to skip */
+	async function showAv(x) {
+		const box = $("#md-av");
+		if (!box) return;
+		let d = null;
+		try {
+			const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, action: "mdm-antivirus", user: x.USER, id: x.ID }) });
+			d = await r.json();
+		} catch (e) { d = { error: "It could not be read. Reload the page to try again." }; }
+		if (!box.isConnected) return;
+		const a = d.ANTIVIRUS;
+		if (!a) { box.innerHTML = `<p class="empty">${esc(d.error || "It could not be read.")}</p>`; return; }
+		const f = a.DEFENDER, mine = (box.dataset.at = String(Math.random()));
+		const how = a.AGENT !== "yes" ? pill("off", "off", "No agent") + " The agent is not set up on this PC. Set it up under Agent: it reads the antivirus."
+			: a.WANTED !== "yes" ? pill("off", "off", "Off") + " Antivirus is switched off for this PC. Switch it on under Agent."
+			: !a.SEEN ? pill("warn", "warn", "Waiting for the PC") + " The PC tells of its antivirus at its agent's next call, within half an hour."
+			: (a.LATE === "yes" ? pill("warn", "warn", "Not heard of lately") + " " : "") + `Last word ${esc(stamp(a.SEEN))}. The PC tells every ${esc(a.EVERY)} minutes while it is on, and at once when something is found.`;
+		const others = (a.PRODUCTS || []).filter((p) => p.NAME !== a.PRODUCT);
+		const yn = (v, yes = "On", no = "Off") => (v === "yes" ? yes : v === "no" ? no : "not known");
+		const facts = !a.SEEN ? "" : `<dl class="asset-dl"><dt>Antivirus</dt><dd>${AV.runs(a)} ${esc(a.PRODUCT || (a.PRODUCTS[0] || {}).NAME || "none found")}${others.length ? `<span class="sub">also installed: ${others.map((p) => esc(p.NAME) + (p.ON === "yes" ? " (on)" : " (off)")).join(", ")}</span>` : ""}</dd>
+			<dt>Definitions</dt><dd>${AV.current(a)}${f && f.UPDATED ? ` <span class="sub">version ${esc(f.SIGNATURES)}, fetched ${esc(stamp(f.UPDATED))}</span>` : ""}</dd>
+			${f ? `<dt>Last quick scan</dt><dd>${f.QUICK ? esc(stamp(f.QUICK)) : "never"}</dd><dt>Last full scan</dt><dd>${f.FULL ? esc(stamp(f.FULL)) : "never"}</dd>
+			<dt>Real-time protection</dt><dd>${yn(f.REALTIME)}</dd><dt>Tamper protection</dt><dd>${f.TAMPER === "no" ? pill("warn", "warn", "Off") + ` <span class="sub">a program with admin rights can switch Defender off</span>` : yn(f.TAMPER)}</dd>
+			<dt>Cloud protection</dt><dd>${yn(f.CLOUD)}</dd><dt>Blocks unwanted apps</dt><dd>${yn(f.UNWANTED)}</dd>
+			<dt>Defender</dt><dd>${esc(f.MODE || "?")} mode, engine ${esc(f.ENGINE || "?")}, program ${esc(f.PRODUCT || "?")}${f.REBOOT === "yes" ? ` ${pill("warn", "warn", "Wants a restart")}` : ""}</dd>` : `<dt>Microsoft Defender</dt><dd>not what runs on this PC: detections, scans and exclusions can only be read from Defender</dd>`}</dl>`;
+		const can = a.SEEN && a.WANTED === "yes" && f && f.ON === "yes";
+		const busy = (w) => (a.JOBS || []).some((j) => j.WHAT === w && ["waiting", "given", "started"].includes(j.STATE));
+		const JOB = { waiting: ["off", "off", "Waiting for the PC"], given: ["warn", "warn", "Given to the PC"], started: ["warn", "warn", "Running"], done: ["good", "ok", "Done"], failed: ["bad", "ban", "Failed"], lapsed: ["off", "off", "Lapsed"] };
+		const jobs = (a.JOBS || []).length ? `<div class="scroll"><table><thead><tr><th>Asked</th><th>What</th><th>By</th><th>State</th></tr></thead><tbody>${a.JOBS.map((j) => `<tr><td data-t="Asked">${esc(stamp(j.ASKED))}</td><td data-t="What">${esc(j.SAYS[0].toUpperCase() + j.SAYS.slice(1))}</td><td data-t="By">${esc(j.ACTOR || "an administrator")}</td><td data-t="State">${pill(...(JOB[j.STATE] || JOB.lapsed))}${j.SAID ? `<span class="sub">${esc(j.SAID)}</span>` : j.ENDED && j.STATE === "done" ? `<span class="sub">${esc(stamp(j.ENDED))}</span>` : ""}</td></tr>`).join("")}</tbody></table></div>` : "";
+		const threats = a.THREATS || [], skips = (a.EXCLUSIONS || []);
+		box.innerHTML = `<div class="body"><p>${how}</p>${facts}</div>
+			${can ? `<div class="body"><h3 class="sub-h">Ask Defender on this PC</h3><p class="actions">${[["quick", "Quick scan"], ["full", "Full scan"], ["update", "Fetch new definitions"]].map(([w, t]) => `<button class="btn" type="button" data-av-scan="${w}"${busy(w) ? " disabled" : ""}>${t}</button>`).join(" ")}</p><p class="note">The PC starts it at its next call, within ${esc(a.EVERY)} minutes. A full scan can take hours and slows the PC while it runs.</p></div>${jobs ? `<div class="body flush">${jobs}</div>` : ""}` : ""}
+			${!a.SEEN ? "" : `<div class="body"><h3 class="sub-h">What it found</h3>${a.READS_THREATS !== "yes" ? `<p class="note">Not read on this PC: that needs Microsoft Defender.</p>` : threats.length ? "" : `<p class="note">Nothing. Defender keeps what it found for about a month.</p>`}</div>
+			${threats.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Found</th><th>Threat</th><th>Severity</th><th>What became of it</th><th>Where</th><th></th></tr></thead><tbody>${threats.map((t) => `<tr><td data-t="Found">${esc(stamp(t.FIRST))}</td><td data-t="Threat">${AV.threat(t)}</td><td data-t="Severity">${AV.severity(t)}</td><td data-t="What became of it">${AV.became(t)}</td><td data-t="Where">${AV.where(t)}</td><td>${t.OPEN === "yes" ? `<button class="btn" type="button" data-av-done="${esc(t.DET)}">Mark as dealt with</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+			<div class="body"><h3 class="sub-h">What it is told to skip</h3>${a.READS_EXCLUSIONS !== "yes" ? `<p class="note">${a.READS_THREATS === "yes" ? "This PC hides its exclusions, even from Windows itself." : "Not read on this PC: that needs Microsoft Defender."}</p>` : skips.length ? `<p class="note">Defender does not look at these. You get an email when one is added.</p>` : `<p class="note">Nothing: Defender looks at everything. You get an email when an exclusion is added.</p>`}</div>
+			${skips.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Skipped</th><th>Kind</th><th>Since</th></tr></thead><tbody>${skips.map((e) => `<tr${e.GONE ? ` class="muted"` : ""}><td data-t="Skipped"><span class="mono av-file">${esc(e.VALUE)}</span></td><td data-t="Kind">${esc(e.WHAT)}</td><td data-t="Since">${e.GONE ? `taken off ${esc(stamp(e.GONE))}` : e.EARLY === "yes" ? `<span class="sub">there when first read, ${esc(AV.day(e.FIRST))}</span>` : pill("warn", "warn", "Added") + ` ${esc(stamp(e.FIRST))}`}</td></tr>`).join("")}</tbody></table></div></div>` : ""}`}`;
+		box.querySelectorAll("[data-av-scan]").forEach((b) => (b.onclick = async () => { b.disabled = true; await act({ action: "mdm-antivirus-scan", user: x.USER, id: x.ID, value: b.dataset.avScan }); showAv(x); }));
+		box.querySelectorAll("[data-av-done]").forEach((b) => (b.onclick = async () => {
+			if (!confirm("Mark this threat as dealt with? The device no longer fails its check for it. Do this only when you removed it yourself or know it is a false alarm.")) return;
+			if (await act({ action: "mdm-antivirus-handled", user: x.USER, id: x.ID, value: b.dataset.avDone })) showAv(x);
+		}));
+		// a scan that waits or runs, or a PC that has not told yet: looked at again by itself
+		if (a.WANTED === "yes" && a.AGENT === "yes" && (!a.SEEN || (a.JOBS || []).some((j) => ["waiting", "given", "started"].includes(j.STATE)))) setTimeout(() => { if (box.isConnected && box.dataset.at === mine && !document.hidden) showAv(x); }, 30000);
+	}
 	async function showAgent(x) {
 		const box = $("#md-agent");
 		const ask = async (what, more = {}) => act({ action: "mdm-agent" + what, user: x.USER, id: x.ID, ...more });
@@ -2676,7 +2731,7 @@
 			const andro = d.ANDROID || {};
 			const win = d.WINDOWS || {};
 			const apl = d.APPLE || {};
-			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["control", "Firewall & USB"], ["updates", "Updates"], ["admin", "Admin rights"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
+			const tabs = [["", "Inventory"], ["assets", "Assets"], ["software", "Software"], ["map", "Map"], ["report", "Report"], ["enrol", "Enroll a device"], ["policy", "Policy"], ["activity", "Activity"]].concat(d.CAN.manage ? [["control", "Firewall & USB"], ["updates", "Updates"], ["admin", "Admin rights"], ["antivirus", "Antivirus"], ["windows", "Windows management"], ["apple", "Apple management"], ["android", "Android management"]] : [], [["guide", "Guide"]]);
 			const nav = `<nav class="mdm-tabs" aria-label="Parts of Devices">${tabs.map(([k, t]) => `<a class="btn" href="#mdm${k ? "/" + k : ""}"${tab === k || (tab === "d" && !k) || (!tab && !k) ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 			const lede = `<p class="lede">Every phone, tablet and computer that is enrolled, whose it is, and whether it keeps to the device policy. Nothing here can lock or erase a device from afar: marking one lost or retiring it takes away its access.</p>`;
 			const eventsTable = (list, withDevice) => (list.length
@@ -2870,6 +2925,7 @@
 						["where", "Where it is", x.WHERE || liveBox || histBox ? `<div class="grid">${liveBox}${x.WHERE ? block(`<h2>Where it is</h2><p id="md-where-words">${esc(whereWords(x.WHERE))}</p><p class="where-addr">${addrSpot(x)}</p><a class="end" href="#mdm/map">Every device</a>`, `${watching ? `<p class="live-bar pad" id="md-live" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><b>Live</b> <span id="md-live-text">waiting for the phone…</span><label class="live-follow"><input type="checkbox" id="md-live-follow" checked> Follow</label></p>` : ""}<div class="smap" id="md-map"></div><p class="note pad">${hist.length > 1 ? "The line is where it went in the period picked under Location history; pick a row there to put the pin on it. " : ""}${track.EVERY ? "This page follows it while it is open." : "This is where it was then, not where it is now."}${x.WHERE.ACCURACY > 9 ? " The ring shows how sure the position is." : ""}${x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? " <b>Find it</b>, under Manage, asks the phone again." : ""} The map's pictures are OpenStreetMap's; this server fetched them, so your browser asked nothing of anyone else.</p>`) : ""}${histBox}</div>` : ""],
 						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${manage && x.PLATFORM === "windows" && x.STATE !== "retired" ? block("<h2>Program updates</h2><p>from Microsoft's public catalog</p>", `<div class="flush" id="md-upd"><p class="empty">Reading the updates…</p></div>`) : ""}${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
 						["desk", "Remote desktop", manage && ["windows", "macos"].includes(x.PLATFORM) && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block(`<h2>Remote desktop</h2><p>${x.PLATFORM === "macos" ? "Its screen" : "Its screen, or a desktop of your own"}, in this browser</p>`, `<div class="flush" id="md-desk"><p class="empty">Looking for the computer…</p></div>`)}</div>` : ""],
+						["antivirus", "Antivirus", manage && x.PLATFORM === "windows" && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block("<h2>Antivirus</h2><p>how it stands, what it found, what it skips</p>", `<div class="flush" id="md-av"><p class="empty">Reading the antivirus…</p></div>`)}</div>` : ""],
 						["agent", "Agent", manage && x.PLATFORM === "windows" && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block("<h2>Agent</h2><p>one program that keeps the rest set up and up to date</p>", `<div class="flush" id="md-agent"><p class="empty">Reading the agent…</p></div>`)}</div>` : ""],
 						["shell", "Command shell", manage && x.PLATFORM === "windows" && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block("<h2>Command shell</h2><p>Windows PowerShell on the PC, after a sign-in of the PC</p>", `<div class="flush" id="md-shell"><p class="empty">Looking for the computer…</p></div>`)}</div>` : ""],
 						["usb", "USB drives", manage && ["windows", "macos"].includes(x.PLATFORM) && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid" id="md-usb">${block("<h2>USB drives</h2>", `<p class="empty">Reading the list…</p>`)}</div>` : ""],
@@ -2879,6 +2935,7 @@
 					])}`;
 				if ($("#md-upd")) showUpdates(x);
 				if ($("#md-agent")) showAgent(x);
+				if ($("#md-av")) showAv(x);
 				if ($("#md-shell")) showShell(x);
 				if ($("#md-desk")) showDesk(x, x.REMOTE && x.REMOTE.SETUP ? x.REMOTE : null);
 				if ($("#md-usb")) (async () => {
@@ -3242,6 +3299,47 @@
 				});
 				$("#lb-print").onclick = () => window.print();
 				draw();
+				return;
+			}
+			if (tab === "antivirus") {
+				/* antivirus on the organization's computers, and this server's own (v-list-mdm-antivirus) */
+				const v = await get("mdmantivirus");
+				if (mine !== state.token) return;
+				if (!v || !v.PCS) { main.innerHTML = nav + `<p class="empty"><b>${esc((v && v.error) || "Antivirus could not be read.")}</b></p>`; return; }
+				const link = (p) => `<a class="rk-name" href="#mdm/d/${esc(p.ID)}/antivirus">${esc(p.PC || p.NAME)}</a>`;
+				const open = v.THREATS.filter((t) => t.OPEN === "yes"), added = v.EXCLUSIONS.filter((e) => e.EARLY !== "yes");
+				const quiet = v.PCS.filter((p) => !p.SEEN), off = v.PCS.filter((p) => p.SEEN && p.RUNS !== "yes"), old = v.PCS.filter((p) => p.SEEN && p.CURRENT === "no");
+				const scans = (p) => { const f = p.DEFENDER; return !f ? `<span class="sub">only Defender tells</span>` : `${f.QUICK ? esc(AV.day(f.QUICK)) : "never"}<span class="sub">full: ${f.FULL ? esc(AV.day(f.FULL)) : "never"}</span>`; };
+				const pcs = v.PCS.map((p) => `<tr><td data-t="Computer">${link(p)}<span class="sub">${esc(p.USER)}</span></td>
+					<td data-t="Antivirus">${p.WANTED !== "yes" ? pill("off", "off", "Switched off") : p.AGENT !== "yes" ? pill("off", "off", "No agent") : !p.SEEN ? pill("warn", "warn", "Waiting for the PC") : AV.runs(p)}<span class="sub">${esc(p.PRODUCT || (p.SEEN ? "none running" : ""))}</span></td>
+					<td data-t="Definitions">${p.SEEN ? AV.current(p) : ""}${p.DEFENDER && p.DEFENDER.UPDATED ? `<span class="sub">${esc(AV.day(p.DEFENDER.UPDATED))}</span>` : ""}</td>
+					<td data-t="Last quick scan">${p.SEEN ? scans(p) : ""}</td>
+					<td data-t="Tamper protection">${!p.DEFENDER ? "" : p.DEFENDER.TAMPER === "yes" ? "On" : p.DEFENDER.TAMPER === "no" ? pill("warn", "warn", "Off") : "not known"}</td>
+					<td data-t="Found">${p.OPEN ? pill("bad", "ban", plural(p.OPEN, "still there", "still there")) : p.FOUND ? esc(p.FOUND) : "0"}<span class="sub">in 30 days${p.OPEN && p.FOUND ? `: ${esc(p.FOUND)}` : ""}</span></td>
+					<td data-t="Skips">${p.READS_EXCLUSIONS === "yes" ? esc(p.SKIPS) : `<span class="sub">${p.SEEN ? "hidden" : ""}</span>`}</td></tr>`).join("");
+				const found = v.THREATS.map((t) => `<tr><td data-t="Found">${esc(stamp(t.FIRST))}</td><td data-t="Computer">${link(t)}</td><td data-t="Threat">${AV.threat(t)}</td><td data-t="Severity">${AV.severity(t)}</td><td data-t="What became of it">${AV.became(t)}</td><td data-t="Where">${AV.where(t)}</td></tr>`).join("");
+				const skips = v.EXCLUSIONS.map((e) => `<tr><td data-t="Computer">${link(e)}</td><td data-t="Skipped"><span class="mono av-file">${esc(e.VALUE)}</span></td><td data-t="Kind">${esc(e.WHAT)}</td><td data-t="Since">${e.EARLY === "yes" ? `<span class="sub">there when first read, ${esc(AV.day(e.FIRST))}</span>` : pill("warn", "warn", "Added") + ` ${esc(stamp(e.FIRST))}`}</td></tr>`).join("");
+				const others = v.OTHERS.map((p) => `<tr><td data-t="Computer"><a class="rk-name" href="#mdm/d/${esc(p.ID)}">${esc(p.NAME)}</a><span class="sub">${esc(p.USER)}</span></td><td data-t="System">${esc({ macos: "Mac", linux: "Linux" }[p.PLATFORM] || p.PLATFORM)}</td><td data-t="Protection">${p.RUNS === "yes" ? pill("good", "ok", "Runs") : p.RUNS === "no" ? pill("bad", "ban", "Off") : pill("off", "off", "No word yet")}<span class="sub">${esc(p.PRODUCT)}</span></td><td data-t="Up to date">${p.CURRENT === "yes" ? "Yes" : p.CURRENT === "no" ? pill("warn", "warn", "Out of date") : `<span class="sub">not told</span>`}</td></tr>`).join("");
+				const s = v.SERVER;
+				const server = !s ? "" : s.INSTALLED !== "yes" ? block("<h2>This server</h2><p>ClamAV, which reads the mail</p>", `<p class="empty"><b>ClamAV is not installed on this server.</b>Mail is not checked for viruses.</p>`)
+					: block("<h2>This server</h2><p>ClamAV, which reads the mail</p>", `<div class="body"><dl class="asset-dl">
+						<dt>Scanner</dt><dd>${s.DAEMON === "yes" ? pill("good", "ok", "Runs") : pill("bad", "ban", "Stopped")} <span class="sub">ClamAV ${esc(s.VERSION)}</span></dd>
+						<dt>Reads the mail</dt><dd>${s.MAIL === "yes" ? "Yes: mail with a virus is refused" : s.MAIL === "no" ? pill("warn", "warn", "No") + " Exim does not hand it the mail" : "not known"}</dd>
+						<dt>Definitions</dt><dd>${s.AGE_DAYS < 0 ? pill("off", "off", "Not known") : s.OLD === "yes" ? pill("bad", "ban", plural(s.AGE_DAYS, "day old", "days old")) : pill("good", "ok", "Up to date")} <span class="sub">${s.MADE ? `number ${esc(s.DEFINITIONS)}, made ${esc(AV.day(s.MADE))}` : ""}</span></dd>
+						<dt>Updater</dt><dd>${s.UPDATER === "yes" ? pill("good", "ok", "Runs") : pill("bad", "ban", "Stopped")}${s.UPDATER !== "yes" ? ` <span class="sub">new definitions are not fetched${s.UPDATER_ENABLED !== "yes" ? ", and it does not start with the server" : ""}: <span class="mono">systemctl enable --now clamav-freshclam</span></span>` : ""}</dd>
+						<dt>Caught in ${esc(s.DAYS)} days</dt><dd>${esc(s.CAUGHT_COUNT)}</dd></dl></div>
+						${s.CAUGHT.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>When</th><th>What</th><th>From</th></tr></thead><tbody>${s.CAUGHT.map((c) => `<tr><td data-t="When">${esc(stamp(c.TIME))}</td><td data-t="What"><b>${esc(c.NAME)}</b></td><td data-t="From"><span class="av-file">${esc(c.FROM || "nobody named")}</span><span class="sub mono">${esc(c.IP)}</span></td></tr>`).join("")}</tbody></table></div></div>` : ""}`);
+				const sum = [open.length ? pill("bad", "ban", plural(open.length, "threat still there", "threats still there")) : pill("good", "ok", "No threat still there"),
+					off.length ? pill("bad", "ban", plural(off.length, "PC without a running antivirus", "PCs without a running antivirus")) : "", old.length ? pill("warn", "warn", plural(old.length, "PC out of date", "PCs out of date")) : "",
+					added.length ? pill("warn", "warn", plural(added.length, "exclusion added", "exclusions added")) : "", quiet.length ? pill("off", "off", plural(quiet.length, "PC has not told yet", "PCs have not told yet")) : "",
+					s && s.INSTALLED === "yes" && (s.OLD === "yes" || s.DAEMON !== "yes" || s.UPDATER !== "yes") ? pill("bad", "ban", "This server's ClamAV needs a look") : ""].filter(Boolean).join(" ");
+				main.innerHTML = nav + `<p class="lede">The antivirus on the organization's computers: whether it runs, how old its definitions are, what it found and what it is told to skip. A Windows PC tells through its agent every ${esc(v.EVERY)} minutes, and at once when Microsoft Defender finds something. A threat that is still there makes the device fail its check, and you get an email. Personal devices are never read.</p>
+					<p class="av-sum">${sum}</p>
+					<div class="grid">${block(`<h2>Windows PCs</h2><p>${plural(v.PCS.length, "PC", "PCs")} of the organization</p>`, v.PCS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>Antivirus</th><th>Definitions</th><th>Last quick scan</th><th>Tamper protection</th><th>Found</th><th>Skips</th></tr></thead><tbody>${pcs}</tbody></table></div></div>` : `<p class="empty"><b>No Windows PC of the organization yet.</b>Enroll one and set up its agent: Devices, the PC, Agent.</p>`)}</div>
+					<div class="grid">${block(`<h2>What was found</h2><p>the last 90 days, and anything still there</p>`, found ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Found</th><th>Computer</th><th>Threat</th><th>Severity</th><th>What became of it</th><th>Where</th></tr></thead><tbody>${found}</tbody></table></div></div>` : `<p class="empty"><b>Nothing was found.</b></p>`)}</div>
+					<div class="grid">${block(`<h2>Told to skip</h2><p>what Defender does not look at</p>`, skips ? `<div class="body"><p class="note">Malware often adds itself here. One marked Added appeared after the PC was first read: you got an email for it.</p></div><div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>Skipped</th><th>Kind</th><th>Since</th></tr></thead><tbody>${skips}</tbody></table></div></div>` : `<p class="empty"><b>No exclusions.</b>${v.PCS.some((p) => p.SEEN && p.READS_EXCLUSIONS !== "yes") ? "Some PCs hide theirs." : ""}</p>`)}</div>
+					${others ? `<div class="grid">${block(`<h2>Macs and other computers</h2><p>what their computer check read</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Computer</th><th>System</th><th>Protection</th><th>Up to date</th></tr></thead><tbody>${others}</tbody></table></div></div>`)}</div>` : ""}
+					<div class="grid">${server}</div>`;
 				return;
 			}
 			if (tab === "admin") {
@@ -6647,7 +6745,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 	pages.inert = true;
 	mark.className = "at";
 	/* the parts of Devices people go to by themselves */
-	const PARTS = { mdm: [["enrol", "Enroll a device"], ["software", "Software"], ["policy", "Policy"]].concat(USER_MODE ? [] : [["control", "Firewall & USB"], ["updates", "Updates"], ["admin", "Admin rights"]], [["map", "Map"], ["report", "Report"], ["activity", "Activity"]]) };
+	const PARTS = { mdm: [["enrol", "Enroll a device"], ["software", "Software"], ["policy", "Policy"]].concat(USER_MODE ? [] : [["control", "Firewall & USB"], ["updates", "Updates"], ["admin", "Admin rights"], ["antivirus", "Antivirus"]], [["map", "Map"], ["report", "Report"], ["activity", "Activity"]]) };
 	pages.innerHTML = `<div class="cols" style="--n:${cats.length}"><i class="beam" aria-hidden="true"></i>${cats.map((b, i) => `<section data-col="${b.dataset.cat}" style="--i:${i}" aria-labelledby="col-${b.dataset.cat}"><h2 id="col-${b.dataset.cat}">${b.querySelector(".full").innerHTML}</h2><ul>${[...b.nextElementSibling.querySelectorAll("a")].map((a) => [[a.dataset.view, a.textContent]].concat((PARTS[a.dataset.view] || []).map(([k, t]) => [a.dataset.view + "/" + k, t])).map(([to, t]) => `<li><a href="#${to}">${esc(t)}</a></li>`).join("")).join("")}</ul></section>`).join("")}</div>`;
 	let openCat = null, held = false, soon = 0;
 	const column = (b) => pages.querySelector(`[data-col="${b.dataset.cat}"]`);

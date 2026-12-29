@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: ask a PC's antivirus for a scan, or mark a threat as dealt with
+# options: scan USER DEVICE quick|full|update [ACTOR] | handled USER DEVICE DETECTION [ACTOR] [json]
+#
+# example: v-change-mdm-antivirus scan alice 0123456789abcdef quick
+#
+# scan asks Microsoft Defender on a PC of the organization for a quick scan, a full scan or new
+# definitions: the PC starts it at its next call, within a quarter of an hour. handled closes a
+# threat that still shows as there (the DETECTION as v-list-mdm-antivirus USER DEVICE json names
+# it), for one that was dealt with by hand.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_antivirus as av
+
+try:
+    if os.geteuid() != 0:
+        raise av.Fail(av.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 5
+    if a[0] == 'scan' and a[3]:
+        r = av.scan(a[1], a[2], a[3], a[4])
+    elif a[0] == 'handled' and a[3]:
+        r = av.handled(a[1], a[2], a[3], a[4])
+    else:
+        raise av.Fail(av.sec.E_ARGS, 'usage: v-change-mdm-antivirus scan USER DEVICE quick|full|update [ACTOR] | handled USER DEVICE DETECTION [ACTOR]')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except av.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

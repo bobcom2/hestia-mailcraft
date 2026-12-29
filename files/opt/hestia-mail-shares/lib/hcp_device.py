@@ -188,7 +188,8 @@ def clean(info):
         out['SCHEDULED'] = info['scheduled']
     # how the computer is protected, as its check read it (the device policy looks at this)
     words = {'encryption': ('yes', 'no', 'partial'), 'screen_lock': ('yes', 'no'), 'firewall': ('yes', 'no'),
-             'antivirus': ('yes', 'no'), 'updates': ('auto', 'manual', 'off'), 'secure_boot': ('yes', 'no')}
+             'antivirus': ('yes', 'no'), 'updates': ('auto', 'manual', 'off'), 'secure_boot': ('yes', 'no'),
+             'signatures': ('yes', 'no')}
     told = info.get('posture') if isinstance(info.get('posture'), dict) else {}
     posture = {k: told[k] for k, ok in words.items() if told.get(k) in ok}
     if str(told.get('idle_lock', '')).isdigit() and int(told['idle_lock']) <= 1440:

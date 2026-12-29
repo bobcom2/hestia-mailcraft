@@ -11,7 +11,8 @@
 # may be given is in lib/hcp_pcagent.py. Two of its modules speak as the agent: the computer check
 # ({action: agent-check, id, secret, info}, then {action: agent-programs, id, secret, programs,
 # extensions, usb}) and the tunnel ({action: agent-tunnel-setup, id, secret, public_key} and
-# {action: agent-tunnel-conf, id, secret, proof}).
+# {action: agent-tunnel-conf, id, secret, proof}), and its antivirus ({action: agent-antivirus, id,
+# secret, products, defender, threats, exclusions, jobs}: hcp_antivirus).
 import json
 import os
 import sys
@@ -25,7 +26,7 @@ try:
     body = sys.stdin.buffer.read(agent.MAX_LISTS + 1)
     try:
         q = json.loads(body.decode('utf-8')) if len(body) <= agent.MAX_LISTS else None
-        if isinstance(q, dict) and q.get('action') != 'agent-programs' and len(body) > agent.MAX_BODY:
+        if isinstance(q, dict) and q.get('action') not in ('agent-programs', 'agent-antivirus') and len(body) > agent.MAX_BODY:
             q = None
     except ValueError:
         q = None
@@ -44,10 +45,13 @@ try:
         r = agent.check(text('id'), text('secret'), q.get('info'), text('ip'))
     elif what == 'agent-programs':
         r = agent.programs(text('id'), text('secret'), q)
+    elif what == 'agent-antivirus':
+        import hcp_antivirus as antivirus
+        r = antivirus.report(text('id'), text('secret'), q, text('ip'))
     elif what in ('agent-tunnel-setup', 'agent-tunnel-conf'):
         r = agent.tunnel(text('id'), text('secret'), what[13:], text('public_key'), text('proof'))
     else:
-        raise agent.Fail(agent.sec.E_ARGS, 'script, agent-setup, agent-hello, agent-file, agent-check, agent-programs or agent-tunnel-*')
+        raise agent.Fail(agent.sec.E_ARGS, 'script, agent-setup, agent-hello, agent-file, agent-check, agent-programs, agent-antivirus or agent-tunnel-*')
     print(json.dumps(r))
 except agent.sec.Fail as e:
     print('Error: %s' % e)

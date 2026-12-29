@@ -1434,3 +1434,7 @@ a.pt-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 .psh-line .desk-hint { grid-column: 1 / -1; font-size: 13px; }
 @media (max-width: 620px) { .psh-at { display: none; } .psh-line { grid-template-columns: minmax(0, 1fr) auto; } }
 pre.psh-kept { max-height: 60vh; overflow: auto; margin: 0 0 10px; padding: 12px 14px; border-radius: 6px; background: var(--sunk); font: 0.84rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Antivirus (Devices, Antivirus; a PC's Antivirus tab) */
+.av-sum { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+.av-file { display: block; max-width: 46ch; overflow-wrap: anywhere; font-size: 0.86em; }

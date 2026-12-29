@@ -1,0 +1,60 @@
+#!/usr/bin/python3
+# info: list the antivirus of the organization's computers
+# options: [USER [DEVICE]] [json]
+#
+# example: v-list-mdm-antivirus alice 0123456789abcdef
+#
+# This function shows how the antivirus of one PC stands (what runs, how old its definitions are,
+# its last scans, what it found, what it is told to skip, the scans asked for), or of every
+# computer of the organization, with this server's own ClamAV. With a USER and no DEVICE: that
+# account's computers.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_antivirus as av
+
+
+def when(t):
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(t)) if t else 'never'
+
+
+try:
+    if os.geteuid() != 0:
+        raise av.Fail(av.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    r = av.of_device(a[0], a[1]) if len(a) > 1 else av.overview(a[0] if a and a[0] != 'all' else '')
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    elif len(a) > 1:
+        f = r['DEFENDER'] or {}
+        print('switched on: %s; last word: %s' % (r['WANTED'], when(r['SEEN'])))
+        print('runs: %s (%s); up to date: %s' % (r['RUNS'] or 'not known', r['PRODUCT'] or '-', r['CURRENT'] or 'not known'))
+        if f:
+            print('Defender: definitions %s of %s; quick scan %s; full scan %s; tamper protection %s' % (
+                f['SIGNATURES'], when(f['UPDATED']), when(f['QUICK']), when(f['FULL']), f['TAMPER'] or 'not known'))
+        for t in r['THREATS']:
+            print('%s  %-40s %-10s %s%s' % (when(t['FIRST']), t['NAME'][:40], t['SEVERITY'], t['STATUS'], '  STILL THERE' if t['OPEN'] == 'yes' else ''))
+        for e in r['EXCLUSIONS']:
+            print('skips %s: %s (%s%s)' % (e['WHAT'], e['VALUE'], 'there from the start' if e['EARLY'] == 'yes' else 'since ' + when(e['FIRST']),
+                                           ', gone ' + when(e['GONE']) if e['GONE'] else ''))
+        for j in r['JOBS']:
+            print('asked %s: %s, %s %s' % (when(j['ASKED']), j['SAYS'], j['STATE'], j['SAID']))
+    else:
+        for p in r['PCS']:
+            print('%s %-24s %-28s runs %-3s current %-3s still there %d, found in 30 days %d, skips %d%s' % (
+                p['ID'], p['NAME'][:24], (p['PRODUCT'] or '-')[:28], p['RUNS'] or '?', p['CURRENT'] or '?', p['OPEN'], p['FOUND'], p['SKIPS'],
+                '' if p['SEEN'] else '  (no word yet)'))
+        for p in r['OTHERS']:
+            print('%s %-24s %-28s runs %-3s (%s, from its computer check)' % (p['ID'], p['NAME'][:24], (p['PRODUCT'] or '-')[:28], p['RUNS'] or '?', p['PLATFORM']))
+        s = r.get('SERVER')
+        if s and s['INSTALLED'] == 'yes':
+            print('this server: ClamAV %s, definitions %s of %s (%d days), scanner %s, updater %s, reads the mail: %s, caught in %d days: %d' % (
+                s['VERSION'], s['DEFINITIONS'], when(s['MADE']), s['AGE_DAYS'], 'runs' if s['DAEMON'] == 'yes' else 'STOPPED',
+                'runs' if s['UPDATER'] == 'yes' else 'STOPPED', s['MAIL'] or '?', s['DAYS'], s['CAUGHT_COUNT']))
+        elif s:
+            print('this server: no ClamAV')
+except av.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
