@@ -314,9 +314,16 @@ for pkg in bubblewrap python3-yara python3-pefile python3-olefile 7zip; do
 done
 
 say "AI triage: Claude's library (Security > AI triage)"
-# the triage is off until a key is set (v-change-triage key FILE); without the library it says so
-dpkg -s python3-anthropic > /dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-anthropic > /dev/null 2>&1 \
-	|| echo "    (python3-anthropic couldn't be installed: the AI triage notes the alerts, but Claude can't read them)"
+# Anthropic's library from PyPI, in a folder of its own (the distributions' package is too old or
+# cannot be imported). The triage is off until a key is set (v-change-triage key FILE); without
+# the library it notes the alerts and says what is missing.
+TRIAGE_VENV=/opt/hestia-triage/venv
+if ! "$TRIAGE_VENV/bin/python" -c 'import anthropic' > /dev/null 2>&1; then
+	dpkg -s python3-venv > /dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv > /dev/null 2>&1
+	mkdir -p /opt/hestia-triage
+	{ python3 -m venv "$TRIAGE_VENV" && "$TRIAGE_VENV/bin/pip" install -q --disable-pip-version-check anthropic; } > /dev/null 2>&1 \
+		|| echo "    (Claude's library couldn't be installed: the AI triage notes the alerts, but Claude can't read them)"
+fi
 
 say "Web apps: Node.js, Python and other apps behind web domains (WEB > Apps)"
 # git: Deploy clones and pulls with it
