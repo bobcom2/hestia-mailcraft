@@ -1,9 +1,12 @@
 #!/usr/bin/python3
 # info: change the cloud and container check: on or off, mark a finding as fine, or put it back
-# options: on|off | fine KEY | again KEY | fix KEY [ACTOR] [json]
+# options: on|off | fine KEY | again KEY | fix KEY | aws-key FILE|delete | github-token FILE|delete [ACTOR] [json]
 #
 # 'fix' changes the one setting at Cloudflare that the finding names (minimum TLS 1.2, or Always
 # Use HTTPS on); it is what the page's Fix button runs, and no check runs it by itself.
+#
+# 'aws-key' and 'github-token' give the check a read-only key from a file (tried once, then kept
+# in conf/, for root only); 'delete' in place of the file takes it away again.
 #
 # example: v-change-cloud fine "containers|incus/dc|nesting" conduct
 import json
@@ -16,7 +19,7 @@ try:
     if os.geteuid() != 0:
         raise cloud.Fail(cloud.sec.E_FORBIDEN, 'run as root')
     a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 3
-    r = cloud.change(a[0], a[1], a[2]) if a[0] in ('fine', 'again', 'fix') else cloud.change(a[0], '', a[1])
+    r = cloud.change(a[0], a[1], a[2]) if a[0] in ('fine', 'again', 'fix', 'aws-key', 'github-token') else cloud.change(a[0], '', a[1])
     print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
 except cloud.Fail as e:
     print('Error: %s' % e)

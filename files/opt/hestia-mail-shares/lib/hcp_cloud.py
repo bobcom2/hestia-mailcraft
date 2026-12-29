@@ -12,8 +12,14 @@ the only changes are the fixes a person presses on the page, and only two settin
 Cloudflare: every domain the server's token (or an account's own) reaches, with how it is set: encryption to
 the server, old TLS, http left open, DNSSEC, a paused domain, and an address that points to a name nobody holds.
 
+Amazon (report only): root sign-in and root keys, users without a second step, old and unused access keys. It
+needs a read-only key of its own (v-change-cloud aws-key FILE); the mail key may read nothing.
+GitHub (report only): the account's second step, secrets GitHub found, serious Dependabot alerts, unprotected
+main branches, deploy keys that write. It needs a read-only token (v-change-cloud github-token FILE).
+
 A finding has a level (high, medium, low), a plain title, what it means and what to do. One that
 is told once stays quiet until it is gone and comes back. A person can mark one as fine."""
+import calendar
 import json
 import os
 import re
@@ -21,6 +27,9 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import hcp_security as sec
 
@@ -519,6 +528,363 @@ def fix(key, actor=''):
         db.close()
 
 
+# ------------------------------------------------------------------ Amazon Web Services (report only)
+
+AWS_KEY = os.path.join(sec.HESTIA, 'conf', 'cloud-aws.token')
+KEY_OLD, KEY_IDLE = 365 * 86400, 90 * 86400
+AWS_USERS_MOST = 150
+AWS_HOW = 'make a user at Amazon with the policy SecurityAudit (it reads and cannot change), put its access key and secret in a file, and run as root: v-change-cloud aws-key FILE'
+
+
+def _aws_creds():
+    """(key, own): the read-only key given for this check, else the key the server's mail goes out with."""
+    try:
+        with open(AWS_KEY, encoding='utf-8') as f:
+            j = json.load(f)
+        if j.get('KEY_ID') and j.get('SECRET'):
+            return dict(j, REGION=j.get('REGION') or 'us-east-1'), True
+    except (OSError, ValueError):
+        pass
+    try:
+        import hcp_ses
+        return hcp_ses.creds_of('server'), False
+    except Exception:
+        return None, False
+
+
+def _when(text):
+    try:
+        return calendar.timegm(time.strptime(str(text)[:19].replace(' ', 'T'), '%Y-%m-%dT%H:%M:%S'))
+    except (ValueError, TypeError):
+        return 0
+
+
+def aws_findings(arn, summary, users, policy, sending, now):
+    """(things, findings). ARN: who the key is. SUMMARY: the account's numbers, None when not readable. USERS:
+    [{NAME, CONSOLE, MFA, ADMIN (True/False/None = not readable), KEYS: [{ID, ACTIVE, MADE, USED}]}], None when not
+    readable. POLICY: the password rules, False when there are none, None when not readable. SENDING: SES's word
+    on the account ('' when not readable)."""
+    things, found = [], []
+
+    def add(key, level, title, means, fix, group='', where=''):
+        f = finding('aws', key, level, title, means, fix)
+        f.update(GROUP=group, WHERE=where)
+        found.append(f)
+
+    if arn.endswith(':root'):
+        add('root-key', 'high', 'Amazon: the key on this server is the root key of the account', 'Whoever reads it from this server owns the whole Amazon account, bills included, and it cannot be limited.',
+            'Make a user with only the rights it needs, give the server that key, and delete the root key at Amazon: Security credentials.')
+    if summary is not None:
+        if str(summary.get('AccountMFAEnabled')) == '0':
+            add('root-mfa', 'high', 'Amazon: the root sign-in has no second step', 'The account\'s email and password alone open everything in it.',
+                'Sign in as root at Amazon, then: Security credentials > Assign MFA device.')
+        if str(summary.get('AccountAccessKeysPresent')) == '1':
+            add('root-keys', 'high', 'Amazon: the root user has access keys', 'A root key can do everything and cannot be limited; if one leaks, the account is gone.',
+                'Sign in as root at Amazon, then: Security credentials > Access keys, delete them. Use a user\'s key instead.')
+    for u in users or []:
+        name, keys = _text(u.get('NAME'), 64), [k for k in u.get('KEYS') or [] if k.get('ACTIVE')]
+        if u.get('CONSOLE') and u.get('MFA') == 0:
+            add('user|%s|mfa' % name, 'high', 'Amazon: the user %s signs in to the console without a second step' % name, 'The password alone opens what this user may do.',
+                'At Amazon: IAM > Users > %s > Security credentials > Assign MFA device. Or remove the console password if nobody signs in with it.' % name)
+        oldest = 0
+        for k in keys:
+            made, used = int(k.get('MADE') or 0), int(k.get('USED') or 0)
+            age = (now - made) // 86400 if made else 0
+            oldest = max(oldest, age)
+            tail = _text(k.get('ID'), 30)[-4:]
+            if made and now - made > KEY_OLD:
+                add('user|%s|old|%s' % (name, tail), 'medium', 'Amazon: an access key of %s is %d days old (…%s)' % (name, age, tail), 'The longer a key lives, the more places it has been copied to and could leak from.',
+                    'Make a new key, put it where the old one is used, then delete the old one: IAM > Users > %s > Security credentials.' % name, 'An access key is older than a year', name)
+            idle = (now - (used or made)) // 86400 if (used or made) else 0
+            if (used or made) and now - (used or made) > KEY_IDLE:
+                add('user|%s|idle|%s' % (name, tail), 'medium', 'Amazon: an access key of %s %s but is still active (…%s)' % (name, 'was last used %d days ago' % idle if used else 'has never been used in %d days' % idle, tail),
+                    'A key nobody uses is only a risk: if it leaks, nobody notices.', 'Switch it off or delete it: IAM > Users > %s > Security credentials.' % name, 'An unused access key is still active', name)
+        if u.get('ADMIN') and keys:
+            add('user|%s|admin-key' % name, 'medium', 'Amazon: %s has an access key with full rights (AdministratorAccess)' % name, 'A key on a disk that can do everything in the account.',
+                'Give the user only the rights the key is used for, or use the key only from a person\'s own machine with a second step.')
+        things.append({'KEY': 'aws/' + name, 'NAME': name, 'CONSOLE': 'unknown' if u.get('CONSOLE') is None else 'yes' if u.get('CONSOLE') else 'no', 'MFA': '' if u.get('MFA') is None else int(u['MFA']),
+                       'KEYS': len(keys), 'OLDEST': oldest or '', 'ADMIN': 'unknown' if u.get('ADMIN') is None else 'yes' if u.get('ADMIN') else 'no'})
+    if policy is False:
+        add('password-policy', 'low', 'Amazon: the account has no password rules of its own', 'Users may choose short passwords (Amazon\'s minimum applies).', 'At Amazon: IAM > Account settings > Password policy.')
+    if sending and sending not in ('HEALTHY',):
+        add('ses-status', 'high', 'Amazon: mail sending is under review or paused (%s)' % _text(sending, 30), 'Amazon may stop the server\'s outgoing mail. It usually follows bounces or complaints.',
+            'Read the notice at Amazon: SES > Account dashboard, and answer it.')
+    return things, found
+
+
+def _part_aws(db, now, first):
+    creds, own = _aws_creds()
+    if not creds:
+        return None
+    import hcp_ses as ses
+    try:
+        _, arn = ses.sts_identity(creds)
+    except ses.Fail as e:
+        raise Fail(sec.E_CONNECT, 'Amazon did not take the key: %s' % e)
+    denied = set()
+
+    def ask(action, **p):
+        """The answer; None when the key may not read it; False when there is none."""
+        try:
+            return ses.iam(creds, action, **p)
+        except ses.AwsError as e:
+            if e.aws_code == 'NoSuchEntity':
+                return False
+            if e.denied:
+                denied.add(action)
+                return None
+            raise Fail(sec.E_CONNECT, 'Amazon: %s' % e)
+        except ses.Fail as e:
+            raise Fail(sec.E_CONNECT, 'Amazon: %s' % e)
+
+    r = ask('GetAccountSummary')
+    summary = {e.findtext('key'): e.findtext('value') for e in r.iter('entry')} if r not in (None, False) else None
+    r = ask('ListUsers', MaxItems=str(AWS_USERS_MOST))
+    users = None
+    if r not in (None, False):
+        users = []
+        for name in [m.findtext('UserName') for m in r.iter('member') if m.findtext('UserName')][:AWS_USERS_MOST]:
+            u = {'NAME': name, 'KEYS': [], 'CONSOLE': None, 'MFA': None, 'ADMIN': None}
+            k = ask('ListAccessKeys', UserName=name)
+            for m in (k.iter('member') if k not in (None, False) else []):
+                kid = m.findtext('AccessKeyId') or ''
+                lu = ask('GetAccessKeyLastUsed', AccessKeyId=kid)
+                u['KEYS'].append({'ID': kid, 'ACTIVE': m.findtext('Status') == 'Active', 'MADE': _when(m.findtext('CreateDate')),
+                                  'USED': _when(lu.findtext('.//LastUsedDate')) if lu not in (None, False) else 0})
+            m = ask('ListMFADevices', UserName=name)
+            u['MFA'] = len(list(m.iter('member'))) if m not in (None, False) else None
+            lp = ask('GetLoginProfile', UserName=name)
+            u['CONSOLE'] = None if lp is None else lp is not False
+            ap = ask('ListAttachedUserPolicies', UserName=name)
+            u['ADMIN'] = any(x.findtext('PolicyName') == 'AdministratorAccess' for x in ap.iter('member')) if ap not in (None, False) else None
+            users.append(u)
+    pol = ask('GetAccountPasswordPolicy')
+    try:
+        sending = ses.account_status(creds).get('ENFORCEMENT', '')
+    except ses.Fail:
+        sending = ''
+    things, found = aws_findings(arn, summary, users, pol if pol is False else (None if pol is None else {}), sending, now)
+    note = ''
+    if not own:
+        note = 'only the mail key is here, and it may read nothing but its own name: users, keys and the root sign-in are not checked. To check them, ' + AWS_HOW
+    elif denied:
+        note = 'the key may not read: %s' % ', '.join(sorted(denied))
+    return things, found, note, own and 'ListUsers' in denied
+
+
+# ------------------------------------------------------------------ GitHub (report only)
+
+GH_KEY = os.path.join(sec.HESTIA, 'conf', 'cloud-github.token')
+GH_API = 'https://api.github.com'
+GH_REPOS_MOST = 60
+GH_WRITE = ('repo', 'admin:org', 'write:org', 'delete_repo', 'workflow', 'admin:repo_hook', 'write:repo_hook', 'admin:public_key', 'write:public_key', 'write:packages', 'delete:packages', 'admin:gpg_key', 'user', 'gist')
+GH_HOW = ('make a fine-grained token at GitHub (Settings > Developer settings) with read-only rights on your repositories: Metadata, Administration, Dependabot alerts, Secret scanning alerts; '
+          'put it in a file, and run as root: v-change-cloud github-token FILE')
+
+
+def _gh_token():
+    try:
+        with open(GH_KEY, encoding='utf-8') as f:
+            t = f.read().strip()
+        return t if re.fullmatch(r'[A-Za-z0-9_]{20,300}', t) else ''
+    except OSError:
+        return ''
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):        # (the token is never carried to another address)
+        return None
+
+
+def _gh(token, path, params=None):
+    """One read of GitHub's API: (status, answer, headers). Only GET is ever sent."""
+    url = GH_API + path + ('?' + urllib.parse.urlencode(params) if params else '')
+    req = urllib.request.Request(url, method='GET', headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
+                                                               'User-Agent': 'hestia-cloud-check'})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=30) as r:
+            raw, status, headers = r.read(4 << 20), r.status, r.headers
+    except urllib.error.HTTPError as e:
+        raw, status, headers = e.read(1 << 16), e.code, e.headers
+    except (urllib.error.URLError, OSError) as e:
+        raise Fail(sec.E_CONNECT, 'GitHub could not be reached: %s' % getattr(e, 'reason', e))
+    try:
+        return status, json.loads(raw.decode('utf-8', 'replace') or 'null'), headers
+    except ValueError:
+        return status, None, headers
+
+
+def github_findings(user, scopes, expires, repos, now):
+    """(things, findings). USER: GitHub's answer for the token's account. SCOPES: a classic token's rights (None for
+    a fine-grained one). EXPIRES: when the token ends (0 = never, None = not told). REPOS: [{NAME, PRIVATE, FORK,
+    ARCHIVED, PROTECTED, SCANNING, DEP_ON (True/False/None = not readable), SECRETS, ALERTS (a number, None = not
+    readable), CRITICAL, WRITE_KEYS}]."""
+    things, found = [], []
+
+    def add(key, level, title, means, fix, group='', where=''):
+        f = finding('github', key, level, title, means, fix)
+        f.update(GROUP=group, WHERE=where)
+        found.append(f)
+
+    login = _text(user.get('login'), 40)
+    if user.get('two_factor_authentication') is False:
+        add('2fa', 'high', 'GitHub: the account %s signs in without a second step' % login, 'The password alone opens every repository, and through them what is deployed from them.',
+            'At GitHub: Settings > Password and authentication > Enable two-factor authentication.')
+    wide = [s for s in re.split(r'[,\s]+', scopes or '') if s in GH_WRITE]
+    if wide:
+        add('token-rights', 'medium', 'GitHub: the token given for this check can change things (%s)' % ', '.join(wide[:6]), 'This check only reads. A token on a server that can also write is a risk it does not need.',
+            'Replace it with a read-only one: ' + GH_HOW)
+    if expires and expires - now < 14 * 86400:
+        add('token-ends', 'medium', 'GitHub: the token for this check ends on %s' % time.strftime('%Y-%m-%d', time.gmtime(expires)), 'After that day the GitHub part is no longer looked at.', 'Make a new one: ' + GH_HOW)
+    elif expires == 0:
+        add('token-forever', 'low', 'GitHub: the token for this check never ends', 'A token without an end stays usable for whoever finds it, for good.', 'Give the next one an end date (a year is fine).')
+    for r in repos or []:
+        name = _text(r.get('NAME'), 140)
+        if not r.get('ARCHIVED'):
+            if r.get('SECRETS'):
+                add('repo|%s|secrets' % name, 'high', 'GitHub found %d secret%s in %s%s' % (r['SECRETS'], '' if r['SECRETS'] == 1 else 's', name, '' if r.get('PRIVATE') else ', a public repository'),
+                    'A password, key or token is written in the repository%s.' % ('' if r.get('PRIVATE') else ', where anybody can read it'),
+                    'Change that secret where it is used first (taking it out of the files does not un-leak it), then close the alert: the repository\'s Security tab > Secret scanning.')
+            if r.get('ALERTS'):
+                add('repo|%s|alerts' % name, 'medium', 'GitHub: %s has %d serious Dependabot alert%s open%s' % (name, r['ALERTS'], '' if r['ALERTS'] == 1 else 's', ' (%d critical)' % r['CRITICAL'] if r.get('CRITICAL') else ''),
+                    'A library the code uses has a known serious hole.', 'Update the library: the repository\'s Security tab > Dependabot shows which version fixes it.', 'Serious Dependabot alerts are open', name)
+            if not r.get('PRIVATE') and r.get('SCANNING') == 'disabled':
+                add('repo|%s|scanning' % name, 'low', 'GitHub: secret scanning is off for %s, a public repository' % name, 'A password pushed by mistake would not be noticed. It is free for public repositories.',
+                    'The repository\'s Settings > Advanced Security > Secret Protection.', 'Secret scanning is off', name)
+            if not r.get('FORK') and r.get('PROTECTED') is False:
+                add('repo|%s|branch' % name, 'low', 'GitHub: the main branch of %s is not protected' % name, 'Its history can be rewritten or deleted with one push.',
+                    'The repository\'s Settings > Rules > Rulesets: block force pushes and deletions on the default branch.', 'The main branch is not protected', name)
+            if not r.get('FORK') and r.get('DEP_ON') is False:
+                add('repo|%s|dependabot' % name, 'low', 'GitHub: Dependabot alerts are off for %s' % name, 'Known holes in the libraries it uses are not told.', 'The repository\'s Settings > Advanced Security > Dependabot alerts.', 'Dependabot alerts are off', name)
+            if r.get('WRITE_KEYS'):
+                add('repo|%s|keys' % name, 'low', 'GitHub: %d deploy key%s of %s can write' % (r['WRITE_KEYS'], '' if r['WRITE_KEYS'] == 1 else 's', name), 'Whoever holds that key pushes to the repository. That is meant when a server publishes to it.',
+                    'Leave it when a server must push; else make the key read-only: the repository\'s Settings > Deploy keys.')
+        yn = lambda v: 'unknown' if v is None else 'yes' if v else 'no'
+        things.append({'KEY': 'github/' + name, 'NAME': name, 'VISIBILITY': 'private' if r.get('PRIVATE') else 'public', 'FORK': yn(bool(r.get('FORK'))), 'ARCHIVED': yn(bool(r.get('ARCHIVED'))),
+                       'PROTECTED': yn(r.get('PROTECTED')), 'SECRETS': '' if r.get('SECRETS') is None else int(r['SECRETS']), 'ALERTS': '' if r.get('ALERTS') is None else int(r['ALERTS'])})
+    return things, found
+
+
+def _part_github(db, now, first):
+    tok = _gh_token()
+    if not tok:
+        return None
+    st, user, h = _gh(tok, '/user')
+    if st == 401:
+        raise Fail(sec.E_CONNECT, 'GitHub did not take the token (it may have ended): make a new one')
+    if st != 200 or not isinstance(user, dict):
+        raise Fail(sec.E_CONNECT, 'GitHub answered %d' % st)
+    scopes = h.get('X-OAuth-Scopes')
+    ends = h.get('github-authentication-token-expiration')
+    expires = (_when(ends) or None) if ends else (0 if scopes is not None else None)
+    listed, denied, cut = [], set(), False
+    for page in (1, 2, 3):
+        st, got, _ = _gh(tok, '/user/repos', {'affiliation': 'owner', 'per_page': 100, 'sort': 'pushed', 'page': page})
+        if st != 200 or not isinstance(got, list):
+            if page == 1:
+                raise Fail(sec.E_CONNECT, 'GitHub did not list the repositories (%d): the token needs read access to them' % st)
+            break
+        listed += got
+        if len(got) < 100:
+            break
+    repos, looked = [], 0
+    for r in listed:
+        full = str(r.get('full_name') or '')
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}', full):
+            continue
+        d = {'NAME': full, 'PRIVATE': bool(r.get('private')), 'FORK': bool(r.get('fork')), 'ARCHIVED': bool(r.get('archived')), 'PROTECTED': None, 'SECRETS': None, 'ALERTS': None, 'CRITICAL': 0,
+             'DEP_ON': None, 'WRITE_KEYS': None, 'SCANNING': ((r.get('security_and_analysis') or {}).get('secret_scanning') or {}).get('status')}
+        if not d['ARCHIVED'] and looked < GH_REPOS_MOST and not cut:
+            looked += 1
+            st, b, hh = _gh(tok, '/repos/%s/branches/%s' % (full, urllib.parse.quote(str(r.get('default_branch') or 'main'), safe='')))
+            if st == 403 and hh.get('X-RateLimit-Remaining') == '0':
+                cut = True      # (GitHub's hourly limit: the rest is looked at next time)
+            if st == 200 and isinstance(b, dict):
+                d['PROTECTED'] = bool(b.get('protected'))
+            elif st in (401, 403):
+                denied.add('branch rules')
+            st, b, _ = _gh(tok, '/repos/%s/secret-scanning/alerts' % full, {'state': 'open', 'per_page': 100})
+            if st == 200 and isinstance(b, list):
+                d['SECRETS'] = len(b)
+            elif st == 404:
+                d['SECRETS'] = None if d['SCANNING'] == 'enabled' else 0       # (off: nothing was looked for)
+                d['SCANNING'] = d['SCANNING'] or 'disabled'
+            elif st in (401, 403):
+                denied.add('secret scanning alerts')
+            st, b, _ = _gh(tok, '/repos/%s/dependabot/alerts' % full, {'state': 'open', 'severity': 'critical,high', 'per_page': 100})
+            if st == 200 and isinstance(b, list):
+                d['ALERTS'], d['DEP_ON'] = len(b), True
+                d['CRITICAL'] = len([x for x in b if ((x.get('security_advisory') or {}).get('severity') or (x.get('security_vulnerability') or {}).get('severity')) == 'critical'])
+            elif st == 403 and 'disabled' in str((b or {}).get('message', '')).lower():
+                d['DEP_ON'] = False
+            elif st in (401, 403):
+                denied.add('Dependabot alerts')
+            st, b, _ = _gh(tok, '/repos/%s/keys' % full, {'per_page': 100})
+            if st == 200 and isinstance(b, list):
+                d['WRITE_KEYS'] = len([k for k in b if k.get('read_only') is False])
+            elif st in (401, 403, 404):
+                denied.add('deploy keys')
+        repos.append(d)
+    things, found = github_findings(user, scopes, expires, repos, now)
+    notes = []
+    if denied:
+        notes.append('the token may not read: %s' % ', '.join(sorted(denied)))
+    if cut or len([r for r in repos if not r['ARCHIVED']]) > looked:
+        notes.append('%d repositories were looked at closely (the most recently pushed); the rest are only listed' % looked)
+    return things, found, '; '.join(notes), cut
+
+
+def set_key(which, path, actor=''):
+    """Give the check a read-only key for Amazon ('aws-key') or a token for GitHub ('github-token') from a file only
+    root can have written, or take it away again ('delete'). The key is tried once (a read) before it is kept."""
+    part, dest = ('aws', AWS_KEY) if which == 'aws-key' else ('github', GH_KEY)
+    name = PART_NAMES[part]
+    if path == 'delete':
+        try:
+            os.unlink(dest)
+        except FileNotFoundError:
+            raise Fail(sec.E_NOTEXIST, 'no key for %s is set' % name)
+        _event('action', 'Cloud and containers: the key for %s was removed.' % name, actor)
+        run([part], force=True, tell=False)
+        return {'ok': 'The key for %s is removed; that account is no longer looked at%s.' % (name, ' with it (the mail key still tells its own name)' if part == 'aws' else '')}
+    if not os.path.isabs(path) or not os.path.isfile(path) or os.path.getsize(path) > 4096:
+        raise Fail(sec.E_ARGS, 'a file with the key: its full path')
+    with open(path, encoding='utf-8', errors='replace') as f:
+        text = f.read()
+    if part == 'aws':
+        kid = re.search(r'(?<![A-Z0-9])(A[KS]IA[A-Z0-9]{16})(?![A-Z0-9])', text)
+        secret = re.search(r'(?<![A-Za-z0-9/+=])([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])', text.replace(kid.group(1), ' ') if kid else '')
+        if not kid or not secret:
+            raise Fail(sec.E_INVALID, 'the file needs the access key ID (AKIA…) and the secret access key')
+        if kid.group(1).startswith('ASIA'):
+            raise Fail(sec.E_INVALID, 'that is a temporary key (ASIA…): it ends within hours. Make an access key for a user')
+        region = re.search(r'\b((?:us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d)\b', text)
+        creds = {'KEY_ID': kid.group(1), 'SECRET': secret.group(1), 'REGION': region.group(1) if region else 'us-east-1'}
+        import hcp_ses as ses
+        try:
+            _, arn = ses.sts_identity(creds)
+        except ses.Fail as e:
+            raise Fail(sec.E_CONNECT, 'Amazon did not take the key: %s' % e)
+        if arn.endswith(':root'):
+            raise Fail(sec.E_INVALID, 'that is the root key of the account: it can do everything and must not sit on a server. Instead, ' + AWS_HOW)
+        data, who = json.dumps(creds), arn.split(':', 5)[-1]
+    else:
+        m = re.search(r'(?<![A-Za-z0-9_])((?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,280})(?![A-Za-z0-9_])', text)
+        if not m:
+            raise Fail(sec.E_INVALID, 'the file needs a GitHub token (github_pat_… or ghp_…)')
+        st, user, _ = _gh(m.group(1), '/user')
+        if st != 200 or not isinstance(user, dict):
+            raise Fail(sec.E_CONNECT, 'GitHub did not take the token (%d)' % st)
+        data, who = m.group(1), _text(user.get('login'), 40)
+    fd = os.open(dest + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(data)
+    os.replace(dest + '.new', dest)
+    _event('action', 'Cloud and containers: a key for %s was set (%s).' % (name, who), actor)
+    r = run([part], force=True, tell=False)
+    return {'ok': '%s took the key (%s). %s. The file %s is no longer needed: delete it.' % (name, who, r['ok'], path)}
+
+
 def counted():
     """The open high and medium findings as they count in the risk score and for the triage: one each, and one for
     the same finding on many domains (thirteen domains with the same setting are one thing to do, not thirteen)."""
@@ -536,12 +902,12 @@ def counted():
             continue
         names = sorted(f.get('WHERE', '') for f in fs)
         out.append(dict(fs[0], KEY='%s|group|%s' % (part, re.sub(r'\W+', '-', title.lower())[:40]), FIRST=min(f['FIRST'] for f in fs),
-                        TITLE='%s on %d domains at %s: %s%s' % (title, len(fs), PART_NAMES.get(part, part), ', '.join(names[:3]), ' and %d more' % (len(names) - 3) if len(names) > 3 else '')))
+                        TITLE='%s on %d %s at %s: %s%s' % (title, len(fs), {'cloudflare': 'domains', 'github': 'repositories', 'aws': 'users'}.get(part, 'places'), PART_NAMES.get(part, part), ', '.join(names[:3]), ' and %d more' % (len(names) - 3) if len(names) > 3 else '')))
     out.sort(key=lambda f: (LEVELS.index(f['LEVEL']), f['TITLE']))
     return out
 
 
-PARTS = {'containers': _part_containers, 'cloudflare': _part_cloudflare}
+PARTS = {'containers': _part_containers, 'cloudflare': _part_cloudflare, 'aws': _part_aws, 'github': _part_github}
 
 
 # ------------------------------------------------------------------ the check
@@ -644,12 +1010,17 @@ def accounts(db=None):
                              {'CONNECTED': 'no', 'HOW': 'not connected (a Cloudflare token is set on the panel\'s Security page, Cloudflare tab)'})
     except Exception:
         pass
+    creds, own = _aws_creds()
+    out['aws'] = ({'CONNECTED': 'yes', 'NAME': 'with its read-only key' if own else 'with the mail key only'} if creds else {'CONNECTED': 'no', 'HOW': 'not connected. To connect it, ' + AWS_HOW})
+    out['github'] = {'CONNECTED': 'yes', 'NAME': 'with its token'} if _gh_token() else {'CONNECTED': 'no', 'HOW': 'not connected. To connect it, ' + GH_HOW}
     return out
 
 
 def change(what, value='', actor=''):
     if what == 'fix':
         return fix(value, actor)
+    if what in ('aws-key', 'github-token'):
+        return set_key(what, value, actor)
     db = connect()
     try:
         if what in ('on', 'off'):
@@ -665,7 +1036,7 @@ def change(what, value='', actor=''):
             out = {'ok': '"%s" is marked as fine: it no longer counts.' % title if what == 'fine' else '"%s" counts again.' % title}
             _event('action', 'Cloud and containers: "%s" was %s.' % (title, 'marked as fine' if what == 'fine' else 'put back'), actor)
         else:
-            raise Fail(sec.E_ARGS, 'on | off | fine KEY | again KEY | fix KEY')
+            raise Fail(sec.E_ARGS, 'on | off | fine KEY | again KEY | fix KEY | aws-key FILE|delete | github-token FILE|delete')
         db.commit()
         return out
     finally:
