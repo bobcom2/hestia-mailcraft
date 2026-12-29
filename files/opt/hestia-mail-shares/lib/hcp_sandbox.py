@@ -25,6 +25,11 @@ mail is delivered as always, and nothing is moved or deleted. A message in which
 leaves no trace here; one that is suspicious or dangerous is kept and listed, and a dangerous one
 is told to the server's owner by email.
 
+The websites can be watched as well (v-change-sandbox web on): files that appear or change under a
+site's public folder are examined when they are of a kind that matters there: anything put in an
+uploads folder, programs, archives and documents anywhere, pictures with code inside, and PHP
+scripts that look like a web shell. It reports; it never deletes or changes a site's file.
+
 Each file is kept for 30 days in /var/lib/hestia-sandbox/samples (root only, by its
 SHA-256), with its record in sandbox.db. A dangerous file is written to the security event log.
 """
@@ -67,7 +72,7 @@ KEEP_DAYS = 30
 SECONDS = 150
 DANGEROUS, SUSPICIOUS = 60, 25
 AGENT = 'hestia-sandbox'
-SOURCES = {'upload': 'uploaded', 'link': 'fetched from a link', 'mail': 'incoming mail', 'web': 'uploaded to a website', 'pc': "found by a PC's antivirus", 'command': 'given on the server'}
+SOURCES = {'upload': 'uploaded', 'link': 'fetched from a link', 'mail': 'incoming mail', 'web': 'a website', 'pc': "found by a PC's antivirus", 'command': 'given on the server'}
 WORDS = {'dangerous': 'Dangerous', 'suspicious': 'Suspicious', 'none': 'Nothing found'}
 
 
@@ -82,6 +87,8 @@ def connect():
     db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
     db.execute("CREATE TABLE IF NOT EXISTS pc_hashes (sha256 TEXT PRIMARY KEY, threat TEXT DEFAULT '', first INTEGER DEFAULT 0, asked INTEGER DEFAULT 0, said TEXT DEFAULT '{}')")
     db.execute('CREATE TABLE IF NOT EXISTS mail_seen (key TEXT PRIMARY KEY, at INTEGER)')
+    db.execute('CREATE TABLE IF NOT EXISTS web_seen (path TEXT PRIMARY KEY, stamp TEXT, at INTEGER)')
+    db.execute('CREATE TABLE IF NOT EXISTS web_days (day TEXT PRIMARY KEY, files INTEGER DEFAULT 0, examined INTEGER DEFAULT 0, found INTEGER DEFAULT 0)')
     db.execute('CREATE TABLE IF NOT EXISTS mail_days (day TEXT PRIMARY KEY, messages INTEGER DEFAULT 0, examined INTEGER DEFAULT 0, found INTEGER DEFAULT 0)')
     try:
         os.chmod(DB, 0o600)
@@ -351,12 +358,13 @@ def _row(r, full=True):
 COLS = 'sha256, md5, size, name, kind, type, source, origin, actor, first, last, times, verdict, score, clam, result, outside, sent, kept'
 
 
-def examine(path, name='', source='command', origin='', actor='', outside=True, label='', keep='always'):
+def examine(path, name='', source='command', origin='', actor='', outside=True, label='', keep='always', extra=()):
     """Examines the file at PATH (it is copied; PATH is left alone). Its record.
 
     LABEL is what the record is called when NAME is not it (a message's subject). OUTSIDE 'found'
     asks the lists only when something was found here; KEEP 'found' leaves no file and no record
-    when nothing was (the answer is then just {VERDICT: 'none'})."""
+    when nothing was (the answer is then just {VERDICT: 'none'}). EXTRA: findings the caller adds
+    from what it knows of where the file was (a script in an uploads folder)."""
     if source not in SOURCES:
         raise Fail(sec.E_ARGS, 'a source: ' + ', '.join(SOURCES))
     try:
@@ -392,6 +400,7 @@ def examine(path, name='', source='command', origin='', actor='', outside=True, 
                 os.remove(tmp)
         found, clam_looked = clam(kept, st.st_size)
         looked = _look(kept, name)
+        looked['FINDINGS'] = list(looked.get('FINDINGS') or []) + [dict(f) for f in extra]
         old = db.execute('SELECT verdict FROM files WHERE sha256 = ?', (sha,)).fetchone()
         said = {}
         if outside == 'found':
@@ -524,6 +533,8 @@ def tidy(db):
     db.execute('DELETE FROM files WHERE last < ?', (now - 365 * 86400,))
     db.execute('DELETE FROM mail_seen WHERE at < ?', (now - 14 * 86400,))
     db.execute('DELETE FROM pc_hashes WHERE first < ?', (now - 365 * 86400,))
+    db.execute('DELETE FROM web_seen WHERE at < ?', (now - 30 * 86400,))
+    db.execute('DELETE FROM web_days WHERE day < ?', (time.strftime('%Y-%m-%d', time.localtime(now - 400 * 86400)),))
     db.execute('DELETE FROM mail_days WHERE day < ?', (time.strftime('%Y-%m-%d', time.localtime(now - 400 * 86400)),))
     for name in os.listdir(SAMPLES):
         p = os.path.join(SAMPLES, name)
@@ -548,7 +559,7 @@ def status():
                             'PROGRAMS': 'yes' if _has('pefile') else 'no', 'OFFICE': 'yes' if _has('olefile') else 'no', 'ARCHIVES': 'yes' if shutil.which('7z') else 'no',
                             'OWN_RULES': rules},
                 'KEYS': {k: 'yes' if _key(k) else 'no' for k in KEYS}, 'COUNTS': {v: counts.get(v, 0) for v in WORDS}, 'KEEP_DAYS': KEEP_DAYS,
-                'MAX_MB': MAX_FILE // 1024 // 1024, 'RULES_DIR': MORE_RULES, 'MAIL': _mail_status(db), 'PCS': _pc_list(db),
+                'MAX_MB': MAX_FILE // 1024 // 1024, 'RULES_DIR': MORE_RULES, 'MAIL': _mail_status(db), 'WEB': _web_status(db), 'PCS': _pc_list(db),
                 'FILES': [_row(r, full=False) for r in db.execute('SELECT %s FROM files ORDER BY last DESC LIMIT 200' % COLS)]}
     finally:
         db.close()
@@ -822,7 +833,7 @@ def mail_run():
         last = int(_get(db, 'mail_last', '0') or 0) or start
         done = {'messages': 0, 'examined': 0, 'found': 0}
         upto = start
-        for delivered, path, key, box in _new_mail(last - 120):
+        for delivered, path, key, box in _new_mail(max(last - 120, int(_get(db, 'mail_since', '0') or 0))):
             if time.time() - start > MAIL_BUDGET:
                 upto = int(delivered)
                 break
@@ -946,3 +957,186 @@ def pc_run(most=3):
         return {'ok': '%d asked' % n, 'asked': n}
     finally:
         db.close()
+
+
+# ------------------------------------------------------------------ the websites, watched
+
+WEBROOTS = ('/home/*/web/*/public_html', '/home/*/web/*/public_shtml')
+WEB_SKIP = ('node_modules', '.git', '.svn', 'cache', '.cache', '.well-known')
+WEB_UPLOADS = ('uploads', 'upload', 'uploaded', 'userfiles', 'user_files', 'avatars')     # wherever they are
+WEB_UPLOADS_TOP = ('files', 'tmp', 'temp', 'documents', 'images')                         # only at the top of a site
+WEB_CODE = ('wp-includes', 'wp-admin', 'vendor', 'node_modules', 'plugins', 'themes', 'modules', 'core', 'libraries', 'apps', 'app', 'lib', 'src')   # a site's own code: never an uploads folder
+WEB_PHP = ('php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'pht', 'phps', 'inc')
+WEB_QUIET = ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff', 'avif', 'mp3', 'mp4', 'webm', 'ogg', 'wav', 'mov', 'woff', 'woff2', 'ttf', 'otf', 'eot')
+WEB_ALWAYS = ('exe', 'dll', 'scr', 'com', 'msi', 'lnk', 'hta', 'vbs', 'vbe', 'jse', 'wsf', 'ps1', 'bat', 'cmd', 'jar', 'apk', 'iso', 'img', 'vhd', 'zip', 'rar', '7z', 'gz', 'tgz', 'cab',
+              'doc', 'docm', 'docx', 'xls', 'xlsm', 'xlsx', 'xlsb', 'ppt', 'pptm', 'pptx', 'rtf', 'pdf', 'chm', 'xll')
+WEB_PAGES = ('html', 'htm', 'shtml', 'svg', '')
+WEB_BUDGET = 60
+WEB_READ = 2 * 1024 * 1024
+PHP_HINT = re.compile(rb'(?i)\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open)\s*\(\s*@?[^;()]{0,60}(?:base64_decode|gzinflate|gzuncompress|str_rot13|strrev|hex2bin|\$_(?:GET|POST|REQUEST|COOKIE|SERVER))'
+                      rb'|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,40}\]\s*\(|FilesMan|IndoXploit|AnonymousFox|move_uploaded_file\s*\(\s*\$_FILES')
+IN_UPLOADS = {'CODE': 'web-script-in-uploads', 'SCORE': 40, 'IN': '',
+              'TEXT': 'It is a PHP script in a folder meant for uploaded files: a site has no reason to keep code there, and it runs when someone opens its address.'}
+
+
+def _web_status(db):
+    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - 30 * 86400))
+    f, e, n = db.execute('SELECT COALESCE(SUM(files), 0), COALESCE(SUM(examined), 0), COALESCE(SUM(found), 0) FROM web_days WHERE day >= ?', (since,)).fetchone()
+    return {'ON': 'yes' if _get(db, 'web') == 'yes' else 'no', 'SINCE': int(_get(db, 'web_since', '0') or 0), 'LAST': int(_get(db, 'web_last', '0') or 0),
+            'FILES': f, 'EXAMINED': e, 'FOUND': n, 'SITES': sum(len(glob.glob(r)) for r in WEBROOTS[:1])}
+
+
+def set_web(on, actor=''):
+    """Switches the watch on the websites' files on or off. Switched on, it starts with what appears from now."""
+    if on not in ('on', 'off'):
+        raise Fail(sec.E_ARGS, 'on or off')
+    db = connect()
+    try:
+        now = int(time.time())
+        with db:
+            was = _get(db, 'web') == 'yes'
+            _set(db, 'web', 'yes' if on == 'on' else 'no')
+            if on == 'on' and not was:
+                _set(db, 'web_since', now)
+                _set(db, 'web_last', now)
+        if was != (on == 'on'):
+            _event('sandbox-web', 'the sandbox %s the websites for new files' % ('now watches' if on == 'on' else 'no longer watches'), 'sandbox-web:%d' % now, actor)
+        return {'ok': 'The websites are watched from now on: new files that matter are examined and reported. No file of a site is changed or deleted.'
+                if on == 'on' else 'The websites are no longer watched.'}
+    finally:
+        db.close()
+
+
+def _web_wants(rel, path, size):
+    """Whether a new file of a site is worth examining, and what its place adds: (yes, findings).
+    Decided from its name, its place and a plain search of its bytes: nothing is parsed here."""
+    parts = rel.lower().split('/')
+    ext = parts[-1].rsplit('.', 1)[1] if '.' in parts[-1] else ''
+    folders = parts[:-1]
+    uploads = False
+    for i, p in enumerate(folders):
+        if p in WEB_CODE:
+            break
+        # (Drupal keeps uploads in sites/NAME/files)
+        if p in WEB_UPLOADS or (i == 0 and p in WEB_UPLOADS_TOP) or (i == 2 and p == 'files' and folders[0] == 'sites'):
+            uploads = True
+            break
+    if ext in WEB_ALWAYS:
+        return True, []
+    head = b''
+    if ext in WEB_PHP or ext in WEB_QUIET or (uploads and ext in WEB_PAGES) or '.php' in parts[-1]:
+        try:
+            with open(path, 'rb') as f:
+                head = f.read(WEB_READ)
+        except OSError:
+            return False, []
+    if ext in WEB_PHP or ('.php' in parts[-1] and b'<?' in head):
+        if uploads and b'<?' in head and not (parts[-1] == 'index.php' and size < 200):
+            return True, [IN_UPLOADS]              # (a tiny index.php there is the usual "nothing to see" stub)
+        return bool(PHP_HINT.search(head)), []
+    if ext in WEB_QUIET:
+        return b'<?php' in head, []
+    if uploads and ext in WEB_PAGES:
+        return (b'<?php' in head or ext in ('html', 'htm', 'shtml', 'svg') or b'<script' in head.lower() or b'<form' in head.lower()), []
+    return uploads and ext not in ('css', 'map', 'json', 'md', 'log', 'csv', 'po', 'mo', 'pot', 'scss', 'less', 'lock', 'yml', 'yaml'), []
+
+
+def _new_web(since):
+    """Files of the sites that appeared or changed after SINCE: [(changed, path, site, account, relative path, size)]."""
+    found = []
+    for pattern in WEBROOTS:
+        for root in glob.glob(pattern):
+            p = root.split('/')
+            account, site = p[-4], p[-2]
+            for d, dirs, files in os.walk(root):
+                dirs[:] = [x for x in dirs if x.lower() not in WEB_SKIP]
+                for name in files:
+                    path = os.path.join(d, name)
+                    try:
+                        st = os.lstat(path)
+                    except OSError:
+                        continue
+                    if st.st_ctime >= since and os.path.isfile(path) and not os.path.islink(path):
+                        found.append((st.st_ctime, path, site, account, os.path.relpath(path, root), st.st_size))
+    return sorted(found)
+
+
+def _tell_web(row, site, account, rel):
+    """Emails the server's owner that something dangerous appeared on a website. (Replaced in tests.)"""
+    import hcp_vault as vault
+    import hcp_mailtheme as mt
+    title = 'Dangerous file on %s' % site
+    first = 'A file that appeared on the website %s is dangerous.' % site
+    facts = [('Website', site), ('Account', account), ('File', rel)]
+    why = [r['TEXT'] + (' (in %s)' % r['IN'] if r['IN'] else '') for r in row['REASONS'][:4]]
+    last = ('The sandbox only reports: the file is still on the site. If nobody you know put it there, the site may be broken into: '
+            'remove the file, change the passwords of the site and its account, and update the site.')
+    blocks = [mt.text(first), mt.facts(facts), mt.text('What was found:'), mt.facts([(str(i + 1), w) for i, w in enumerate(why)]), mt.text(last)]
+    lines = [first] + ['%s: %s' % f for f in facts] + ['What was found:'] + ['  ' + w for w in why] + [last]
+    url = _dashboard(row['SHA256'])
+    if url:
+        blocks.append(mt.button('See it in the dashboard', url))
+        lines.append(url)
+    sender, to = 'noreply@' + socket.gethostname(), vault.owner_email()
+    if not to:
+        return
+    msg = mt.mime(sender, to, title, '\n\n'.join(lines), mt.page(title, blocks), sender_name='Security').as_bytes()
+    subprocess.run(['/usr/sbin/sendmail', '-odi', '-f', sender, to], input=msg, timeout=60, check=False)
+
+
+def web_run():
+    """One look at the files that appeared on the websites since the last one. What it did."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(STATE, 'web.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return {'ok': 'the last look is still at work'}
+    db = connect()
+    try:
+        if _get(db, 'web') != 'yes':
+            return {'ok': 'the watch on the websites is off'}
+        start = int(time.time())
+        last = int(_get(db, 'web_last', '0') or 0) or start
+        done = {'files': 0, 'examined': 0, 'found': 0}
+        upto = start
+        # (two minutes back, for a file that was still being written; never back before the watch was switched on)
+        for changed, path, site, account, rel, size in _new_web(max(last - 120, int(_get(db, 'web_since', '0') or 0))):
+            if time.time() - start > WEB_BUDGET:
+                upto = int(changed)
+                break
+            stamp = '%d:%d' % (int(changed), size)
+            seen = db.execute('SELECT stamp FROM web_seen WHERE path = ?', (path,)).fetchone()
+            if seen and seen[0] == stamp:
+                continue
+            with db:
+                db.execute('INSERT INTO web_seen (path, stamp, at) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET stamp = excluded.stamp, at = excluded.at', (path, stamp, start))
+            done['files'] += 1
+            if size == 0 or size > MAX_FILE:
+                continue
+            wants, extra = _web_wants(rel, path, size)
+            if not wants:
+                continue
+            done['examined'] += 1
+            try:
+                row = examine(path, os.path.basename(path), 'web', '%s: /%s (account %s)' % (site, rel, account), '', outside='found', keep='found', extra=extra)
+            except (Fail, OSError):
+                continue
+            if row['VERDICT'] == 'none':
+                continue
+            done['found'] += 1
+            if row['VERDICT'] == 'dangerous' and row.get('NEW') == 'yes':
+                try:
+                    _tell_web(row, site, account, rel)
+                except Exception:
+                    pass
+        day = time.strftime('%Y-%m-%d', time.localtime(start))
+        with db:
+            _set(db, 'web_last', upto)
+            db.execute('INSERT INTO web_days (day, files, examined, found) VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET '
+                       'files = files + excluded.files, examined = examined + excluded.examined, found = found + excluded.found',
+                       (day, done['files'], done['examined'], done['found']))
+        return {'ok': '%(files)d new or changed, %(examined)d examined, %(found)d to look at' % done, **done}
+    finally:
+        db.close()
+        lock.close()

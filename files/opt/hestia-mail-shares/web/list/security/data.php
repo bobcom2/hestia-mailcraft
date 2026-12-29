@@ -329,13 +329,13 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 				sd_out(["error" => "A link that starts with http:// or https://"], 400);
 			}
 			$cmd = "v-check-sandbox-file " . quoteshellarg($url) . " '' " . $by;
-		} elseif ($what === "mail") {
-			// the watch on incoming mail, on or off
+		} elseif ($what === "mail" || $what === "web") {
+			// the watch on incoming mail, or on the websites' files, on or off
 			$to = (string) ($_POST["to"] ?? "");
 			if (!in_array($to, ["on", "off"], true)) {
 				sd_out(["error" => "On or off."], 400);
 			}
-			$cmd = "v-change-sandbox mail " . $to . " " . $by;
+			$cmd = "v-change-sandbox " . $what . " " . $to . " " . $by;
 		} else {
 			$sha = strtolower((string) ($_POST["sha"] ?? ""));
 			if (!preg_match('/^[0-9a-f]{64}$/', $sha) || !in_array($what, ["again", "send", "delete"], true)) {

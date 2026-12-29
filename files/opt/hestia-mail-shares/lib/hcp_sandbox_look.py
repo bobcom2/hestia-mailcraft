@@ -159,6 +159,32 @@ HTML_SIGNS = [
     ('redirect', 10, 'sends the browser on to another address at once', _rx(r'(<meta[^>]{0,80}http-equiv\s*=\s*["\']?refresh[^>]{0,200}url\s*=|(window\.)?location(\.href)?\s*=\s*["\']https?://|location\.replace\s*\(\s*["\']https?://)')),
     ('obfuscated', 15, 'hides its script (long encoded text unpacked at run time)', _rx(r'(atob|unescape|fromcharcode)\s*\([\s\S]{0,200}["\'][A-Za-z0-9+/=%]{600,}')),
 ]
+PHP_SIGNS = [
+    ('php-packed', 50, 'unpacks hidden code and runs it, as web shells do', _rx(r'\b(ev', r'al|ass', r'ert|create_function)\s*\(\s*@?\s*(base64_', r'decode|gzin', r'flate|gzun', r'compress|str_', r'rot13|strrev|hex2bin|urldecode)\s*\(')),
+    ('php-run-input', 60, 'runs whatever a visitor sends it as a command', _rx(r'\b(sys', r'tem|ex', r'ec|shell_', r'exec|pass', r'thru|po', r'pen|proc_', r'open|ev', r'al|ass', r'ert)\s*\(\s*@?[^;()]{0,60}\$_(GET|POST|REQUEST|COOKIE|SERVER\s*\[\s*.HTTP_)')),
+    ('php-call-input', 45, 'calls a function whose name a visitor sends', _rx(r'\$_(GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,40}\]\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)|\$\w+\s*=\s*\$_(GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,40}\]\s*;[^;]{0,200}\$\w+\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)')),
+    ('php-shell', 60, 'carries the marks of a known web shell', _rx(r'(c99', r'shell|r57', r'shell|b37', r'4k|Files', r'Man|Indo', r'Xploit|p0w', r'ny|wee', r'vely|Anonymous', r'Fox|ALFA\s?TE', r'aM|WSO\s+[0-9]\.[0-9]|Mini\s?Sh', r'ell|web', r'shell\s*by)')),
+    ('php-mailer', 30, 'sends mail to addresses a visitor gives it', _rx(r'\bmail\s*\(\s*\$_(POST|GET|REQUEST)')),
+    ('php-writes-files', 25, 'writes files a visitor sends to wherever it is told', _rx(r'(file_put_', r'contents|fwrite|move_uploaded_', r'file)\s*\(\s*[^;]{0,80}\$_(GET|POST|REQUEST|COOKIE)\s*\[')),
+]
+PICTURES = (b'\xff\xd8\xff', b'\x89PNG', b'GIF8', b'BM', b'RIFF', b'II*\x00', b'MM\x00*')
+
+
+def look_php(L, data, where):
+    s = data[:TEXT_LOOK].decode('utf-8', 'replace')
+    for code, score, words, rx in PHP_SIGNS:
+        if rx.search(s):
+            L.add(code, score, 'It %s.' % words, where)
+    if data.startswith(PICTURES):
+        L.add('php-in-picture', 70, 'It looks like a picture but has PHP code inside: a way to slip a script past an upload form.', where)
+    # (one very long line of code is how packed shells look; real code has line breaks)
+    longest = max((len(x) for x in s.split('\n')), default=0)
+    if longest > 20000 and len(s) < 3 * longest:
+        L.add('php-one-line', 20, 'Almost all of its code is on one very long line, as packed or hidden code is.', where)
+    for u in URL.findall(s)[:20]:
+        L.link(u)
+
+
 URL = re.compile(r'https?://[^\s"\'<>\\)\]]{4,300}', re.I)
 
 
@@ -492,7 +518,8 @@ def look_archive(L, data, path, where, depth, kind, name):
             e = ext_of(m)
             part = {'NAME': inner[:200], 'SIZE': size}
             L.parts.append(part)
-            if e in RUNS and e not in ('iso', 'img', 'vhd', 'vhdx'):
+            # (a .js among many files is a website's or a program's own; alone in an archive it is a Windows script)
+            if e in RUNS and e not in ('iso', 'img', 'vhd', 'vhdx') and not (e == 'js' and len(members) > 5):
                 L.add('archive-program', 30 if len(members) <= 3 else 15, 'The archive holds something that runs when opened (%s).' % m[-80:], where)
             if enc or depth >= MAX_DEPTH or L.total > MAX_TOTAL:
                 continue
@@ -501,7 +528,7 @@ def look_archive(L, data, path, where, depth, kind, name):
                 continue
             L.total += len(blob)
             part['SHA256'] = hashlib.sha256(blob).hexdigest()
-            look(L, blob, m, inner, depth + 1)
+            look(L, blob, m, inner, depth + 1, many=len(members) > 5)
         if len(members) > MAX_PARTS:
             L.facts['PARTS_SKIPPED'] = len(members) - MAX_PARTS
     finally:
@@ -544,7 +571,7 @@ def look_mail(L, data, where, depth):
 
 # ------------------------------------------------------------------ one file, whatever it is
 
-def look(L, data, name, where='', depth=0, path=None):
+def look(L, data, name, where='', depth=0, path=None, many=False):
     kind, words = kind_of(data, name)
     ext = ext_of(name)
     if not where:
@@ -565,7 +592,7 @@ def look(L, data, name, where='', depth=0, path=None):
         L.add('program', 10, 'It is a Windows program: it does whatever it was written to do when opened.', where)
     if kind in ('html',) and ext in ('pdf', 'doc', 'docx', 'xls', 'xlsx', 'jpg', 'png'):
         L.add('disguised', 40, 'It is a web page, but its name says .%s.' % ext, where)
-    if ext in ('js', 'jse', 'vbs', 'vbe', 'wsf', 'hta', 'ps1', 'bat', 'cmd', 'scr', 'jar', 'reg', 'sct', 'url') and kind in ('text', 'script', 'html', 'data', 'zip'):
+    if ext in ('js', 'jse', 'vbs', 'vbe', 'wsf', 'hta', 'ps1', 'bat', 'cmd', 'scr', 'jar', 'reg', 'sct', 'url') and kind in ('text', 'script', 'html', 'data', 'zip') and not (ext == 'js' and many):
         L.add('script-file', 25, 'It is a script (.%s): Windows runs it when it is opened.' % ext, where)
     if kind == 'chm':
         L.add('chm', 30, 'It is a Windows help file, which can run programs when opened.', where)
@@ -584,6 +611,10 @@ def look(L, data, name, where='', depth=0, path=None):
         look_archive(L, data, path if depth == 0 else None, where, depth, kind, name)
     elif kind == 'mail':
         look_mail(L, data, where, depth)
+    if b'<?php' in data[:TEXT_LOOK] or (ext in ('php', 'phtml', 'phar', 'php5', 'php7', 'pht') and b'<?' in data[:TEXT_LOOK]):
+        if not where:
+            L.facts.update(KIND='php', TYPE='a PHP script' if not data.startswith(PICTURES) else L.facts.get('TYPE', ''))
+        look_php(L, data, where)
     if kind in ('text', 'script', 'html') or (kind == 'data' and ext in RUNS):
         look_text(L, data, where, kind, name)
     if L.rules is not None and len(data) <= MAX_PART:

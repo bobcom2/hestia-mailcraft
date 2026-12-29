@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: change the malware sandbox: an outside list's key, or what is done with one file
-# options: key virustotal|malwarebazaar FILE|none | mail on|off [ACTOR] | again SHA256 [ACTOR] | send SHA256 [ACTOR] | delete SHA256 [ACTOR] [json]
+# options: key virustotal|malwarebazaar FILE|none | mail on|off [ACTOR] | web on|off [ACTOR] | again SHA256 [ACTOR] | send SHA256 [ACTOR] | delete SHA256 [ACTOR] [json]
 #
 # example: v-change-sandbox key virustotal /root/vt.key
 #
@@ -9,7 +9,8 @@
 # the lists about a file once more. send gives that one file to VirusTotal for a full scan: from
 # then on VirusTotal's paying customers can fetch it. delete removes a file and its record. mail
 # switches the watch on incoming mail: messages with an attachment are examined after they are
-# delivered; delivery itself is not touched.
+# delivered; delivery itself is not touched. web switches the watch on the websites: new files that
+# matter there are examined and reported; no file of a site is changed or deleted.
 import json
 import os
 import sys
@@ -24,6 +25,8 @@ try:
         r = box.set_key(a[1], a[2])
     elif a[0] == 'mail' and a[1]:
         r = box.set_mail(a[1], a[2])
+    elif a[0] == 'web' and a[1]:
+        r = box.set_web(a[1], a[2])
     elif a[0] == 'again' and a[1]:
         r = dict(box.ask_again(a[1], a[2]), ok='Asked again.')
     elif a[0] == 'send' and a[1]:
@@ -31,7 +34,7 @@ try:
     elif a[0] == 'delete' and a[1]:
         r = box.delete(a[1], a[2])
     else:
-        raise box.Fail(box.sec.E_ARGS, 'usage: v-change-sandbox key LIST FILE|none | mail on|off [ACTOR] | again|send|delete SHA256 [ACTOR]')
+        raise box.Fail(box.sec.E_ARGS, 'usage: v-change-sandbox key LIST FILE|none | mail|web on|off [ACTOR] | again|send|delete SHA256 [ACTOR]')
     print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
 except box.sec.Fail as e:
     print('Error: %s' % e)

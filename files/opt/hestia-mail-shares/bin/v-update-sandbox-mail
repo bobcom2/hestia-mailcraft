@@ -7,7 +7,8 @@
 # This function is run every two minutes by hestia-sandbox-mail.timer. While the watch is on
 # (v-change-sandbox mail on) it examines the messages with an attachment that were delivered since
 # its last look. It only reads them: nothing is moved, changed or deleted. It also asks the outside
-# lists about the fingerprints of files that PCs' antivirus flagged, a few each time.
+# lists about the fingerprints of files that PCs' antivirus flagged, a few each time, and, while that
+# watch is on (v-change-sandbox web on), examines the files that appeared on the websites.
 import json
 import os
 import sys
@@ -19,10 +20,14 @@ try:
         raise box.Fail(box.sec.E_FORBIDEN, 'run as root')
     r = box.mail_run()
     try:
+        r['web'] = box.web_run()['ok']
+    except Exception as e:
+        r['web'] = 'not looked: %s' % str(e)[:80]
+    try:
         r['pcs'] = box.pc_run()['ok']
     except Exception as e:
         r['pcs'] = 'not asked: %s' % str(e)[:80]
-    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: mail: %s; websites: %s; PCs: %s' % (r['ok'], r.get('web', ''), r.get('pcs', '')))
 except box.sec.Fail as e:
     print('Error: %s' % e)
     sys.exit(e.code)

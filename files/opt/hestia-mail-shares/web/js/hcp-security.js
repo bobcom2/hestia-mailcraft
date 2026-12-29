@@ -5845,7 +5845,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				};
 				return;
 			}
-			const e = r.ENGINES, k = r.KEYS, m = r.MAIL;
+			const e = r.ENGINES, k = r.KEYS, m = r.MAIL, w = r.WEB;
 			const pcKnown = (p) => {
 				const o = p.OUTSIDE || {}, vt = o.virustotal, mb = o.malwarebazaar, out = [];
 				if (mb && mb.KNOWN === "yes") out.push(pill("bad", "ban", `MalwareBazaar: ${mb.NAME || "known malware"}`));
@@ -5855,7 +5855,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				return out.join(" ") || `<span class="sub">${!p.ASKED ? (k.virustotal === "yes" || k.malwarebazaar === "yes" ? "asked at the next look" : "not asked: no key") : "no answer"}</span>`;
 			};
 			const part = (ok, text) => pill(ok ? "good" : "warn", ok ? "ok" : "off", text);
-			const row = (f) => `<tr><td>${VERDICT[f.VERDICT] || esc(f.SAYS)}</td><td><a href="#sandbox/${esc(f.SHA256)}"><b class="av-file" style="font-size:inherit">${esc(f.NAME)}</b></a><span class="sub">${esc(f.WHY || f.TYPE || "")}</span></td><td>${esc(f.FROM)}<span class="sub">${esc(f.SOURCE === "mail" ? f.ORIGIN : `${f.TYPE}, ${bytes(f.SIZE)}`)}</span></td><td class="when">${esc(stamp(f.LAST))}</td></tr>`;
+			const row = (f) => `<tr><td>${VERDICT[f.VERDICT] || esc(f.SAYS)}</td><td><a href="#sandbox/${esc(f.SHA256)}"><b class="av-file" style="font-size:inherit">${esc(f.NAME)}</b></a><span class="sub">${esc(f.WHY || f.TYPE || "")}</span></td><td>${esc(f.FROM)}<span class="sub">${esc(f.SOURCE === "mail" || f.SOURCE === "web" ? f.ORIGIN : `${f.TYPE}, ${bytes(f.SIZE)}`)}</span></td><td class="when">${esc(stamp(f.LAST))}</td></tr>`;
 			main.innerHTML = `<p class="lede">A file you don't trust is examined here before anyone opens it. It is <b>never run</b>: it is taken apart in a locked room with no network, checked by ClamAV, and its fingerprint is looked up in outside lists of known malware.</p>
 				<div class="grid">${block("<h2>Examine a file</h2>", `<div class="body">
 					<form class="field" id="sb-up"><label for="sb-file">A file from this computer (up to ${r.MAX_MB} MB)</label><input id="sb-file" type="file" required> <button class="btn primary">Examine</button></form>
@@ -5870,6 +5870,11 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 						: `Every two minutes the new messages in ${plural(m.BOXES, "mailbox", "mailboxes")} that carry an attachment would be examined.`}</p>
 					<p class="note" style="margin:10px 0 0">It only watches: mail is delivered as always and nothing is moved or deleted. A message with nothing found leaves no trace here. A suspicious or dangerous one is kept and listed with its sender and subject, and a dangerous one is emailed to you.</p>
 					<p class="actions" style="margin:12px 0 0"><button class="btn" data-mail="${m.ON === "yes" ? "off" : "on"}">${m.ON === "yes" ? "Stop watching" : "Watch incoming mail"}</button></p></div>`)}</div>
+				<div class="grid">${block(`<h2>Websites</h2><p>${w.ON === "yes" ? `watched since ${esc(stamp(w.SINCE))}` : "not watched"}</p>`, `<div class="body"><p style="margin:0">${w.ON === "yes" ? pill("good", "ok", "Watching") : pill("off", "off", "Off")} ${w.ON === "yes"
+						? `In the last 30 days ${plural(w.FILES, "file", "files")} appeared or changed on your ${plural(w.SITES, "website", "websites")}. ${w.EXAMINED} ${w.EXAMINED === 1 ? "was" : "were"} of a kind worth examining; ${w.FOUND} ${w.FOUND === 1 ? "is" : "are"} listed below to look at.${w.LAST ? ` Last look ${esc(stamp(w.LAST))}.` : ""}`
+						: `Every two minutes the files that appeared on your ${plural(w.SITES, "website", "websites")} would be looked at.`}</p>
+					<p class="note" style="margin:10px 0 0">Examined are files put in upload folders, programs, archives and documents anywhere, pictures with code inside, and PHP scripts that look like a web shell. It only reports: no file of a site is changed or deleted. A dangerous one is emailed to you.</p>
+					<p class="actions" style="margin:12px 0 0"><button class="btn" data-web="${w.ON === "yes" ? "off" : "on"}">${w.ON === "yes" ? "Stop watching" : "Watch the websites"}</button></p></div>`)}</div>
 				${r.PCS.length ? `<div class="grid">${block(`<h2>Found on PCs</h2><p>${plural(r.PCS.length, "file", "files")} flagged by a PC's antivirus</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Found</th><th>Threat</th><th>Fingerprint</th><th>What is known</th></tr></thead><tbody>${r.PCS.map((p) => `<tr><td class="when">${esc(stamp(p.FIRST))}</td><td><b>${esc(p.THREAT)}</b></td><td><span class="mono sub av-file">${esc(p.SHA256)}</span></td><td>${pcKnown(p)}</td></tr>`).join("")}</tbody></table></div></div>
 					<div class="body"><p class="note" style="margin:0">The files stay on the PCs: only their fingerprints come here. What each threat means is on <a href="#mdm/antivirus">Devices, Antivirus</a>.</p></div>`)}</div>` : ""}
 				<div class="grid">${block(`<h2>Examined</h2><p>last 30 days: ${r.COUNTS.dangerous} dangerous, ${r.COUNTS.suspicious} suspicious, ${r.COUNTS.none} with nothing found</p>`, r.FILES.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Verdict</th><th>File</th><th>From</th><th>When</th></tr></thead><tbody>${r.FILES.map(row).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No file examined yet.</b>Pick one above.</p>`)}</div>`;
@@ -5889,10 +5894,10 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				if (!data.error && data.SHA256) location.hash = "#sandbox/" + data.SHA256; else b.disabled = false;
 			};
 			main.onclick = async (ev) => {
-				const b = ev.target.closest("[data-mail]");
+				const b = ev.target.closest("[data-mail],[data-web]");
 				if (!b) return;
 				b.disabled = true;
-				if (await act({ action: "sandbox-mail", to: b.dataset.mail })) route(); else b.disabled = false;
+				if (await act(b.dataset.web ? { action: "sandbox-web", to: b.dataset.web } : { action: "sandbox-mail", to: b.dataset.mail })) route(); else b.disabled = false;
 			};
 			$("#sb-up").onsubmit = (ev) => { ev.preventDefault(); const file = $("#sb-file").files[0]; if (file) go(ev.target, { action: "sandbox-upload", file }); };
 			$("#sb-link").onsubmit = (ev) => { ev.preventDefault(); go(ev.target, { action: "sandbox-link", url: $("#sb-url").value.trim() }); };
