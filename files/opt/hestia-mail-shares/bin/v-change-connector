@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+# info: change a connector: on or off, how much it gets, a test, or delete it
+# options: ID on|off | what urgent|alerts|all | test | delete [ACTOR] [json]
+#
+# example: v-change-connector 2 test
+#
+# test sends one made-up event now. A connector switched back on gets what happens from then
+# on. delete removes it with its address or key.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_connect as con
+
+try:
+    if os.geteuid() != 0:
+        raise con.Fail(con.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    if a[1] == 'test':
+        r = con.test(a[0], a[2])
+    elif a[1] == 'what':
+        r = con.change(a[0], 'what', a[2], a[3])
+    elif a[1]:
+        r = con.change(a[0], a[1], '', a[2])
+    else:
+        raise con.Fail(con.sec.E_ARGS, 'usage: v-change-connector ID on|off | what urgent|alerts|all | test | delete [ACTOR]')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except con.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

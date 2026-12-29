@@ -289,6 +289,46 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-change-sys-logs " . $cmd, $code);
 		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if (str_starts_with($action, "connector-")) {
+		// connectors out (v-add-connector, v-change-connector): made, tested, switched, deleted (administrators only).
+		// An address or key goes to the command on its standard input, never on its command line.
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if (!is_file("/usr/local/hestia/bin/v-add-connector")) {
+			sd_out(["error" => "Connectors are not installed."], 404);
+		}
+		$by = quoteshellarg((string) $_SESSION["user"]);
+		$what = (string) substr($action, 10);
+		if ($what === "add") {
+			$kind = (string) ($_POST["kind"] ?? "");
+			$much = (string) ($_POST["what"] ?? "");
+			$name = trim((string) ($_POST["name"] ?? ""));
+			if (!preg_match('/^[a-z]{4,10}$/', $kind) || !in_array($much, ["urgent", "alerts", "all"], true) || $name === "" || strlen($name) > 60) {
+				sd_out(["error" => "Pick a kind, give it a name and say how much it gets."], 400);
+			}
+			$fields = [];
+			foreach (["url", "token", "chat", "user", "host", "port", "proto", "form"] as $k) {
+				$v = trim((string) ($_POST[$k] ?? ""));
+				if ($v !== "" && strlen($v) <= 2000) {
+					$fields[$k] = $v;
+				}
+			}
+			$text = sd_run_in("v-add-connector " . $kind . " " . quoteshellarg($name) . " " . $much . " " . $by . " json", (string) json_encode($fields), $code);
+		} else {
+			$id = (string) ($_POST["id"] ?? "");
+			$to = (string) ($_POST["to"] ?? "");
+			if (!preg_match('/^\d{1,6}$/', $id) || !in_array($what, ["on", "off", "test", "delete", "what"], true) || ($what === "what" && !in_array($to, ["urgent", "alerts", "all"], true))) {
+				sd_out(["error" => "Pick a connector."], 400);
+			}
+			$text = sd_run("v-change-connector " . $id . " " . $what . ($what === "what" ? " " . $to : "") . " " . $by . " json", $code);
+		}
+		$data = $code === 0 ? json_decode($text, true) : null;
+		if (!is_array($data)) {
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		sd_out(["ok" => (string) ($data["ok"] ?? "Done."), "SECRET" => (string) ($data["SECRET"] ?? "")]);
+	}
 	if (str_starts_with($action, "triage-")) {
 		// the AI triage (v-change-triage): on or off, the morning note, an alert read again (administrators only)
 		if ($sd_user !== "") {
@@ -1979,6 +2019,13 @@ if ($view === "websitecheck") {
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
 // the malware sandbox: how it stands and the files it examined, or one file (administrators only:
 // not in $sd_view_needs)
+if ($view === "connectors") {
+	// connectors out: where events are sent on, without their addresses or keys (administrators only: not in $sd_view_needs)
+	if (!is_file("/usr/local/hestia/bin/v-list-connectors")) {
+		sd_out(["error" => "Connectors are not installed."], 404);
+	}
+	sd_out(sd_json("v-list-connectors json"));
+}
 if ($view === "triage") {
 	// the AI triage: the alerts with what the AI said of each, or what was sent (administrators only: not in $sd_view_needs)
 	if (!is_file("/usr/local/hestia/bin/v-list-triage")) {

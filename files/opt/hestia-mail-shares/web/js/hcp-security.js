@@ -5798,6 +5798,75 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
 				${gone.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20)))}</div>` : ""}`;
 		},
+		/* connectors out (v-update-connectors): security events sent on to a webhook, a chat, a phone or a log collector */
+		async connectors() {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Connectors</h2>", wait());
+			const r = await get("connectors");
+			if (mine !== state.token) return;
+			const HELP = {
+				webhook: "Each event is sent as one JSON request to your address. You get a secret once: every request is signed with it, so the receiver can tell it came from here.",
+				slack: "In Slack, add an incoming webhook to a channel and paste its address (it starts with https://hooks.slack.com/).",
+				teams: "In Teams, add the workflow \"Post to a channel when a webhook request is received\" to a channel and paste its address.",
+				discord: "In Discord, open a channel's settings, Integrations, Webhooks, and paste the webhook's address.",
+				telegram: "Make a bot with @BotFather for its token, write to the bot once, and give the id of your chat with it.",
+				ntfy: "Give the address of a topic, such as https://ntfy.sh/a-name-nobody-can-guess, and subscribe to it in the ntfy app. Anyone who knows the topic can read it unless your ntfy server asks for a token.",
+				pushover: "Make an application at pushover.net for its token, and give your user key.",
+				syslog: "Every line is a syslog message (RFC 5424) with the event as JSON or CEF. Over TLS the collector must have a certificate this server trusts.",
+			};
+			const TYPE = { url: "url", port: "number" };
+			const state_ = (c) => (c.ON !== "yes" ? pill("off", "off", "Off") : c.ERROR ? pill("bad", "warn", "Failing") : c.LAST_OK ? pill("good", "ok", "Working") : pill("off", "off", "Nothing sent yet"));
+			const row = (c) => `<tr><td>${state_(c)}</td><td><b>${esc(c.NAME)}</b><span class="sub">${esc(c.KIND_NAME)}${c.HINT ? `, ${esc(c.HINT)}` : ""}</span>${c.ERROR ? `<span class="sub">${esc(c.ERROR.charAt(0).toUpperCase() + c.ERROR.slice(1))}${c.ON === "yes" && c.NEXT_TRY ? `; next try ${esc(stamp(c.NEXT_TRY))}` : ""}</span>` : ""}</td>
+				<td><select class="btn" data-what="${c.ID}" aria-label="How much it gets">${Object.entries(r.WHATS).map(([k, v]) => `<option value="${k}"${k === c.WHAT ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></td>
+				<td>${num(c.SENT)} sent${c.SKIPPED ? `<span class="sub">${num(c.SKIPPED)} given up on</span>` : ""}<span class="sub">${c.LAST_OK ? `last ${esc(stamp(c.LAST_OK))}` : "none yet"}</span></td>
+				<td class="actions"><button class="btn" data-con="test" data-id="${c.ID}">Send a test</button> <button class="btn" data-con="${c.ON === "yes" ? "off" : "on"}" data-id="${c.ID}">${c.ON === "yes" ? "Switch off" : "Switch on"}</button> <button class="btn danger" data-con="delete" data-id="${c.ID}" data-name="${esc(c.NAME)}">Delete</button></td></tr>`;
+			main.innerHTML = `<p class="lede">A connector sends this server's security events on to where you read them, besides email: a chat, your phone, a log collector, or any address that takes a webhook. It gets what happens <b>from the moment it is made</b>.</p>
+				<div class="grid">${block(`<h2>Your connectors</h2><p>${plural(r.CONNECTORS.length, "connector", "connectors")}</p>`, r.CONNECTORS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>State</th><th>Connector</th><th>Gets</th><th>Sent</th><th></th></tr></thead><tbody>${r.CONNECTORS.map(row).join("")}</tbody></table></div></div>
+					<div class="body"><p class="note" style="margin:0">An event that cannot be delivered is tried again, with growing pauses, for ${r.GIVE_UP_DAYS} days. Addresses and keys are kept for root only and are not shown again.</p></div>` : `<p class="empty"><b>No connector yet.</b>Nothing is sent anywhere but your email.</p>`)}</div>
+				<div class="grid">${block("<h2>Add a connector</h2>", `<div class="body"><form id="con-add" class="asset-form con-form">
+					<label><span>Send to</span><select id="con-kind" name="kind">${Object.entries(r.KINDS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+					<p class="note" id="con-help" style="margin:0"></p>
+					<label><span>Name</span><input id="con-name" name="name" maxlength="60" required placeholder="My phone"></label>
+					<div id="con-fields"></div>
+					<label><span>It gets</span><select id="con-what" name="what">${Object.entries(r.WHATS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+					<p class="note" style="margin:0"><b>Only what is urgent:</b> antivirus and sandbox finds, urgent vulnerabilities and what the AI triage says to act on today. <b>Every alert:</b> also sign-in holds, automatic responses, look-alike domains and unusual sign-ins. <b>Every event:</b> everything on Sign-ins and events, for a log collector.</p>
+					<p class="actions" style="margin:0"><button class="btn primary">Add</button></p></form>
+					<p class="note" style="margin:12px 0 0">What is sent names mailboxes, accounts and addresses, as the events do. A chat or push service outside your server sees it.</p></div>`)}</div>`;
+			const kindSel = $("#con-kind"), draw = () => {
+				const k = kindSel.value;
+				$("#con-help").textContent = HELP[k] || "";
+				$("#con-fields").innerHTML = (r.FIELDS[k] || []).map((f) => (f.KEY === "proto" ? `<label><span>Sent over</span><select id="con-f-proto" name="proto"><option value="tls">TLS (encrypted)</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>`
+					: f.KEY === "form" ? `<label><span>Each event as</span><select id="con-f-form" name="form"><option value="json">JSON</option><option value="cef">CEF</option></select></label>`
+					: `<label><span>${esc(f.LABEL.charAt(0).toUpperCase() + f.LABEL.slice(1))}</span><input id="con-f-${f.KEY}" name="${f.KEY}" type="${TYPE[f.KEY] || (f.KEY === "token" || f.KEY === "user" ? "password" : "text")}" autocomplete="off" maxlength="2000"${f.OPTIONAL === "yes" ? "" : " required"}></label>`)).join("");
+				$("#con-what").value = k === "syslog" ? "all" : k === "webhook" ? "alerts" : "urgent";
+			};
+			kindSel.onchange = draw;
+			draw();
+			$("#con-add").onsubmit = async (ev) => {
+				ev.preventDefault();
+				const b = ev.target.querySelector("button"), f = { action: "connector-add" };
+				new FormData(ev.target).forEach((v, k) => { f[k] = String(v).trim(); });
+				b.disabled = true;
+				const res = await act(f);
+				if (!res) { b.disabled = false; return; }
+				if (res.SECRET) alert(`The webhook's secret, shown only now:\n\n${res.SECRET}\n\nEvery request carries X-BezearOps-Time and X-BezearOps-Signature: "sha256=" and the HMAC-SHA256 of TIME.BODY with this secret.`);
+				route();
+			};
+			main.onclick = async (ev) => {
+				const b = ev.target.closest("[data-con]");
+				if (!b) return;
+				const what = b.dataset.con;
+				if (what === "delete" && !confirm(`Delete the connector "${b.dataset.name}" and its address or key?`)) return;
+				b.disabled = true;
+				if (what === "test") say("Sending…");
+				if ((await act({ action: "connector-" + what, id: b.dataset.id })) && what !== "test") route(); else b.disabled = false;
+				if (what === "test") route();
+			};
+			main.onchange = async (ev) => {
+				const sel = ev.target.closest("[data-what]");
+				if (sel) await act({ action: "connector-what", id: sel.dataset.what, to: sel.value });
+			};
+		},
 		/* AI triage (v-update-triage): every alert with what the AI said of it; it explains and ranks only */
 		async triage(arg) {
 			const mine = state.token;
@@ -6881,7 +6950,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", connectors: "Connectors", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
 	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches"];
 	let redraw = null;

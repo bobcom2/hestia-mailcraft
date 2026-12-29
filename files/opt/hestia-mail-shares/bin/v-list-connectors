@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: the connectors: where security events are sent on, and how the last sending went
+# options: [json]
+#
+# example: v-list-connectors
+#
+# Addresses and keys are not shown: only where each one points.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_connect as con
+
+try:
+    if os.geteuid() != 0:
+        raise con.Fail(con.sec.E_FORBIDEN, 'run as root')
+    r = con.listing()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    else:
+        for c in r['CONNECTORS']:
+            print('%3d  %-3s %-22s %-22s %-20s sent %d%s' % (c['ID'], 'on' if c['ON'] == 'yes' else 'off', c['KIND_NAME'], c['NAME'][:22], c['WHAT_NAME'], c['SENT'], '  FAILING: ' + c['ERROR'] if c['ERROR'] else ''))
+        if not r['CONNECTORS']:
+            print('no connector: nothing is sent on')
+except con.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

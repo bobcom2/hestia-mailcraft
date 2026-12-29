@@ -535,6 +535,9 @@ def _judge(db, rows, private, now, ask=None):
     for i, (verdict, urgency, reason, nxt) in got.items():
         db.execute('UPDATE items SET verdict = ?, urgency = ?, reason = ?, next = ?, model = ?, at = ?, error = ? WHERE key = ?',
                    (verdict, urgency, mask.unmask(reason), mask.unmask(nxt), by, now, '', ids[i]))
+        if urgency >= 80:
+            title = db.execute('SELECT title FROM items WHERE key = ?', (ids[i],)).fetchone()
+            _event('%s: %s Next: %s' % (title[0] if title else 'An alert', mask.unmask(reason), mask.unmask(nxt)), kind='triage-urgent')
     db.execute('INSERT INTO sent (at, whereto, model, what, alerts, text, tokens_in, tokens_out, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                (now, whereto, by, 'alerts', len(rows), text, tin, tout, '%d of %d judged' % (len(got), len(rows))))
     db.commit()
@@ -697,12 +700,12 @@ def status(sent=False):
         db.close()
 
 
-def _event(detail, actor=''):
+def _event(detail, actor='', kind='triage'):
     try:
         import hcp_events as ev
         edb = ev.connect()
         try:
-            ev.add(edb, int(time.time()), 'kit', 'triage', actor=actor, detail=detail, merge=False)
+            ev.add(edb, int(time.time()), 'kit', kind, actor=actor, detail=detail, merge=False)
             edb.commit()
         finally:
             edb.close()

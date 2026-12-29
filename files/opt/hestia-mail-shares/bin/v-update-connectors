@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+# info: the connectors' look every minute: new security events sent on
+# options: [json]
+#
+# example: v-update-connectors
+#
+# This function is run every minute by hestia-connectors.timer. Each connector that is on gets
+# the events that happened since its last one. It sends nothing while there is no connector.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_connect as con
+
+try:
+    if os.geteuid() != 0:
+        raise con.Fail(con.sec.E_FORBIDEN, 'run as root')
+    r = con.run()
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except con.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

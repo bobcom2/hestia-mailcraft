@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: add a connector: security events sent on to a webhook, a chat, a phone or a log collector
+# options: KIND NAME WHAT [ACTOR] [json]
+#
+# example: echo '{"url": "https://ntfy.sh/my-topic"}' | v-add-connector ntfy "My phone" urgent
+#
+# KIND is webhook, slack, teams, discord, telegram, ntfy, pushover or syslog. WHAT is how much it
+# gets: urgent, alerts or all. The address or key is read from standard input as JSON, so that it
+# is not seen in the list of running commands: url (webhook, slack, teams, discord, ntfy), token
+# and chat (telegram), token and user (pushover), token (ntfy, optional), host, port, proto
+# (tls, tcp, udp) and form (json, cef) for syslog. It is kept for root only. A webhook gets a
+# secret, told once: each request is signed with it (X-BezearOps-Signature: sha256 of
+# "TIME.BODY" keyed with the secret, TIME from X-BezearOps-Time).
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_connect as con
+
+try:
+    if os.geteuid() != 0:
+        raise con.Fail(con.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    try:
+        fields = json.loads(sys.stdin.read() or '{}')
+    except ValueError:
+        raise con.Fail(con.sec.E_INVALID, 'the address or key must come as JSON on standard input')
+    if not a[2] or not isinstance(fields, dict):
+        raise con.Fail(con.sec.E_ARGS, 'usage: v-add-connector KIND NAME urgent|alerts|all [ACTOR] with the address or key as JSON on standard input')
+    r = con.add(a[0], a[1], a[2], fields, a[3])
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s%s' % (r['ok'], ' Its secret, shown only now: %s' % r['SECRET'] if r.get('SECRET') else ''))
+except con.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
