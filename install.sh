@@ -313,6 +313,11 @@ for pkg in bubblewrap python3-yara python3-pefile python3-olefile 7zip; do
 		|| echo "    ($pkg couldn't be installed: the sandbox works without it, but examines less)"
 done
 
+say "AI triage: Claude's library (Security > AI triage)"
+# the triage is off until a key is set (v-change-triage key FILE); without the library it says so
+dpkg -s python3-anthropic > /dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-anthropic > /dev/null 2>&1 \
+	|| echo "    (python3-anthropic couldn't be installed: the AI triage notes the alerts, but Claude can't read them)"
+
 say "Web apps: Node.js, Python and other apps behind web domains (WEB > Apps)"
 # git: Deploy clones and pulls with it
 if ! command -v git > /dev/null; then
