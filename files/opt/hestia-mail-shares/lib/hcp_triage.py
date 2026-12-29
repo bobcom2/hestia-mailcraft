@@ -21,6 +21,7 @@ import re
 import socket
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -30,6 +31,7 @@ Fail = sec.Fail
 STATE = '/var/lib/hestia-triage'
 DB = os.path.join(STATE, 'triage.db')
 KEY = os.path.join(sec.HESTIA, 'conf', 'anthropic.token')
+VENV = '/opt/hestia-triage/venv'
 MODEL = 'claude-opus-5-6'
 EFFORT = 'medium'
 BETAS = ['server-side-fallback-2026-07-01']  # a request the model declines is answered by another Claude model
@@ -397,10 +399,14 @@ class Declined(Exception):
 
 def _claude(system, user, schema, key=None, model=None):
     """One request to Claude; (the answer as an object, tokens in, tokens out, the model that answered)."""
+    # Anthropic's library lives in a folder of its own (install.sh), not among the system's packages
+    for p in glob.glob(os.path.join(VENV, 'lib', 'python3*', 'site-packages')):
+        if p not in sys.path:
+            sys.path.insert(0, p)
     try:
         import anthropic
     except ImportError:
-        raise Fail(sec.E_NOTEXIST, "Claude's library is not on this server: apt install python3-anthropic")
+        raise Fail(sec.E_NOTEXIST, "Claude's library is not on this server: python3 -m venv %s && %s/bin/pip install anthropic" % (VENV, VENV))
     key = key or _key()
     if not key:
         raise Fail(sec.E_NOTEXIST, 'no Claude API key is set')
@@ -451,7 +457,7 @@ def local_models():
 
 def _local(system, user, schema, model):
     """One request to the model on this server; the same shape as _claude."""
-    body = json.dumps({'model': model, 'stream': False, 'format': schema, 'options': {'temperature': 0, 'num_ctx': 8192},
+    body = json.dumps({'model': model, 'stream': False, 'format': schema, 'keep_alive': 0, 'options': {'temperature': 0, 'num_ctx': 8192},
                        'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]}).encode()
     req = urllib.request.Request(LOCAL_URL + '/api/chat', data=body, headers={'Content-Type': 'application/json'})
     try:
