@@ -1559,6 +1559,12 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['chance']:
         print('one chance: %d used it up, banned' % chance_used())
     elif sys.argv[1:2] == ['rules']:
+        try:                                  # Hestia wrote INPUT again: CrowdSec's chain linked again
+            import hcp_security
+            for tool in hcp_security.crowdsec_link():
+                print("CrowdSec's chain linked to the firewall again (%s)" % tool)
+        except Exception as e:
+            print('CrowdSec link: %s' % e)
         chance_rules()
         print('block notice: %d redirects in place' % rules())
         try:

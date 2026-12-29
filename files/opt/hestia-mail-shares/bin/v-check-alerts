@@ -436,6 +436,12 @@ def check_firewall():
                            'is open. Reload it: v-update-firewall.'))
     code, out = run(['systemctl', 'is-active', 'crowdsec-firewall-bouncer'], 10)
     if out.strip() == 'active':
+        try:                                  # cut off when Hestia wrote its rules again: linked again
+            sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+            import hcp_security
+            hcp_security.crowdsec_link()
+        except Exception:
+            pass
         code, out = run(['iptables', '-L', 'CROWDSEC_CHAIN', '-n'], 15)
         refs = re.search(r'\((\d+) references\)', out.splitlines()[0] if out else '')
         if code != 0 or not refs or refs.group(1) == '0':

@@ -47,6 +47,9 @@ try:
     grown = sec.panel_grow()
     if grown:
         print("the panel's web server ran out of connections: it now takes %d" % grown)
+    # CrowdSec's chain cut off from the firewall (Hestia wrote its rules again): linked again
+    if sec.crowdsec_link():
+        print("CrowdSec's chain was not linked to the firewall: it was linked again")
     # CrowdSec's bans unenforced (its firewall rules gone): its bouncer started again
     if sec.crowdsec_mend():
         print("CrowdSec's firewall rules were missing: its bouncer was started again")

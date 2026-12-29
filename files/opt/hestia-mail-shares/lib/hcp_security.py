@@ -3296,6 +3296,31 @@ def crowdsec_revive():
     return _run(['systemctl', 'start', 'crowdsec'], 180)[0] == 0
 
 
+def crowdsec_link():
+    """The jump from INPUT to the bouncer's chain put back where it is missing (IPv4 or IPv6).
+    Hestia empties INPUT and writes it again whenever a firewall rule changes (v-update-firewall),
+    and the bouncer adds its jump only when it starts: its chain and sets stay, filled, but no
+    connection passes through them. Put after the kit's blocklists when they are linked, at the
+    top otherwise, as the bouncer does. Returns the tools it was put back for."""
+    if _run(['systemctl', 'is-active', '--quiet', BOUNCER])[0] != 0:
+        return []
+    done = []
+    for tool in ('iptables', 'ip6tables'):
+        code, out, _ = _run([tool, '-w', '5', '-S', 'CROWDSEC_CHAIN'])
+        if code != 0 or '--match-set crowdsec' not in out:
+            continue                          # no chain, or an empty one: for crowdsec_mend
+        code, out, _ = _run([tool, '-w', '5', '-S', 'INPUT'])
+        if code != 0:
+            continue
+        lines = [l for l in out.splitlines() if l.startswith('-A INPUT')]
+        if any(l.endswith('-j CROWDSEC_CHAIN') for l in lines):
+            continue
+        after = next((i for i, l in enumerate(lines) if l.endswith('-j ' + BL_CHAIN)), -1)
+        if _run([tool, '-w', '5', '-I', 'INPUT', str(after + 2), '-j', 'CROWDSEC_CHAIN'])[0] == 0:
+            done.append(tool)
+    return done
+
+
 def crowdsec_mend():
     """The bouncer started again when its bans go unenforced, at most once an hour. True if it was."""
     if not crowdsec_unenforced():
