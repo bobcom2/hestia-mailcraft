@@ -2378,6 +2378,34 @@ WantedBy=timers.target
 
 
 
+SANDBOX_UNITS = {
+    '/etc/systemd/system/hestia-sandbox-mail.service': f"""# HestiaCP kit (hcp_sandbox): mail delivered since the last look, examined. It only reads.
+[Unit]
+Description=HestiaCP kit: the malware sandbox's watch on incoming mail
+
+[Service]
+Type=oneshot
+ExecStart={HESTIA}/bin/v-update-sandbox-mail
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=3G
+TimeoutStartSec=900
+LogLevelMax=warning
+""",
+    '/etc/systemd/system/hestia-sandbox-mail.timer': """# HestiaCP kit (hcp_sandbox): every two minutes (it does nothing while the watch is off)
+[Unit]
+Description=HestiaCP kit: the malware sandbox's watch on incoming mail, every two minutes
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+""",
+}
+
 CONNECTIONS_UNITS = {
     '/etc/systemd/system/hestia-connections.service': f"""# HestiaCP kit (hcp_uses): which websites are connected to which databases, noted. It only looks.
 [Unit]
@@ -2464,6 +2492,12 @@ WantedBy=timers.target
 def risk():
     """The daily note of the risk scores (v-update-sys-risk) and its timer."""
     _always(RISK_UNITS, 'hestia-risk.timer', 'the risk scores are not written down by themselves', "the risk score's")
+
+
+def sandbox_mail():
+    """The malware sandbox's look at new mail (v-update-sandbox-mail) and its timer."""
+    if os.path.exists(f'{HESTIA}/bin/v-update-sandbox-mail'):
+        _always(SANDBOX_UNITS, 'hestia-sandbox-mail.timer', 'incoming mail is not examined by the sandbox', "the sandbox's mail watch")
 
 
 def connections():
@@ -3845,7 +3879,7 @@ def main():
     os.makedirs(STATE, exist_ok=True)
     if not os.path.isdir(os.path.join(HESTIA, 'bin')):
         return
-    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, live_updates, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
+    for step in (commands, fork_core, delete_hook, role_hook, setup_hook, password_hooks, webfiles, panel, webmail, exim, system_mail, spam_rules, panel_port_hook, policy, dovecot24, shares, directory, firewall, offsite, alerts, ssl_auto, maintenance, security_history, restore_test, server_backup, directory_sync, directory_dns, directory_passwords, connected_sites, mail_rules, calendars, mail_setup, vault, crypto_pq, trail, risk, connections, sandbox_mail, lookalike, outside, vulnerabilities, website_check, server_logs, event_log, events_now, mfa_helper, own_unit, roundcube_security, roundcube_driver, mail_policy, tachyon_php, tachyon_security, ssh_decoy, block_notice, web_decoy, tripwire, panel_decoy, nginx_capacity, panel_capacity, app_autoscale, crowdsec_cache, crowdsec_own, patch_manager, crowdsec_bouncer, firewall_boot, firewall_restore, crowdsec_logs, sudo_path, web_netwait, crowdsec_blocklists, trap_catches, mail_dns_auth, cloudflare, ses, public_ip, app_templates, security_dashboard, security_roles, footprint, mdm, mdm_android, mdm_apple, mdm_report, mdm_remote, live_updates, panel_ssl, skel_page, apps, app_notices, web_hooks, web_dns_hook):
         try:
             step()
         except Exception as e:  # one part failing doesn't stop the others

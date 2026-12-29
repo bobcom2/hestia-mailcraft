@@ -27,6 +27,8 @@ try:
     else:
         print('engines: ' + ', '.join('%s %s' % (k.lower(), v) for k, v in r['ENGINES'].items()))
         print('outside lists: ' + ', '.join('%s %s' % (k, 'has a key' if v == 'yes' else 'no key') for k, v in r['KEYS'].items()))
+        m = r['MAIL']
+        print('incoming mail: %s%s' % ('watched' if m['ON'] == 'yes' else 'not watched', ', last 30 days: %d new, %d examined, %d to look at' % (m['MESSAGES'], m['EXAMINED'], m['FOUND']) if m['ON'] == 'yes' else ''))
         for f in r['FILES']:
             print('%s  %-13s %3d  %-40s %s' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(f['LAST'])), f['SAYS'], f['SCORE'], f['NAME'][:40], f['SHA256'][:16]))
 except box.sec.Fail as e:

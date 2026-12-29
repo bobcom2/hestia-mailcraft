@@ -5836,9 +5836,9 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				};
 				return;
 			}
-			const e = r.ENGINES, k = r.KEYS;
+			const e = r.ENGINES, k = r.KEYS, m = r.MAIL;
 			const part = (ok, text) => pill(ok ? "good" : "warn", ok ? "ok" : "off", text);
-			const row = (f) => `<tr><td>${VERDICT[f.VERDICT] || esc(f.SAYS)}</td><td><a href="#sandbox/${esc(f.SHA256)}"><b class="av-file" style="font-size:inherit">${esc(f.NAME)}</b></a><span class="sub">${esc(f.WHY || f.TYPE || "")}</span></td><td>${esc(f.FROM)}<span class="sub">${esc(f.TYPE)}, ${bytes(f.SIZE)}</span></td><td class="when">${esc(stamp(f.LAST))}</td></tr>`;
+			const row = (f) => `<tr><td>${VERDICT[f.VERDICT] || esc(f.SAYS)}</td><td><a href="#sandbox/${esc(f.SHA256)}"><b class="av-file" style="font-size:inherit">${esc(f.NAME)}</b></a><span class="sub">${esc(f.WHY || f.TYPE || "")}</span></td><td>${esc(f.FROM)}<span class="sub">${esc(f.SOURCE === "mail" ? f.ORIGIN : `${f.TYPE}, ${bytes(f.SIZE)}`)}</span></td><td class="when">${esc(stamp(f.LAST))}</td></tr>`;
 			main.innerHTML = `<p class="lede">A file you don't trust is examined here before anyone opens it. It is <b>never run</b>: it is taken apart in a locked room with no network, checked by ClamAV, and its fingerprint is looked up in outside lists of known malware.</p>
 				<div class="grid">${block("<h2>Examine a file</h2>", `<div class="body">
 					<form class="field" id="sb-up"><label for="sb-file">A file from this computer (up to ${r.MAX_MB} MB)</label><input id="sb-file" type="file" required> <button class="btn primary">Examine</button></form>
@@ -5848,6 +5848,11 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 					${e.BOX !== "yes" ? `<p class="note" style="margin:0 0 10px"><b>Nothing can be examined</b> until bubblewrap is installed on the server.</p>` : ""}
 					<p style="margin:0">${k.virustotal === "yes" ? pill("good", "ok", "VirusTotal") : pill("off", "off", "VirusTotal: no key")} ${k.malwarebazaar === "yes" ? pill("good", "ok", "MalwareBazaar") : pill("off", "off", "MalwareBazaar: no key")}</p>
 					<p class="note" style="margin:10px 0 0">${k.virustotal === "yes" && k.malwarebazaar === "yes" ? "Both lists are asked about every file, by its SHA-256 only." : `A list is asked once it has a key (both are free). Put the key in a file on the server, then as root: <code>v-change-sandbox key virustotal /root/key.txt</code> (or <code>malwarebazaar</code>). The file is deleted once the key is kept.`}${e.OWN_RULES ? ` ${plural(e.OWN_RULES, "rule file", "rule files")} of your own in use.` : ""}</p></div>`)}</div>
+				<div class="grid">${block(`<h2>Incoming mail</h2><p>${m.ON === "yes" ? `watched since ${esc(stamp(m.SINCE))}` : "not watched"}</p>`, `<div class="body"><p style="margin:0">${m.ON === "yes" ? pill("good", "ok", "Watching") : pill("off", "off", "Off")} ${m.ON === "yes"
+						? `In the last 30 days ${plural(m.MESSAGES, "message", "messages")} arrived. ${m.EXAMINED} had an attachment and ${m.EXAMINED === 1 ? "was" : "were"} examined; ${m.FOUND} ${m.FOUND === 1 ? "is" : "are"} listed below to look at.${m.LAST ? ` Last look ${esc(stamp(m.LAST))}.` : ""}`
+						: `Every two minutes the new messages in ${plural(m.BOXES, "mailbox", "mailboxes")} that carry an attachment would be examined.`}</p>
+					<p class="note" style="margin:10px 0 0">It only watches: mail is delivered as always and nothing is moved or deleted. A message with nothing found leaves no trace here. A suspicious or dangerous one is kept and listed with its sender and subject, and a dangerous one is emailed to you.</p>
+					<p class="actions" style="margin:12px 0 0"><button class="btn" data-mail="${m.ON === "yes" ? "off" : "on"}">${m.ON === "yes" ? "Stop watching" : "Watch incoming mail"}</button></p></div>`)}</div>
 				<div class="grid">${block(`<h2>Examined</h2><p>last 30 days: ${r.COUNTS.dangerous} dangerous, ${r.COUNTS.suspicious} suspicious, ${r.COUNTS.none} with nothing found</p>`, r.FILES.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Verdict</th><th>File</th><th>From</th><th>When</th></tr></thead><tbody>${r.FILES.map(row).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No file examined yet.</b>Pick one above.</p>`)}</div>`;
 			const go = async (form, fields) => {
 				const b = form.querySelector("button");
@@ -5863,6 +5868,12 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				} catch (err) { data = { error: "The file could not be sent. Try again." }; }
 				say(data.error || data.ok || "Done.", !!data.error);
 				if (!data.error && data.SHA256) location.hash = "#sandbox/" + data.SHA256; else b.disabled = false;
+			};
+			main.onclick = async (ev) => {
+				const b = ev.target.closest("[data-mail]");
+				if (!b) return;
+				b.disabled = true;
+				if (await act({ action: "sandbox-mail", to: b.dataset.mail })) route(); else b.disabled = false;
 			};
 			$("#sb-up").onsubmit = (ev) => { ev.preventDefault(); const file = $("#sb-file").files[0]; if (file) go(ev.target, { action: "sandbox-upload", file }); };
 			$("#sb-link").onsubmit = (ev) => { ev.preventDefault(); go(ev.target, { action: "sandbox-link", url: $("#sb-url").value.trim() }); };

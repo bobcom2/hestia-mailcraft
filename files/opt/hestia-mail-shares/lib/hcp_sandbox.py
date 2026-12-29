@@ -17,9 +17,19 @@ only, a private /tmp, nobody's rights, limits on memory, time and writing. Witho
 nothing is examined.
 
 The verdict is one of: dangerous, suspicious, or nothing found (which is not a promise that the
-file is safe). Each file is kept for 30 days in /var/lib/hestia-sandbox/samples (root only, by its
+file is safe).
+
+Incoming mail can be watched too (v-change-sandbox mail on): every two minutes the messages delivered
+since the last look that carry an attachment are examined, attachments and all. It only watches:
+mail is delivered as always, and nothing is moved or deleted. A message in which nothing is found
+leaves no trace here; one that is suspicious or dangerous is kept and listed, and a dangerous one
+is told to the server's owner by email.
+
+Each file is kept for 30 days in /var/lib/hestia-sandbox/samples (root only, by its
 SHA-256), with its record in sandbox.db. A dangerous file is written to the security event log.
 """
+import fcntl
+import glob
 import hashlib
 import ipaddress
 import json
@@ -57,7 +67,7 @@ KEEP_DAYS = 30
 SECONDS = 150
 DANGEROUS, SUSPICIOUS = 60, 25
 AGENT = 'hestia-sandbox'
-SOURCES = {'upload': 'uploaded', 'link': 'fetched from a link', 'mail': 'a mail attachment', 'web': 'uploaded to a website', 'pc': "found by a PC's antivirus", 'command': 'given on the server'}
+SOURCES = {'upload': 'uploaded', 'link': 'fetched from a link', 'mail': 'incoming mail', 'web': 'uploaded to a website', 'pc': "found by a PC's antivirus", 'command': 'given on the server'}
 WORDS = {'dangerous': 'Dangerous', 'suspicious': 'Suspicious', 'none': 'Nothing found'}
 
 
@@ -69,6 +79,9 @@ def connect():
                   kind TEXT DEFAULT '', type TEXT DEFAULT '', source TEXT DEFAULT '', origin TEXT DEFAULT '', actor TEXT DEFAULT '',
                   first INTEGER DEFAULT 0, last INTEGER DEFAULT 0, times INTEGER DEFAULT 1, verdict TEXT DEFAULT '', score INTEGER DEFAULT 0,
                   clam TEXT DEFAULT '', result TEXT DEFAULT '{}', outside TEXT DEFAULT '{}', sent INTEGER DEFAULT 0, kept TEXT DEFAULT 'yes')''')
+    db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS mail_seen (key TEXT PRIMARY KEY, at INTEGER)')
+    db.execute('CREATE TABLE IF NOT EXISTS mail_days (day TEXT PRIMARY KEY, messages INTEGER DEFAULT 0, examined INTEGER DEFAULT 0, found INTEGER DEFAULT 0)')
     try:
         os.chmod(DB, 0o600)
     except OSError:
@@ -264,6 +277,17 @@ def ask_outside(sha):
     return out
 
 
+def ask_outside_of(shas):
+    """The lists' word on several files that belong together (a message's attachments): for each list,
+    the answer that knows one of them, else the last answer."""
+    out = {}
+    for sha in shas:
+        for which, said in ask_outside(sha).items():
+            if (out.get(which) or {}).get('KNOWN') != 'yes':
+                out[which] = said
+    return out
+
+
 # ------------------------------------------------------------------ the verdict
 
 def judge(clam_name, looked, outside):
@@ -326,8 +350,12 @@ def _row(r, full=True):
 COLS = 'sha256, md5, size, name, kind, type, source, origin, actor, first, last, times, verdict, score, clam, result, outside, sent, kept'
 
 
-def examine(path, name='', source='command', origin='', actor='', outside=True):
-    """Examines the file at PATH (it is copied; PATH is left alone). Its record."""
+def examine(path, name='', source='command', origin='', actor='', outside=True, label='', keep='always'):
+    """Examines the file at PATH (it is copied; PATH is left alone). Its record.
+
+    LABEL is what the record is called when NAME is not it (a message's subject). OUTSIDE 'found'
+    asks the lists only when something was found here; KEEP 'found' leaves no file and no record
+    when nothing was (the answer is then just {VERDICT: 'none'})."""
     if source not in SOURCES:
         raise Fail(sec.E_ARGS, 'a source: ' + ', '.join(SOURCES))
     try:
@@ -363,23 +391,39 @@ def examine(path, name='', source='command', origin='', actor='', outside=True):
                 os.remove(tmp)
         found, clam_looked = clam(kept, st.st_size)
         looked = _look(kept, name)
-        said = ask_outside(sha) if outside else {}
+        old = db.execute('SELECT verdict FROM files WHERE sha256 = ?', (sha,)).fetchone()
+        said = {}
+        if outside == 'found':
+            if judge(found, looked, {})[1] > 0:
+                inside = [p['SHA256'] for p in (looked.get('PARTS') or []) if isinstance(p, dict) and p.get('ATTACHED') == 'yes'
+                          and re.fullmatch(r'[0-9a-f]{64}', str(p.get('SHA256') or ''))][:4]
+                said = ask_outside_of(inside) if inside else ask_outside(sha)
+        elif outside:
+            said = ask_outside(sha)
         verdict, score, reasons = judge(found, looked, said)
+        if keep == 'found' and verdict == 'none':
+            if not old:
+                try:
+                    os.remove(kept)
+                except OSError:
+                    pass
+            return {'VERDICT': 'none', 'SCORE': score, 'SHA256': sha}
         now = int(time.time())
         result = {'REASONS': reasons, 'FACTS': looked.get('FACTS') or {}, 'LINKS': [_text(u, 300) for u in (looked.get('LINKS') or [])[:60]],
                   'PARTS': (looked.get('PARTS') or [])[:150], 'CLAM_LOOKED': 'yes' if clam_looked else 'no'}
-        old = db.execute('SELECT verdict FROM files WHERE sha256 = ?', (sha,)).fetchone()
         with db:
             db.execute('''INSERT INTO files (sha256, md5, size, name, kind, type, source, origin, actor, first, last, verdict, score, clam, result, outside)
                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO UPDATE SET name = excluded.name, source = excluded.source,
                           origin = excluded.origin, actor = excluded.actor, last = excluded.last, times = times + 1, verdict = excluded.verdict,
                           score = excluded.score, clam = excluded.clam, result = excluded.result, outside = excluded.outside, kept = 'yes',
                           kind = excluded.kind, type = excluded.type''',
-                       (sha, md5.hexdigest(), st.st_size, name, _text(looked.get('KIND'), 20), _text(looked.get('TYPE'), 80), source, _text(origin, 300),
+                       (sha, md5.hexdigest(), st.st_size, _text(label, 200) or name, _text(looked.get('KIND'), 20), _text(looked.get('TYPE'), 80), source, _text(origin, 300),
                         _text(actor, 60), now, now, verdict, score, found, json.dumps(result), json.dumps(said)))
         if verdict == 'dangerous' and (not old or old[0] != 'dangerous'):
-            _event('sandbox-danger', '%s (%s) is dangerous: %s' % (name, SOURCES[source], reasons[0]['TEXT'] if reasons else ''), 'sandbox:' + sha, actor)
-        return _row(db.execute('SELECT %s FROM files WHERE sha256 = ?' % COLS, (sha,)).fetchone())
+            _event('sandbox-danger', '%s (%s) is dangerous: %s' % (_text(label, 200) or name, SOURCES[source], reasons[0]['TEXT'] if reasons else ''), 'sandbox:' + sha, actor)
+        row = _row(db.execute('SELECT %s FROM files WHERE sha256 = ?' % COLS, (sha,)).fetchone())
+        row['NEW'] = 'yes' if not old or old[0] != verdict else 'no'
+        return row
     finally:
         db.close()
 
@@ -477,6 +521,8 @@ def tidy(db):
             pass
         db.execute("UPDATE files SET kept = 'no' WHERE sha256 = ?", (sha,))
     db.execute('DELETE FROM files WHERE last < ?', (now - 365 * 86400,))
+    db.execute('DELETE FROM mail_seen WHERE at < ?', (now - 14 * 86400,))
+    db.execute('DELETE FROM mail_days WHERE day < ?', (time.strftime('%Y-%m-%d', time.localtime(now - 400 * 86400)),))
     for name in os.listdir(SAMPLES):
         p = os.path.join(SAMPLES, name)
         if name.startswith('.') and os.path.getmtime(p) < now - 3600:
@@ -500,7 +546,7 @@ def status():
                             'PROGRAMS': 'yes' if _has('pefile') else 'no', 'OFFICE': 'yes' if _has('olefile') else 'no', 'ARCHIVES': 'yes' if shutil.which('7z') else 'no',
                             'OWN_RULES': rules},
                 'KEYS': {k: 'yes' if _key(k) else 'no' for k in KEYS}, 'COUNTS': {v: counts.get(v, 0) for v in WORDS}, 'KEEP_DAYS': KEEP_DAYS,
-                'MAX_MB': MAX_FILE // 1024 // 1024, 'RULES_DIR': MORE_RULES,
+                'MAX_MB': MAX_FILE // 1024 // 1024, 'RULES_DIR': MORE_RULES, 'MAIL': _mail_status(db),
                 'FILES': [_row(r, full=False) for r in db.execute('SELECT %s FROM files ORDER BY last DESC LIMIT 200' % COLS)]}
     finally:
         db.close()
@@ -618,3 +664,212 @@ def set_key(which, path):
         except OSError:
             pass
     return {'ok': '%s is asked about every file from now on, by its SHA-256 only.' % KEY_NAMES[which]}
+
+
+# ------------------------------------------------------------------ incoming mail, watched
+
+MAILDIRS = '/home/*/mail/*/*'
+MAIL_FOLDERS = ('', '.Spam', '.Junk')            # the inbox and where spam is filed
+MAIL_MAX = 60 * 1024 * 1024
+MAIL_BUDGET = 80                                  # seconds one look may take; the rest waits for the next
+HAS_FILE = re.compile(rb'(?im)^content-disposition:\s*attachment|\b(?:file)?name\*?\d*\*?\s*=')
+
+
+def _get(db, key, default=''):
+    r = db.execute('SELECT value FROM settings WHERE key = ?', (key,)).fetchone()
+    return r[0] if r else default
+
+
+def _set(db, key, value):
+    db.execute('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', (key, str(value)))
+
+
+def _mail_status(db):
+    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - 30 * 86400))
+    m, e, f = db.execute('SELECT COALESCE(SUM(messages), 0), COALESCE(SUM(examined), 0), COALESCE(SUM(found), 0) FROM mail_days WHERE day >= ?', (since,)).fetchone()
+    return {'ON': 'yes' if _get(db, 'mail') == 'yes' else 'no', 'SINCE': int(_get(db, 'mail_since', '0') or 0), 'LAST': int(_get(db, 'mail_last', '0') or 0),
+            'BY': _get(db, 'mail_by'), 'MESSAGES': m, 'EXAMINED': e, 'FOUND': f, 'BOXES': len(glob.glob(MAILDIRS + '/cur'))}
+
+
+def set_mail(on, actor=''):
+    """Switches the watch on incoming mail on or off. Switched on, it starts with the mail that arrives from now."""
+    if on not in ('on', 'off'):
+        raise Fail(sec.E_ARGS, 'on or off')
+    db = connect()
+    try:
+        now = int(time.time())
+        with db:
+            was = _get(db, 'mail') == 'yes'
+            _set(db, 'mail', 'yes' if on == 'on' else 'no')
+            _set(db, 'mail_by', _text(actor, 60))
+            if on == 'on' and not was:
+                _set(db, 'mail_since', now)
+                _set(db, 'mail_last', now)
+        if was != (on == 'on'):
+            _event('sandbox-mail', 'the sandbox %s incoming mail' % ('now watches' if on == 'on' else 'no longer watches'), 'sandbox-mail:%d' % now, actor)
+        return {'ok': 'Incoming mail is watched from now on: messages with an attachment are examined after they are delivered. Nothing about delivery changes.'
+                if on == 'on' else 'Incoming mail is no longer watched.'}
+    finally:
+        db.close()
+
+
+def _headers(data):
+    """(sender, subject) of a message, read from its header lines only."""
+    import email.parser
+    import email.policy
+    import email.utils
+    head = re.split(rb'\r?\n\r?\n', data[:256 * 1024], maxsplit=1)[0]
+    try:
+        h = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(head)
+        sender = email.utils.parseaddr(str(h.get('From') or ''))[1] or str(h.get('From') or '')
+        return _text(sender, 120), _text(h.get('Subject') or '', 150)
+    except Exception:
+        return '', ''
+
+
+def _dashboard(sha):
+    try:
+        with open(os.path.join(sec.HESTIA, 'conf', 'security-dashboard.conf'), encoding='utf-8') as f:
+            for line in f:
+                m = re.match(r"^DOMAIN=['\"]?([a-z0-9.-]+)['\"]?\s*$", line.strip())
+                if m:
+                    return 'https://%s/#sandbox/%s' % (m.group(1), sha)
+    except OSError:
+        pass
+    return ''
+
+
+def _tell_mail(row, box, sender, subject):
+    """Emails the server's owner that a dangerous message reached a mailbox. (Replaced in tests.)"""
+    import hcp_vault as vault
+    import hcp_mailtheme as mt
+    title = 'Dangerous attachment in mail to %s' % box
+    first = 'A message that was delivered to %s carries something dangerous.' % box
+    facts = [('Mailbox', box), ('From', sender or 'not said'), ('Subject', subject or '(none)')]
+    why = [r['TEXT'] + (' (in %s)' % r['IN'] if r['IN'] else '') for r in row['REASONS'][:4]]
+    last = ('The sandbox only watches: the message is in the mailbox. Tell its owner not to open the attachment, and delete the message. '
+            'The sender shown may be forged.')
+    blocks = [mt.text(first), mt.facts(facts), mt.text('What was found:'), mt.facts([(str(i + 1), w) for i, w in enumerate(why)]), mt.text(last)]
+    lines = [first] + ['%s: %s' % f for f in facts] + ['What was found:'] + ['  ' + w for w in why] + [last]
+    url = _dashboard(row['SHA256'])
+    if url:
+        blocks.append(mt.button('See it in the dashboard', url))
+        lines.append(url)
+    sender_, to = 'noreply@' + socket.gethostname(), vault.owner_email()
+    if not to:
+        return
+    msg = mt.mime(sender_, to, title, '\n\n'.join(lines), mt.page(title, blocks), sender_name='Security').as_bytes()
+    subprocess.run(['/usr/sbin/sendmail', '-odi', '-f', sender_, to], input=msg, timeout=60, check=False)
+
+
+def _plain(data):
+    """A stored message as it was sent: Dovecot can keep mail compressed (mail_compress). (bytes,
+    whether it was compressed); None when it is compressed in a way that cannot be read here."""
+    try:
+        if data[:2] == b'\x1f\x8b':
+            import zlib
+            return zlib.decompressobj(31).decompress(data, MAIL_MAX), True
+        if data[:3] == b'BZh':
+            import bz2
+            return bz2.BZ2Decompressor().decompress(data, MAIL_MAX), True
+        if data[:4] == b'\x28\xb5\x2f\xfd':
+            from compression import zstd
+            return zstd.ZstdDecompressor().decompress(data, MAIL_MAX), True
+        if data[:4] == b'\x04\x22\x4d\x18' or data[:8] == b'Dovecot-':
+            return None, True
+    except Exception:
+        return None, True
+    return data, False
+
+
+def _new_mail(since):
+    """The messages delivered after SINCE: [(delivered, path, key, mailbox)], the oldest first. A
+    message's file is stamped with the time it was delivered, and keeps that when it is marked read."""
+    found = []
+    for box in glob.glob(MAILDIRS):
+        parts = box.split('/')
+        name = '%s@%s' % (parts[-1], parts[-2])
+        for folder in MAIL_FOLDERS:
+            for sub in ('new', 'cur'):
+                d = os.path.join(box, folder, sub)
+                try:
+                    if os.stat(d).st_mtime < since:
+                        continue
+                    for e in os.scandir(d):
+                        st = e.stat(follow_symlinks=False)
+                        if st.st_mtime >= since and e.is_file(follow_symlinks=False):
+                            found.append((st.st_mtime, e.path, e.name.split(':')[0], name))
+                except OSError:
+                    continue
+    return sorted(found)
+
+
+def mail_run():
+    """One look at the mail delivered since the last one (hestia-sandbox-mail.timer). What it did."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(STATE, 'mail.lock'), 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return {'ok': 'the last look is still at work'}
+    db = connect()
+    try:
+        if _get(db, 'mail') != 'yes':
+            return {'ok': 'the watch on incoming mail is off'}
+        start = int(time.time())
+        last = int(_get(db, 'mail_last', '0') or 0) or start
+        done = {'messages': 0, 'examined': 0, 'found': 0}
+        upto = start
+        for delivered, path, key, box in _new_mail(last - 120):
+            if time.time() - start > MAIL_BUDGET:
+                upto = int(delivered)
+                break
+            if db.execute('SELECT 1 FROM mail_seen WHERE key = ?', (key,)).fetchone():
+                continue
+            with db:
+                db.execute('INSERT OR IGNORE INTO mail_seen (key, at) VALUES (?, ?)', (key, start))
+            done['messages'] += 1
+            try:
+                if os.path.getsize(path) > MAIL_MAX:
+                    continue
+                with open(path, 'rb') as f:
+                    data = f.read()
+            except OSError:
+                continue                      # (moved or deleted meanwhile)
+            data, packed = _plain(data)
+            if data is None or not HAS_FILE.search(data):
+                continue
+            sender, subject = _headers(data)
+            done['examined'] += 1
+            opened = ''
+            try:
+                if packed:
+                    fd, opened = tempfile.mkstemp(prefix='.mail-', dir=SAMPLES)
+                    with os.fdopen(fd, 'wb') as f:
+                        f.write(data)
+                row = examine(opened or path, 'message.eml', 'mail', 'to %s, from %s' % (box, sender or 'an unnamed sender'), '', outside='found',
+                              label=subject or '(no subject)', keep='found')
+            except (Fail, OSError):
+                continue
+            finally:
+                if opened and os.path.exists(opened):
+                    os.remove(opened)
+            if row['VERDICT'] == 'none':
+                continue
+            done['found'] += 1
+            if row['VERDICT'] == 'dangerous' and row.get('NEW') == 'yes':
+                try:
+                    _tell_mail(row, box, sender, subject)
+                except Exception:
+                    pass
+        day = time.strftime('%Y-%m-%d', time.localtime(start))
+        with db:
+            _set(db, 'mail_last', upto)
+            db.execute('INSERT INTO mail_days (day, messages, examined, found) VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET '
+                       'messages = messages + excluded.messages, examined = examined + excluded.examined, found = found + excluded.found',
+                       (day, done['messages'], done['examined'], done['found']))
+            tidy(db)
+        return {'ok': '%(messages)d new, %(examined)d with an attachment examined, %(found)d to look at' % done, **done}
+    finally:
+        db.close()
+        lock.close()

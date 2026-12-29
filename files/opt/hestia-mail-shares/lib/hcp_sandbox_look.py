@@ -13,6 +13,7 @@ import base64
 import binascii
 import email
 import email.policy
+import hashlib
 import io
 import json
 import math
@@ -489,7 +490,8 @@ def look_archive(L, data, path, where, depth, kind, name):
         for m, size, enc in members[:MAX_PARTS]:
             inner = (where + ' > ' if where else '') + m
             e = ext_of(m)
-            L.parts.append({'NAME': inner[:200], 'SIZE': size})
+            part = {'NAME': inner[:200], 'SIZE': size}
+            L.parts.append(part)
             if e in RUNS and e not in ('iso', 'img', 'vhd', 'vhdx'):
                 L.add('archive-program', 30 if len(members) <= 3 else 15, 'The archive holds something that runs when opened (%s).' % m[-80:], where)
             if enc or depth >= MAX_DEPTH or L.total > MAX_TOTAL:
@@ -498,6 +500,7 @@ def look_archive(L, data, path, where, depth, kind, name):
             if blob is None:
                 continue
             L.total += len(blob)
+            part['SHA256'] = hashlib.sha256(blob).hexdigest()
             look(L, blob, m, inner, depth + 1)
         if len(members) > MAX_PARTS:
             L.facts['PARTS_SKIPPED'] = len(members) - MAX_PARTS
@@ -534,7 +537,7 @@ def look_mail(L, data, where, depth):
         if n > 40 or depth >= MAX_DEPTH:
             break
         inner = (where + ' > ' if where else '') + (name or 'an attachment without a name')
-        L.parts.append({'NAME': inner[:200], 'SIZE': len(blob)})
+        L.parts.append({'NAME': inner[:200], 'SIZE': len(blob), 'SHA256': hashlib.sha256(blob).hexdigest(), 'ATTACHED': 'yes'})
         L.total += len(blob)
         look(L, blob, name or 'attachment', inner, depth + 1)
 
