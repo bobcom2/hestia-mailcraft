@@ -80,6 +80,7 @@ def connect():
                   first INTEGER DEFAULT 0, last INTEGER DEFAULT 0, times INTEGER DEFAULT 1, verdict TEXT DEFAULT '', score INTEGER DEFAULT 0,
                   clam TEXT DEFAULT '', result TEXT DEFAULT '{}', outside TEXT DEFAULT '{}', sent INTEGER DEFAULT 0, kept TEXT DEFAULT 'yes')''')
     db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
+    db.execute("CREATE TABLE IF NOT EXISTS pc_hashes (sha256 TEXT PRIMARY KEY, threat TEXT DEFAULT '', first INTEGER DEFAULT 0, asked INTEGER DEFAULT 0, said TEXT DEFAULT '{}')")
     db.execute('CREATE TABLE IF NOT EXISTS mail_seen (key TEXT PRIMARY KEY, at INTEGER)')
     db.execute('CREATE TABLE IF NOT EXISTS mail_days (day TEXT PRIMARY KEY, messages INTEGER DEFAULT 0, examined INTEGER DEFAULT 0, found INTEGER DEFAULT 0)')
     try:
@@ -522,6 +523,7 @@ def tidy(db):
         db.execute("UPDATE files SET kept = 'no' WHERE sha256 = ?", (sha,))
     db.execute('DELETE FROM files WHERE last < ?', (now - 365 * 86400,))
     db.execute('DELETE FROM mail_seen WHERE at < ?', (now - 14 * 86400,))
+    db.execute('DELETE FROM pc_hashes WHERE first < ?', (now - 365 * 86400,))
     db.execute('DELETE FROM mail_days WHERE day < ?', (time.strftime('%Y-%m-%d', time.localtime(now - 400 * 86400)),))
     for name in os.listdir(SAMPLES):
         p = os.path.join(SAMPLES, name)
@@ -546,7 +548,7 @@ def status():
                             'PROGRAMS': 'yes' if _has('pefile') else 'no', 'OFFICE': 'yes' if _has('olefile') else 'no', 'ARCHIVES': 'yes' if shutil.which('7z') else 'no',
                             'OWN_RULES': rules},
                 'KEYS': {k: 'yes' if _key(k) else 'no' for k in KEYS}, 'COUNTS': {v: counts.get(v, 0) for v in WORDS}, 'KEEP_DAYS': KEEP_DAYS,
-                'MAX_MB': MAX_FILE // 1024 // 1024, 'RULES_DIR': MORE_RULES, 'MAIL': _mail_status(db),
+                'MAX_MB': MAX_FILE // 1024 // 1024, 'RULES_DIR': MORE_RULES, 'MAIL': _mail_status(db), 'PCS': _pc_list(db),
                 'FILES': [_row(r, full=False) for r in db.execute('SELECT %s FROM files ORDER BY last DESC LIMIT 200' % COLS)]}
     finally:
         db.close()
@@ -873,3 +875,74 @@ def mail_run():
     finally:
         db.close()
         lock.close()
+
+
+# ------------------------------------------------------------------ what PCs' antivirus found, by fingerprint
+
+def note_pc(shas, threat=''):
+    """The SHA-256 of files a PC's antivirus flagged (hcp_antivirus). The file itself stays on the PC:
+    only its fingerprint is known here, and the outside lists are asked about it at the next look."""
+    db = connect()
+    try:
+        with db:
+            for sha in list(shas)[:20]:
+                if re.fullmatch(r'[0-9a-f]{64}', str(sha)):
+                    db.execute('INSERT OR IGNORE INTO pc_hashes (sha256, threat, first) VALUES (?, ?, ?)', (sha, _text(threat, 120), int(time.time())))
+    finally:
+        db.close()
+
+
+def _pc_one(db, sha, threat, first, asked, said):
+    try:
+        said = json.loads(said or '{}')
+    except ValueError:
+        said = {}
+    here = db.execute('SELECT verdict, name, source FROM files WHERE sha256 = ?', (sha,)).fetchone()
+    return {'SHA256': sha, 'THREAT': threat, 'FIRST': first, 'ASKED': asked, 'OUTSIDE': said,
+            'HERE': {'VERDICT': here[0], 'NAME': here[1], 'FROM': SOURCES.get(here[2], here[2])} if here else None}
+
+
+def pc_said(shas):
+    """{sha: what is known of it}: the outside lists' answers, and whether the same file passed through the sandbox."""
+    db = connect()
+    try:
+        out = {}
+        for sha in list(shas)[:400]:
+            r = db.execute('SELECT sha256, threat, first, asked, said FROM pc_hashes WHERE sha256 = ?', (sha,)).fetchone()
+            if r:
+                out[sha] = _pc_one(db, *r)
+        return out
+    finally:
+        db.close()
+
+
+def _pc_list(db):
+    return [_pc_one(db, *r) for r in db.execute('SELECT sha256, threat, first, asked, said FROM pc_hashes ORDER BY first DESC LIMIT 50')]
+
+
+def pc_run(most=3):
+    """Asks the outside lists about fingerprints not asked yet, and once a day for a week about those
+    nobody knew (a new file is often unknown on its first day). A few each look, to stay inside a free key's allowance."""
+    if not any(_key(k) for k in KEYS):
+        return {'ok': 'no outside list has a key', 'asked': 0}
+    db = connect()
+    try:
+        now = int(time.time())
+        rows = db.execute('SELECT sha256, said, asked FROM pc_hashes WHERE asked = 0 OR (asked < ? AND first > ?) ORDER BY asked LIMIT 40', (now - 86400, now - 7 * 86400)).fetchall()
+        n = 0
+        for sha, said, asked in rows:
+            try:
+                known = any(v.get('KNOWN') == 'yes' for v in json.loads(said or '{}').values())
+            except ValueError:
+                known = False
+            if asked and known:
+                continue
+            if n >= most:
+                break
+            answer = ask_outside(sha)
+            n += 1
+            with db:
+                db.execute('UPDATE pc_hashes SET asked = ?, said = ? WHERE sha256 = ?', (now, json.dumps(answer), sha))
+        return {'ok': '%d asked' % n, 'asked': n}
+    finally:
+        db.close()

@@ -681,7 +681,16 @@
 		severity: (t) => pill({ severe: "bad", high: "bad", moderate: "warn" }[t.SEVERITY] || "off", { severe: "ban", high: "ban", moderate: "warn" }[t.SEVERITY] || "off", t.SEVERITY === "unknown" ? "Severity not known" : t.SEVERITY[0].toUpperCase() + t.SEVERITY.slice(1)),
 		became: (t) => (t.OPEN === "yes" ? pill("bad", "ban", "Still there") + `<span class="sub">${esc(t.STATUS)}</span>` : `${esc(t.STATUS[0].toUpperCase() + t.STATUS.slice(1))}${t.WHY && t.WHY !== "dealt with" ? `<span class="sub">${esc(t.WHY === "handled" ? "marked as dealt with by an administrator" : t.WHY)}</span>` : ""}`),
 		where: (t) => (t.FILES.length ? ((w) => `<span class="mono av-file" title="${esc(w)}">${esc(w.length > 130 ? w.slice(0, 130) + "…" : w)}</span>`)(t.FILES[0].replace(/^[A-Za-z]+:_/, "")) + `${t.FILES.length > 1 ? `<span class="sub">and ${plural(t.FILES.length - 1, "more place", "more places")}</span>` : ""}` : `<span class="sub">not said</span>`),
-		threat: (t) => `<b>${esc(t.NAME)}</b><span class="sub">${esc(t.CATEGORY)}${t.RAN === "yes" ? ", it ran" : ""}${t.WHO ? ", " + esc(t.WHO) : ""}</span>`,
+		/* what an outside list or the sandbox knows of a flagged file, by its fingerprint */
+		known: (h) => {
+			const l = h.LOOKUP || {}, o = l.OUTSIDE || {}, vt = o.virustotal, mb = o.malwarebazaar, out = [];
+			if (mb && mb.KNOWN === "yes") out.push(pill("bad", "ban", `MalwareBazaar: ${mb.NAME || "known malware"}`));
+			if (vt && vt.KNOWN === "yes") out.push(vt.BAD ? pill(vt.BAD >= 5 ? "bad" : "warn", vt.BAD >= 5 ? "ban" : "off", `VirusTotal: ${vt.BAD} of ${vt.ALL}`) : pill("good", "ok", `VirusTotal: 0 of ${vt.ALL}`));
+			if (!out.length && ((vt && vt.KNOWN === "no") || (mb && mb.KNOWN === "no"))) out.push(pill("off", "off", "Not known outside"));
+			if (l.HERE) out.push(`<a href="#sandbox/${esc(h.SHA256)}">${pill(l.HERE.VERDICT === "dangerous" ? "bad" : "warn", "warn", "Also in the sandbox")}</a>`);
+			return `<span class="sub mono av-file" title="SHA-256 of ${esc(h.PATH)}">${esc(h.SHA256.slice(0, 16))}… ${out.join(" ") || `<span class="sub" style="display:inline">${l.ASKED === 0 ? "not looked up yet" : ""}</span>`}</span>`;
+		},
+		threat: (t) => `<b>${esc(t.NAME)}</b><span class="sub">${esc(t.CATEGORY)}${t.RAN === "yes" ? ", it ran" : ""}${t.WHO ? ", " + esc(t.WHO) : ""}</span>${t.EXPLAIN && t.EXPLAIN.SAYS ? `<span class="sub av-why">${esc(t.EXPLAIN.SAYS)}${t.EXPLAIN.ABOUT ? " " + esc(t.EXPLAIN.ABOUT) : ""}${t.EXPLAIN.HOW ? " " + esc(t.EXPLAIN.HOW) : ""}${t.RAN === "yes" && t.EXPLAIN.IF_RAN ? ` <b>${esc(t.EXPLAIN.IF_RAN)}</b>` : ""}</span>` : ""}${(t.HASHES || []).map(AV.known).join("")}`,
 	};
 	/* one PC's antivirus (v-list-mdm-antivirus USER DEVICE): how it stands, scans from here, what it
 	   found and what it is told to skip */
@@ -5837,6 +5846,14 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				return;
 			}
 			const e = r.ENGINES, k = r.KEYS, m = r.MAIL;
+			const pcKnown = (p) => {
+				const o = p.OUTSIDE || {}, vt = o.virustotal, mb = o.malwarebazaar, out = [];
+				if (mb && mb.KNOWN === "yes") out.push(pill("bad", "ban", `MalwareBazaar: ${mb.NAME || "known malware"}`));
+				if (vt && vt.KNOWN === "yes") out.push(vt.BAD ? pill(vt.BAD >= 5 ? "bad" : "warn", vt.BAD >= 5 ? "ban" : "off", `VirusTotal: ${vt.BAD} of ${vt.ALL}`) : pill("good", "ok", `VirusTotal: 0 of ${vt.ALL}`));
+				if (!out.length && ((vt && vt.KNOWN === "no") || (mb && mb.KNOWN === "no"))) out.push(pill("off", "off", "Not known outside"));
+				if (p.HERE) out.push(`<a href="#sandbox/${esc(p.SHA256)}">${pill("warn", "warn", "Also examined here")}</a>`);
+				return out.join(" ") || `<span class="sub">${!p.ASKED ? (k.virustotal === "yes" || k.malwarebazaar === "yes" ? "asked at the next look" : "not asked: no key") : "no answer"}</span>`;
+			};
 			const part = (ok, text) => pill(ok ? "good" : "warn", ok ? "ok" : "off", text);
 			const row = (f) => `<tr><td>${VERDICT[f.VERDICT] || esc(f.SAYS)}</td><td><a href="#sandbox/${esc(f.SHA256)}"><b class="av-file" style="font-size:inherit">${esc(f.NAME)}</b></a><span class="sub">${esc(f.WHY || f.TYPE || "")}</span></td><td>${esc(f.FROM)}<span class="sub">${esc(f.SOURCE === "mail" ? f.ORIGIN : `${f.TYPE}, ${bytes(f.SIZE)}`)}</span></td><td class="when">${esc(stamp(f.LAST))}</td></tr>`;
 			main.innerHTML = `<p class="lede">A file you don't trust is examined here before anyone opens it. It is <b>never run</b>: it is taken apart in a locked room with no network, checked by ClamAV, and its fingerprint is looked up in outside lists of known malware.</p>
@@ -5853,6 +5870,8 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 						: `Every two minutes the new messages in ${plural(m.BOXES, "mailbox", "mailboxes")} that carry an attachment would be examined.`}</p>
 					<p class="note" style="margin:10px 0 0">It only watches: mail is delivered as always and nothing is moved or deleted. A message with nothing found leaves no trace here. A suspicious or dangerous one is kept and listed with its sender and subject, and a dangerous one is emailed to you.</p>
 					<p class="actions" style="margin:12px 0 0"><button class="btn" data-mail="${m.ON === "yes" ? "off" : "on"}">${m.ON === "yes" ? "Stop watching" : "Watch incoming mail"}</button></p></div>`)}</div>
+				${r.PCS.length ? `<div class="grid">${block(`<h2>Found on PCs</h2><p>${plural(r.PCS.length, "file", "files")} flagged by a PC's antivirus</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Found</th><th>Threat</th><th>Fingerprint</th><th>What is known</th></tr></thead><tbody>${r.PCS.map((p) => `<tr><td class="when">${esc(stamp(p.FIRST))}</td><td><b>${esc(p.THREAT)}</b></td><td><span class="mono sub av-file">${esc(p.SHA256)}</span></td><td>${pcKnown(p)}</td></tr>`).join("")}</tbody></table></div></div>
+					<div class="body"><p class="note" style="margin:0">The files stay on the PCs: only their fingerprints come here. What each threat means is on <a href="#mdm/antivirus">Devices, Antivirus</a>.</p></div>`)}</div>` : ""}
 				<div class="grid">${block(`<h2>Examined</h2><p>last 30 days: ${r.COUNTS.dangerous} dangerous, ${r.COUNTS.suspicious} suspicious, ${r.COUNTS.none} with nothing found</p>`, r.FILES.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Verdict</th><th>File</th><th>From</th><th>When</th></tr></thead><tbody>${r.FILES.map(row).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No file examined yet.</b>Pick one above.</p>`)}</div>`;
 			const go = async (form, fields) => {
 				const b = form.querySelector("button");

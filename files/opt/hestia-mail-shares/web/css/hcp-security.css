@@ -1438,3 +1438,5 @@ pre.psh-kept { max-height: 60vh; overflow: auto; margin: 0 0 10px; padding: 12px
 /* Antivirus (Devices, Antivirus; a PC's Antivirus tab) */
 .av-sum { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
 .av-file { display: block; max-width: 46ch; overflow-wrap: anywhere; font-size: 0.86em; }
+.av-why { max-width: 62ch; margin-top: 4px; color: var(--ink-2); }
+.av-why b { color: var(--ink); }

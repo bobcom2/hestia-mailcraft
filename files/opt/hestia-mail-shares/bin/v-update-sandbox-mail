@@ -1,12 +1,13 @@
 #!/usr/bin/python3
-# info: examine the mail delivered since the last look (the malware sandbox's watch on incoming mail)
+# info: the malware sandbox's look every two minutes: new mail, and what PCs' antivirus found
 # options: [json]
 #
 # example: v-update-sandbox-mail
 #
 # This function is run every two minutes by hestia-sandbox-mail.timer. While the watch is on
 # (v-change-sandbox mail on) it examines the messages with an attachment that were delivered since
-# its last look. It only reads them: nothing is moved, changed or deleted.
+# its last look. It only reads them: nothing is moved, changed or deleted. It also asks the outside
+# lists about the fingerprints of files that PCs' antivirus flagged, a few each time.
 import json
 import os
 import sys
@@ -17,6 +18,10 @@ try:
     if os.geteuid() != 0:
         raise box.Fail(box.sec.E_FORBIDEN, 'run as root')
     r = box.mail_run()
+    try:
+        r['pcs'] = box.pc_run()['ok']
+    except Exception as e:
+        r['pcs'] = 'not asked: %s' % str(e)[:80]
     print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
 except box.sec.Fail as e:
     print('Error: %s' % e)

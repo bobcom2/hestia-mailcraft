@@ -12,14 +12,15 @@
 #  - how Microsoft Defender stands: its definitions, its last scans, tamper protection;
 #  - what Defender found (the threat's name, the file, what was done about it);
 #  - what Defender is told to skip (its exclusions).
-# It reads no file of anybody's and changes no setting. What the server may ask of it, and nothing
+# It changes no setting, and reads no file of anybody's but one: a file Defender itself flagged, when it
+# is still there, to take its fingerprint (SHA-256). The file's content is never sent. What the server may ask of it, and nothing
 # else: a quick scan, a full scan, or to fetch new definitions. Those are Defender's own, started
 # with Defender's own program.
 param([switch]$Agent, [switch]$Report, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Server = '__SERVER__'
-$Version = '1'
+$Version = '2'
 $AgentState = Join-Path (Join-Path $env:ProgramFiles 'Hestia Agent') 'state.json'
 $Dir = Join-Path $env:ProgramFiles 'Hestia Antivirus'
 $Copy = Join-Path $Dir 'hestia-antivirus.ps1'
@@ -107,19 +108,38 @@ function Get-Defender {
 }
 
 # what Defender found: each detection it still lists, with what the threat is called
+# the fingerprint of a file Defender flagged, when it is still there to read ($null otherwise:
+# removed, in quarantine, inside an archive, or kept from being read)
+function Get-Print([string]$resource) {
+	if ($resource -notmatch '^(?:file|containerfile):_(.+)$') { return $null }
+	$path = $Matches[1]
+	try {
+		$item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+		if ($item.PSIsContainer -or $item.Length -eq 0 -or $item.Length -gt 200MB) { return $null }
+		$hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+		if (-not $hash) { return $null }
+		return @{ path = (Get-Short $path 300); sha256 = $hash.ToLower(); size = [long]$item.Length }
+	} catch { return $null }
+}
+
 function Get-Threats {
 	try { $found = @(Get-MpThreatDetection -ErrorAction Stop) } catch { return $null }
 	$known = @{}
 	try { foreach ($t in @(Get-MpThreat -ErrorAction Stop)) { $known["$($t.ThreatID)"] = $t } } catch { }
 	$out = @()
+	$printed = 0
 	foreach ($f in @($found | Sort-Object InitialDetectionTime -Descending | Select-Object -First 50)) {
 		$t = $known["$($f.ThreatID)"]
 		$files = @()
-		foreach ($r in @($f.Resources | Select-Object -First 4)) { $files += (Get-Short "$r" 300) }
+		$prints = @()
+		foreach ($r in @($f.Resources | Select-Object -First 4)) {
+			$files += (Get-Short "$r" 300)
+			if ($printed -lt 8) { $p = Get-Print "$r"; if ($p) { $prints += $p; $printed++ } }
+		}
 		$out += @{
 			id = "$($f.DetectionID)"; threat = "$($f.ThreatID)"; name = $(if ($t) { Get-Short "$($t.ThreatName)" 120 } else { '' })
 			severity = $(if ($t) { [int]$t.SeverityID } else { 0 }); category = $(if ($t) { [int]$t.CategoryID } else { 0 })
-			first = (Get-Seconds $f.InitialDetectionTime); status = [int]$f.ThreatStatusID; files = $files
+			first = (Get-Seconds $f.InitialDetectionTime); status = [int]$f.ThreatStatusID; files = $files; hashes = $prints
 			who = (Get-Short "$($f.DomainUser)" 80); program = (Get-Short "$($f.ProcessName)" 200)
 			ran = $(if ($t) { [bool]$t.DidThreatExecute } else { $false }); active = $(if ($t) { [bool]$t.IsActive } else { $false })
 		}

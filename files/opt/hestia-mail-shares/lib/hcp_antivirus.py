@@ -76,6 +76,8 @@ def connect():
               '''av_jobs (id INTEGER PRIMARY KEY, device TEXT, what TEXT, actor TEXT DEFAULT '', asked INTEGER DEFAULT 0,
                  given INTEGER DEFAULT 0, ended INTEGER DEFAULT 0, state TEXT DEFAULT 'waiting', said TEXT DEFAULT '')'''):
         db.execute('CREATE TABLE IF NOT EXISTS ' + t)
+    if 'hashes' not in [r[1] for r in db.execute('PRAGMA table_info(av_threats)')]:
+        db.execute("ALTER TABLE av_threats ADD COLUMN hashes TEXT DEFAULT '[]'")
     return db
 
 
@@ -112,7 +114,10 @@ def clean(data):
             if not isinstance(t, dict) or not re.fullmatch(r'[0-9A-Za-z{}-]{1,64}', str(t.get('id') or '')):
                 continue
             files = [mdm._text(f, 400) for f in (t.get('files') if isinstance(t.get('files'), list) else [])[:12] if mdm._text(f, 400)]
-            out['THREATS'].append({'DET': str(t['id']), 'THREAT': mdm._text(t.get('threat'), 24), 'NAME': mdm._text(t.get('name'), 120),
+            prints = [{'PATH': mdm._text(h.get('path'), 400), 'SHA256': str(h.get('sha256')).lower(), 'SIZE': _int(h.get('size'))}
+                      for h in (t.get('hashes') if isinstance(t.get('hashes'), list) else [])[:8]
+                      if isinstance(h, dict) and re.fullmatch(r'[0-9A-Fa-f]{64}', str(h.get('sha256') or ''))]
+            out['THREATS'].append({'HASHES': prints, 'DET': str(t['id']), 'THREAT': mdm._text(t.get('threat'), 24), 'NAME': mdm._text(t.get('name'), 120),
                                    'SEVERITY': _int(t.get('severity'), 9), 'CATEGORY': _int(t.get('category'), 99),
                                    'FIRST': _int(t.get('first')), 'STATUS': _int(t.get('status'), 999), 'FILES': files,
                                    'WHO': mdm._text(t.get('who'), 80), 'PROGRAM': mdm._text(t.get('program'), 200),
@@ -180,12 +185,16 @@ def report(did, secret, data, ip=''):
                     if old and old[2] == 'handled':
                         # (an administrator said it is dealt with: it stays closed unless Defender says something new)
                         is_open = 'no' if old[0] == t['STATUS'] else is_open
-                    db.execute('''INSERT INTO av_threats (device, det, threat, name, severity, category, first, seen, status, files, who, program, ran, open)
-                                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device, det) DO UPDATE SET name = excluded.name,
+                    # (a file's fingerprint is kept once it was taken: later the file is gone)
+                    db.execute('''INSERT INTO av_threats (device, det, threat, name, severity, category, first, seen, status, files, who, program, ran, open, hashes)
+                                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device, det) DO UPDATE SET name = excluded.name,
                                   severity = excluded.severity, category = excluded.category, seen = excluded.seen, status = excluded.status,
-                                  files = excluded.files, ran = excluded.ran, open = excluded.open''',
+                                  files = excluded.files, ran = excluded.ran, open = excluded.open,
+                                  hashes = CASE WHEN excluded.hashes != '[]' THEN excluded.hashes ELSE hashes END''',
                                (did, t['DET'], t['THREAT'], t['NAME'] or 'a threat', t['SEVERITY'], t['CATEGORY'], t['FIRST'] or now, now,
-                                t['STATUS'], json.dumps(t['FILES']), t['WHO'], t['PROGRAM'], t['RAN'], is_open))
+                                t['STATUS'], json.dumps(t['FILES']), t['WHO'], t['PROGRAM'], t['RAN'], is_open, json.dumps(t['HASHES'])))
+                    if t['HASHES']:
+                        _to_sandbox(t)
                     if not old:
                         mdm._event(db, user, dev, 'changed', 'its antivirus found %s (%s)' % (t['NAME'] or 'a threat', STATUS.get(t['STATUS'], 'unknown')))
                         if now - (t['FIRST'] or now) <= NEW_DAYS * 86400:
@@ -318,8 +327,10 @@ def _tell(dev, threats, added):
         for t in threats[:10]:
             what = '%s (%s, %s)' % (t['NAME'] or 'a threat', CATEGORY.get(t['CATEGORY'], 'malware'), SEVERITY.get(t['SEVERITY'], 'unknown'))
             where = t['FILES'][0][:200] if t['FILES'] else 'not said'
-            lines.append('%s\n  What became of it: %s\n  Where: %s' % (what, STATUS.get(t['STATUS'], 'unknown'), where))
-            blocks.append(mt.facts([('Threat', what), ('What became of it', STATUS.get(t['STATUS'], 'unknown')), ('Where', where)]
+            ex = explain(t['NAME'])
+            means = ' '.join(x for x in (ex['SAYS'], ex['ABOUT'], ex['HOW'], ex['IF_RAN'] if t.get('RAN') == 'yes' else '') if x)
+            lines.append('%s\n  What became of it: %s\n  Where: %s%s' % (what, STATUS.get(t['STATUS'], 'unknown'), where, '\n  What that is: ' + means if means else ''))
+            blocks.append(mt.facts([('Threat', what)] + ([('What that is', means)] if means else []) + [('What became of it', STATUS.get(t['STATUS'], 'unknown')), ('Where', where)]
                                    + ([('Account', t['WHO'])] if t['WHO'] else [])))
         last = ('It is still there. The device fails its check until it is dealt with: open Windows Security on the PC, or start a full scan from the dashboard.'
                 if worst else 'It was dealt with: nothing is asked of you.')
@@ -343,18 +354,152 @@ def _tell(dev, threats, added):
 
 # ------------------------------------------------------------------ from the dashboard
 
+def _to_sandbox(t):
+    """The fingerprints of what a PC's antivirus found, handed to the malware sandbox: it asks the
+    outside lists about them at its next look. (Nothing happens where the sandbox is not installed.)"""
+    try:
+        import hcp_sandbox as box
+        box.note_pc([h['SHA256'] for h in t['HASHES']], t['NAME'])
+    except Exception:
+        pass
+
+
+def _lookups(threats):
+    """Adds to each fingerprint what the sandbox knows of it (LOOKUP)."""
+    shas = [h['SHA256'] for t in threats for h in t['HASHES']]
+    if not shas:
+        return threats
+    try:
+        import hcp_sandbox as box
+        said = box.pc_said(shas)
+    except Exception:
+        said = {}
+    for t in threats:
+        for h in t['HASHES']:
+            h['LOOKUP'] = said.get(h['SHA256']) or {}
+    return threats
+
+
+# How Microsoft names what Defender finds: Type:Platform/Family.Variant!Suffix
+TYPES = {
+    'trojan': ('Trojan', 'a program that passes itself off as something harmless and does something else once it runs', 'high'),
+    'trojandownloader': ('Downloader', 'a small program whose job is to fetch and start other malware', 'high'),
+    'trojandropper': ('Dropper', 'a program that carries other malware inside it and installs it', 'high'),
+    'trojanspy': ('Spy', 'a program that watches what is typed or shown and sends it away', 'high'),
+    'pws': ('Password stealer', 'a program that takes saved passwords, cookies and wallets and sends them away', 'high'),
+    'backdoor': ('Backdoor', 'a program that lets someone else control the PC from afar', 'high'),
+    'ransom': ('Ransomware', 'a program that encrypts files and asks money for them', 'high'),
+    'worm': ('Worm', 'malware that copies itself to other computers, drives or shares', 'high'),
+    'virus': ('Virus', 'malware that writes itself into other files', 'high'),
+    'exploit': ('Exploit', 'a file made to break into a program through a flaw in it', 'high'),
+    'behavior': ('Behavior', 'not a file but something a program did that looked like an attack', 'high'),
+    'virtool': ('Malware tool', 'a part used to build or hide malware', 'high'),
+    'hacktool': ('Hacking tool', 'a tool made to break protections (license cracks, password dumpers); such tools are often also bundled with malware', 'medium'),
+    'trojanclicker': ('Clicker', 'a program that opens pages or clicks ads in the background', 'medium'),
+    'trojanproxy': ('Proxy', "a program that routes other people's traffic through the PC", 'medium'),
+    'spammer': ('Spammer', 'a program that sends spam from the PC', 'medium'),
+    'ddos': ('Attack tool', 'a program that uses the PC to flood other servers', 'medium'),
+    'monitoringtool': ('Monitoring tool', 'a program that records what the user does; legitimate when the organization installed it, spyware when not', 'medium'),
+    'remoteaccess': ('Remote access tool', 'a program for controlling the PC from afar; legitimate when you installed it, a backdoor when not', 'medium'),
+    'spyware': ('Spyware', 'a program that collects what the user does without asking', 'medium'),
+    'rogue': ('Fake security program', 'a program that claims to find problems to make the user pay', 'medium'),
+    'misleading': ('Misleading program', 'a program that makes false claims about the PC to sell something', 'low'),
+    'browsermodifier': ('Browser changer', 'a program that changes the home page, search or adds extensions without asking', 'low'),
+    'settingsmodifier': ('Settings changer', 'a program that changes Windows settings without asking', 'low'),
+    'adware': ('Adware', 'a program that shows ads', 'low'),
+    'softwarebundler': ('Bundler', 'an installer that brings other, unasked programs along', 'low'),
+    'pua': ('Unwanted program', 'not malware, but a program most people do not want (ads, bundled extras, coin miners)', 'low'),
+    'puabundler': ('Unwanted bundler', 'an installer that brings unwanted programs along', 'low'),
+    'puadlmanager': ('Unwanted downloader', 'a download manager that brings unwanted programs along', 'low'),
+    'program': ('Unwanted program', 'a program most people do not want', 'low'),
+    'app': ('Unwanted program', 'a program most people do not want', 'low'),
+    'joke': ('Joke program', 'a prank: annoying, not harmful', 'low'),
+    'phish': ('Phishing page', 'a page made to trick someone into giving a password', 'high'),
+}
+PLATFORMS = {'win32': 'a Windows program', 'win64': 'a Windows program', 'msil': 'a Windows program (.NET)', 'js': 'a JavaScript file', 'vbs': 'a VBScript file',
+             'powershell': 'a PowerShell script', 'bat': 'a batch file', 'html': 'a web page', 'script': 'a script', 'o97m': 'an Office document with macros',
+             'w97m': 'a Word document with macros', 'x97m': 'an Excel workbook with macros', 'xf': 'an Excel formula', 'pdf': 'a PDF', 'java': 'a Java program',
+             'python': 'a Python script', 'autoit': 'an AutoIt script', 'androidos': 'an Android app', 'linux': 'a Linux program', 'macos': 'a Mac program',
+             'macos_x': 'a Mac program', 'dos': 'an old DOS program', 'lnk': 'a Windows shortcut', 'php': 'a PHP script', 'perl': 'a Perl script', 'swf': 'a Flash file',
+             'inf': 'an autorun file', 'wm': 'a Word macro', 'nsis': 'an installer', 'unix': 'a Unix program'}
+HOWS = [('dha', 'Microsoft tracks this as part of targeted attacks by a known group: take it seriously even if it was removed.', 'high'),
+        ('mtb', 'It was recognized by a model trained on how malware behaves, not by an exact match: a false alarm is possible but not likely.', ''),
+        ('ml', 'It was recognized by machine learning, not by an exact match: a false alarm is possible.', ''),
+        ('msr', "It was named by Microsoft's researchers.", ''),
+        ('rfn', 'It is a generic name: the file looks like this family without matching one known sample.', ''),
+        ('gen', 'It is a generic name: the file looks like this family without matching one known sample.', ''),
+        ('cl', "It was recognized by Microsoft's cloud check.", ''),
+        ('rootkit', 'It hides itself deep in Windows: removing it may need an offline scan.', 'high')]
+FAMILIES = {
+    'clickfix': 'ClickFix is a trick, not a file someone downloaded: a web page ("verify you are human", "fix this error") talks the user into pasting a command into Windows themselves. Ask whoever used the PC what they pasted.',
+    'wacatac': 'Wacatac is the name Defender gives to many unrelated trojans it recognizes by machine learning.',
+    'keygen': 'Keygen means a license-key generator for pirated software.',
+    'eicar_test_file': 'This is the harmless test file every antivirus recognizes: someone tried whether the antivirus works.',
+    'mimikatz': 'Mimikatz reads Windows passwords out of memory. Attackers use it after they are in: if nobody tested with it on purpose, treat the PC as broken into.',
+    'cobaltstrike': 'Cobalt Strike is a remote-control kit used by attackers who are already inside. Treat the PC as broken into.',
+    'meterpreter': 'Meterpreter is a remote-control kit used by attackers and testers. If nobody tested on purpose, treat the PC as broken into.',
+    'emotet': 'Emotet arrives by mail, steals mail and passwords and brings other malware.',
+    'qakbot': 'Qakbot steals banking data and often comes before ransomware.',
+    'agenttesla': 'Agent Tesla records keystrokes and takes saved passwords.',
+    'formbook': 'FormBook takes what is typed into forms and saved passwords.',
+    'lummastealer': 'Lumma takes saved passwords, cookies and crypto wallets.',
+    'lumma': 'Lumma takes saved passwords, cookies and crypto wallets.',
+    'redline': 'RedLine takes saved passwords, cookies and crypto wallets.',
+    'vidar': 'Vidar takes saved passwords, cookies and crypto wallets.',
+    'coinminer': 'It uses the PC to mine cryptocurrency for someone else: slow and hot, but it steals nothing by itself.',
+    'autokms': 'AutoKMS activates Windows or Office without a license.',
+    'presenoker': 'Presenoker is the name for unwanted programs, often torrent clients.',
+}
+STEAL = ('pws', 'trojanspy', 'backdoor', 'spyware', 'remoteaccess', 'monitoringtool')
+
+
+def explain(name):
+    """A Defender threat name in plain words: {KIND, MEANS, WHAT, FAMILY, ABOUT, HOW, LEVEL, IF_RAN, SAYS}."""
+    name = str(name or '')
+    m = re.match(r'^([A-Za-z]+):([A-Za-z0-9_]+)/([^.!]+)(?:\.([^!]*))?((?:![A-Za-z0-9]+)*)$', name.strip())
+    if not m:
+        return {'KIND': '', 'MEANS': '', 'WHAT': '', 'FAMILY': '', 'ABOUT': '', 'HOW': '', 'LEVEL': '', 'IF_RAN': '', 'SAYS': ''}
+    kind, platform, family, variant, marks = m.groups()
+    title, means, level = TYPES.get(kind.lower(), (kind, 'a kind of threat this page has no words for', 'medium'))
+    what = PLATFORMS.get(platform.lower(), '')
+    about = FAMILIES.get(family.lower(), '')
+    how = ''
+    for mark, text, lvl in HOWS:
+        if mark in [x.lower() for x in marks.split('!') if x]:
+            how, level = text, lvl or level
+            break
+    if family.lower() == 'eicar_test_file':
+        level = 'low'
+    if kind.lower() in STEAL or family.lower() in ('mimikatz', 'cobaltstrike', 'meterpreter', 'emotet', 'qakbot', 'agenttesla', 'formbook', 'lummastealer', 'lumma', 'redline', 'vidar'):
+        if_ran = 'It ran: from another device, change the passwords that were used or saved on this PC, and sign its accounts out everywhere.'
+    elif kind.lower() == 'ransom':
+        if_ran = 'It ran: take the PC off the network now and check its files and the shares it reaches.'
+    elif level == 'high':
+        if_ran = 'It ran: treat what was on the PC as seen by someone else, and run a full scan.'
+    else:
+        if_ran = ''
+    says = '%s: %s%s.' % (title, means, ', in the form of %s' % what if what else '')
+    if kind.lower() not in TYPES or family.lower() == 'eicar_test_file':
+        says = ''                 # (no words for that kind; and the test file is no virus)
+    return {'KIND': title, 'MEANS': means, 'WHAT': what, 'FAMILY': family, 'ABOUT': about, 'HOW': how, 'LEVEL': level, 'IF_RAN': if_ran, 'SAYS': says}
+
+
 def _threat(r):
-    det, name, sev, cat, first, seen, status, files, who, program, ran, is_open, closed, why = r
+    det, name, sev, cat, first, seen, status, files, who, program, ran, is_open, closed, why, hashes = r
     try:
         files = json.loads(files or '[]')
     except ValueError:
         files = []
-    return {'DET': det, 'NAME': name, 'SEVERITY': SEVERITY.get(sev, 'unknown'), 'CATEGORY': CATEGORY.get(cat, 'malware'), 'FIRST': first,
+    try:
+        hashes = [h for h in json.loads(hashes or '[]') if isinstance(h, dict) and h.get('SHA256')]
+    except ValueError:
+        hashes = []
+    return {'EXPLAIN': explain(name), 'HASHES': hashes, 'DET': det, 'NAME': name, 'SEVERITY': SEVERITY.get(sev, 'unknown'), 'CATEGORY': CATEGORY.get(cat, 'malware'), 'FIRST': first,
             'SEEN': seen, 'STATUS': STATUS.get(status, 'unknown'), 'FILES': files, 'WHO': who, 'PROGRAM': program, 'RAN': ran,
             'OPEN': is_open, 'CLOSED': closed, 'WHY': why}
 
 
-THREAT_COLS = 'det, name, severity, category, first, seen, status, files, who, program, ran, open, closed, why'
+THREAT_COLS = 'det, name, severity, category, first, seen, status, files, who, program, ran, open, closed, why, hashes'
 
 
 def _pc(db, dev, wanted=None):
@@ -387,7 +532,7 @@ def of_device(user, did):
         dev = mdm._one(db, mdm._user(user), did)
         out = _pc(db, dev)
         out['FITS'] = 'yes' if agent.fits(dev) else 'no'
-        out['THREATS'] = [_threat(r) for r in db.execute('SELECT %s FROM av_threats WHERE device = ? ORDER BY first DESC LIMIT 200' % THREAT_COLS, (did,))]
+        out['THREATS'] = _lookups([_threat(r) for r in db.execute('SELECT %s FROM av_threats WHERE device = ? ORDER BY first DESC LIMIT 200' % THREAT_COLS, (did,))])
         out['EXCLUSIONS'] = [{'KIND': k, 'WHAT': KINDS.get(k, k), 'VALUE': v, 'FIRST': f, 'GONE': g, 'EARLY': e}
                              for k, v, f, g, e in db.execute('SELECT kind, value, first, gone, early FROM av_exclusions WHERE device = ? ORDER BY gone != 0, first DESC LIMIT 500', (did,))]
         out['JOBS'] = [{'ID': i, 'WHAT': w, 'SAYS': JOBS.get(w, w), 'ACTOR': a, 'ASKED': asked, 'ENDED': ended, 'STATE': st, 'SAID': said}
@@ -421,6 +566,7 @@ def overview(user=''):
         for r in db.execute('SELECT device, %s FROM av_threats WHERE device IN (%s) AND (first > ? OR open = \'yes\') ORDER BY open = \'yes\' DESC, first DESC LIMIT 300'
                             % (THREAT_COLS, marks), ids + [since]):
             threats.append(dict(_threat(r[1:]), ID=r[0], PC=names[r[0]][0], USER=names[r[0]][1]))
+        _lookups(threats)
         skips = [{'ID': d, 'PC': names[d][0], 'USER': names[d][1], 'KIND': k, 'WHAT': KINDS.get(k, k), 'VALUE': v, 'FIRST': f, 'EARLY': e}
                  for d, k, v, f, e in db.execute("SELECT device, kind, value, first, early FROM av_exclusions WHERE device IN (%s) AND gone = 0 ORDER BY early = 'yes', first DESC LIMIT 500" % marks, ids)]
         out = {'PCS': pcs, 'OTHERS': others, 'THREATS': threats, 'EXCLUSIONS': skips, 'OLD_DAYS': OLD_DAYS, 'EVERY': EVERY_MINUTES}
