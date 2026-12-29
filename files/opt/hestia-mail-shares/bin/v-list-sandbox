@@ -1,0 +1,34 @@
+#!/usr/bin/python3
+# info: list the files the malware sandbox examined
+# options: [SHA256] [json]
+#
+# example: v-list-sandbox
+#
+# This function shows how the sandbox stands (its engines, which outside lists have a key) and the
+# files it examined lately, or one file with every reason for its verdict.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_sandbox as box
+
+try:
+    if os.geteuid() != 0:
+        raise box.Fail(box.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json']
+    r = box.one(a[0]) if a else box.status()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    elif a:
+        print('%s: %s (%d of 100), %s, %d bytes, %s' % (r['NAME'], r['SAYS'], r['SCORE'], r['TYPE'], r['SIZE'], r['FROM']))
+        for f in r['REASONS']:
+            print('  %3d  %s%s' % (f['SCORE'], f['TEXT'], '  [in %s]' % f['IN'] if f['IN'] else ''))
+    else:
+        print('engines: ' + ', '.join('%s %s' % (k.lower(), v) for k, v in r['ENGINES'].items()))
+        print('outside lists: ' + ', '.join('%s %s' % (k, 'has a key' if v == 'yes' else 'no key') for k, v in r['KEYS'].items()))
+        for f in r['FILES']:
+            print('%s  %-13s %3d  %-40s %s' % (time.strftime('%Y-%m-%d %H:%M', time.localtime(f['LAST'])), f['SAYS'], f['SCORE'], f['NAME'][:40], f['SHA256'][:16]))
+except box.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

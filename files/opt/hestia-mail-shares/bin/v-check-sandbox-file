@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# info: examine a file in the malware sandbox
+# options: FILE|URL [NAME] [ACTOR] [SOURCE] [json]
+#
+# example: v-check-sandbox-file /tmp/invoice.zip
+#
+# This function examines a file that may be dangerous, without running it: ClamAV, what the file
+# really is, programs, macros, scripts in PDFs, what is inside archives and mail, YARA rules, and
+# the outside lists by its SHA-256. With a link (http or https) the file is fetched first. The file
+# is copied into the sandbox and kept 30 days; the one given is left alone. NAME is what it was
+# called where it came from, when FILE is a temporary copy.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_sandbox as box
+
+try:
+    if os.geteuid() != 0:
+        raise box.Fail(box.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    if not a[0]:
+        raise box.Fail(box.sec.E_ARGS, 'usage: v-check-sandbox-file FILE|URL [NAME] [ACTOR] [SOURCE]')
+    if a[0].lower().startswith(('http://', 'https://')):
+        r = box.fetch(a[0], a[2])
+    else:
+        r = box.examine(a[0], a[1], a[3] or 'command', '', a[2])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    else:
+        print('%s: %s (%d of 100)' % (r['NAME'], r['SAYS'].upper(), r['SCORE']))
+        print('%s, %d bytes, SHA-256 %s' % (r['TYPE'] or 'unknown kind', r['SIZE'], r['SHA256']))
+        for f in r['REASONS']:
+            print('  %3d  %s%s' % (f['SCORE'], f['TEXT'], '  [in %s]' % f['IN'] if f['IN'] else ''))
+        for k, v in r['OUTSIDE'].items():
+            print('  %s: %s' % (k, 'knows it' if v.get('KNOWN') == 'yes' else 'does not know it' if v.get('KNOWN') == 'no' else v.get('ERROR', '?')))
+except box.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

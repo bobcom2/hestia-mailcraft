@@ -5789,6 +5789,84 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
 				${gone.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20)))}</div>` : ""}`;
 		},
+		/* the malware sandbox (v-check-sandbox-file): a file examined without running it */
+		async sandbox(arg) {
+			const mine = state.token;
+			main.innerHTML = block("<h2>Malware sandbox</h2>", wait());
+			const one = /^[0-9a-f]{64}$/.test(arg || "");
+			const r = await get("sandbox", one ? arg : "");
+			if (mine !== state.token) return;
+			const VERDICT = { dangerous: pill("bad", "ban", "Dangerous"), suspicious: pill("warn", "off", "Suspicious"), none: pill("good", "ok", "Nothing found") };
+			const bytes = (n) => (n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " bytes");
+			const weight = (n) => (n >= 60 ? pill("bad", "ban", "Heavy") : n >= 25 ? pill("warn", "off", "Counts") : pill("off", "off", "Small"));
+			if (one) {
+				const o = r.OUTSIDE || {}, res = r.RESULT || {}, prog = (res.FACTS || {}).PROGRAM;
+				const LIST = { virustotal: "VirusTotal", malwarebazaar: "MalwareBazaar" };
+				const said = (k) => {
+					const v = o[k];
+					if (!v) return `<span class="sub">not asked: no key</span>`;
+					if (v.KNOWN === "") return `${pill("warn", "off", "No answer")}<span class="sub">${esc(v.ERROR || "")}</span>`;
+					if (v.KNOWN === "no") return `${pill("off", "off", "Not known")}<span class="sub">nobody has shown it this exact file</span>`;
+					if (k === "virustotal") return `${v.BAD + v.ODD ? pill(v.BAD >= 5 ? "bad" : "warn", v.BAD >= 5 ? "ban" : "off", `${v.BAD} of ${v.ALL} call it malicious`) : pill("good", "ok", `0 of ${v.ALL} call it malicious`)}<span class="sub">${esc(v.NAME || "")}${v.SCANNED ? ` scanned ${esc(stamp(v.SCANNED))}` : ""}</span>`;
+					return `${pill("bad", "ban", "Known malware")}<span class="sub">${esc([v.NAME, ...(v.TAGS || [])].filter(Boolean).join(", "))}</span>`;
+				};
+				const why = r.REASONS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Weight</th><th>What was found</th><th>Where</th></tr></thead><tbody>${r.REASONS.map((f) => `<tr><td>${weight(f.SCORE)}</td><td>${esc(f.TEXT)}</td><td><span class="sub av-file">${esc(f.IN || "the file itself")}</span></td></tr>`).join("")}</tbody></table></div></div>`
+					: `<p class="empty"><b>Nothing stood out.</b>That is not a promise that the file is safe: new malware is made to pass exactly these checks.</p>`;
+				main.innerHTML = `<p class="lede"><a href="#sandbox">&larr; All files</a></p>
+					<div class="grid">${block(`<h2>${esc(r.NAME)}</h2><p>${esc(r.FROM)}${r.ACTOR ? ` by ${esc(r.ACTOR)}` : ""}</p>`, `<div class="body"><p style="margin:0">${VERDICT[r.VERDICT] || esc(r.SAYS)} ${r.VERDICT === "dangerous" ? "Do not open this file." : r.VERDICT === "suspicious" ? "Open it only if you expected it and know who sent it." : r.REASONS.length ? "Nothing that counts against it was found." : "None of the checks found anything."}</p>
+						<dl class="facts"><div><dt>What it is</dt><dd>${esc(r.TYPE || "unknown")}</dd></div><div><dt>Size</dt><dd>${bytes(r.SIZE)}</dd></div><div><dt>Examined</dt><dd>${esc(stamp(r.LAST))}${r.TIMES > 1 ? `<span class="sub">${r.TIMES} times, first ${esc(stamp(r.FIRST))}</span>` : ""}</dd></div>
+						${prog ? `<div><dt>Signed by its maker</dt><dd>${prog.SIGNED === "yes" ? "Yes" : "No"}</dd></div>` : ""}<div><dt>ClamAV</dt><dd>${r.CLAM ? esc(r.CLAM) : res.CLAM_LOOKED === "yes" ? "Nothing" : "Did not look (too large)"}</dd></div></dl>
+						<p class="sub mono" style="margin:14px 0 0;overflow-wrap:anywhere">SHA-256 ${esc(r.SHA256)}</p>${r.ORIGIN ? `<p class="sub" style="margin:4px 0 0;overflow-wrap:anywhere">From ${esc(r.ORIGIN)}</p>` : ""}
+						<p class="actions" style="margin:14px 0 0"><button class="btn" data-sb="delete">Delete from the sandbox</button></p></div>`)}</div>
+					<div class="grid">${block(`<h2>Why</h2><p>${plural(r.REASONS.length, "finding", "findings")}</p>`, why)}</div>
+					<div class="grid">${block("<h2>Outside lists</h2><p>asked by SHA-256 only</p>", `<div class="body flush"><div class="scroll"><table><tbody>${Object.keys(LIST).map((k) => `<tr><td><b>${LIST[k]}</b></td><td>${said(k)}</td></tr>`).join("")}</tbody></table></div></div>
+						<div class="body"><p class="actions" style="margin:0"><button class="btn" data-sb="again"${Object.keys(o).length ? "" : " disabled"}>Ask again</button> <button class="btn" data-sb="send"${r.CAN_SEND === "yes" ? "" : " disabled"}>Send the file to VirusTotal</button></p>
+						<p class="note" style="margin:10px 0 0">${r.SENT ? `Sent to VirusTotal ${esc(stamp(r.SENT))}. ` : ""}${r.KEPT !== "yes" ? "The sandbox no longer has the file itself, only this record. " : ""}Sending gives VirusTotal the whole file: about 70 scanners look at it, and from then on its paying customers can fetch it. Do not send a file with private content.</p></div>`)}</div>
+					${(res.LINKS || []).length ? `<div class="grid">${block(`<h2>Links inside</h2><p>${plural(res.LINKS.length, "link", "links")}, not followed</p>`, `<div class="body"><p class="mono sub" style="margin:0;overflow-wrap:anywhere;line-height:1.8">${res.LINKS.map((u) => esc(u)).join("<br>")}</p></div>`)}</div>` : ""}
+					${(res.PARTS || []).length ? `<div class="grid">${block(`<h2>What is inside</h2><p>${plural(res.PARTS.length, "file", "files")}</p>`, `<div class="body flush"><div class="scroll"><table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>${res.PARTS.map((p) => `<tr><td><span class="av-file" style="max-width:none">${esc(p.NAME)}</span></td><td>${bytes(p.SIZE)}</td></tr>`).join("")}</tbody></table></div></div>`)}</div>` : ""}`;
+				main.onclick = async (e) => {
+					const b = e.target.closest("[data-sb]");
+					if (!b) return;
+					const what = b.dataset.sb;
+					if (what === "send" && !confirm("Send this file to VirusTotal? Its paying customers can fetch it from then on, and it cannot be taken back.")) return;
+					if (what === "delete" && !confirm("Delete this file and its record from the sandbox?")) return;
+					b.disabled = true;
+					if (what !== "delete") say(what === "send" ? "Sending…" : "Asking…");
+					if (await act({ action: "sandbox-" + what, sha: r.SHA256 })) { if (what === "delete") location.hash = "#sandbox"; else route(); } else b.disabled = false;
+				};
+				return;
+			}
+			const e = r.ENGINES, k = r.KEYS;
+			const part = (ok, text) => pill(ok ? "good" : "warn", ok ? "ok" : "off", text);
+			const row = (f) => `<tr><td>${VERDICT[f.VERDICT] || esc(f.SAYS)}</td><td><a href="#sandbox/${esc(f.SHA256)}"><b class="av-file" style="font-size:inherit">${esc(f.NAME)}</b></a><span class="sub">${esc(f.WHY || f.TYPE || "")}</span></td><td>${esc(f.FROM)}<span class="sub">${esc(f.TYPE)}, ${bytes(f.SIZE)}</span></td><td class="when">${esc(stamp(f.LAST))}</td></tr>`;
+			main.innerHTML = `<p class="lede">A file you don't trust is examined here before anyone opens it. It is <b>never run</b>: it is taken apart in a locked room with no network, checked by ClamAV, and its fingerprint is looked up in outside lists of known malware.</p>
+				<div class="grid">${block("<h2>Examine a file</h2>", `<div class="body">
+					<form class="field" id="sb-up"><label for="sb-file">A file from this computer (up to ${r.MAX_MB} MB)</label><input id="sb-file" type="file" required> <button class="btn primary">Examine</button></form>
+					<form class="field" id="sb-link" style="margin-top:14px"><label for="sb-url">Or a link to a file</label><input id="sb-url" type="url" placeholder="https://…" maxlength="1990" required> <button class="btn">Fetch and examine</button></form>
+					<p class="note" style="margin:12px 0 0">The server fetches a link itself, so your computer never touches the file. Files are kept ${r.KEEP_DAYS} days, for root only.</p></div>`)}
+				${block("<h2>What looks at it</h2>", `<div class="body"><p class="av-sum" style="margin:0 0 10px">${part(e.BOX === "yes", "Locked room")} ${part(e.CLAMAV === "yes", "ClamAV")} ${part(e.YARA === "yes", "Rules")} ${part(e.PROGRAMS === "yes", "Programs")} ${part(e.OFFICE === "yes", "Office files")} ${part(e.ARCHIVES === "yes", "Archives")}</p>
+					${e.BOX !== "yes" ? `<p class="note" style="margin:0 0 10px"><b>Nothing can be examined</b> until bubblewrap is installed on the server.</p>` : ""}
+					<p style="margin:0">${k.virustotal === "yes" ? pill("good", "ok", "VirusTotal") : pill("off", "off", "VirusTotal: no key")} ${k.malwarebazaar === "yes" ? pill("good", "ok", "MalwareBazaar") : pill("off", "off", "MalwareBazaar: no key")}</p>
+					<p class="note" style="margin:10px 0 0">${k.virustotal === "yes" && k.malwarebazaar === "yes" ? "Both lists are asked about every file, by its SHA-256 only." : `A list is asked once it has a key (both are free). Put the key in a file on the server, then as root: <code>v-change-sandbox key virustotal /root/key.txt</code> (or <code>malwarebazaar</code>). The file is deleted once the key is kept.`}${e.OWN_RULES ? ` ${plural(e.OWN_RULES, "rule file", "rule files")} of your own in use.` : ""}</p></div>`)}</div>
+				<div class="grid">${block(`<h2>Examined</h2><p>last 30 days: ${r.COUNTS.dangerous} dangerous, ${r.COUNTS.suspicious} suspicious, ${r.COUNTS.none} with nothing found</p>`, r.FILES.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Verdict</th><th>File</th><th>From</th><th>When</th></tr></thead><tbody>${r.FILES.map(row).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No file examined yet.</b>Pick one above.</p>`)}</div>`;
+			const go = async (form, fields) => {
+				const b = form.querySelector("button");
+				b.disabled = true;
+				say("Examining… a large file or archive takes a minute or two.");
+				const f = new FormData();
+				Object.entries(fields).forEach(([key, v]) => f.set(key, v));
+				f.set("token", TOKEN);
+				let data = {};
+				try {
+					const res = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: f });
+					try { data = await res.json(); } catch (err) { data = { error: res.status === 413 ? "The file is larger than the web server takes." : "The server did not answer. Reload the page and try again." }; }
+				} catch (err) { data = { error: "The file could not be sent. Try again." }; }
+				say(data.error || data.ok || "Done.", !!data.error);
+				if (!data.error && data.SHA256) location.hash = "#sandbox/" + data.SHA256; else b.disabled = false;
+			};
+			$("#sb-up").onsubmit = (ev) => { ev.preventDefault(); const file = $("#sb-file").files[0]; if (file) go(ev.target, { action: "sandbox-upload", file }); };
+			$("#sb-link").onsubmit = (ev) => { ev.preventDefault(); go(ev.target, { action: "sandbox-link", url: $("#sb-url").value.trim() }); };
+		},
 		/* this server as the internet sees it (v-update-outside-scan) */
 		async outside(arg) {
 			const mine = state.token;
@@ -6724,9 +6802,9 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";

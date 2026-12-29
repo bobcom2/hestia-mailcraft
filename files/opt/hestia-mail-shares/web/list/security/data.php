@@ -289,6 +289,67 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-change-sys-logs " . $cmd, $code);
 		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if (str_starts_with($action, "sandbox-")) {
+		// the malware sandbox (v-check-sandbox-file, v-change-sandbox): a file or a link examined, the
+		// outside lists asked again, one file sent to VirusTotal, a file deleted (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if (!is_file("/usr/local/hestia/bin/v-check-sandbox-file")) {
+			sd_out(["error" => "The malware sandbox is not installed."], 404);
+		}
+		$by = quoteshellarg((string) $_SESSION["user"]);
+		$what = (string) substr($action, 8);
+		$path = "";
+		if ($what === "upload") {
+			$file = $_FILES["file"] ?? null;
+			$error = is_array($file) ? (int) ($file["error"] ?? UPLOAD_ERR_NO_FILE) : UPLOAD_ERR_NO_FILE;
+			if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) {
+				sd_out(["error" => "The file is larger than the panel takes (" . ini_get("upload_max_filesize") . "). Copy it to the server and examine it there: v-check-sandbox-file /path/to/the/file"], 413);
+			}
+			if ($error === UPLOAD_ERR_NO_FILE) {
+				sd_out(["error" => "Pick the file to examine."], 400);
+			}
+			if ($error !== UPLOAD_ERR_OK || !is_uploaded_file((string) $file["tmp_name"])) {
+				sd_out(["error" => "The file did not arrive. Try again."], 400);
+			}
+			// (the name is only a label: the file is handled under a name of the server's own)
+			$name = trim((string) preg_replace('/[\x00-\x1f\x7f\/\\\\]+/u', "_", (string) ($file["name"] ?? "")));
+			$name = mb_substr($name, 0, 200) ?: "file";
+			$dir = sys_get_temp_dir() . "/hcp-box-" . bin2hex(random_bytes(8));
+			$path = $dir . "/sample";
+			if (!@mkdir($dir, 0700) || !move_uploaded_file((string) $file["tmp_name"], $path)) {
+				@rmdir($dir);
+				sd_out(["error" => "The file did not arrive. Try again."], 400);
+			}
+			$cmd = "v-check-sandbox-file " . quoteshellarg($path) . " " . quoteshellarg($name) . " " . $by . " upload";
+		} elseif ($what === "link") {
+			$url = trim((string) ($_POST["url"] ?? ""));
+			if (!preg_match('~^https?://[^\s"\'<>]{4,1990}$~i', $url)) {
+				sd_out(["error" => "A link that starts with http:// or https://"], 400);
+			}
+			$cmd = "v-check-sandbox-file " . quoteshellarg($url) . " '' " . $by;
+		} else {
+			$sha = strtolower((string) ($_POST["sha"] ?? ""));
+			if (!preg_match('/^[0-9a-f]{64}$/', $sha) || !in_array($what, ["again", "send", "delete"], true)) {
+				sd_out(["error" => "Pick a file."], 400);
+			}
+			$cmd = "v-change-sandbox " . $what . " " . $sha . " " . $by;
+		}
+		@set_time_limit(400);
+		$text = sd_run($cmd . " json", $code);
+		if ($path !== "") {
+			@unlink($path);
+			@rmdir(dirname($path));
+		}
+		$data = $code === 0 ? json_decode($text, true) : null;
+		if (!is_array($data)) {
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		sd_out($what === "upload" || $what === "link"
+			? ["ok" => "Examined: " . strtolower((string) ($data["SAYS"] ?? "")) . ".", "SHA256" => (string) ($data["SHA256"] ?? "")]
+			: ["ok" => (string) ($data["ok"] ?? "Done.")]);
+	}
 	if ($action === "outside-mark" || $action === "outside-look") {
 		// the outside view: a finding set aside or put back, or a look now (administrators only)
 		if ($sd_user !== "") {
@@ -1882,6 +1943,14 @@ if ($view === "websitecheck") {
 	sd_out(sd_json("v-list-sys-website-check json"));
 }
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
+// the malware sandbox: how it stands and the files it examined, or one file (administrators only:
+// not in $sd_view_needs)
+if ($view === "sandbox") {
+	if (!is_file("/usr/local/hestia/bin/v-list-sandbox")) {
+		sd_out(["error" => "The malware sandbox is not installed."], 404);
+	}
+	sd_out(sd_json("v-list-sandbox" . (preg_match('/^[0-9a-f]{64}$/', $arg) ? " " . $arg : "") . " json"));
+}
 if ($view === "outside") {
 	sd_out(sd_json("v-list-outside-scan json"));
 }

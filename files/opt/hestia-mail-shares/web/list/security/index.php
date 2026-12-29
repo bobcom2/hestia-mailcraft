@@ -41,6 +41,7 @@ $sd_needs = [
 	"mailrules" => ["mailrules"],
 	"lookalikes" => ["sites", "sites_all"],
 	"outside" => [],
+	"sandbox" => [],
 	"vulnerabilities" => [],
 	"paths" => [],
 	"websitecheck" => [],
@@ -92,6 +93,7 @@ $sd_menu = [
 		"vulnerabilities" => ["Vulnerabilities", '<rect x="8" y="8" width="8" height="11" rx="4"/><path d="M9.500 8a2.500 2.500 0 015 0M12 11v8M8 12H4.500M8 16l-3 2.500M16 12h3.500M16 16l3 2.500M8.500 9.500L6 7M15.500 9.500L18 7"/>'],
 		"paths" => ["Attack paths", '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h3.500a3 3 0 0 0 3-3V9a3 3 0 0 1 3-3H17"/>'],
 		"outside" => ["Outside view", '<path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.800"/>'],
+		"sandbox" => ["Malware sandbox", '<path d="M9.500 3.500h5M10.500 3.500v5.500L5.300 18a1.700 1.700 0 001.500 2.500h10.400a1.700 1.700 0 001.500-2.500L13.500 9V3.500"/><path d="M7.800 14.500h8.400"/>'],
 		"status" => ["Status", '<path d="M3 12h4l2.500-6 5 12 2.500-6h4"/>'],
 	]],
 	["sites", "Websites &amp; visitors", '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.800 5.200 3.800 8.500s-1.300 6.200-3.800 8.500c-2.500-2.300-3.800-5.200-3.800-8.500S9.500 5.800 12 3.500z"/>', "Websites", [
