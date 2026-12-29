@@ -66,6 +66,8 @@ MODULES = {
                 'SAYS': "Lets you open the PC's Remote Desktop, or share its screen, from the dashboard."},
     'tunnel': {'FILE': 'hestia-tunnel-setup.ps1', 'PARTS': [], 'DEFAULT': 'no', 'TITLE': 'Tunnel to the domain controller',
                'SAYS': 'Keeps an always-on WireGuard tunnel to the domain controller, from before anyone signs in. It installs WireGuard on the PC.'},
+    'shell': {'FILE': 'hestia-shell.ps1', 'PARTS': ['hestia-shell.cs'], 'DEFAULT': 'no', 'TITLE': 'Command shell',
+              'SAYS': "Lets you open Windows PowerShell on the PC from the dashboard, after a user name and password of the PC. Every session is kept, and shown on the PC's screen."},
 }
 TUNNEL = os.path.join(HESTIA, 'bin', 'v-manage-tunnel')
 
@@ -441,7 +443,7 @@ def hello(did, secret, data, ip='', server=''):
 
 def _module_code(name, dev):
     """A module's own one-time code, so that it can sign up as it does when set up by hand. The
-    computer check and the tunnel need none: they speak as the agent."""
+    computer check, the tunnel and the command shell need none: they speak as the agent."""
     if name == 'updates':
         import hcp_pcupdate as pcs
         return pcs.new_code(dev['user'], dev['id'], 'the agent')['CODE']

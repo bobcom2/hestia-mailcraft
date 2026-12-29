@@ -343,7 +343,7 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			"mdm-lock" => "mdm_manage", "mdm-wipe" => "mdm_manage", "mdm-android-token" => "mdm",
 			"mdm-enrollment" => "mdm", "mdm-merge" => "mdm", "mdm-separate" => "mdm",
 			"mdm-android-signup" => "mdm_manage", "mdm-android-sync" => "mdm_manage",
-			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-agent" => "mdm_manage", "mdm-agent-code" => "mdm_manage", "mdm-agent-module" => "mdm_manage", "mdm-agent-remove" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
+			"mdm-restart" => "mdm_manage", "mdm-unmanage" => "mdm_manage", "mdm-remote" => "mdm_manage", "mdm-desktop" => "mdm_manage", "mdm-desktop-code" => "mdm_manage", "mdm-desktop-remove" => "mdm_manage", "mdm-shell" => "mdm_manage", "mdm-shell-session" => "mdm_manage", "mdm-apps" => "mdm", "mdm-updates" => "mdm_manage", "mdm-updates-code" => "mdm_manage", "mdm-agent" => "mdm_manage", "mdm-agent-code" => "mdm_manage", "mdm-agent-module" => "mdm_manage", "mdm-agent-remove" => "mdm_manage", "mdm-updates-order" => "mdm_manage", "mdm-updates-cancel" => "mdm_manage",
 			"mdm-admin-approve" => "mdm_manage", "mdm-admin-refuse" => "mdm_manage", "mdm-admin-end" => "mdm_manage", "mdm-updates-never" => "mdm_manage", "mdm-updates-allow" => "mdm_manage", "mdm-updates-remove" => "mdm_manage", "mdm-locate" => "mdm_manage", "mdm-track" => "mdm_manage", "mdm-logs" => "mdm_manage",
 			"mdm-watch" => "mdm_manage", "mdm-watch-stop" => "mdm_manage", "mdm-signout" => "mdm_manage", "mdm-live" => "mdm_manage",
 			"mdm-install" => "mdm_manage", "mdm-remove" => "mdm_manage", "mdm-apk-add" => "mdm_manage", "mdm-apk-delete" => "mdm_manage",
@@ -864,16 +864,33 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 			}
 			sd_out(["ok" => ["status" => "", "code" => "The command for this computer is ready.", "remove" => "The computer takes the helper off itself, within a minute if it is on."][$what], "DESKTOP" => $data]);
 		}
+		// a command shell on a PC (v-list-mdm-shell): how it stands, with the sessions there were, and one
+		// session with everything that was typed and answered in it
+		if ($action === "mdm-shell" || $action === "mdm-shell-session") {
+			if (!is_file("/usr/local/hestia/bin/v-list-mdm-shell")) {
+				sd_out(["error" => "The command shell is not installed."], 404);
+			}
+			$n = (string) ($_POST["session"] ?? "");
+			if ($action === "mdm-shell-session" && !preg_match('/^\d{1,9}$/', $n)) {
+				sd_out(["error" => "Unknown session."], 400);
+			}
+			$text = sd_run("v-list-mdm-shell " . quoteshellarg($who) . " " . ($action === "mdm-shell" ? quoteshellarg($id) : "session " . quoteshellarg($n)) . " json", $code);
+			$data = $code === 0 ? json_decode($text, true) : null;
+			if (!is_array($data) || ($action === "mdm-shell-session" && ($data["SESSION"]["DEVICE"] ?? "") !== $id)) {
+				sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", is_array($data) ? "No such session." : (string) $text)) ?: "That did not work.")], 422);
+			}
+			sd_out(["ok" => "", "SHELL" => $data]);
+		}
 		// remote control of a phone or a computer (v-add-mdm-remote-session): a one-time token for this browser.
-		// mode=share is a PC's screen, together with whoever is using it
+		// mode=share is a PC's screen, together with whoever is using it; mode=shell a command shell on a PC
 		if ($action === "mdm-remote") {
 			if (!is_file("/usr/local/hestia/bin/v-add-mdm-remote-session")) {
 				sd_out(["error" => "Remote access is not installed."], 404);
 			}
-			$text = sd_run("v-add-mdm-remote-session " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor) . (($_POST["mode"] ?? "") === "share" ? " share" : "") . " json", $code);
+			$text = sd_run("v-add-mdm-remote-session " . quoteshellarg($who) . " " . quoteshellarg($id) . " " . quoteshellarg($actor) . (in_array($_POST["mode"] ?? "", ["share", "shell"], true) ? " " . $_POST["mode"] : "") . " json", $code);
 			$data = $code === 0 ? json_decode($text, true) : null;
 			if (is_array($data)) {
-				sd_out(["ok" => isset($data["SPEAKS"]) ? "Opening the session." : "Connecting to the phone.", "REMOTE" => $data]);
+				sd_out(["ok" => isset($data["SPEAKS"]) || ($data["MODE"] ?? "") === "shell" ? "Opening the session." : "Connecting to the phone.", "REMOTE" => $data]);
 			}
 			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
 		}

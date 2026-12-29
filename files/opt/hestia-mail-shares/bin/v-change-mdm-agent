@@ -7,7 +7,8 @@
 # code makes a one-time code that sets the agent up on a Windows PC of the organization (run once on
 # the PC by an administrator; the dashboard shows the command). From then on the agent keeps itself
 # and its modules up to date, with files signed by this server. module switches one of them on or
-# off for the PC (updates: program updates and admin rights; desktop: remote desktop); the PC
+# off for the PC (updates: program updates and admin rights; desktop: remote desktop; shell: a
+# command shell, see v-list-mdm-shell; v-list-mdm-agent names them all); the PC
 # follows at its next call, within half an hour. remove lets the PC go: the agent takes its modules
 # and itself off at its next call.
 import json

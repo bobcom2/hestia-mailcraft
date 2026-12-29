@@ -1418,3 +1418,19 @@ a.pt-card:hover { border-color: var(--accent); background: var(--accent-wash); }
 #now .chart .pulse { animation: now-pulse 1.6s ease-out; }
 @keyframes now-pulse { from { filter: brightness(1.9) saturate(1.4); } to { filter: none; } }
 @media (prefers-reduced-motion: reduce) { #now .chart .pulse { animation: none; } }
+
+/* A command shell on a PC (hcp-shell.js): what was typed and answered above, the line to type on below */
+.psh-term { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.psh-term[hidden] { display: none; }
+.psh-out { overflow: auto; padding: 14px 16px; font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 8; }
+.psh-out:focus-visible { outline-offset: -3px; }
+.psh-typed { color: #fff; font-weight: 600; }
+.psh-note { color: var(--rv-ink-2); }
+.psh-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; align-items: end; padding: 10px 12px 12px; border-top: 1px solid var(--rv-line); background: var(--rv-1); }
+.psh-at { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-bottom: 13px; font: 13px/1.4 var(--mono); color: var(--rv-ink-2); }
+.psh-line textarea { min-height: 44px; max-height: 30vh; resize: none; padding: 11px 12px; border: 1px solid #6e7885; border-radius: 8px; background: var(--rv-0); color: #fff; font: 14px/1.4 var(--mono); }
+.psh-line textarea:disabled { opacity: 0.55; }
+.psh-line .psh-run { min-height: 44px; margin: 0; padding: 0 20px; font-size: 15px; }
+.psh-line .desk-hint { grid-column: 1 / -1; font-size: 13px; }
+@media (max-width: 620px) { .psh-at { display: none; } .psh-line { grid-template-columns: minmax(0, 1fr) auto; } }
+pre.psh-kept { max-height: 60vh; overflow: auto; margin: 0 0 10px; padding: 12px 14px; border-radius: 6px; background: var(--sunk); font: 0.84rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

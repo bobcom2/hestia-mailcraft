@@ -1,0 +1,73 @@
+#!/usr/bin/python3
+# info: list the command shell sessions with PCs, or show one with its transcript
+# options: [USER [DEVICE]] [session ID] [json]
+#
+# example: v-list-mdm-shell alice 0123456789abcdef
+# example: v-list-mdm-shell alice session 12
+#
+# This function shows how the command shell stands for one PC (whether its agent has the module
+# switched on, and whether the PC is connected) and the sessions there were with it, newest first:
+# who opened each, from where, who it was signed in as on the PC, how long it lasted and why it
+# ended. Without a DEVICE it lists the sessions of every PC of USER, and without a USER of all.
+# With session ID it prints that session's transcript: everything that was typed and everything
+# the PC answered, and whether the transcript still has the SHA-256 that was written to the
+# security event log (which the paper trail seals) when the session ended.
+import json
+import os
+import sys
+import time
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_mdm as mdm
+import hcp_shell as shell
+import hcp_mdm_remote as remote
+
+
+def when(ts):
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(ts)) if ts else '-'
+
+
+def line(s):
+    took = '%d min' % max(1, round((s['ENDED'] - s['STARTED']) / 60)) if s['ENDED'] else 'open'
+    return '%-5s %-16s  %-18s  by %-12s as %-24s %-7s %3d commands  %s' % (
+        s['ID'], when(s['STARTED']), (s['NAME'] or s['DEVICE'])[:18], (s['ACTOR'] or '-')[:12],
+        (s['SIGNED'] + (' (admin)' if s['ADMIN'] == 'yes' else ''))[:24], took, s['COMMANDS'], s['WHY'])
+
+
+try:
+    if os.geteuid() != 0:
+        raise mdm.Fail(mdm.sec.E_FORBIDEN, 'run as root')
+    as_json = 'json' in sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != 'json']
+    if 'session' in a:
+        at = a.index('session')
+        if at + 1 >= len(a):
+            raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-list-mdm-shell USER session ID [json]')
+        r = shell.transcript(a[0] if at else '', a[at + 1])
+        if as_json:
+            print(json.dumps(r))
+        else:
+            print(line(r['SESSION']))
+            print({'yes': 'The transcript is as it was when the session ended (SHA-256 %s).' % r['SESSION']['SHA256'],
+                   'no': 'THE TRANSCRIPT WAS CHANGED after the session ended: it no longer has SHA-256 %s.' % r['SESSION']['SHA256'],
+                   'open': 'The session is still open.', 'gone': 'The transcript is gone.'}[r['INTACT']])
+            print(r['TEXT'] + ('\n(cut: the rest is in %s)' % shell._file(r['SESSION']['ID']) if r['CUT'] == 'yes' else ''))
+    elif len(a) >= 2:
+        r = shell.state(a[0], a[1], remote.on())
+        if as_json:
+            print(json.dumps(r))
+        else:
+            print('switched on: %s; connected: %s%s' % (r['WANTED'], r['ONLINE'], '' if r['ONLINE'] == 'yes' or not r['SEEN'] else ' (last ' + when(r['SEEN']) + ')'))
+            for s in r['SESSIONS']:
+                print(line(s))
+    else:
+        rows = shell.sessions(a[0] if a else '')
+        if as_json:
+            print(json.dumps({'SESSIONS': rows}))
+        else:
+            for s in rows:
+                print(line(s))
+            if not rows:
+                print('No command shell session yet.')
+except mdm.sec.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

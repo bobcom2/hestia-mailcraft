@@ -769,6 +769,67 @@
 		policy: () => "A policy on it keeps Remote Desktop off.",
 		silent: (pc) => (pc ? "Remote Desktop is on, but does not answer." : "Screen Sharing does not answer."),
 	};
+	/* a command shell on a PC (v-list-mdm-shell; the window is hcp-shell.js): how it stands, opening
+	   one, and the sessions there were, each with everything that was typed and answered */
+	async function showShell(x) {
+		const box = $("#md-shell");
+		if (!box) return;
+		const read = async (fields) => {
+			try {
+				const r = await fetch("/list/security/data.php", { method: "POST", credentials: "same-origin", body: new URLSearchParams({ token: TOKEN, user: x.USER, id: x.ID, ...fields }) });
+				return await r.json();
+			} catch (e) { return { error: "It could not be read. Reload the page to try again." }; }
+		};
+		const d = await read({ action: "mdm-shell" });
+		if (!box.isConnected) return;
+		const s = d.SHELL;
+		if (!s) { box.innerHTML = `<p class="empty">${esc(d.error || "It could not be read.")}</p>`; return; }
+		const mine = box.dataset.at = String(Math.random());
+		const when = (t) => esc(new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
+		const ready = s.ON === "yes" && s.WANTED === "yes" && s.ONLINE === "yes";
+		const how = s.ON !== "yes" ? pill("off", "off", "Off") + ` Remote access is off on this server. An administrator turns it on with <span class="mono">v-change-sys-mdm-remote on</span>.`
+			: s.AGENT !== "yes" ? pill("off", "off", "No agent") + " The agent is not set up on this PC. Set it up under Agent first."
+			: s.WANTED !== "yes" ? pill("off", "off", "Off") + " The command shell is off for this PC. Switch it on under Agent, with your password; the PC sets it up at its agent's next call, within half an hour."
+			: s.ONLINE === "yes" ? pill("good", "ok", "Ready") + " The PC is connected."
+			: s.SEEN ? pill("off", "off", "Not connected") + ` The PC is off, asleep or without a network. It was last here ${when(s.SEEN)}.`
+			: pill("warn", "warn", "Being set up") + " The PC sets its command shell up at its agent's next call, within half an hour.";
+		const took = (a) => (a.ENDED ? Math.max(1, Math.round((a.ENDED - a.STARTED) / 60)) + " min" : "open now");
+		const list = s.SESSIONS || [];
+		box.innerHTML = `<div class="body"><p>${how}</p>
+			<form class="field" id="md-sh-open"><label class="sr" for="md-sh-pass">Your password</label><input id="md-sh-pass" type="password" placeholder="Your password" autocomplete="current-password" required${ready ? "" : " disabled"}><button class="btn primary"${ready ? "" : " disabled"}>Open a shell</button></form>
+			<p class="note" style="margin-top:10px">Your password here first, then a user name and password of the PC, which Windows on the PC checks. PowerShell then runs on the PC as that account. Everything typed and answered is kept below, a bar on the PC's screen shows who is there and lets the person at it end the session, and the server's owner gets an email. A session ends after 15 minutes without anything being done, or an hour.</p></div>
+			${list.length ? `<div class="body flush"><div class="scroll"><table class="usb-list"><thead><tr><th>When</th><th>Opened by</th><th>Signed in as</th><th>Lasted</th><th>Ended</th><th></th></tr></thead><tbody>${list.map((a) => `<tr><td data-t="When">${when(a.STARTED)}</td><td data-t="Opened by"><b>${esc(a.ACTOR || "an administrator")}</b><span class="sub mono">${esc(a.IP)}</span></td><td data-t="Signed in as">${esc(a.SIGNED)}<span class="sub">${a.ADMIN === "yes" ? "administrator of the PC" : "standard user"}${a.NOTICE === "yes" ? "" : ", nobody at the PC"}</span></td><td data-t="Lasted">${took(a)}<span class="sub">${esc(a.COMMANDS)} command${a.COMMANDS === 1 ? "" : "s"}</span></td><td data-t="Ended">${esc(!a.ENDED ? "" : a.WHY === "closed" ? "closed by the administrator" : a.WHY)}</td><td><button class="btn" type="button" data-sh="${esc(a.ID)}" aria-expanded="false">Transcript</button></td></tr>`).join("")}</tbody></table></div></div><div id="md-sh-text" aria-live="polite"></div>` : `<p class="empty">No session yet.</p>`}`;
+		$("#md-sh-open").onsubmit = async (e) => {
+			e.preventDefault();
+			const b = $("#md-sh-open button"), p = $("#md-sh-pass");
+			b.disabled = true;
+			const r = await act({ action: "mdm-remote", user: x.USER, id: x.ID, password: p.value, mode: "shell" });
+			b.disabled = false;
+			if (!r || !r.REMOTE) { p.focus(); return; }
+			p.value = "";
+			try { (await import("/js/hcp-shell.js" + MADE)).openShell(r.REMOTE, () => showShell(x)); } catch (err) { say("The shell window could not be loaded. Reload the page and try again.", true); }
+		};
+		box.querySelectorAll("[data-sh]").forEach((b) => {
+			b.onclick = async () => {
+				const to = $("#md-sh-text"), open = b.getAttribute("aria-expanded") === "true";
+				box.querySelectorAll("[data-sh]").forEach((o) => o.setAttribute("aria-expanded", "false"));
+				if (open) { to.innerHTML = ""; return; }
+				b.disabled = true;
+				const t = (await read({ action: "mdm-shell-session", session: b.dataset.sh })).SHELL;
+				b.disabled = false;
+				if (!to.isConnected) return;
+				if (!t) { to.innerHTML = `<div class="body"><p>The transcript could not be read.</p></div>`; return; }
+				b.setAttribute("aria-expanded", "true");
+				const kept = { yes: pill("good", "ok", "Unchanged") + " It is as it was when the session ended: its fingerprint is the one written to the event log, which the paper trail seals.",
+					no: pill("bad", "ban", "Changed") + " It was changed after the session ended: its fingerprint is no longer the one written to the event log.",
+					open: pill("warn", "warn", "Open now") + " The session is still open.", gone: pill("bad", "ban", "Gone") + " The transcript is no longer on the server." }[t.INTACT] || "";
+				to.innerHTML = `<div class="body"><p>${kept}</p>${t.INTACT === "gone" ? "" : `<pre class="psh-kept" tabindex="0" aria-label="Transcript of session ${esc(t.SESSION.ID)}">${esc(t.TEXT)}</pre>`}${t.CUT === "yes" ? `<p class="note">Only its beginning is shown. All of it is on the server: <span class="mono">v-list-mdm-shell ${esc(x.USER)} session ${esc(t.SESSION.ID)}</span></p>` : ""}${t.SESSION.SHA256 ? `<p class="note">SHA-256 <span class="mono">${esc(t.SESSION.SHA256)}</span></p>` : ""}</div>`;
+				to.scrollIntoView({ block: "nearest" });
+			};
+		});
+		// told as it happens: set up, connected (not while a transcript is read or a password typed)
+		if (s.ON === "yes" && s.WANTED === "yes" && !ready) setTimeout(() => { if (box.isConnected && box.dataset.at === mine && !document.hidden && !$("#md-sh-pass").value) showShell(x); }, 15000);
+	}
 	async function showDesk(x, d, code, again) {
 		const box = $("#md-desk");
 		if (!box) return;
@@ -2810,6 +2871,7 @@
 						["apps", x.KIND === "computer" ? "Programs" : "Apps", x.KIND === "computer" ? (x.OWNERSHIP === "byod" ? "" : `<div class="grid">${manage && x.PLATFORM === "windows" && x.STATE !== "retired" ? block("<h2>Program updates</h2><p>from Microsoft's public catalog</p>", `<div class="flush" id="md-upd"><p class="empty">Reading the updates…</p></div>`) : ""}${block("<h2>Programs</h2><p>programs, Store apps and browser extensions on it</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>`) : (x.PROVIDER === "app" && x.APP_OWNER === "yes") || (x.PROVIDER === "apple" && x.OWNERSHIP !== "byod") ? `<div class="grid">${pushBox}${block("<h2>Apps</h2><p>installed on it, as it last reported</p>", `<div class="body flush" id="md-apps"><p class="empty">Reading the list…</p></div>`)}</div>` : ""],
 						["desk", "Remote desktop", manage && ["windows", "macos"].includes(x.PLATFORM) && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block(`<h2>Remote desktop</h2><p>${x.PLATFORM === "macos" ? "Its screen" : "Its screen, or a desktop of your own"}, in this browser</p>`, `<div class="flush" id="md-desk"><p class="empty">Looking for the computer…</p></div>`)}</div>` : ""],
 						["agent", "Agent", manage && x.PLATFORM === "windows" && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block("<h2>Agent</h2><p>one program that keeps the rest set up and up to date</p>", `<div class="flush" id="md-agent"><p class="empty">Reading the agent…</p></div>`)}</div>` : ""],
+						["shell", "Command shell", manage && x.PLATFORM === "windows" && x.KIND === "computer" && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid">${block("<h2>Command shell</h2><p>Windows PowerShell on the PC, after a sign-in of the PC</p>", `<div class="flush" id="md-shell"><p class="empty">Looking for the computer…</p></div>`)}</div>` : ""],
 						["usb", "USB drives", manage && ["windows", "macos"].includes(x.PLATFORM) && x.OWNERSHIP !== "byod" && x.STATE !== "retired" ? `<div class="grid" id="md-usb">${block("<h2>USB drives</h2>", `<p class="empty">Reading the list…</p>`)}</div>` : ""],
 						["logs", "Logs", x.PROVIDER === "app" && x.APP_OWNER === "yes" && manage ? `<div class="grid">${block("<h2>Logs</h2><p>security and network, where the policy turns them on</p>", `<div class="body" id="md-logs"><p class="note">${esc(((x.APP_EXTRA || {}).LOGS || {}).SECURITY || 0)} security events and ${esc(((x.APP_EXTRA || {}).LOGS || {}).NETWORK || 0)} app and server pairs kept (30 days). Showing them asks for your password.</p><form class="field" id="md-logs-form"><label class="sr" for="md-logs-pass">Your password</label><input id="md-logs-pass" type="password" placeholder="Your password" autocomplete="current-password"><button class="btn" id="md-logs-show">Show the logs</button></form></div>`)}</div>` : ""],
 						["manage", "Manage", managing ? `<div class="grid">${managing}</div>` : ""],
@@ -2817,6 +2879,7 @@
 					])}`;
 				if ($("#md-upd")) showUpdates(x);
 				if ($("#md-agent")) showAgent(x);
+				if ($("#md-shell")) showShell(x);
 				if ($("#md-desk")) showDesk(x, x.REMOTE && x.REMOTE.SETUP ? x.REMOTE : null);
 				if ($("#md-usb")) (async () => {
 					let c;

@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # info: open a remote control session with a phone or a computer
-# options: USER ID [ACTOR] [share] [json]
+# options: USER ID [ACTOR] [share|shell] [json]
 #
 # example: v-add-mdm-remote-session alice 0123456789abcdef admin json
 #
@@ -10,6 +10,9 @@
 # it, and be connected now. A Windows PC or Mac of the organization's own is reached the same way once
 # it is set up for it (v-change-mdm-desktop), and then asks for a user name and password of its own. With
 # share it is the screen of a Windows PC, used together with whoever is at it (put '' for no ACTOR).
+# With shell it is a command shell on a Windows PC whose agent has that module switched on
+# (v-change-mdm-agent module ... shell on, v-list-mdm-shell): the PC asks for a user name and
+# password of its own before anything is run.
 import json
 import os
 import sys
@@ -24,7 +27,7 @@ try:
     as_json = 'json' in a
     a = [x for x in a if x != 'json'] + [''] * 4
     if not a[1]:
-        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-remote-session USER ID [ACTOR] [share] [json]')
+        raise mdm.Fail(mdm.sec.E_ARGS, 'usage: v-add-mdm-remote-session USER ID [ACTOR] [share|shell] [json]')
     d = remote.new_session(a[0], a[1], a[2], a[3])
     print(json.dumps(d) if as_json else 'Token: %s (good for two minutes)' % d['TOKEN'])
 except mdm.sec.Fail as e:

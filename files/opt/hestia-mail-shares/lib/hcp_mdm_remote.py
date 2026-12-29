@@ -22,7 +22,16 @@ Computers (hcp_desk) go through here the same way, over four more addresses:
 - /mdm/remote/desk: the administrator's page, with its one-time token. It asks for the way and is told
   how things stand; the session lasts as long as this one is open.
 - /mdm/remote/screen: the screen itself, from the page's Remote Desktop or VNC client, with a one-time
-  key. The computer asks for a user name and password of its own; they pass here and are kept nowhere."""
+  key. The computer asks for a user name and password of its own; they pass here and are kept nowhere.
+
+A command shell on a Windows PC (hcp_shell, a module of the PC's agent) goes through here too:
+- /mdm/remote/shell-pc: the shell's program on the PC keeps this one open, proven by the agent's secret
+  while the module is switched on for that PC. All it is ever told is "a session is asked for", with a
+  one-time word; it opens its way with that word over /mdm/remote/pipe, as above.
+- /mdm/remote/shell: the administrator's page, with its one-time token. The user name and password of
+  the PC typed there pass to the PC, which has Windows check them, and are kept nowhere. Only after
+  that does the PC run what is typed; every line typed and everything answered is written to the
+  session's transcript as it passes."""
 import asyncio
 import base64
 import hashlib
@@ -38,6 +47,7 @@ import hcp_mdm as mdm
 import hcp_mdm_app as app
 import hcp_desk as desk
 import hcp_desk_rdp as rdp
+import hcp_shell as shell
 import hcp_security as sec
 from hcp_mdm import Fail
 
@@ -52,6 +62,8 @@ GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_PHONE = 4 * 1024 * 1024
 MAX_VIEW = 8 * 1024
 MAX_SCREEN = 4 * 1024 * 1024
+MAX_SHELL = 64 * 1024
+MAX_TYPED = 6000        # one command, in characters
 WAY_SECONDS = 25        # how long a computer may take to open the way, and a page to use it
 DESK_TRIES = 6          # sign-ins in one session: fewer than what locks an account
 KEYS = ('back', 'home', 'recents', 'notifications', 'lock', 'backspace', 'enter')
@@ -94,9 +106,9 @@ def state(dev):
 
 def new_session(user, did, actor='', mode=''):
     """A one-time token for the browser of ACTOR to open a session with a phone or a computer. MODE share: the
-    screen of a Windows PC, together with whoever is using it."""
-    if mode not in ('', 'share'):
-        raise Fail(sec.E_ARGS, 'share, or nothing')
+    screen of a Windows PC, together with whoever is using it. MODE shell: a command shell on a Windows PC."""
+    if mode not in ('', 'share', 'shell'):
+        raise Fail(sec.E_ARGS, 'share, shell, or nothing')
     db = connect()
     try:
         return _new_session(db, user, did, actor, mode)
@@ -106,6 +118,9 @@ def new_session(user, did, actor='', mode=''):
 
 def _new_session(db, user, did, actor, mode):
     dev = mdm._one(db, mdm._user(user), did)
+    if mode == 'shell':
+        shell.may_open(dev, on())
+        return dict(_token(db, user, did, actor, mode), NAME=dev['name'] or 'Computer', MODE=mode)
     if dev['kind'] == 'computer':
         speaks = desk.may_open(dev, on(), mode == 'share')['SPEAKS']
         return dict(_token(db, user, did, actor, mode), NAME=dev['name'] or 'Computer', SPEAKS='vnc' if mode else speaks, MODE=mode)
@@ -739,6 +754,201 @@ async def _screen(sock, head):
             me.screen = me.way = None
 
 
+# ------------------------------------------------------------------ a command shell on a PC
+
+SHELL_PCS = {}      # device: the connection of its shell program
+SHELLS = {}         # device: the session open with it
+
+
+async def _shell_pc(sock, ip):
+    """The shell's program on a PC: there, until the module is switched off for it."""
+    hello = json.loads(await asyncio.wait_for(sock.recv(), 20))
+    if not isinstance(hello, dict) or hello.get('hello') != 'shell':
+        raise Closed('no hello')
+    text = lambda m, k: m[k] if isinstance(m.get(k), str) else ''
+    try:
+        r = await _aside(shell.hello, text(hello, 'id'), text(hello, 'secret'), text(hello, 'version'), ip)
+    except Fail as e:
+        await sock.text({'error': str(e)})
+        raise Closed('refused')
+    if r.get('GONE'):
+        await sock.text({'gone': 'yes'})
+        return
+    did = r['ID']
+    old = SHELL_PCS.get(did)
+    SHELL_PCS[did] = sock
+    if old:
+        await old.close()
+    await sock.text({'ok': 'yes', 'every': 40})
+    try:
+        while True:
+            await asyncio.wait_for(sock.recv(), 130)
+            if not await _aside(shell.here, did):
+                await sock.text({'gone': 'yes'})
+                return
+            await sock.text({'here': 'yes'})
+    finally:
+        if SHELL_PCS.get(did) is sock:
+            del SHELL_PCS[did]
+            await _aside(shell.left, did)
+
+
+async def _shell_way(did, who):
+    """Asks the PC's shell program for its way: a Way, or None."""
+    pc = SHELL_PCS.get(did)
+    if not pc:
+        return None
+    word, answer = secrets.token_urlsafe(24), asyncio.get_running_loop().create_future()
+    WANTED[_sha(word)] = (did, answer)
+    try:
+        await pc.text({'open': word, 'who': who})
+        way = await asyncio.wait_for(answer, WAY_SECONDS)
+    except (asyncio.TimeoutError, Closed, OSError):
+        return None
+    finally:
+        WANTED.pop(_sha(word), None)
+    return way if isinstance(way, Way) else None
+
+
+async def _shell(sock, head):
+    """The administrator's page: the sign-in on the PC, then what is typed and what the PC answers."""
+    if not _same_page(head):
+        await sock.text({'ended': 'Refused: opened from another page.'})
+        raise Closed('origin')
+    hello = json.loads(await asyncio.wait_for(sock.recv(), 20))
+    s = await _aside(_take, hello.get('token') if isinstance(hello, dict) else '')
+    if not s or s['mode'] != 'shell':
+        await sock.text({'ended': 'The link has expired: open the session again from the device page.'})
+        raise Closed('token')
+    did, who, ip = s['device'], s['actor'], head.get('x-real-ip', '')
+    if did not in SHELL_PCS:
+        await sock.text({'ended': 'The PC is not connected right now.'})
+        raise Closed('offline')
+    if did in SHELLS:
+        await sock.text({'ended': 'Someone else has a command shell open on this PC.'})
+        raise Closed('busy')
+    me = SHELLS[did] = object()
+    text = lambda m, k: m[k] if isinstance(m.get(k), str) else ''
+    started = last = looked = pinged = time.time()
+    way, sid, log, why, tries, at, running = None, 0, None, 'closed', 0, '', False
+    heard = asyncio.Queue()
+
+    async def hear(src, name):
+        try:
+            while True:
+                msg = await src.recv()
+                if isinstance(msg, str):
+                    await heard.put((name, msg))
+        except Exception:
+            pass
+        await heard.put((name, None))
+
+    tasks = [asyncio.ensure_future(hear(sock, 'page'))]
+    try:
+        await sock.text({'state': 'ready', 'tries': DESK_TRIES})
+        while True:
+            now = time.time()
+            if now - started >= SESSION_SECONDS:
+                why = 'it reached %d minutes' % (SESSION_SECONDS // 60)
+            elif now - last >= IDLE_SECONDS:
+                why = 'nothing was done for %d minutes' % (IDLE_SECONDS // 60)
+            elif log and log.full():
+                why = 'it said more than a transcript keeps'
+            elif now - looked >= 30:
+                looked = now
+                if not on() or not await _aside(shell.allowed, did):
+                    why = 'this PC may not have a command shell any more'
+            if why != 'closed':
+                await sock.text({'ended': 'The session ended: ' + why + '.'})
+                break
+            if now - pinged >= 30:
+                pinged = now
+                await sock.ping()
+                if way:
+                    await way.sock.ping()
+            try:
+                name, msg = await asyncio.wait_for(heard.get(), max(0.05, min(15, SESSION_SECONDS - (now - started), IDLE_SECONDS - (now - last))))
+            except asyncio.TimeoutError:
+                continue
+            if msg is None:
+                if name == 'pc':
+                    why = 'the PC ended the connection'
+                    continue
+                break       # the page was closed
+            try:
+                m = json.loads(msg)
+            except ValueError:
+                continue
+            if not isinstance(m, dict):
+                continue
+            if name == 'page':
+                what = m.get('in')
+                if what == 'end':
+                    break
+                last = time.time()
+                if what == 'sign' and not sid:
+                    tries += 1
+                    if tries > DESK_TRIES:
+                        why = 'too many tries to sign in'
+                        continue
+                    if not way:
+                        way = await _shell_way(did, who)
+                        if not way:
+                            await sock.text({'no': 'The PC did not answer. Try again in a moment.'})
+                            continue
+                        tasks.append(asyncio.ensure_future(hear(way.sock, 'pc')))
+                    # (to the PC, which has Windows check them; kept nowhere here)
+                    await way.sock.text({'sign': 'yes', 'user': text(m, 'user')[:200], 'password': text(m, 'password')[:500]})
+                elif what == 'run' and sid and not running:
+                    typed = text(m, 'text')[:MAX_TYPED]
+                    if not typed.strip():
+                        continue
+                    running = True
+                    log.typed(typed, at)
+                    await way.sock.text({'run': typed})
+                elif what == 'stop' and sid:
+                    log.note('stopped by the administrator: what was running is ended, and PowerShell starts anew')
+                    await way.sock.text({'stop': 'yes'})
+            elif not sid:
+                if m.get('signed') == 'yes':
+                    at = shell.clean(text(m, 'at'))[:300]
+                    signed, admin, notice = shell.clean(text(m, 'as'))[:80], text(m, 'admin'), text(m, 'notice')
+                    sid = await _aside(shell.begin, did, who, ip, signed, admin, notice)
+                    log = shell.Transcript(sid)
+                    await sock.text({'signed': 'yes', 'as': signed, 'admin': 'yes' if admin == 'yes' else 'no',
+                                     'notice': 'yes' if notice == 'yes' else 'no', 'at': at, 'session': sid})
+                elif m.get('signed') == 'no':
+                    await _aside(_event, did, 'command shell: a sign-in on it was refused', who)
+                    if text(m, 'why') == 'tries':
+                        why = 'too many tries to sign in'
+                    elif text(m, 'why') == 'shell':
+                        why = 'PowerShell could not be started on the PC as that person'
+                    else:
+                        await sock.text({'signed': 'no', 'left': max(0, DESK_TRIES - tries)})
+            elif isinstance(m.get('out'), str):
+                said = shell.clean(m['out'])[:500000]
+                log.answered(said)
+                last = time.time()
+                await sock.text({'out': said})
+            elif m.get('done') == 'yes' or m.get('restarted') == 'yes':
+                running, at = False, shell.clean(text(m, 'at'))[:300]
+                await sock.text({'done' if m.get('done') == 'yes' else 'restarted': 'yes', 'at': at})
+            elif m.get('ended'):
+                why = 'the person at the PC ended it' if m['ended'] == 'stopped' else 'PowerShell ended'
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if way:
+            await way.close()
+        if log:
+            log.close()
+        if sid:
+            await _aside(shell.end, sid, why, log.commands)
+        if SHELLS.get(did) is me:
+            del SHELLS[did]
+
+
 FOLLOWERS = set()
 MAX_FOLLOWERS = 40
 
@@ -806,6 +1016,12 @@ async def _serve(reader, writer):
         elif path == '/mdm/remote/screen':
             sock = Socket(reader, writer, MAX_SCREEN)
             await _screen(sock, head)
+        elif path == '/mdm/remote/shell-pc':
+            sock = Socket(reader, writer, MAX_VIEW)
+            await _shell_pc(sock, ip)
+        elif path == '/mdm/remote/shell':
+            sock = Socket(reader, writer, MAX_SHELL)
+            await _shell(sock, head)
     except (Closed, asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, ConnectionError, ValueError, OSError):
         pass
     finally:
@@ -850,6 +1066,8 @@ async def _nudge():
 
 async def main():
     desk.left()         # no helper is connected to a relay that just started
+    shell.left()
+    shell.unfinished()
     server = await asyncio.start_server(_serve, '127.0.0.1', PORT, limit=65536)
     asyncio.ensure_future(_nudge())
     async with server:
