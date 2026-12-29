@@ -257,7 +257,7 @@ def _from_events(since):
     try:
         rows = db.execute("SELECT id, ts, last, count, source, kind, account, mailbox, ip, country, agent, detail, flags FROM events "
                           "WHERE last >= ? AND ((kind = 'signin' AND flags IS NOT NULL AND flags NOT IN ('', '{}', 'null')) "
-                          "OR kind IN ('hold', 'response', 'lookalike')) ORDER BY id DESC LIMIT 400", (since,)).fetchall()
+                          "OR kind IN ('hold', 'response', 'lookalike', 'reported-alert', 'reported-urgent')) ORDER BY id DESC LIMIT 400", (since,)).fetchall()
     finally:
         db.close()
     for i, ts, last, count, source, kind, account, mailbox, ip, country, agent, detail, flags in rows:
@@ -272,6 +272,11 @@ def _from_events(since):
             yield ('ev|%d' % i, 'signin', 'signin', last, 'Unusual sign-in to %s' % who, '#events',
                    {'what': 'a sign-in that was flagged as unusual', 'to': who, 'through': source, 'from address': ip, 'country': country,
                     'app or browser': _text(agent, 160), 'what was unusual': flags, 'times in 30 minutes': count})
+        elif kind.startswith('reported-'):
+            # what another system of the owner reported through the events API (hcp_api)
+            yield ('ev|%d' % i, 'signin', kind, last, 'Reported by another system: %s' % _text(detail, 90), '#events',
+                   {'what': 'an alert that another system of the owner reported through the events API', 'the sender called it': 'urgent' if kind == 'reported-urgent' else 'an alert',
+                    'account': account, 'mailbox': mailbox, 'address named': ip, 'country': country, 'note': _text(detail, 500)})
         else:
             # the same told again (a look-alike name seen once more, the same note about one address) is one alert
             same = hashlib.sha1(('%s|%s|%s|%s' % (kind, account, mailbox, re.sub(r'\d+ (failures|addresses|alerts?)', r'N \1', detail))).encode()).hexdigest()[:16]

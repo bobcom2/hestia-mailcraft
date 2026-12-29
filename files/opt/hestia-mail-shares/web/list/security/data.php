@@ -289,6 +289,36 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-change-sys-logs " . $cmd, $code);
 		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if ($action === "apikey-add" || $action === "apikey-delete") {
+		// connectors in (v-add-api-key, v-delete-api-key): keys for the owner's other systems (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if (!is_file("/usr/local/hestia/bin/v-add-api-key")) {
+			sd_out(["error" => "The API is not installed."], 404);
+		}
+		$by = quoteshellarg((string) $_SESSION["user"]);
+		if ($action === "apikey-add") {
+			$kind = (string) ($_POST["kind"] ?? "");
+			$name = trim((string) ($_POST["name"] ?? ""));
+			$what = (string) ($_POST["what"] ?? "");
+			if (!in_array($kind, ["send", "read"], true) || $name === "" || strlen($name) > 60 || !preg_match('/^[a-z,]{0,80}$/', $what)) {
+				sd_out(["error" => "Say what the key is for and give it a name."], 400);
+			}
+			$text = sd_run("v-add-api-key " . $kind . " " . quoteshellarg($name) . " " . quoteshellarg($what) . " " . $by . " json", $code);
+		} else {
+			$id = (string) ($_POST["id"] ?? "");
+			if (!preg_match('/^[0-9a-f]{8}$/', $id)) {
+				sd_out(["error" => "Pick a key."], 400);
+			}
+			$text = sd_run("v-delete-api-key " . $id . " " . $by . " json", $code);
+		}
+		$data = $code === 0 ? json_decode($text, true) : null;
+		if (!is_array($data)) {
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		sd_out(["ok" => (string) ($data["ok"] ?? "Done."), "SECRET" => (string) ($data["KEY"] ?? "")]);
+	}
 	if (str_starts_with($action, "connector-")) {
 		// connectors out (v-add-connector, v-change-connector): made, tested, switched, deleted (administrators only).
 		// An address or key goes to the command on its standard input, never on its command line.

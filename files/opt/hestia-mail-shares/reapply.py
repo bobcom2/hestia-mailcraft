@@ -3713,7 +3713,7 @@ def security_dashboard():
     # (and live updates, a websocket of their own, with small buffers)
     if (os.path.exists(nginx) and want in read(nginx) and '|mdm)/' in read(nginx) and '/mdm/remote/' in read(nginx)
             and '(app|windows|apple)[.]php' in read(nginx) and '/trap-catches.txt' in read(nginx) and 'location ^~ /trap-catches/' in read(nginx)
-            and 'location = /api/site-security/' in read(nginx) and 'location = /mdm/remote/live' in read(nginx) and 'proxy_buffer_size 4k;' in read(nginx)
+            and 'location = /api/site-security/' in read(nginx) and 'location = /api/events/' in read(nginx) and 'location = /mdm/remote/live' in read(nginx) and 'proxy_buffer_size 4k;' in read(nginx)
             and os.path.exists(panel) and "DOMAIN='" in read(panel)):
         # its certificate came (or went): the panel sends people there from then on (or stops)
         if os.path.join(HERE, 'lib') not in sys.path:

@@ -4738,8 +4738,8 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 		async events(arg) {
 			const mine = state.token;
 			const q = new URLSearchParams(arg || "");
-			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", outside: "Seen from outside", vulnerability: "Known hole in software", "website-check": "Weak spot on a website", "vulnerability-attack": "Attack on a known hole, answered" };
-			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps" };
+			const KIND = { signin: "Signed in", signin_failed: "Wrong password", mailbox_open: "Mailbox opened by an admin", action: "Done in the panel", response: "Automatic response", device: "Device", restore: "Restore test", verify: "Sign-in check", mfa: "Authenticator", hold: "Held sign-in", directory: "Directory", read: "Read the event log", lookalike: "Look-alike domain", reported: "Reported by another system", "reported-alert": "Alert from another system", "reported-urgent": "Urgent alert from another system", connector: "Connector", outside: "Seen from outside", vulnerability: "Known hole in software", "website-check": "Weak spot on a website", "vulnerability-attack": "Attack on a known hole, answered" };
+			const SRC = { panel: "Panel", mailcraft: "MailCraft", roundcube: "Roundcube", imap: "Mail app (IMAP)", pop3: "Mail app (POP3)", smtp: "Sending mail", kit: "BezearOps", api: "Another system (API)" };
 			const opt = (map, sel, none) => `<option value="">${none}</option>` + Object.keys(map).map((k) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(map[k])}</option>`).join("");
 			const form = `<form class="field" id="ev-find" style="flex-wrap:wrap;gap:8px">
 				<label class="sr" for="ev-mailbox">Mailbox or @domain</label><input id="ev-mailbox" value="${esc(q.get("mailbox") || "")}" placeholder="name@example.com or @example.com" autocomplete="off" spellcheck="false">
@@ -5804,6 +5804,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 			main.innerHTML = block("<h2>Connectors</h2>", wait());
 			const r = await get("connectors");
 			if (mine !== state.token) return;
+			const api = r.API || { KEYS: [], WHATS: {}, EVENTS_MOST: 0, HOUR_MOST: 0, DAYS_MOST: 0 };
 			const HELP = {
 				webhook: "Each event is sent as one JSON request to your address. You get a secret once: every request is signed with it, so the receiver can tell it came from here.",
 				slack: "In Slack, add an incoming webhook to a channel and paste its address (it starts with https://hooks.slack.com/).",
@@ -5831,7 +5832,24 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 					<label><span>It gets</span><select id="con-what" name="what">${Object.entries(r.WHATS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
 					<p class="note" style="margin:0"><b>Only what is urgent:</b> antivirus and sandbox finds, urgent vulnerabilities and what the AI triage says to act on today. <b>Every alert:</b> also sign-in holds, automatic responses, look-alike domains and unusual sign-ins. <b>Every event:</b> everything on Sign-ins and events, for a log collector.</p>
 					<p class="actions" style="margin:0"><button class="btn primary">Add</button></p></form>
-					<p class="note" style="margin:12px 0 0">What is sent names mailboxes, accounts and addresses, as the events do. A chat or push service outside your server sees it.</p></div>`)}</div>`;
+					<p class="note" style="margin:12px 0 0">What is sent names mailboxes, accounts and addresses, as the events do. A chat or push service outside your server sees it.</p></div>`)}</div>
+				<h2 class="part">Coming in</h2>
+				<p class="lede">Your other systems (a website, a script, an app) can report their own security events here, or read what this dashboard knows. Each gets a key of its own, which is all it needs.</p>
+				<div class="grid">${block(`<h2>Keys</h2><p>${plural(api.KEYS.length, "key", "keys")}</p>`, api.KEYS.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>For</th><th>It can</th><th>Used</th><th></th></tr></thead><tbody>${api.KEYS.map((k) => `<tr><td><b>${esc(k.NAME)}</b><span class="sub">made ${esc(stamp(k.MADE))}${k.BY ? ` by ${esc(k.BY)}` : ""}</span></td>
+					<td>${k.KIND === "send" ? "Report events" : `Read ${esc(k.WHAT.join(", "))}`}</td><td>${num(k.USES)} ${k.KIND === "send" ? "events" : "times"}<span class="sub">${k.LAST_USED ? `last ${esc(stamp(k.LAST_USED))}` : "never"}</span></td>
+					<td class="actions"><button class="btn danger" data-key-del="${esc(k.ID)}" data-name="${esc(k.NAME)}">Delete</button></td></tr>`).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No key yet.</b>No other system reports events or reads data.</p>`)}</div>
+				<div class="grid">${block("<h2>Add a key</h2>", `<div class="body"><form id="key-add" class="asset-form con-form">
+					<label><span>The key lets a system</span><select id="key-kind" name="kind"><option value="send">Report its events</option><option value="read">Read the dashboard's data</option></select></label>
+					<label><span>Name of the system</span><input name="name" maxlength="40" required placeholder="Shop website"></label>
+					<div id="key-what" hidden><p class="note" style="margin:0 0 6px">It may read:</p>${Object.entries(api.WHATS).map(([k, v]) => `<label class="check"><input type="checkbox" name="w" value="${k}"> ${esc(v)}</label>`).join("")}</div>
+					<p class="actions" style="margin:0"><button class="btn primary">Make the key</button></p></form>
+					<p class="note" style="margin:12px 0 0">The key is shown once. Only a fingerprint of it is kept, so a lost key is deleted and made again.</p></div>`)}
+				${block("<h2>How a system uses its key</h2>", `<div class="body"><p style="margin:0"><b>Report an event</b> (at most ${api.EVENTS_MOST} in one request, ${num(api.HOUR_MOST)} an hour):</p>
+					<pre class="tri-sent">curl -X POST https://${esc(location.host)}/api/events/ \\\n  -H "Authorization: Bearer bze_…" -H "Content-Type: application/json" \\\n  -d '{"title": "Admin sign-in from a new country", "severity": "alert",\n       "address": "203.0.113.7", "detail": "user 14, Chrome on Windows"}'</pre>
+					<p class="note" style="margin:8px 0 0"><code>title</code> is needed. <code>severity</code> is <code>info</code>, <code>alert</code> or <code>urgent</code>. Also taken: <code>detail</code>, <code>address</code>, <code>mailbox</code>, <code>account</code>, <code>time</code> and an <code>id</code> of yours, so that the same event sent twice is kept once. Several at once: <code>{"events": [...]}</code>.</p>
+					<p style="margin:14px 0 0"><b>Read data</b> (<code>what</code> is ${Object.keys(api.WHATS).map((k) => `<code>${k}</code>`).join(", ")}; <code>days</code> up to ${api.DAYS_MOST}):</p>
+					<pre class="tri-sent">curl "https://${esc(location.host)}/api/data/?what=alerts&amp;days=7" -H "Authorization: Bearer bzr_…"</pre>
+					<p class="note" style="margin:8px 0 0">Reported events show on <a href="#events">Sign-ins and events</a>, go on to your connectors, and the alerts among them are read by the AI triage. A read key changes nothing.</p></div>`)}</div>`;
 			const kindSel = $("#con-kind"), draw = () => {
 				const k = kindSel.value;
 				$("#con-help").textContent = HELP[k] || "";
@@ -5842,6 +5860,18 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 			};
 			kindSel.onchange = draw;
 			draw();
+			$("#key-kind").onchange = (ev) => { $("#key-what").hidden = ev.target.value !== "read"; };
+			$("#key-add").onsubmit = async (ev) => {
+				ev.preventDefault();
+				const f = new FormData(ev.target), b = ev.target.querySelector("button");
+				const fields = { action: "apikey-add", kind: String(f.get("kind")), name: String(f.get("name")).trim(), what: f.get("kind") === "read" ? f.getAll("w").join(",") : "" };
+				if (fields.kind === "read" && !fields.what) { say("Pick what the key may read.", true); return; }
+				b.disabled = true;
+				const res = await act(fields);
+				if (!res) { b.disabled = false; return; }
+				if (res.SECRET) alert(`The key, shown only now:\n\n${res.SECRET}\n\nPut it in the system that will use it.`);
+				route();
+			};
 			$("#con-add").onsubmit = async (ev) => {
 				ev.preventDefault();
 				const b = ev.target.querySelector("button"), f = { action: "connector-add" };
@@ -5853,6 +5883,13 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				route();
 			};
 			main.onclick = async (ev) => {
+				const kd = ev.target.closest("[data-key-del]");
+				if (kd) {
+					if (!confirm(`Delete the key for "${kd.dataset.name}"? The system that uses it is turned away from then on.`)) return;
+					kd.disabled = true;
+					if (await act({ action: "apikey-delete", id: kd.dataset.keyDel })) route(); else kd.disabled = false;
+					return;
+				}
 				const b = ev.target.closest("[data-con]");
 				if (!b) return;
 				const what = b.dataset.con;

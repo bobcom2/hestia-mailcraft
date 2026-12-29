@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: what the dashboard knows, as JSON, for the holder of a read key
+# options: IP WHAT [DAYS] [AFTER]
+#
+# example: echo "$KEY" | v-list-api-data 203.0.113.7 alerts 7
+#
+# This function answers the panel's /api/data/ address. The key is read from standard input
+# (never an argument); IP is the asker's address, for counting wrong keys. WHAT is risk, alerts,
+# events, devices, vulnerabilities or triage. It prints one JSON object: CODE and BODY.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_api as api
+
+try:
+    if os.geteuid() != 0:
+        raise api.Fail(api.sec.E_FORBIDEN, 'run as root')
+    a = sys.argv[1:] + [''] * 4
+    if not a[1]:
+        raise api.Fail(api.sec.E_ARGS, 'usage: v-list-api-data IP WHAT [DAYS] [AFTER]   (the key on standard input)')
+    key = sys.stdin.readline(200).strip()
+    code, body = api.read_data(key, a[0], a[1], a[2] or 7, a[3] or 0)
+    print(json.dumps({'CODE': code, 'BODY': body}))
+except api.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+# info: make a key for another system: to report its security events, or to read the dashboard's data
+# options: send|read NAME [WHAT] [ACTOR] [json]
+#
+# example: v-add-api-key send "Shop website"
+# example: v-add-api-key read "Office status screen" risk,alerts,devices
+#
+# A send key (bze_…) lets a system report events to https://PANEL/api/events/. A read key
+# (bzr_…) lets it read WHAT (risk, alerts, events, devices, vulnerabilities, triage; comma
+# separated) from https://PANEL/api/data/?what=NAME. The key is told once: only its SHA-256
+# is kept.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_api as api
+
+try:
+    if os.geteuid() != 0:
+        raise api.Fail(api.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 4
+    if not a[1]:
+        raise api.Fail(api.sec.E_ARGS, 'usage: v-add-api-key send|read NAME [WHAT,WHAT] [ACTOR]')
+    r = api.add(a[0], a[1], a[2], a[3])
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s The key, shown only now: %s' % (r['ok'], r['KEY']))
+except api.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

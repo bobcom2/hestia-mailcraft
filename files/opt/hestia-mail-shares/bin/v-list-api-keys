@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+# info: the keys other systems report events or read data with
+# options: [json]
+#
+# example: v-list-api-keys
+#
+# The keys themselves are not kept: only what each is for and when it was last used.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_api as api
+
+try:
+    if os.geteuid() != 0:
+        raise api.Fail(api.sec.E_FORBIDEN, 'run as root')
+    r = api.listing()
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    else:
+        for k in r['KEYS']:
+            print('%s  %-5s %-40s %s  used %d times' % (k['ID'], k['KIND'], k['NAME'], ','.join(k['WHAT']) or 'reports events', k['USES']))
+        if not r['KEYS']:
+            print('no key: no other system reports events or reads data')
+except api.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

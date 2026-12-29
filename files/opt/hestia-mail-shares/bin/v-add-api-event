@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# info: take the security events another system reports, for the holder of a send key
+# options: IP
+#
+# example: printf '%s\n%s' "$KEY" '{"title": "Admin sign-in from a new country", "severity": "alert"}' | v-add-api-event 203.0.113.7
+#
+# This function answers the panel's /api/events/ address. Standard input: the key on the first
+# line (never an argument), then the request's JSON. IP is the asker's address, for counting
+# wrong keys. It prints one JSON object: CODE and BODY.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_api as api
+
+try:
+    if os.geteuid() != 0:
+        raise api.Fail(api.sec.E_FORBIDEN, 'run as root')
+    if len(sys.argv) != 2:
+        raise api.Fail(api.sec.E_ARGS, 'usage: v-add-api-event IP   (the key, then the JSON, on standard input)')
+    key = sys.stdin.readline(200).strip()
+    code, body = api.report_events(key, sys.argv[1], sys.stdin.read(api.BODY_MOST + 1024))
+    print(json.dumps({'CODE': code, 'BODY': body}))
+except api.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)
