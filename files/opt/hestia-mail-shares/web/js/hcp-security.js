@@ -5798,6 +5798,147 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				${fine.length ? `<div class="grid">${block(`<h2>Fine as they are</h2><p>${fine.length}</p>`, table(fine))}</div>` : ""}
 				${gone.length ? `<div class="grid">${block("<h2>Gone</h2><p>in the last 60 days</p>", table(gone.sort((a, b) => b.GONE - a.GONE).slice(0, 20)))}</div>` : ""}`;
 		},
+		/* custom dashboards (lib/hcp_boards.py): pages an administrator puts together from ready widgets */
+		async boards(arg) {
+			const mine = state.token;
+			const [id, mode] = (arg || "").split("/");
+			main.innerHTML = block("<h2>My dashboards</h2>", wait());
+			const r = await get("boards", id);
+			if (mine !== state.token) return;
+			if (!id) {
+				const all = r.MINE.concat(r.SHARED);
+				const row = (b) => `<tr><td><a href="#boards/${b.ID}"><b>${esc(b.NAME)}</b></a>${r.START === b.ID ? ` ${pill("good", "ok", "Start page")}` : ""}${b.MINE !== "yes" ? `<span class="sub">by ${esc(b.OWNER)}</span>` : ""}</td>
+					<td>${plural(b.COUNT, "widget", "widgets")}</td><td>${b.MINE !== "yes" ? "Shared with you" : b.SHARED === "yes" ? "Shared with the other administrators" : "Only you"}</td><td class="when">${esc(stamp(b.CHANGED))}</td></tr>`;
+				main.innerHTML = `<p class="lede">Put together pages of your own from ready widgets: pick what you want to see, in the order and width you like. A page can be the one the dashboard opens on, and you can share it with the other administrators.</p>
+					<div class="grid">${block(`<h2>Pages</h2><p>${plural(all.length, "page", "pages")}</p>`, all.length ? `<div class="body flush"><div class="scroll"><table><thead><tr><th>Page</th><th>Holds</th><th>Seen by</th><th>Changed</th></tr></thead><tbody>${all.map(row).join("")}</tbody></table></div></div>` : `<p class="empty"><b>No page yet.</b>Make your first one below.</p>`)}</div>
+					<div class="grid">${block("<h2>New page</h2>", `<div class="body"><form id="bd-new" class="asset-form bd-form"><label><span>Name</span><input name="name" maxlength="60" required placeholder="Morning check"></label>
+						<p class="note" style="margin:0">It starts with a few widgets; you then add, move and remove them.</p><p class="actions" style="margin:0"><button class="btn primary">Make the page</button></p></form></div>`)}</div>`;
+				$("#bd-new").onsubmit = async (ev) => {
+					ev.preventDefault();
+					const b = ev.target.querySelector("button");
+					b.disabled = true;
+					const res = await act({ action: "board-save", id: "new", board: JSON.stringify({ name: String(new FormData(ev.target).get("name")).trim(), shared: false, widgets: ["risk", "attack-now", "devices", "alerts", "fix"].map((kind) => ({ kind })) }) });
+					if (res && res.ID) location.hash = `#boards/${res.ID}/edit`; else b.disabled = false;
+				};
+				return;
+			}
+			const b = r.BOARD, own = b.MINE === "yes", CAT = Object.fromEntries(r.CATALOG.map((c) => [c.KIND, c]));
+			let ws = b.WIDGETS.map((w) => ({ ...w })), name = b.NAME, shared = b.SHARED === "yes";
+			const editing = own && mode === "edit";
+			const cap = (t) => String(t || "").charAt(0).toUpperCase() + String(t || "").slice(1);
+			const delta = (now, was) => (!was ? "" : now === was ? "the same as the week before" : `${now > was ? "up" : "down"} ${Math.round(Math.abs(now - was) / was * 100)}% on the week before`);
+			const bars = (sets, label) => {
+				const n = sets[0].length || 1, top = Math.max(1, ...sets[0].map((_, i) => sets.reduce((t, x) => t + (x[i] || 0), 0))), w = 300 / n;
+				return `<svg class="bd-bars" viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${sets[0].map((_, i) => { let y = 70; return sets.map((x, k) => { const h = (x[i] || 0) / top * 66; y -= h; return h ? `<rect class="bd-c${k}" x="${(i * w + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1, w - 2).toFixed(1)}" height="${h.toFixed(1)}"/>` : ""; }).join(""); }).join("")}</svg>`;
+			};
+			const axis = (labels) => (labels.length ? `<p class="bd-axis"><span>${esc(labels[0])}</span><span>${esc(labels[labels.length - 1])}</span></p>` : "");
+			const sum = (a) => (a || []).reduce((t, x) => t + (x || 0), 0);
+			const none = (b1, t) => `<p class="empty"><b>${b1}</b>${t}</p>`;
+			const evList = (list, by) => (list.length ? `<ul class="bd-list">${list.map((e) => `<li><b>${esc(by ? e.BY || e.WHAT : e.WHAT)}</b>${e.URGENT === "yes" ? ` ${pill("bad", "warn", "Urgent")}` : ""}<span class="sub">${esc(stamp(e.TS))}${e.WHO ? `, ${esc(e.WHO)}` : ""}${e.IP ? `, from ${esc(e.IP)}` : ""}</span>${esc(e.DETAIL)}</li>`).join("")}</ul>` : "");
+			const BAND = { high: ["bad", "warn", "High"], medium: ["warn", "off", "Medium"], low: ["good", "ok", "Low"], none: ["good", "ok", "None"] };
+			const DEV = { ok: "Compliant", grace: "In the grace period", failing: "Failing the policy", unknown: "Not checked yet", lost: "Lost", retired: "Retired" };
+			const LEVEL = { now: "Urgent", high: "High", medium: "Medium", low: "Low", unknown: "Not rated" };
+			const CON = { working: ["good", "ok", "Working"], failing: ["bad", "warn", "Failing"], off: ["off", "off", "Off"], new: ["off", "off", "Nothing sent yet"] };
+			const SHOW = {
+				risk: (d) => `<p class="bd-big">${num(d.TOTAL)}</p><p style="margin:0">${pill(...(BAND[d.BAND] || ["off", "off", cap(d.BAND)]))}${d.WAS !== null && d.WAS !== undefined && d.WAS !== d.TOTAL ? ` <span class="note">was ${num(d.WAS)}</span>` : ""}</p>`,
+				fix: (d) => (d.STEPS.length ? `<ol class="bd-list">${d.STEPS.map((x) => `<li><a href="${esc(x.TO || "#risk")}"><b>${esc(x.TEXT)}</b></a>${x.ON ? `<span class="sub">${esc(x.ON)}</span>` : ""}${esc(x.FIX || "")}</li>`).join("")}</ol>` : none("Nothing to fix.", "No step would lower the score now.")),
+				"attack-now": (d) => `<dl class="bd-stats">${[["Attacks", "EVENTS"], ["Attacking addresses", "ADDRESSES"], ["Banned", "BANNED"], ["Seen for the first time", "NEW"]].map(([t, k]) => `<div><dt>${t}</dt><dd>${num(d.NOW[k])}${d.COMPARABLE === "yes" && delta(d.NOW[k], d.BEFORE[k]) ? `<small>${delta(d.NOW[k], d.BEFORE[k])}</small>` : ""}</dd></div>`).join("")}</dl>`,
+				attacks: (d) => (sum(d.TOTALS) ? `${bars([d.TOTALS], `Attacks per day: ${d.TOTALS.join(", ")}`)}${axis(d.LABELS)}<p class="bd-key"><span>${num(sum(d.TOTALS))} attacks</span><span>${num(sum(d.BANS))} new bans</span><span>most in a day: ${num(Math.max(...d.TOTALS))}</span></p>` : none("No attack in two weeks.", "")),
+				bans: (d) => `<p class="bd-big">${num(d.BANS)}</p>${d.REASONS.length ? `<dl class="bd-stats">${d.REASONS.map((x) => `<div><dt>${esc(x.NAME)}</dt><dd>${num(x.COUNT)}</dd></div>`).join("")}</dl>` : ""}`,
+				alerts: (d) => evList(d.EVENTS) || none("No alert in seven days.", ""),
+				reported: (d) => evList(d.EVENTS, true) || none("Nothing was reported.", `Your other systems report events with a key from <a href="#connectors">Connectors</a>.`),
+				signins: (d) => (sum(d.OK) + sum(d.FAILED) ? `${bars([d.OK, d.FAILED], `Sign-ins per day: ${d.OK.join(", ")}; wrong passwords per day: ${d.FAILED.join(", ")}`)}${axis(d.LABELS)}<p class="bd-key"><span><i class="bd-k0"></i>${num(sum(d.OK))} sign-ins</span><span><i class="bd-k1"></i>${num(sum(d.FAILED))} wrong passwords</span></p>` : none("No sign-in in two weeks.", "")),
+				events: (d) => (d.KINDS.length ? `<ul class="bd-list">${d.KINDS.map((x) => `<li>${esc(x.NAME)} <b style="float:right">${num(x.COUNT)}</b><div class="bd-meter"><i style="width:${Math.max(2, Math.round(x.COUNT / Math.max(1, d.KINDS[0].COUNT) * 100))}%"></i></div></li>`).join("")}</ul><p class="note" style="margin:10px 0 0">${num(d.TOTAL)} in seven days</p>` : none("Nothing happened in seven days.", "")),
+				devices: (d) => (d.TOTAL ? `<p class="bd-big">${num(d.TOTAL)}</p><dl class="bd-stats">${Object.entries(d.COUNTS).filter(([, v]) => v).map(([k, v]) => `<div><dt>${esc(DEV[k] || cap(k))}</dt><dd>${num(v)}</dd></div>`).join("")}</dl>` : none("No device is enrolled.", "")),
+				vulnerabilities: (d) => (d.TOTAL ? `<dl class="bd-stats">${Object.entries(d.LEVELS).sort((a, c) => Object.keys(LEVEL).indexOf(a[0]) - Object.keys(LEVEL).indexOf(c[0])).map(([k, v]) => `<div><dt>${esc(LEVEL[k] || cap(k))}</dt><dd>${num(v)}</dd></div>`).join("")}</dl>${d.TOP.length ? `<ul class="bd-list" style="margin-top:14px">${d.TOP.map((x) => `<li><b>${esc(x.NAME)} ${esc(x.VERSION || "")}</b><span class="sub">${esc(x.WHERE || "")}</span>${x.FIX ? `Fixed in ${esc(x.FIX)}` : "No fixed version is known"}</li>`).join("")}</ul>` : ""}` : none("No known hole.", "")),
+				triage: (d) => (d.ITEMS.length ? `<ul class="bd-list">${d.ITEMS.map((x) => `<li>${x.URGENCY >= 80 ? pill("bad", "warn", "Today") : x.URGENCY >= 50 ? pill("warn", "off", "This week") : pill("off", "off", "Not urgent")} <a href="${esc(x.LINK || "#triage")}"><b>${esc(x.TITLE)}</b></a><span class="sub">${esc(x.SAYS || x.VERDICT || "")}</span>${esc(x.NEXT || "")}</li>`).join("")}</ul>${d.WAITING ? `<p class="note" style="margin:10px 0 0">${plural(d.WAITING, "alert waits", "alerts wait")} to be read</p>` : ""}` : none(d.ON === "yes" ? "No alert was read yet." : "The AI triage is off.", d.WAITING ? `${plural(d.WAITING, "alert waits", "alerts wait")}.` : "")),
+				sandbox: (d) => `<dl class="bd-stats"><div><dt>Dangerous files</dt><dd>${num(d.COUNTS.dangerous)}</dd></div><div><dt>Suspicious files</dt><dd>${num(d.COUNTS.suspicious)}</dd></div><div><dt>Mail watch</dt><dd>${d.MAIL === "yes" ? "On" : "Off"}</dd></div><div><dt>Website watch</dt><dd>${d.WEB === "yes" ? "On" : "Off"}</dd></div></dl>`,
+				connectors: (d) => (d.LIST.length ? `<ul class="bd-list">${d.LIST.map((x) => `<li>${pill(...(CON[x.STATE] || CON.off))} <b>${esc(x.NAME)}</b><span class="sub">${esc(x.KIND_NAME)}</span></li>`).join("")}</ul>` : none("No connector yet.", "Nothing is sent anywhere but your email.")),
+			};
+			const body = (w, i) => {
+				if (w.kind === "note") return editing ? `<label class="sr" for="bd-t${i}">Title of the note</label><input class="text" id="bd-t${i}" data-bd-title="${i}" maxlength="80" placeholder="Title" value="${esc(w.title || "")}"><label class="sr" for="bd-x${i}">Text of the note</label><textarea id="bd-x${i}" data-bd-text="${i}" rows="5" maxlength="1000" placeholder="Your text">${esc(w.text || "")}</textarea>` : `<p class="bd-note">${esc(w.text || "")}</p>`;
+				const d = r.DATA[w.kind];
+				if (!d) return `<p class="note">Shows once the page is saved.</p>`;
+				if (d.ERROR) return `<p class="note">This cannot be read now.</p>`;
+				try { return SHOW[w.kind](d); } catch (e) { return `<p class="note">This cannot be shown.</p>`; }
+			};
+			const tile = (w, i) => {
+				const c = CAT[w.kind] || { TITLE: w.kind, LINK: "" }, t = w.kind === "note" ? esc(w.title || "Note") : c.LINK && !editing ? `<a href="${c.LINK}">${esc(c.TITLE)}</a>` : esc(c.TITLE);
+				return `<section class="block bd-w bd-s${w.size}" data-i="${i}"><header><h2>${t}</h2></header>${editing ? `<div class="bd-tools"><button class="btn" data-bd="up" data-i="${i}"${i ? "" : " disabled"}>Earlier</button><button class="btn" data-bd="down" data-i="${i}"${i < ws.length - 1 ? "" : " disabled"}>Later</button>
+					<label class="sr" for="bd-s${i}">Width of ${esc(c.TITLE)}</label><select class="btn" id="bd-s${i}" data-bd-size="${i}">${[[1, "Narrow"], [2, "Wide"], [3, "Full width"]].map(([v, t2]) => `<option value="${v}"${w.size === v ? " selected" : ""}>${t2}</option>`).join("")}</select><button class="btn danger" data-bd="drop" data-i="${i}">Remove</button></div>` : ""}<div class="body">${body(w, i)}</div></section>`;
+			};
+			const draw = (focus) => {
+				main.innerHTML = `<p class="lede"><a href="#boards">&larr; My dashboards</a>${own ? "" : ` &middot; a page by ${esc(b.OWNER)}, shared with you`}</p>
+					${editing ? `<div class="grid">${block(`<h2>Change this page</h2>`, `<div class="body"><form id="bd-form" class="asset-form bd-form"><label><span>Name</span><input id="bd-name" maxlength="60" required value="${esc(name)}"></label>
+						<label class="check"><input type="checkbox" id="bd-shared"${shared ? " checked" : ""}> The other administrators see this page too</label>
+						<div class="bd-add"><label class="sr" for="bd-kind">Widget to add</label><select class="btn" id="bd-kind">${r.CATALOG.map((c) => `<option value="${c.KIND}">${esc(c.TITLE)}</option>`).join("")}</select><button type="button" class="btn" data-bd="add"${ws.length >= r.WIDGETS_MOST ? " disabled" : ""}>Add this widget</button></div>
+						<p class="note" id="bd-about" style="margin:0"></p>
+						<p class="actions" style="margin:0"><button class="btn primary">Save</button> <a class="btn" href="#boards/${b.ID}">Cancel</a> <button type="button" class="btn danger" data-bd="delete">Delete the page</button></p></form></div>`)}</div>`
+					: `<p class="actions" style="margin-top:14px">${own ? `<a class="btn" href="#boards/${b.ID}/edit">Change this page</a>` : `<button class="btn" data-bd="copy">Copy to my pages</button>`} ${r.START === b.ID ? `<button class="btn" data-bd="unstart">No longer my start page</button>` : `<button class="btn" data-bd="start">Open the dashboard on this page</button>`}</p>`}
+					${ws.length ? `<div class="bd-grid${editing ? " bd-editing" : ""}">${ws.map(tile).join("")}</div>` : `<div class="grid">${block("<h2>No widget yet</h2>", `<p class="empty"><b>This page is empty.</b>${own ? (editing ? "Add a widget above." : "Choose \"Change this page\" to add widgets.") : ""}</p>`)}</div>`}`;
+				if (editing) {
+					const about = () => { $("#bd-about").textContent = (CAT[$("#bd-kind").value] || {}).ABOUT || ""; };
+					$("#bd-kind").onchange = about;
+					about();
+					$("#bd-form").onsubmit = async (ev) => {
+						ev.preventDefault();
+						sync();
+						if (await act({ action: "board-save", id: b.ID, board: JSON.stringify({ name, shared, widgets: ws }) })) location.hash = `#boards/${b.ID}`;
+					};
+				}
+				if (focus) { const el = main.querySelector(focus); if (el) el.focus(); }
+			};
+			/* what was typed is kept while the widgets are drawn again */
+			const sync = () => {
+				if (!editing) return;
+				name = $("#bd-name").value.trim();
+				shared = $("#bd-shared").checked;
+				main.querySelectorAll("[data-bd-title]").forEach((el) => { ws[+el.dataset.bdTitle].title = el.value; });
+				main.querySelectorAll("[data-bd-text]").forEach((el) => { ws[+el.dataset.bdText].text = el.value; });
+			};
+			document.title = `${b.NAME} · ${document.body.dataset.name || "Security"} · ${document.body.dataset.host}`;
+			title.textContent = b.NAME;
+			draw();
+			main.onclick = async (ev) => {
+				const el = ev.target.closest("[data-bd]");
+				if (!el) return;
+				const what = el.dataset.bd, i = +el.dataset.i;
+				if (what === "up" || what === "down") {
+					const j = what === "up" ? i - 1 : i + 1;
+					if (j < 0 || j >= ws.length) return;
+					sync();
+					[ws[i], ws[j]] = [ws[j], ws[i]];
+					draw(`[data-bd="${what}"][data-i="${j}"]:not(:disabled), [data-bd="${what === "up" ? "down" : "up"}"][data-i="${j}"]`);
+				} else if (what === "drop") {
+					sync();
+					ws.splice(i, 1);
+					draw("#bd-kind");
+				} else if (what === "add") {
+					sync();
+					const kind = $("#bd-kind").value;
+					if (ws.length >= r.WIDGETS_MOST || !CAT[kind]) return;
+					ws.push({ kind, size: CAT[kind].SIZE });
+					draw(`[data-bd="up"][data-i="${ws.length - 1}"]`);
+				} else if (what === "delete") {
+					if (!confirm(`Delete the page "${b.NAME}"?${b.SHARED === "yes" ? " The other administrators lose it too." : ""}`)) return;
+					if (await act({ action: "board-delete", id: b.ID })) location.hash = "#boards";
+				} else if (what === "start" || what === "unstart") {
+					el.disabled = true;
+					if (await act({ action: "board-start", id: what === "start" ? b.ID : "none" })) route(); else el.disabled = false;
+				} else if (what === "copy") {
+					el.disabled = true;
+					const res = await act({ action: "board-copy", id: b.ID });
+					if (res && res.ID) location.hash = `#boards/${res.ID}/edit`; else el.disabled = false;
+				}
+			};
+			main.onchange = (ev) => {
+				const sel = ev.target.closest("[data-bd-size]");
+				if (!sel) return;
+				sync();
+				ws[+sel.dataset.bdSize].size = +sel.value;
+				draw(`#bd-s${sel.dataset.bdSize}`);
+			};
+		},
 		/* connectors out (v-update-connectors): security events sent on to a webhook, a chat, a phone or a log collector */
 		async connectors() {
 			const mine = state.token;
@@ -5830,7 +5971,7 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 					<label><span>Name</span><input id="con-name" name="name" maxlength="60" required placeholder="My phone"></label>
 					<div id="con-fields"></div>
 					<label><span>It gets</span><select id="con-what" name="what">${Object.entries(r.WHATS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
-					<p class="note" style="margin:0"><b>Only what is urgent:</b> antivirus and sandbox finds, urgent vulnerabilities and what the AI triage says to act on today. <b>Every alert:</b> also sign-in holds, automatic responses, look-alike domains and unusual sign-ins. <b>Every event:</b> everything on Sign-ins and events, for a log collector.</p>
+					<p class="note" style="margin:0"><b>Only what is urgent:</b> antivirus and sandbox finds, urgent vulnerabilities, what the AI triage says to act on today, and what your other systems report as urgent. <b>Every alert:</b> also sign-in holds, automatic responses, look-alike domains, unusual sign-ins, and weak spots found on websites or from outside. <b>Every event:</b> everything on Sign-ins and events, for a log collector.</p>
 					<p class="actions" style="margin:0"><button class="btn primary">Add</button></p></form>
 					<p class="note" style="margin:12px 0 0">What is sent names mailboxes, accounts and addresses, as the events do. A chat or push service outside your server sees it.</p></div>`)}</div>
 				<h2 class="part">Coming in</h2>
@@ -6987,9 +7128,9 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 				: `<div class="grid">${block("<h2>Registered computers</h2>", `<p class="empty"><b>None yet.</b>Make a code above and run the check on a computer.</p>`)}</div>`}`;
 	}
 
-	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", connectors: "Connectors", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
+	const TITLES = { paths: "Attack paths", risk: "Risk score", logs: "Server logs", graph: "Connections", websitecheck: "Website check", vulnerabilities: "Vulnerabilities", outside: "Outside view", sandbox: "Malware sandbox", triage: "AI triage", connectors: "Connectors", boards: "My dashboards", overview: "Overview", time: "Over time", sources: "Where attacks come from", usmap: "US metro map", visitors: "Visitors", visitormap: "Visitor map", mydomains: "Your domains", profile: "Profile", sites: "Websites", address: "Look up an address", patterns: "Patterns", bans: "Bans", codes: "Reference codes", allowlist: "Allowlist", devices: "Trusted devices", blocklists: "Blocklists", cloudflare: "Cloudflare", status: "Status", traps: "Traps", response: "Response", restore: "Restore tests", events: "Sign-ins and events", mfa: "Authenticators", holds: "Held sign-ins", mailbox: "A mailbox", access: "Who can see what", mdm: "Devices", directory: "Directory", connected: "Connected sites", mailrules: "Mail rules", lookalikes: "Look-alike domains", trapcatches: "Trap catches" };
 	/* views that show what is there now, not a period */
-	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches"];
+	const NOW = ["address", "codes", "bans", "allowlist", "devices", "profile", "mydomains", "blocklists", "cloudflare", "status", "access", "mdm", "response", "restore", "events", "mfa", "holds", "mailbox", "directory", "connected", "mailrules", "lookalikes", "outside", "sandbox", "vulnerabilities", "websitecheck", "graph", "risk", "paths", "logs", "trapcatches", "boards", "connectors", "triage"];
 	let redraw = null;
 	/* set before a view is drawn again in place: what to hand the keyboard focus back to */
 	let refocus = "";
@@ -7116,8 +7257,14 @@ ${andro.ENTERPRISE || apl.ON === "yes" ? `<label for="md-how">How</label><select
 	/* (the section that is open already: nothing to go to, only the menu to put away) */
 	rail.addEventListener("click", (e) => { if (e.target.closest(".nav a, .brand")) { openMenu(false); hidePages(); } });
 	matchMedia("(max-width: 820px)").addEventListener("change", () => openMenu(false));
+	/* an administrator's own start page (a custom dashboard), asked once when the dashboard is opened without a page named */
+	let START = "", startAsked = USER_MODE || !ALLOWED.includes("boards");
 	async function route(e) {
-		let [name, ...rest] = (location.hash.slice(1) || HOME).split("/");
+		if (!location.hash && !startAsked) {
+			startAsked = true;
+			try { const st = await get("board-start"); if (st && /^[0-9a-f]{8}$/.test(st.START || "")) START = "boards/" + st.START; } catch (x) { /* the overview then */ }
+		}
+		let [name, ...rest] = (location.hash.slice(1) || START || HOME).split("/");
 		/* the devices are in the profile now */
 		if (name === "devices") name = "profile";
 		/* (a mailbox's panel has no entry of its own in the menu: it is opened from a mailbox's name) */

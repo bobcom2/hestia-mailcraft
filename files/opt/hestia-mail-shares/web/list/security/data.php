@@ -289,6 +289,35 @@ if (($_SERVER["REQUEST_METHOD"] ?? "") === "POST") {
 		$text = sd_run("v-change-sys-logs " . $cmd, $code);
 		sd_out($code === 0 ? ["ok" => $done[$action]] : ["error" => ucfirst(trim(preg_replace('/^Error:\s*/', "", $text))) ?: "It could not be saved."], $code === 0 ? 200 : 400);
 	}
+	if (str_starts_with($action, "board-")) {
+		// custom dashboards (v-change-security-board): an administrator's own pages (administrators only)
+		if ($sd_user !== "") {
+			sd_out(["error" => "Only administrators can do this."], 422);
+		}
+		if (!is_file("/usr/local/hestia/bin/v-change-security-board")) {
+			sd_out(["error" => "Custom dashboards are not installed."], 404);
+		}
+		$me = quoteshellarg((string) $_SESSION["user"]);
+		$what = (string) substr($action, 6);
+		$id = (string) ($_POST["id"] ?? "");
+		if (!in_array($what, ["save", "delete", "start", "copy"], true) || !preg_match('/^([0-9a-f]{8}|new|none)$/', $id) || ($id === "new" && $what !== "save") || ($id === "none" && $what !== "start")) {
+			sd_out(["error" => "Pick a page."], 400);
+		}
+		if ($what === "save") {
+			$board = (string) ($_POST["board"] ?? "");
+			if ($board === "" || strlen($board) > 40000) {
+				sd_out(["error" => "The page is too large."], 400);
+			}
+			$text = sd_run_in("v-change-security-board " . $me . " save " . $id . " json", $board, $code);
+		} else {
+			$text = sd_run("v-change-security-board " . $me . " " . $what . " " . $id . " json", $code);
+		}
+		$data = $code === 0 ? json_decode($text, true) : null;
+		if (!is_array($data)) {
+			sd_out(["error" => ucfirst(trim((string) preg_replace('/^Error:\s*/', "", (string) $text)) ?: "That did not work.")], 422);
+		}
+		sd_out(["ok" => (string) ($data["ok"] ?? "Done."), "ID" => (string) ($data["ID"] ?? "")]);
+	}
 	if ($action === "apikey-add" || $action === "apikey-delete") {
 		// connectors in (v-add-api-key, v-delete-api-key): keys for the owner's other systems (administrators only)
 		if ($sd_user !== "") {
@@ -2049,6 +2078,13 @@ if ($view === "websitecheck") {
 // this server as the internet sees it (v-update-outside-scan; administrators only: not in $sd_view_needs)
 // the malware sandbox: how it stands and the files it examined, or one file (administrators only:
 // not in $sd_view_needs)
+if ($view === "boards" || $view === "board-start") {
+	// custom dashboards: an administrator's own pages and those shared with them (administrators only: not in $sd_view_needs)
+	if (!is_file("/usr/local/hestia/bin/v-list-security-boards")) {
+		sd_out($view === "board-start" ? ["START" => ""] : ["error" => "Custom dashboards are not installed."], $view === "board-start" ? 200 : 404);
+	}
+	sd_out(sd_json("v-list-security-boards " . quoteshellarg((string) $_SESSION["user"]) . ($view === "board-start" ? " start" : (preg_match('/^[0-9a-f]{8}$/', $arg) ? " " . $arg : "")) . " json"));
+}
 if ($view === "connectors") {
 	// connectors out: where events are sent on, without their addresses or keys (administrators only: not in $sd_view_needs)
 	if (!is_file("/usr/local/hestia/bin/v-list-connectors")) {

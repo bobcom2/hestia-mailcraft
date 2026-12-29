@@ -37,10 +37,12 @@ KINDS = {'webhook': 'Webhook', 'slack': 'Slack', 'teams': 'Microsoft Teams', 'di
          'ntfy': 'ntfy', 'pushover': 'Pushover', 'syslog': 'Log collector (syslog)'}
 CHAT = ('slack', 'teams', 'discord', 'telegram', 'ntfy', 'pushover')
 WHATS = {'urgent': 'Only what is urgent', 'alerts': 'Every alert', 'all': 'Every event'}
-URGENT = ('av-threat', 'sandbox-danger', 'sandbox-mail', 'sandbox-web', 'vulnerability', 'triage-urgent', 'reported-urgent')
-ALERTS = URGENT + ('hold', 'response', 'lookalike', 'outside', 'website-check', 'vulnerability-attack', 'reported-alert')
+# (sandbox-mail and sandbox-web only say that a watch was switched: what a watch finds is sandbox-danger)
+URGENT = ('av-threat', 'sandbox-danger', 'vulnerability', 'triage-urgent', 'reported-urgent')
+ALERTS = URGENT + ('hold', 'response', 'lookalike', 'outside', 'website-check', 'vulnerability-attack', 'av-exclusion', 'reported-alert')
 WORDS = {'signin': 'Unusual sign-in', 'signin_failed': 'Failed sign-in', 'hold': 'Sign-in guard', 'response': 'Automatic response', 'lookalike': 'Look-alike domain',
-         'av-threat': 'Antivirus find', 'sandbox-danger': 'Dangerous file', 'sandbox-mail': 'Dangerous attachment in mail', 'sandbox-web': 'Dangerous file on a website',
+         'av-threat': 'Antivirus find', 'sandbox-danger': 'Dangerous file', 'sandbox-mail': 'Sandbox: mail watch', 'sandbox-web': 'Sandbox: website watch', 'sandbox-sent': 'File sent to VirusTotal',
+         'av-exclusion': 'Antivirus told to skip something', 'av-handled': 'Antivirus find dealt with',
          'vulnerability': 'Vulnerability', 'triage-urgent': 'AI triage: act today', 'device': 'Device', 'action': 'Change on the server', 'mailbox_open': 'Mailbox opened by staff',
          'mfa': 'Second step', 'restore': 'Restore test', 'verify': 'Verification', 'directory': 'Directory', 'read': 'Events read', 'triage': 'AI triage', 'connector': 'Connector', 'test': 'Test', 'outside': 'Seen from outside', 'website-check': 'Weak spot on a website',
          'vulnerability-attack': 'Attack on a known hole', 'reported': 'Reported by another system', 'reported-alert': 'Alert from another system',

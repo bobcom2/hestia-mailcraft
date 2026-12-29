@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+# info: save, delete or copy a dashboard page, or make it the page the dashboard opens on
+# options: USER save ID|new | delete ID | start ID|none | copy ID [json]
+#
+# example: echo '{"name": "Morning check", "shared": false, "widgets": [{"kind": "risk", "size": 1}]}' | v-change-security-board conduct save new
+#
+# save reads the page from standard input as JSON: name, shared, and widgets (each a kind of
+# the catalog and a width of 1, 2 or 3 columns). Only its maker changes or deletes a page.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_boards as bd
+
+try:
+    if os.geteuid() != 0:
+        raise bd.Fail(bd.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 3
+    if a[1] == 'save' and a[2]:
+        try:
+            obj = json.loads(sys.stdin.read() or 'null')
+        except ValueError:
+            raise bd.Fail(bd.sec.E_INVALID, 'the page must come as JSON on standard input')
+        r = bd.save(a[0], a[2], obj)
+    elif a[1] in ('delete', 'start', 'copy'):
+        r = bd.change(a[0], a[1], a[2])
+    else:
+        raise bd.Fail(bd.sec.E_ARGS, 'usage: v-change-security-board USER save ID|new | delete ID | start ID|none | copy ID')
+    print(json.dumps(r) if 'json' in sys.argv[1:] else 'Done: %s' % r['ok'])
+except bd.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

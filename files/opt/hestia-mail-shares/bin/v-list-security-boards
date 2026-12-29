@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+# info: an administrator's own dashboard pages and those shared with them, or one page with what its widgets show
+# options: USER [ID|start] [json]
+#
+# example: v-list-security-boards conduct
+#
+# With ID: that page and what each of its widgets shows now. With "start": the page the
+# dashboard opens on for USER, if any.
+import json
+import os
+import sys
+sys.path.insert(0, '/opt/hestia-mail-shares/lib')
+import hcp_boards as bd
+
+try:
+    if os.geteuid() != 0:
+        raise bd.Fail(bd.sec.E_FORBIDEN, 'run as root')
+    a = [x for x in sys.argv[1:] if x != 'json'] + [''] * 2
+    if not a[0]:
+        raise bd.Fail(bd.sec.E_ARGS, 'usage: v-list-security-boards USER [ID|start]')
+    r = {'START': bd.start_of(bd._user(a[0]))} if a[1] == 'start' else bd.show(a[0], a[1]) if a[1] else bd.listing(a[0])
+    if 'json' in sys.argv[1:]:
+        print(json.dumps(r))
+    elif a[1]:
+        print(json.dumps(r, indent=1))
+    else:
+        for b in r['MINE'] + r['SHARED']:
+            print('%s  %-40s %2d widgets  %s%s' % (b['ID'], b['NAME'], b['COUNT'], 'mine' if b['MINE'] == 'yes' else 'by ' + b['OWNER'], '  (start page)' if r['START'] == b['ID'] else ''))
+        if not r['MINE'] + r['SHARED']:
+            print('no page yet')
+except bd.Fail as e:
+    print('Error: %s' % e)
+    sys.exit(e.code)

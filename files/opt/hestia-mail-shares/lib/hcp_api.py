@@ -314,7 +314,8 @@ def read_data(key, ip, what, days=7, after=0):
     if what not in WHATS:
         return 400, {'error': 'what: ' + ', '.join(w for w in WHATS if w in k['what'])}
     if what not in k['what']:
-        return 403, {'error': 'this key may not read %s' % what}
+        # not 403: the panel's web server swaps a 403's body for its own error page
+        return 400, {'error': 'this key may not read %s' % what}
     try:
         days, after = max(1, min(DAYS_MOST, int(days))), max(0, int(after))
     except (TypeError, ValueError):
