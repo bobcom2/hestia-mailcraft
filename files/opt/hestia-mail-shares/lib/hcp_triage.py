@@ -397,7 +397,10 @@ class Declined(Exception):
 
 def _claude(system, user, schema, key=None, model=None):
     """One request to Claude; (the answer as an object, tokens in, tokens out, the model that answered)."""
-    import anthropic
+    try:
+        import anthropic
+    except ImportError:
+        raise Fail(sec.E_NOTEXIST, "Claude's library is not on this server: apt install python3-anthropic")
     key = key or _key()
     if not key:
         raise Fail(sec.E_NOTEXIST, 'no Claude API key is set')
